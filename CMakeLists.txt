@@ -1207,6 +1207,7 @@ find_program(
 )
 # mx5 keeps the AIO well under Discord's 100 MB upload limit; mx1 is ~30 MB larger.
 set(SEVENZ_AIO_ARGS a -t7z -mx5 -mmt=on)
+set(PACK_PATHS "${CMAKE_SOURCE_DIR}/packs/Detail Maps Pack")
 
 # Zip base CommunityShaders and all addons as their own zip in dist folder
 if(ZIP_TO_DIST)
@@ -1269,7 +1270,7 @@ if(ZIP_TO_DIST)
         WORKING_DIRECTORY ${ZIP_DIR}
     )
 
-    foreach(FEATURE_PATH ${FEATURE_PATHS})
+    foreach(FEATURE_PATH ${FEATURE_PATHS} ${PACK_PATHS})
         if(EXISTS "${FEATURE_PATH}/CORE")
             continue()
         endif()
@@ -1428,6 +1429,24 @@ foreach(FEATURE_PATH ${FEATURE_PATHS})
     add_custom_target("Package-${FEATURE}" DEPENDS ${FEATURE_PACKAGE})
 endforeach()
 
+# Pack packages
+foreach(PACK_PATH ${PACK_PATHS})
+    get_filename_component(PACK ${PACK_PATH} NAME)
+    file(GLOB_RECURSE PACK_SOURCES "${PACK_PATH}/*")
+    set(PACK_PACKAGE "${DIST_PATH}/${PACK}-${UTC_NOW}.zip")
+
+    add_custom_command(
+        OUTPUT ${PACK_PACKAGE}
+        COMMAND ${CMAKE_COMMAND} -E tar cfv ${PACK_PACKAGE} --format=zip -- .
+        WORKING_DIRECTORY "${PACK_PATH}"
+        DEPENDS ${PACK_SOURCES}
+        COMMENT "Creating ${PACK} zip package"
+    )
+
+    string(REPLACE " " "" PACK ${PACK})
+    add_custom_target("Package-${PACK}" DEPENDS ${PACK_PACKAGE})
+endforeach()
+
 # AIO Folder target
 # When the incremental AIO system (PREPARE_AIO) is active, reuse it instead
 # of running a full cmake --install (which does REMOVE_RECURSE + full copy).
@@ -1528,6 +1547,7 @@ message("  Build cmake targets:")
 message("    - Package-Core: Core package")
 message("    - Package-AIO-Manual: AIO package (manual)")
 message("    - Package-<Feature>: Individual feature packages")
+message("    - Package-DetailMapsPack: Detail Maps Pack (not in the AIO)")
 message("  Or use cmake --install for custom deployment:")
 message("    cmake --install ./build/ALL --prefix <TARGET_DIR>")
 message("Try switching to build preset 'Dev' for faster iteration time")

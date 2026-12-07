@@ -32,6 +32,14 @@
 #	define LOD
 #endif
 
+#if defined(FUR_SHELLS)
+#	include "FurShells/FurShells.hlsli"
+#endif
+
+#if defined(DETAIL_MAPS)
+#	include "DetailMaps/DetailMaps.hlsli"
+#endif
+
 #if defined(VSHADER)
 struct VS_INPUT
 {
@@ -93,6 +101,10 @@ struct VS_OUTPUT
 	float4 FogParam: COLOR1;
 
 	float3 ModelPosition: TEXCOORD12;
+#if defined(FUR_SHELLS)
+	nointerpolation float FurShell: TEXCOORD13;
+	float4 FurRoot: TEXCOORD14;
+#endif
 };
 #ifdef VSHADER
 
@@ -150,8 +162,12 @@ float2 GetTreeShiftVector(float4 position, float4 color)
 #		include "TreeWind/TreeWind.hlsli"
 #	endif
 
-#	if defined(TREE_WIND_VS)
+#	if defined(TREE_WIND_VS) && defined(FUR_SHELLS)
+VS_OUTPUT main(VS_INPUT input, uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
+#	elif defined(TREE_WIND_VS)
 VS_OUTPUT main(VS_INPUT input, uint vertexID : SV_VertexID)
+#	elif defined(FUR_SHELLS)
+VS_OUTPUT main(VS_INPUT input, uint instanceID : SV_InstanceID)
 #	else
 VS_OUTPUT main(VS_INPUT input)
 #	endif
@@ -165,6 +181,19 @@ VS_OUTPUT main(VS_INPUT input)
 #	endif  // defined(LODLANDNOISE) || defined(LODLANDSCAPE)                                                                   \
 
 	precise float4 previousInputPosition = inputPosition;
+
+#	if defined(FUR_SHELLS)
+	float furShell = FurShells::GetShell(instanceID);
+	float4 furRootPosition = inputPosition;
+#		if defined(MODELSPACENORMALS)
+	float3 furNormal = FurShells::GetModelNormal(input.TexCoord0.xy * TexcoordOffset.zw + TexcoordOffset.xy);
+#		else
+	float3 furNormal = input.Normal.xyz * 2.0 - 1.0;
+#		endif
+	float3 furOffset = furNormal * (FurShells::Length * furShell);
+	inputPosition.xyz += furOffset;
+	previousInputPosition.xyz += furOffset;
+#	endif
 
 #	if defined(TREE_ANIM)
 	precise float2 treeShiftVector = GetTreeShiftVector(input.Position, input.Color);
@@ -193,6 +222,13 @@ VS_OUTPUT main(VS_INPUT input)
 	float3x4 worldMatrix = Skinned::GetBoneTransformMatrix(Bones, actualIndices, BonesPivot, input.BoneWeights);
 	precise float4 worldPosition = float4(mul(inputPosition, transpose(worldMatrix)), 1);
 
+#		if defined(FUR_SHELLS)
+	float furDroop = FurShells::Droop * furShell * furShell;
+	worldPosition.z -= furDroop;
+	previousWorldPosition.z -= furDroop;
+	float4 furRootViewPos = mul(ViewProj, float4(mul(furRootPosition, transpose(worldMatrix)), 1));
+#		endif
+
 	float4 viewPos = mul(ViewProj, worldPosition);
 #	else  // !SKINNED
 #		if defined(TREE_WIND_VS)
@@ -204,6 +240,14 @@ VS_OUTPUT main(VS_INPUT input)
 	precise float4x4 world4x4 = float4x4(World[0], World[1], World[2], float4(0, 0, 0, 1));
 	precise float4x4 modelView = mul(ViewProj, world4x4);
 	float4 viewPos = mul(modelView, inputPosition);
+
+#		if defined(FUR_SHELLS)
+	float furDroop = FurShells::Droop * furShell * furShell;
+	worldPosition.z -= furDroop;
+	previousWorldPosition.z -= furDroop;
+	float4 furRootViewPos = mul(modelView, furRootPosition);
+	viewPos -= furDroop * float4(ViewProj[0].z, ViewProj[1].z, ViewProj[2].z, ViewProj[3].z);
+#		endif
 #	endif  // SKINNED
 
 	vsout.Position = viewPos;
@@ -301,6 +345,11 @@ VS_OUTPUT main(VS_INPUT input)
 	vsout.FogParam.w = fogColorParam;
 
 	vsout.ModelPosition = input.Position.xyz;
+
+#	if defined(FUR_SHELLS)
+	vsout.FurShell = furShell;
+	vsout.FurRoot = furRootViewPos;
+#	endif
 
 	return vsout;
 }
@@ -1011,6 +1060,9 @@ bool UseSkylightingShadowVisibility()
 
 #	include "Common/LightingEval.hlsli"
 
+#	if defined(FUR_SHELLS) && !defined(FUR_SHELLS_DEPTH)
+[earlydepthstencil]
+#	endif
 PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 {
 	PS_OUTPUT psout;
@@ -1046,11 +1098,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 #		if !defined(TREE_ANIM) && !defined(LOD)
 	// Fix incorrect vertex normals on double-sided meshes
+	bool flipBackFace = !frontFace;
 #			if defined(TRUE_PBR)
-	if (!frontFace && !isThinSurface)
-#			else
-	if (!frontFace)
+	flipBackFace = flipBackFace && !isThinSurface;
 #			endif
+#			if defined(FUR_SHELLS)
+	flipBackFace = flipBackFace && input.FurShell <= 0.0;
+#			endif
+	if (flipBackFace)
 		tbn = lerp(tbn, -tbn, nearFactor);
 #		endif
 
@@ -1103,6 +1158,20 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	float2 uv = input.TexCoord0.xy;
 	float2 uvOriginal = uv;
+
+#	if defined(FUR_SHELLS)
+	float4 furSample = FurShells::TexShell.SampleBias(SampColorSampler, uv, SharedData::MipBias);
+	bool furRootCovered = FurShells::IsRootCovered(input.FurRoot, fwidth(input.FurRoot.w));
+#		if !defined(MODELSPACENORMALS)
+	float furFacing = abs(dot(tbnTr[2], viewDirection));
+#		elif !defined(SKINNED)
+	float3 furFacingNormal = cross(ddx(input.WorldPosition.xyz), ddy(input.WorldPosition.xyz));
+	float furFacing = abs(dot(furFacingNormal, viewDirection)) * rsqrt(max(dot(furFacingNormal, furFacingNormal), 1e-12));
+#		endif
+	FurShells::Coverage furCoverage = FurShells::GetCoverage(furSample.w, FurShells::GetThreshold(input.FurShell), uv);
+	if (input.FurShell > 0.0 && (furRootCovered || furCoverage.Value < screenNoise))
+		discard;
+#	endif
 
 	// Lattice cell comes from the geometric UV, before the parallax block below rewrites uv.
 #	if !defined(LANDSCAPE) && (defined(TERRAIN_VARIATION_MESH) || defined(EMAT))
@@ -1561,6 +1630,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	else  // Non-landscape code
 	float4 sampledBaseColor;
 	MESH_TV_SAMPLE_BIAS(sampledBaseColor, TexColorSampler, SampColorSampler, diffuseUv);
+#		if defined(FUR_SHELLS)
+	if (input.FurShell > 0.0)
+		sampledBaseColor.rgb = lerp(sampledBaseColor.rgb, furSample.rgb, FurShells::ShellColor);
+#		endif
 #		if defined(ENABLE_LL) && defined(FACEGEN)
 	sampledBaseColor.rgb = GetFacegenBaseColor(sampledBaseColor.rgb, uv);
 #		elif defined(ENABLE_LL) && defined(FACEGEN_RGB_TINT)
@@ -1663,6 +1736,17 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	normal.xyz = GetWorldMapNormal(input, normal.xyz, sampledBaseColor.xyz);
 #	endif  // WORLD_MAP
 
+#	if defined(DETAIL_MAPS) && !defined(MODELSPACENORMALS) && !defined(LANDSCAPE)
+	DetailMaps::Detail detailSample = DetailMaps::GetDetail(uv, viewPosition.z, SampNormalSampler);
+	baseColor.xyz *= detailSample.Albedo;
+	normal.xyz = DetailMaps::ApplyNormal(normal.xyz, detailSample);
+#		if defined(TRUE_PBR)
+	rawRMAOS.x = saturate(rawRMAOS.x + detailSample.Roughness);
+#		else
+	glossiness = saturate(glossiness * (1.0 - detailSample.Roughness));
+#		endif
+#	endif
+
 #	if defined(LANDSCAPE)
 #		if defined(SNOW) && !defined(TRUE_PBR)
 	landSnowMask = LandscapeTexture1to4IsSnow.x * input.LandBlendWeights1.x;
@@ -1683,6 +1767,18 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	elif defined(FACEGEN_RGB_TINT) && !defined(ENABLE_LL)
 	baseColor.xyz = GetFacegenRGBTintBaseColor(baseColor.xyz, uv);
 #	endif  // FACEGEN
+
+#	if defined(FUR_SHELLS)
+	float furOcclusion = 1.0;
+	if (input.FurShell > 0.0) {
+#		if defined(MODELSPACENORMALS) && defined(SKINNED)
+		// The model-space normal map is smooth across triangles; screen derivatives of the shell would show its facets.
+		float furFacing = abs(dot(normalize(mul(tbn, normal.xyz)), viewDirection));
+#		endif
+		furOcclusion = FurShells::GetDarkening(input.FurShell, furFacing);
+		baseColor.xyz *= furOcclusion;
+	}
+#	endif
 
 #	if defined(CS_SKIN_SHADING)
 	if (skinEnabled) {
@@ -2027,6 +2123,13 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	if defined(WORLD_MAP)
 	baseColor.xyz = GetWorldMapBaseColor(sampledBaseColor.xyz, baseColor.xyz, projWeight);
 #	endif  // WORLD_MAP
+
+#	if defined(FUR_SHELLS)
+	if (input.FurShell > 0.0) {
+		worldNormal = FurShells::GetStrandNormal(worldNormal, input.WorldPosition.xyz, input.TexCoord0.xy, furCoverage.StrandOffset);
+		worldNormal = normalize(worldNormal - viewDirection * (min(dot(worldNormal, viewDirection), 0.0) - 1e-3));
+	}
+#	endif
 
 	float3 localShadowPosition = input.WorldPosition.xyz;
 #	if defined(DEFERRED) && !defined(LANDSCAPE) && defined(TERRAIN_BLENDING_OBJECTS)
@@ -3176,6 +3279,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	indirectLobeWeights.diffuse *= Color::PBRLightingScale;
 #	endif
 
+#	if defined(FUR_SHELLS)
+	// Strands shade each other's sheen as well as their color: occlude specular toward the roots too.
+	specularColor *= furOcclusion;
+	indirectLobeWeights.specular *= furOcclusion;
+#	endif
+
 	float3 outputAlbedo = indirectLobeWeights.diffuse * vertexColor.xyz;
 
 	directionalAmbientColor *= outputAlbedo;
@@ -3476,6 +3585,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		skinSSSAmount *= skinData.sssParams.z;
 #			endif
 	psout.Masks = float4(saturate(skinSSSAmount), !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsBeastRace), masksZ, psout.Diffuse.w);
+#			if defined(FUR_SHELLS)
+	if (input.FurShell > 0.0)
+		psout.Masks.x = 0;
+#			endif
 #		else
 	psout.Masks = float4(0, 0, masksZ, psout.Diffuse.w);
 #		endif
@@ -3522,6 +3635,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	else
 	if (outputColorToAuxiliaryTarget)
 		psout.NormalGlossiness.rgb = PreExposure::EncodeScene(psout.NormalGlossiness.rgb);
+#	endif
+#	if defined(FUR_SHELLS_DEPTH)
+	psout = (PS_OUTPUT)0;
 #	endif
 	return psout;
 }

@@ -17,6 +17,7 @@
 #include "FeatureIssues.h"
 #include "Features/CSEditor.h"
 #include "Features/CloudShadows.h"
+#include "Features/DetailMaps.h"
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/HDRDisplay.h"
@@ -65,6 +66,57 @@ void State::UpdateLightingShaderPermutation(RE::BSRenderPass* a_pass)
 	if (alphaProperty && alphaProperty->GetAlphaBlending() &&
 		alphaProperty->GetDestBlendMode() == RE::NiAlphaProperty::AlphaFunction::kOne) {
 		permutationData.ExtraShaderDescriptor |= additiveLighting;
+	}
+}
+
+void State::BeginLightingVariants(RE::BSShader* a_shader, bool a_skipPixelShader, bool a_shaderFound)
+{
+	lightingVariant = {};
+	auto shaderCache = globals::shaderCache;
+	if (!a_shaderFound || a_skipPixelShader || !a_shader || a_shader->shaderType.get() != RE::BSShader::Type::Lighting ||
+		!shaderCache->IsEnabled() || !shaderCache->IsAsync() || !ShaderEnabled(RE::BSShader::Type::Lighting))
+		return;
+
+	auto& detailMaps = globals::features::detailMaps;
+	detailMaps.InvalidateBindings();
+	const bool detailEligible = detailMaps.IsEligible(modifiedPixelDescriptor);
+	if (!detailEligible)
+		return;
+
+	lightingVariant.shader = a_shader;
+	lightingVariant.descriptor = modifiedPixelDescriptor;
+	lightingVariant.detailEligible = detailEligible;
+}
+
+void State::UpdateLightingVariant(RE::BSRenderPass* a_pass)
+{
+	auto& variant = lightingVariant;
+	if (!variant.shader)
+		return;
+
+	auto shaderCache = globals::shaderCache;
+	if (!variant.resolved) {
+		variant.resolved = true;
+		auto* full = shaderCache->FindPixelShader(*variant.shader, variant.descriptor);
+		variant.full = full ? reinterpret_cast<ID3D11PixelShader*>(full->shader) : nullptr;
+	}
+	if (!variant.full)
+		return;
+
+	ID3D11PixelShader* target = variant.full;
+	if (variant.detailEligible && globals::features::detailMaps.BindPass(a_pass)) {
+		if (!variant.detailResolved) {
+			variant.detailResolved = true;
+			auto* detail = shaderCache->GetPixelShader(*variant.shader, variant.descriptor | static_cast<uint>(SIE::ShaderCache::LightingShaderFlags::DetailMaps));
+			variant.detail = detail ? reinterpret_cast<ID3D11PixelShader*>(detail->shader) : nullptr;
+		}
+		if (variant.detail)
+			target = variant.detail;
+	}
+
+	if (target != (variant.bound ? variant.bound : variant.full)) {
+		globals::d3d::context->PSSetShader(target, nullptr, 0);
+		variant.bound = target;
 	}
 }
 
