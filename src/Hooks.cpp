@@ -149,8 +149,10 @@ struct BSShader_LoadShaders
 				auto vertexShaderDesriptor = entry->id;
 				auto pixelShaderDescriptor = entry->id;
 				NormalizeLegacyUtilityDescriptors(*shader, vertexShaderDesriptor, pixelShaderDescriptor);
-				state->ModifyShaderLookup(*shader, vertexShaderDesriptor, pixelShaderDescriptor);
-				shaderCache->GetPixelShader(*shader, pixelShaderDescriptor, true);
+				auto forwardVertexDescriptor = vertexShaderDesriptor;
+				auto forwardPixelDescriptor = pixelShaderDescriptor;
+				state->ModifyShaderLookup(*shader, forwardVertexDescriptor, forwardPixelDescriptor);
+				shaderCache->GetPixelShader(*shader, forwardPixelDescriptor, true);
 				state->ModifyShaderLookup(*shader, vertexShaderDesriptor, pixelShaderDescriptor, true);
 				shaderCache->GetPixelShader(*shader, pixelShaderDescriptor, true);
 			}
@@ -788,14 +790,14 @@ namespace Hooks
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
-	// Upload per-frame shared data, then disable scene TAA for the duration of the menu interface render.
+	// Upload per-frame shared data; keep loading-screen 3D model temporal resolve intact while disabling menu TAA.
 	struct MenuManagerDrawInterfaceStart
 	{
 		static void thunk(int64_t a1)
 		{
 			const bool temporal = Util::GetTemporal();
 			globals::state->UpdateSharedData(false, false);
-			Util::SetTemporal(false);
+			Util::SetTemporal(temporal && globals::state->isLoadingMenuOpen);
 			func(a1);
 			Util::SetTemporal(temporal);
 		}

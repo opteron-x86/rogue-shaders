@@ -113,6 +113,13 @@ namespace Skin
 		return D * G * F;
 	}
 
+	float FilterRoughness(float roughness, float3 normalDx, float3 normalDy)
+	{
+		const float variance = 0.25 * (dot(normalDx, normalDx) + dot(normalDy, normalDy));
+		const float alpha = roughness * roughness;
+		return sqrt(sqrt(saturate(alpha * alpha + min(2.0 * variance, 0.18))));
+	}
+
 	float3 CharlieSpecular(float3 N, float3 V, float3 L, float NdotV, MaterialProperties material)
 	{
 		const float3 H = normalize(V + L);
