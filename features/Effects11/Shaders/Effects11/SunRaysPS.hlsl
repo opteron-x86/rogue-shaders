@@ -68,7 +68,13 @@ float GetNoise(float2 pixel)
 float main(VS_OUTPUT_POST input) : SV_Target0
 {
 	float2 uv = input.txcoord0;
-	if (SharedData::GetDepth(uv) < SkyDepth)
+	float depth = SharedData::GetDepth(uv);
+#	if defined(REVERSE_Z)
+	bool isSky = FrameBuffer::IsReverseProjection() ? depth <= (1.0 - SkyDepth) : depth >= SkyDepth;
+#	else
+	bool isSky = depth >= SkyDepth;
+#	endif
+	if (!isSky)
 		return 0.0;
 
 	float4 positionCS = float4(2 * float2(uv.x, -uv.y + 1) - 1, 0.5, 1);

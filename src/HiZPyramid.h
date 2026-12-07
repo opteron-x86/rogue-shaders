@@ -3,8 +3,9 @@
 #include "Buffer.h"
 
 /**
- * @brief Shared max-depth pyramid for conservative occlusion culling.
- * Depth runs from 0 (near) to 1 (far); padding uses far depth.
+ * @brief Shared dual-channel depth pyramid (R = farthest depth for occlusion culling,
+ * G = closest depth for hierarchical ray marching).
+ * Standard-Z runs 0 (near) to 1 (far); Reverse-Z runs 1 (near) to 0 (far).
  */
 class HiZPyramid
 {
@@ -30,6 +31,10 @@ public:
 	uint32_t GetWidth() const { return width; }
 	/** @brief Returns the active base height in texels, rounded up. */
 	uint32_t GetHeight() const { return height; }
+	/** @brief Returns the allocated mip-0 texture width (padded to kTileSize). */
+	uint32_t GetPaddedWidth() const { return texture ? texture->desc.Width : 0u; }
+	/** @brief Returns the allocated mip-0 texture height (padded to kTileSize). */
+	uint32_t GetPaddedHeight() const { return texture ? texture->desc.Height : 0u; }
 	/** @brief Returns the viewport UV-to-texel scale, preserving partial tiles. */
 	float2 GetUVScale() const { return uvScale; }
 	/** @brief Returns the usable mip count; 1 when SPD is unavailable. */

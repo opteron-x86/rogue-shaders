@@ -26,9 +26,9 @@ RWTexture2D<float4> MainRW : register(u0);
 	const float2 uv = FrameBuffer::GetDynamicResolutionUnadjustedScreenPosition((float2(pixel) + 0.5) / float2(size));
 	const float depth = TexMediumDepth[pixel];
 #ifdef HORIZON_FIX
-	const bool fullCloudRay = depth > HorizonFix::SkyDepthThreshold;
+	const bool fullCloudRay = HorizonFix::IsSkyDepth(depth);
 #else
-	const bool fullCloudRay = depth >= 1.0 - 1e-6;
+	const bool fullCloudRay = FrameBuffer::ToStandardDepth(depth) >= 1.0 - 1e-6;
 #endif
 	float4 position = mul(FrameBuffer::CameraViewProjInverse, float4(uv * float2(2, -2) + float2(-1, 1), depth, 1));
 	position.xyz /= position.w;

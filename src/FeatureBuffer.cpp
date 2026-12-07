@@ -20,6 +20,7 @@
 #include "Features/ProceduralAurora.h"
 #include "Features/ProceduralSun.h"
 #include "Features/RainRefraction.h"
+#include "Features/ScreenSpaceReflections.h"
 #include "Features/Skin.h"
 #include "Features/Skylighting.h"
 #include "Features/SnowCover.h"
@@ -85,5 +86,6 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::proceduralAurora.GetCommonBufferData(),
 		globals::features::hairBacklighting.settings,
 		globals::features::vanillaFresnel.settings,
-		globals::features::snowCover.GetCommonBufferData());
+		globals::features::snowCover.GetCommonBufferData(),
+		globals::features::screenSpaceReflections.GetCommonBufferData());
 }

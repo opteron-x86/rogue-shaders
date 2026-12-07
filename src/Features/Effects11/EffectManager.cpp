@@ -4,6 +4,7 @@
 #include "Editor/Effects11Editor.h"
 #include "Features/Effects11.h"
 #include "Features/RainRefraction.h"
+#include "Features/ReverseZ.h"
 #include "Globals.h"
 #include "Menu.h"
 #include "Overlays/PresetOverlays.h"
@@ -217,6 +218,11 @@ void EffectManager::RegisterSettings()
 	settingManager.RegisterBoolSetting("EnableMoonRays", "EFFECT", false, false);
 	settingManager.RegisterBoolSetting("EnableDepthOfField", "EFFECT", false, false);
 	settingManager.RegisterBoolSetting("EnableWater", "EFFECT", false, false);
+	settingManager.RegisterBoolSetting("EnableReflection", "EFFECT", false, false);
+
+	settingManager.RegisterBoolSetting("EnableInterior", "REFLECTION", false, false);
+	settingManager.RegisterFloatSetting("Amount", "REFLECTION", 1.0f, 0.0f, 1.0f, 0.01f, false);
+	settingManager.RegisterFloatSetting("AmountInterior", "REFLECTION", 1.0f, 0.0f, 1.0f, 0.01f, false);
 
 	settingManager.RegisterFloatSetting("Brightness", "COLORCORRECTION", 1.0f, 0.0f, 10000.0f, 0.01f, false);
 	settingManager.RegisterFloatSetting("GammaCurve", "COLORCORRECTION", 1.0f, 1.0f, 2.2f, 0.01f, false);
@@ -402,6 +408,7 @@ void EffectManager::RegisterSettings()
 	settingManager.SetCategoryDependency("SKYSCATTERING", "EnableCloudsScattering", "EFFECT");
 	settingManager.SetCategoryDependency("IMAGEBASEDLIGHTING", "EnableImageBasedLighting", "EFFECT");
 	settingManager.SetCategoryDependency("VOLUMETRICRAYS", "EnableVolumetricRays", "EFFECT");
+	settingManager.SetCategoryDependency("REFLECTION", "EnableReflection", "EFFECT");
 
 	settingManager.SetSettingDependency("ProceduralGradientWeightCurve", "SKY", "UseProceduralGradientWeights", "SKY");
 	settingManager.SetSettingDependency("StarsAnimationTime", "SKY", "EnableAnimatedStars", "SKY");
@@ -549,6 +556,95 @@ void EffectManager::CreateCommonResources()
 	CreateRenderStates();
 	CreateCopyShaders();
 	CreateColorCorrectionShader();
+	CreateStandardDepthShader();
+}
+
+void EffectManager::CreateStandardDepthShader()
+{
+	auto computeShaderSource = LoadShaderFile("Data\\Shaders\\Effects11\\StandardDepthCS.hlsl");
+	if (computeShaderSource.empty())
+		return;
+
+	winrt::com_ptr<ID3DBlob> csBlob, errorBlob;
+	HRESULT hr = D3DCompile(computeShaderSource.data(), computeShaderSource.size(), "StandardDepthCS.hlsl", nullptr, nullptr,
+		"main", "cs_5_0", 0, 0, csBlob.put(), errorBlob.put());
+
+	if (FAILED(hr)) {
+		if (errorBlob) {
+			logger::error("[EFFECTS11] Failed to compile standard depth compute shader: {}", static_cast<char*>(errorBlob->GetBufferPointer()));
+		}
+		return;
+	}
+
+	hr = globals::d3d::device->CreateComputeShader(csBlob->GetBufferPointer(), csBlob->GetBufferSize(), nullptr, standardDepthComputeShader.put());
+	if (FAILED(hr)) {
+		logger::error("[EFFECTS11] Failed to create standard depth compute shader");
+		return;
+	}
+	Util::SetResourceName(standardDepthComputeShader.get(), "EffectManager::StandardDepthCS");
+}
+
+ID3D11ShaderResourceView* EffectManager::GetEffectDepthSRV()
+{
+	auto renderer = globals::game::renderer;
+	auto* sceneDepthSRV = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN].depthSRV;
+	if (!globals::features::reverseZ.IsActive() || !standardDepthComputeShader || !sceneDepthSRV)
+		return sceneDepthSRV;
+
+	winrt::com_ptr<ID3D11Resource> resource;
+	sceneDepthSRV->GetResource(resource.put());
+	winrt::com_ptr<ID3D11Texture2D> sourceTexture;
+	if (!resource || !resource.try_as(sourceTexture) || !sourceTexture)
+		return sceneDepthSRV;
+
+	D3D11_TEXTURE2D_DESC sourceDesc{};
+	sourceTexture->GetDesc(&sourceDesc);
+
+	if (!standardDepthTexture || standardDepthTexture->desc.Width != sourceDesc.Width || standardDepthTexture->desc.Height != sourceDesc.Height) {
+		D3D11_TEXTURE2D_DESC desc{};
+		desc.Width = sourceDesc.Width;
+		desc.Height = sourceDesc.Height;
+		desc.MipLevels = 1;
+		desc.ArraySize = 1;
+		desc.Format = DXGI_FORMAT_R32_FLOAT;
+		desc.SampleDesc = { 1, 0 };
+		desc.Usage = D3D11_USAGE_DEFAULT;
+		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+		standardDepthTexture = std::make_unique<Texture2D>(desc, "Effects11::StandardDepth");
+
+		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+		srvDesc.Format = desc.Format;
+		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+		srvDesc.Texture2D.MipLevels = 1;
+		standardDepthTexture->CreateSRV(srvDesc);
+
+		D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
+		uavDesc.Format = desc.Format;
+		uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+		standardDepthTexture->CreateUAV(uavDesc);
+
+		standardDepthFrame = 0xFFFFFFFF;
+	}
+
+	if (standardDepthFrame != globals::state->frameCount) {
+		standardDepthFrame = globals::state->frameCount;
+
+		auto context = globals::d3d::context;
+		context->CSSetShader(standardDepthComputeShader.get(), nullptr, 0);
+		ID3D11ShaderResourceView* srvs[] = { sceneDepthSRV };
+		context->CSSetShaderResources(0, 1, srvs);
+		ID3D11UnorderedAccessView* uavs[] = { standardDepthTexture->uav.get() };
+		context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
+		context->Dispatch((sourceDesc.Width + 7) / 8, (sourceDesc.Height + 7) / 8, 1);
+
+		ID3D11ShaderResourceView* nullSRV = nullptr;
+		ID3D11UnorderedAccessView* nullUAV = nullptr;
+		context->CSSetShader(nullptr, nullptr, 0);
+		context->CSSetShaderResources(0, 1, &nullSRV);
+		context->CSSetUnorderedAccessViews(0, 1, &nullUAV, nullptr);
+	}
+
+	return standardDepthTexture->srv.get();
 }
 
 void EffectManager::CreateQuadGeometry()
@@ -1035,8 +1131,7 @@ void EffectManager::UpdateCommonVariablesForEffect(Effect& effect)
 
 	auto renderer = globals::game::renderer;
 
-	effect.SetShaderResourceVariable("TextureDepth",
-		renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN].depthSRV);
+	effect.SetShaderResourceVariable("TextureDepth", GetEffectDepthSRV());
 
 	static const std::string renderTargets[] = {
 		"RenderTargetRGBA32", "RenderTargetRGBA64", "RenderTargetRGBA64F",
@@ -1255,6 +1350,8 @@ void EffectManager::ReloadShaders()
 	ditherConstantBuffer = nullptr;
 	colorCorrectionComputeShader = nullptr;
 	colorCorrectionConstantBuffer = nullptr;
+	standardDepthComputeShader = nullptr;
 	CreateCopyShaders();
 	CreateColorCorrectionShader();
+	CreateStandardDepthShader();
 }

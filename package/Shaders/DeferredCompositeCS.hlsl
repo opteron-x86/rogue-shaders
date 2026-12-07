@@ -17,12 +17,12 @@ RWTexture2D<float4> MainRW : register(u0);
 RWTexture2D<float4> NormalTAAMaskSpecularMaskRW : register(u1);
 RWTexture2D<float2> MotionVectorsRW : register(u2);
 
-// 24/32-bit depth: TerrainBlending ON -> R32_FLOAT (no unorm),
-// OFF -> R24_UNORM_X8_TYPELESS game depth (unorm).
+// 24/32-bit depth: TerrainBlending or ReverseZ -> R32_FLOAT (no unorm),
+// otherwise R24_UNORM_X8_TYPELESS game depth (unorm).
 #if defined(TERRAIN_BLENDING)
 Texture2D<float> DepthTexture : register(t4);
 #else
-Texture2D<unorm float> DepthTexture : register(t4);
+Texture2D<SCENE_DEPTH_FORMAT> DepthTexture : register(t4);
 #endif
 
 #if defined(DYNAMIC_CUBEMAPS)
@@ -110,6 +110,10 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 }
 #endif
 
+#if defined(SSR)
+Texture2D<float4> SsrTexture : register(t23);
+#endif
+
 #if defined(IBL)
 #	if !defined(DYNAMIC_CUBEMAPS)
 #		undef IBL
@@ -152,7 +156,7 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 	positionWS = mul(FrameBuffer::CameraViewProjInverse, positionWS);
 	positionWS.xyz = positionWS.xyz / positionWS.w;
 
-	if (depth == 1.0)
+	if (depth == FrameBuffer::FarPlaneDepth())
 		MotionVectorsRW[dispatchID.xy] = MotionBlur::GetSSMotionVector(positionWS, positionWS);  // Apply sky motion vectors
 
 	float glossiness = normalGlossiness.z;
@@ -336,6 +340,14 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 #	endif
 		}
 
+#	if defined(SSR)
+		if (SharedData::ssrSettings.Enabled != 0) {
+			float4 ssrSample = SsrTexture[dispatchID.xy];
+			float3 fallbackIrradiance = finalIrradiance * SharedData::ssrSettings.SpecCubemapMult;
+			finalIrradiance = lerp(fallbackIrradiance, ssrSample.rgb, saturate(ssrSample.a));
+		}
+#	endif
+
 #	if defined(SSGI)
 		float3 ssgiIlSpecular;
 		SampleSSGISpecular(dispatchID.xy, specularLobe, ssgiAo, ssgiIlSpecular, normalWS, V, roughness);
@@ -362,7 +374,7 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 	color = ColorManagement::LinearToScene(color);
 
 #if defined(PHYSICAL_SKY)
-	if (SharedData::physSkyData.enabled && depth < 1 - 1e-6) {
+	if (SharedData::physSkyData.enabled && FrameBuffer::ToStandardDepth(depth) < 1 - 1e-6) {
 		color.xyz = PhysSky::CompositeAerialPerspective(color.xyz, normalize(positionWS.xyz), dispatchID.xy, length(positionWS.xyz), PhysSky::SampSv);
 	}
 #endif

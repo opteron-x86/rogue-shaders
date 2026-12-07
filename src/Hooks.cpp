@@ -31,6 +31,7 @@
 #include "Features/RemoteControl/FrameRecorder.h"
 #include "Features/RemoteControl/NvPerf.h"
 #include "Features/RenderDoc.h"
+#include "Features/ReverseZ.h"
 #include "Features/ScreenshotFeature.h"
 #include "Features/Skin.h"
 #include "Features/SkySync.h"
@@ -213,6 +214,10 @@ bool Hooks::BSShader_BeginTechnique::thunk(RE::BSShader* shader, uint32_t vertex
 
 	state->customVertexShader = nullptr;
 	state->customPixelShader = nullptr;
+	if (shader->shaderType.get() == RE::BSShader::Type::Sky && globals::features::reverseZ.IsActive() &&
+		(!state->ShaderEnabled(RE::BSShader::Type::Sky) || !shaderCache->GetVertexShader(*shader, state->modifiedVertexDescriptor)))
+		return false;
+
 	bool shaderFound = func(shader, vertexDescriptor, pixelDescriptor, skipPixelShader);
 
 	const auto type = shader->shaderType.get();
@@ -269,6 +274,8 @@ namespace EffectExtensions
 		static void thunk(RE::BSShader* shader, RE::BSRenderPass* pass, uint32_t renderFlags)
 		{
 			func(shader, pass, renderFlags);
+			if (globals::state->currentVertexDescriptor & static_cast<uint32_t>(SIE::ShaderCache::EffectShaderFlags::SkyObject))
+				globals::features::reverseZ.ClearSkyDepthBias();
 			ExternalEmittance::UpdatePermutation(pass);
 			globals::state->UpdateEffectShaderPermutation(pass);
 			globals::state->permutationData.EffectRadius = pass->geometry->worldBound.radius;
@@ -288,6 +295,7 @@ namespace SkyExtensions
 			if (globals::features::effects11.loaded)
 				globals::features::effects11.ModifySky(pass);
 			func(shader, pass, renderFlags);
+			globals::features::reverseZ.ClearSkyDepthBias();
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -666,6 +674,7 @@ struct BSShaderRenderTargets_Create
 			globals::features::hdrDisplay.PreCreateRenderTargets();
 		func();
 		globals::ReInit();
+		globals::features::reverseZ.SetupDepthTargets();
 		globals::state->Setup();
 	}
 	static inline REL::Relocation<decltype(thunk)> func;

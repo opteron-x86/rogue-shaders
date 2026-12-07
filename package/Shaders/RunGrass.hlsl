@@ -213,7 +213,7 @@ VS_OUTPUT VanillaVertex(VS_INPUT input)
 #	else
 	float perInstanceFade = dot(cb8[(asuint(cb7[0].x) >> 2)].xyzw, Math::IdentityMatrix[(asint(cb7[0].x) & 3)].xyzw);
 #	endif
-	float distanceFade = 1 - saturate((length(projSpacePosition.xyz) - AlphaParam1) / AlphaParam2);
+	float distanceFade = 1 - saturate((length(FrameBuffer::ToStandardClip(projSpacePosition)) - AlphaParam1) / AlphaParam2);
 
 #	if defined(RENDER_DEPTH)
 #		ifndef GRASS_OPTIMIZATIONS

@@ -34,7 +34,9 @@
 #include "Features/ProceduralLightning.h"
 #include "Features/ProceduralSun.h"
 #include "Features/RainRefraction.h"
+#include "Features/ReverseZ.h"
 #include "Features/ScreenSpaceGI.h"
+#include "Features/ScreenSpaceReflections.h"
 #include "Features/ScreenSpaceShadows.h"
 #include "Features/ScreenshotFeature.h"
 #include "Features/Skin.h"
@@ -308,7 +310,9 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::landscapeSeams,
 		&globals::features::snowCover,
 		&globals::features::snowDeformation,
-		&globals::features::proceduralLightning
+		&globals::features::proceduralLightning,
+		&globals::features::reverseZ,
+		&globals::features::screenSpaceReflections
 	};
 
 	return features;

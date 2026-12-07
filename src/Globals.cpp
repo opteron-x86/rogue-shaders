@@ -36,7 +36,9 @@
 #include "Features/RainRefraction.h"
 #include "Features/RemoteControl.h"
 #include "Features/RenderDoc.h"
+#include "Features/ReverseZ.h"
 #include "Features/ScreenSpaceGI.h"
+#include "Features/ScreenSpaceReflections.h"
 #include "Features/ScreenSpaceShadows.h"
 #include "Features/ScreenshotFeature.h"
 #include "Features/Skin.h"
@@ -95,7 +97,9 @@ namespace globals
 		PhysicalSky physicalSky{};
 		ProceduralSun proceduralSun{};
 		RainRefraction rainRefraction{};
+		ReverseZ reverseZ{};
 		ScreenSpaceGI screenSpaceGI{};
+		ScreenSpaceReflections screenSpaceReflections{};
 		ScreenSpaceShadows screenSpaceShadows{};
 		Skylighting skylighting{};
 		TerrainVariation terrainVariation{};
@@ -309,6 +313,9 @@ namespace globals
 		} else {
 			frameBufferCached.data = *reinterpret_cast<FrameBuffer*>(source);
 		}
+
+		if (features::reverseZ.FixupMappedFrameBuffer(frameBufferCached.data))
+			*reinterpret_cast<FrameBuffer*>(source) = frameBufferCached.data;
 
 		mappedFrameBuffer = nullptr;
 	}

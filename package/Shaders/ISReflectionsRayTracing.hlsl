@@ -97,7 +97,7 @@ float4 GetReflectionColor(
 		if (FrameBuffer::IsOutsideFrame(sampleUV))
 			return 0.0;
 
-		float iterationDepth = DepthTex.SampleLevel(DepthSampler, ConvertRaySample(sampleUV), 0).x;
+		float iterationDepth = FrameBuffer::ToStandardDepth(DepthTex.SampleLevel(DepthSampler, ConvertRaySample(sampleUV), 0).x);
 		if (IsSkippedSample(iterationDepth, sampleUV))
 			continue;
 
@@ -111,7 +111,7 @@ float4 GetReflectionColor(
 				binaryRaySample = lerp(binaryMinRaySample, binaryMaxRaySample, 0.5);
 
 				sampleUV = binaryRaySample.xy;
-				iterationDepth = DepthTex.SampleLevel(DepthSampler, ConvertRaySample(sampleUV), 0).x;
+				iterationDepth = FrameBuffer::ToStandardDepth(DepthTex.SampleLevel(DepthSampler, ConvertRaySample(sampleUV), 0).x);
 				if (IsSkippedSample(iterationDepth, sampleUV)) {
 					if (iterationDepth < binaryRaySample.z)
 						binaryMaxRaySample = binaryRaySample;
@@ -156,7 +156,7 @@ float4 GetReflectionColor(
 				float3 color = ColorTex.SampleLevel(ColorSampler, ConvertRaySample(finalSampleUV), 0).xyz;
 
 				// Final sample to world-space
-				float4 positionWS = float4(float2(finalSampleUV.x, 1.0 - finalSampleUV.y) * 2.0 - 1.0, iterationDepth, 1.0);
+				float4 positionWS = float4(float2(finalSampleUV.x, 1.0 - finalSampleUV.y) * 2.0 - 1.0, FrameBuffer::ToNativeDepth(iterationDepth), 1.0);
 				positionWS = mul(FrameBuffer::CameraViewProjInverse, positionWS);
 				positionWS.xyz = positionWS.xyz / positionWS.w;
 				positionWS.w = 1.0;
@@ -203,13 +203,14 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float3 viewNormal = DefaultNormal;
 
-	float depth = DepthTex.SampleLevel(DepthSampler, screenPosition, 0).x;
+	float nativeDepth = DepthTex.SampleLevel(DepthSampler, screenPosition, 0).x;
+	float depth = FrameBuffer::ToStandardDepth(nativeDepth);
 	[branch] if (depth > maxOriginDepth)
 	{
 		return psout;
 	}
 
-	float4 positionVS = float4(float2(uv.x, 1.0 - uv.y) * 2.0 - 1.0, depth, 1.0);
+	float4 positionVS = float4(float2(uv.x, 1.0 - uv.y) * 2.0 - 1.0, nativeDepth, 1.0);
 	positionVS = mul(FrameBuffer::CameraProjInverse, positionVS);
 	positionVS.xyz = positionVS.xyz / positionVS.w;
 
@@ -224,9 +225,12 @@ PS_OUTPUT main(PS_INPUT input)
 	}
 
 	float4 clipReflectionDirection = mul(FrameBuffer::CameraProj, float4(reflectionDirection, 0.0));
-	float3 ndcPosition = float3(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), depth);
+	float3 ndcPosition = float3(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), nativeDepth);
 	float3 projReflectionDirection = clipReflectionDirection.xyz - ndcPosition * clipReflectionDirection.w;
 	projReflectionDirection.xy *= float2(0.5, -0.5);
+#	ifdef REVERSE_Z
+	projReflectionDirection.z = -projReflectionDirection.z;
+#	endif
 	float directionLengthSquared = dot(projReflectionDirection, projReflectionDirection);
 	if (directionLengthSquared <= 0.0)
 		return psout;
