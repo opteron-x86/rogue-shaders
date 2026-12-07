@@ -59,6 +59,11 @@ struct Skin : Feature
 		float StartSweat = 0.75f;
 		float FullSweat = 0.15f;
 		float4 WetParams{ 512.0f, 0.7f, 10.0f, 4.0f };
+		bool EnableEyeFacePolish = true;
+		float EyeCatchlightBoost = 0.35f;
+		float EyeReflectionPolish = 0.30f;
+		float FaceMicroSpecular = 0.20f;
+		float LipMoisturePolish = 0.25f;
 		/// Mod folder that receives material files saved by the editor; empty means the game's Data folder.
 		std::string MaterialOutputFolder;
 	} settings;
@@ -72,6 +77,7 @@ struct Skin : Feature
 		float4 fuzzParams;
 		float4 physicalParams;
 		float4 wetParams;
+		float4 eyeFacePolishParams;
 	};
 	struct alignas(16) PerGeometryData
 	{
@@ -79,8 +85,8 @@ struct Skin : Feature
 		float4 materialFlags;
 		SkinData profile;
 	};
-	static_assert(sizeof(SkinData) == 112);
-	static_assert(sizeof(PerGeometryData) == 144);
+	static_assert(sizeof(SkinData) == 128);
+	static_assert(sizeof(PerGeometryData) == 160);
 	SkinData GetCommonBufferData();
 
 	enum class Layer

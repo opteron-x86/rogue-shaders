@@ -500,6 +500,7 @@ namespace SharedData
 		float4 fuzzParams;
 		float4 physicalParams;
 		float4 wetParams;
+		float4 eyeFacePolishParams;
 	};
 
 	struct HorizonFixSettings
@@ -640,6 +641,20 @@ namespace SharedData
 		float3 BodyDisplayColor;  // main curtain color in display space
 	};
 
+	struct HairBacklightingSettings
+	{
+		uint Enable;
+		float Strength;
+		float ScatterWidth;
+		float EdgeFalloff;
+		float InteriorGlow;
+		float Absorption;
+		float DarkBoost;
+		float DarkThreshold;
+		float HeadOcclusion;
+		uint3 pad;
+	};
+
 	cbuffer FeatureData : register(b6)
 	{
 		GrassLightingSettings grassLightingSettings;
@@ -667,6 +682,7 @@ namespace SharedData
 		ViewAtmosphereSettings viewAtmosphereSettings;
 		ProceduralSunSettings proceduralSunSettings;
 		ProceduralAuroraSettings proceduralAuroraSettings;
+		HairBacklightingSettings hairBacklightingSettings;
 	};
 
 	Texture2D<float4> DepthTexture : register(t17);

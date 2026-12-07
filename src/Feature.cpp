@@ -15,6 +15,7 @@
 #include "Features/GrassLighting.h"
 #include "Features/GrassOptimizations.h"
 #include "Features/HDRDisplay.h"
+#include "Features/HairBacklighting.h"
 #include "Features/HairSpecular.h"
 #include "Features/HorizonFix.h"
 #include "Features/IBL.h"
@@ -290,7 +291,8 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::skin,
 		&globals::features::postProcessing,
 		&globals::features::proceduralAurora,
-		&globals::features::streamLOD
+		&globals::features::streamLOD,
+		&globals::features::hairBacklighting
 	};
 
 	return features;

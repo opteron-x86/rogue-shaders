@@ -49,6 +49,11 @@ void Skin::LoadSettings(json& a_json)
 				w.x < 0 || w.x > 1024 || w.y < 0 || w.y > 2 || w.z < 0 || w.z > 20 || w.w < 0 || w.w > 20)
 				throw std::runtime_error(T("feature.skin.invalid_global_wetness_parameters", "Invalid global wetness parameters."));
 		}
+		next.EnableEyeFacePolish = a_json.value("EnableEyeFacePolish", next.EnableEyeFacePolish);
+		number("EyeCatchlightBoost", next.EyeCatchlightBoost, 0.0f, 2.0f);
+		number("EyeReflectionPolish", next.EyeReflectionPolish, 0.0f, 2.0f);
+		number("FaceMicroSpecular", next.FaceMicroSpecular, 0.0f, 1.0f);
+		number("LipMoisturePolish", next.LipMoisturePolish, 0.0f, 1.0f);
 		settings = next;
 	} catch (const std::exception& e) {
 		logger::warn("[Advanced Skin] Global settings retained: {}", e.what());
@@ -66,7 +71,12 @@ void Skin::SaveSettings(json& a_json)
 	a_json = { { "EnableSkin", settings.EnableSkin }, { "DefaultProfile", profile },
 		{ "DetailTexture", settings.DetailTexture }, { "MaterialOutputFolder", settings.MaterialOutputFolder },
 		{ "ExtraSkinWetness", settings.ExtraSkinWetness }, { "WetFadeTime", settings.WetFadeTime },
-		{ "StartSweat", settings.StartSweat }, { "FullSweat", settings.FullSweat }, { "WetParams", settings.WetParams } };
+		{ "StartSweat", settings.StartSweat }, { "FullSweat", settings.FullSweat }, { "WetParams", settings.WetParams },
+		{ "EnableEyeFacePolish", settings.EnableEyeFacePolish },
+		{ "EyeCatchlightBoost", settings.EyeCatchlightBoost },
+		{ "EyeReflectionPolish", settings.EyeReflectionPolish },
+		{ "FaceMicroSpecular", settings.FaceMicroSpecular },
+		{ "LipMoisturePolish", settings.LipMoisturePolish } };
 }
 
 void Skin::RestoreDefaultSettings()
@@ -142,6 +152,30 @@ void Skin::DrawGlobalSettings()
 	changed |= ImGui::SliderFloat(T("feature.skin.wetness_perlin_noise_lacunarity", "Wetness Perlin Noise Lacunarity"), &settings.WetParams.y, 0, 2, "%.3f", ImGuiSliderFlags_AlwaysClamp);
 	changed |= ImGui::SliderFloat(T("feature.skin.wetness_perlin_noise_persistence", "Wetness Perlin Noise Persistence"), &settings.WetParams.z, 0, 20, "%.3f", ImGuiSliderFlags_AlwaysClamp);
 	changed |= ImGui::SliderFloat(T("feature.skin.wetness_normal_scale", "Wetness Normal Scale"), &settings.WetParams.w, 0, 20, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+
+	ImGui::SeparatorText(T("feature.skin.eye_face_polish", "Eye & Face Polish"));
+	changed |= ImGui::Checkbox(T("feature.skin.enable_eye_face_polish", "Enable Eye & Face Polish"), &settings.EnableEyeFacePolish);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::TextWrapped("%s", T("feature.skin.enable_eye_face_polish_tooltip", "Enhances close-range eye catchlights, wet corneal reflections, facial micro-specular crispness, and lip moisture. Automatically fades out at distance for zero distant cost."));
+	}
+	if (settings.EnableEyeFacePolish) {
+		changed |= ImGui::SliderFloat(T("feature.skin.eye_catchlight_boost", "Eye Corneal Catchlight"), &settings.EyeCatchlightBoost, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::TextWrapped("%s", T("feature.skin.eye_catchlight_boost_tooltip", "Adds crisp wet corneal specular catchlights from sun, moon, torches, and candles at close range."));
+		}
+		changed |= ImGui::SliderFloat(T("feature.skin.eye_reflection_polish", "Eye Wetness & Reflection"), &settings.EyeReflectionPolish, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::TextWrapped("%s", T("feature.skin.eye_reflection_polish_tooltip", "Tightens corneal tear-film roughness, boosts eye environment reflections, and subtly clarifies sclera and iris contrast at close range."));
+		}
+		changed |= ImGui::SliderFloat(T("feature.skin.face_micro_specular", "Face Micro-Specular Crispness"), &settings.FaceMicroSpecular, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::TextWrapped("%s", T("feature.skin.face_micro_specular_tooltip", "Refines close-range secondary specular sharpness on character heads for crisper pore and brow highlights without affecting distant characters or body skin."));
+		}
+		changed |= ImGui::SliderFloat(T("feature.skin.lip_moisture_polish", "Lip & Moist-Zone Polish"), &settings.LipMoisturePolish, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::TextWrapped("%s", T("feature.skin.lip_moisture_polish_tooltip", "Adds subtle natural moisture roughness polish to lips and glossy facial zones on character heads at close range."));
+		}
+	}
 	if (changed)
 		Invalidate();
 }

@@ -4,6 +4,7 @@
 #include "Deferred.h"
 #include "ShaderCache.h"
 #include "State.h"
+#include "Utils/Serialize.h"
 
 #define I18N_KEY_PREFIX "feature.sss."
 
@@ -14,6 +15,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	SubsurfaceScattering::Settings,
 	EnableCharacterLighting,
 	CharacterLightingStrength,
+	CharacterLightingHumanoidOnly,
 	SSMode,
 	ScatterMode,
 	BaseProfile,
@@ -29,7 +31,14 @@ void SubsurfaceScattering::DrawSettings()
 		ImGui::Text("%s", T(TKEY("enable_character_lighting_tooltip"), "Vanilla feature."));
 	}
 	if (settings.EnableCharacterLighting) {
-		ImGui::SliderFloat(T(TKEY("strength"), "Strength"), &settings.CharacterLightingStrength, 0, 5, "%.2f");
+		ImGui::SliderFloat(T(TKEY("character_lighting_strength"), "Strength"), &settings.CharacterLightingStrength, 0.0f, 3.0f, "%.2f");
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("character_lighting_strength_tooltip"), "How much extra ambient light characters get on surfaces facing the camera and the ground."));
+		}
+		ImGui::Checkbox(T(TKEY("character_lighting_humanoid_only"), "Humanoid Races Only"), (bool*)&settings.CharacterLightingHumanoidOnly);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("character_lighting_humanoid_only_tooltip"), "Applies character lighting only to human, elf and beast races. Creatures such as Falmer and draugr stop glowing."));
+		}
 	}
 
 	ImGui::RadioButton(T(TKEY("separable_sss"), "Separable SSS"), &settings.SSMode, 0);
@@ -435,12 +444,14 @@ void SubsurfaceScattering::Reset()
 
 	auto shaderManager = globals::game::smState;
 	auto shaderCache = globals::shaderCache;
+	if (CharacterLightingStrengthOriginal == -1.0f) {
+		CharacterLightingStrengthOriginal = shaderManager->characterLightParams[2];
+	}
 	shaderManager->characterLightEnabled = shaderCache->IsEnabled() ? settings.EnableCharacterLighting : true;
-	if (shaderManager->characterLightEnabled) {
-		if (CharacterLightingStrengthOriginal == -1.0f) {
-			CharacterLightingStrengthOriginal = shaderManager->characterLightParams[2];
-		}
-		shaderManager->characterLightParams[2] = settings.CharacterLightingStrength * CharacterLightingStrengthOriginal;
+	if (shaderCache->IsEnabled()) {
+		shaderManager->characterLightParams[2] = settings.CharacterLightingStrength;
+	} else if (CharacterLightingStrengthOriginal != -1.0f) {
+		shaderManager->characterLightParams[2] = CharacterLightingStrengthOriginal;
 	}
 
 	if (updateKernels) {
@@ -459,7 +470,13 @@ void SubsurfaceScattering::RestoreDefaultSettings()
 void SubsurfaceScattering::LoadSettings(json& o_json)
 {
 	settings = o_json;
+	settings.SSMode = std::clamp(settings.SSMode, 0, 1);
 	settings.ScatterMode = std::clamp(settings.ScatterMode, (int)kPreScatter, (int)kPreAndPostScatter);
+	settings.BurleySamples = std::clamp(settings.BurleySamples, 1u, 64u);
+	const Settings defaults{};
+	settings.CharacterLightingStrength = Util::ClampFinite(settings.CharacterLightingStrength, defaults.CharacterLightingStrength, 0.0f, 3.0f);
+	settings.MeanFreePathBase.w = Util::ClampFinite(settings.MeanFreePathBase.w, defaults.MeanFreePathBase.w, 0.01f, 10.0f);
+	settings.MeanFreePathHuman.w = Util::ClampFinite(settings.MeanFreePathHuman.w, defaults.MeanFreePathHuman.w, 0.01f, 10.0f);
 	updateKernels = true;
 }
 
@@ -545,6 +562,28 @@ void SubsurfaceScattering::DataLoaded()
 void SubsurfaceScattering::PostPostLoad()
 {
 	Hooks::Install();
+}
+
+bool SubsurfaceScattering::SuppressCharacterLight(RE::BSGeometry* a_geometry) const
+{
+	if (!loaded || !settings.EnableCharacterLighting || !settings.CharacterLightingHumanoidOnly || !a_geometry)
+		return false;
+	auto* ref = a_geometry->GetUserData();
+	auto* actor = ref ? ref->As<RE::Actor>() : nullptr;
+	auto* race = actor ? actor->GetRace() : nullptr;
+	return race && !race->data.flags.any(RE::RACE_DATA::Flag::kFaceGenHead);
+}
+
+RE::BSShaderProperty::RenderPassArray* SubsurfaceScattering::Hooks::BSLightingShaderProperty_GetRenderPasses::thunk(RE::BSLightingShaderProperty* a_property, RE::BSGeometry* a_geometry, std::uint32_t a_renderFlags, RE::BSShaderAccumulator* a_accumulator)
+{
+	constexpr auto kCharacterLighting = RE::BSShaderProperty::EShaderPropertyFlag::kCharacterLighting;
+	if (!a_property->flags.any(kCharacterLighting) || !globals::features::subsurfaceScattering.SuppressCharacterLight(a_geometry))
+		return func(a_property, a_geometry, a_renderFlags, a_accumulator);
+
+	a_property->flags.reset(kCharacterLighting);
+	auto* renderPasses = func(a_property, a_geometry, a_renderFlags, a_accumulator);
+	a_property->flags.set(kCharacterLighting);
+	return renderPasses;
 }
 
 void SubsurfaceScattering::BSLightingShader_SetupSkin(RE::BSRenderPass* a_pass)

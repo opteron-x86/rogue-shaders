@@ -2209,13 +2209,21 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			material.Roughness = skinRoughness * skinData.physicalParams.x;
 			material.RoughnessSecondary = skinRoughness * skinData.physicalParams.y;
 		}
+		material.SecondarySpecIntensity = skinData.skinParams2.x;
+		material.F0 = hasSkinExtra ? 0.08f * skinSpecular * skinData.physicalParams.z : skinData.skinParams2.zzz;
 		const float3 skinNormalDx = ddx(worldNormal.xyz);
 		const float3 skinNormalDy = ddy(worldNormal.xyz);
+		[branch] if ((skinData.eyeFacePolishParams.z > 0.0f || skinData.eyeFacePolishParams.w > 0.0f) && !inReflection)
+		{
+			const float faceCloseFade = Skin::GetCloseRangePolishFade(input.WorldPosition.xyz);
+			if (faceCloseFade > 0.0f) {
+				const float glossSignal = hasSkinExtra ? saturate(1.0f - skinRoughness) : saturate(material.Glossiness);
+				Skin::ApplyFacePolish(material, material.BaseColor, glossSignal, skinData.eyeFacePolishParams.z, skinData.eyeFacePolishParams.w, faceCloseFade);
+			}
+		}
 		material.Roughness = Skin::FilterRoughness(clamp(material.Roughness + extraRoughness, 0.02f, 1.0f), skinNormalDx, skinNormalDy);
 		material.RoughnessSecondary = Skin::FilterRoughness(clamp(material.RoughnessSecondary + extraRoughness, 0.02f, 1.0f), skinNormalDx, skinNormalDy);
-		material.SecondarySpecIntensity = skinData.skinParams2.x;
 		material.Thickness = 1.0f - saturate(skinsk.x);
-		material.F0 = hasSkinExtra ? 0.08f * skinSpecular * skinData.physicalParams.z : skinData.skinParams2.zzz;
 		material.AO = saturate(skinAO);
 		material.Curvature = Skin::CalculateCurvature(worldNormal.xyz);
 		material.FuzzWeight = skinData.fuzzParams.x * skinFuzzMask;
@@ -2325,6 +2333,45 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 
 #	endif  // defined (ENVMAP) || defined (MULTI_LAYER_PARALLAX) || defined(EYE)
+
+#	if defined(EYE) && defined(CS_SKIN)
+	const float3 eyeNormalDx = ddx(worldNormal.xyz);
+	const float3 eyeNormalDy = ddy(worldNormal.xyz);
+	float eyeCatchlightWeight = 0.0f;
+	float eyeCorneaRoughness = 0.075f;
+	float eyeReflectionFactor = 1.0f;
+	[branch] if ((SharedData::skinData.eyeFacePolishParams.x > 0.0f || SharedData::skinData.eyeFacePolishParams.y > 0.0f) && !inReflection)
+	{
+		const float eyeCloseFade = Skin::GetCloseRangePolishFade(input.WorldPosition.xyz);
+		if (eyeCloseFade > 0.0f) {
+			const float eyeCatchlight = SharedData::skinData.eyeFacePolishParams.x * eyeCloseFade;
+			const float eyeReflect = SharedData::skinData.eyeFacePolishParams.y * eyeCloseFade;
+			eyeCatchlightWeight = eyeCatchlight;
+			const float baseCorneaRoughness = lerp(0.075f, 0.035f, saturate(eyeReflect * 0.5f));
+			eyeCorneaRoughness = Skin::FilterRoughness(baseCorneaRoughness, eyeNormalDx, eyeNormalDy);
+
+			if (eyeReflect > 0.0f) {
+				const float clarityMix = saturate(eyeReflect * 0.5f);
+				const float eyeLuma = Color::RGBToLuminance(material.BaseColor);
+				material.BaseColor = max(lerp(eyeLuma.xxx, material.BaseColor, 1.0f + 0.12f * clarityMix), 0.0f);
+#		if defined(TRUE_PBR)
+				material.Roughness = clamp(lerp(material.Roughness, min(material.Roughness, 0.045f), clarityMix), PBR::Constants::MinRoughness, PBR::Constants::MaxRoughness);
+#		else
+				material.Shininess = lerp(material.Shininess, max(material.Shininess, 96.0f), clarityMix);
+				if (dynamicCubemap) {
+					material.Roughness = lerp(material.Roughness, min(material.Roughness, 0.045f), saturate(eyeReflect * 0.65f));
+					material.F0 = max(material.F0, (0.032f * saturate(eyeReflect)).xxx);
+					eyeReflectionFactor = 1.0f + 0.45f * eyeReflect;
+				} else {
+					const float fresnelTerm = saturate(1.0f - abs(viewNormalAngle));
+					const float cornealFresnel = lerp(1.0f, 0.78f + 0.55f * (fresnelTerm * fresnelTerm * fresnelTerm), clarityMix);
+					envColor *= (1.0f + 0.65f * eyeReflect) * cornealFresnel;
+				}
+#		endif
+			}
+		}
+	}
+#	endif  // defined(EYE) && defined(CS_SKIN)
 
 	float porosity = 1.0;
 
@@ -2628,6 +2675,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	EvaluateLighting(dirLightContext, material,
 		tbnTr, uvOriginal, uvOriginal_ddx, uvOriginal_ddy, dirLightOutput);
 	dirLightOutput.transmission *= dirTransmissionContactShadow;
+#	if defined(EYE) && defined(CS_SKIN)
+	if (eyeCatchlightWeight > 0.0f)
+		Skin::AddEyeCornealCatchlight(dirLightOutput.specular, dirLightContext, eyeCorneaRoughness, eyeCatchlightWeight);
+#	endif
 #	if defined(WETNESS_EFFECTS)
 	if (waterRoughnessSpecular < 1)
 		EvaluateWetnessLighting(wetnessNormal, dirLightContext, waterRoughnessSpecular, dirLightOutput);
@@ -2694,6 +2745,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			endif
 		EvaluateLighting(pointLightContext, material,
 			tbnTr, uvOriginal, uvOriginal_ddx, uvOriginal_ddy, pointLightOutput);
+#			if defined(EYE) && defined(CS_SKIN)
+		if (eyeCatchlightWeight > 0.0f)
+			Skin::AddEyeCornealCatchlight(pointLightOutput.specular, pointLightContext, eyeCorneaRoughness, eyeCatchlightWeight);
+#			endif
 #			if defined(WETNESS_EFFECTS)
 		if (waterRoughnessSpecular < 1)
 			EvaluateWetnessLighting(wetnessNormal, pointLightContext, waterRoughnessSpecular, pointLightOutput);
@@ -2823,6 +2878,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			endif
 		EvaluateLighting(pointLightContext, material,
 			tbnTr, uvOriginal, uvOriginal_ddx, uvOriginal_ddy, pointLightOutput);
+#			if defined(EYE) && defined(CS_SKIN)
+		if (eyeCatchlightWeight > 0.0f)
+			Skin::AddEyeCornealCatchlight(pointLightOutput.specular, pointLightContext, eyeCorneaRoughness, eyeCatchlightWeight);
+#			endif
 #			if defined(WETNESS_EFFECTS)
 		if (waterRoughnessSpecular < 1)
 			EvaluateWetnessLighting(wetnessNormal, pointLightContext, waterRoughnessSpecular, pointLightOutput);
@@ -2840,14 +2899,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	diffuseColor += lightsDiffuseColor;
 	specularColor += lightsSpecularColor;
-
-#	if !defined(LANDSCAPE)
-	if (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::CharacterLight) {
-		float charLightMul = saturate(dot(viewDirection, worldNormal.xyz)) * CharacterLightParams.x + CharacterLightParams.y * saturate(dot(float2(0.164398998, -0.986393988), worldNormal.yz));
-		float charLightColor = min(CharacterLightParams.w, max(0, CharacterLightParams.z));
-		diffuseColor += (charLightMul * charLightColor).xxx;
-	}
-#	endif
 
 #	if defined(EYE) && defined(VANILLA_EYE_NORMAL)
 	worldNormal.xyz = input.EyeNormal;
@@ -2967,6 +3018,15 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif
 
+#	if !defined(LANDSCAPE)
+	if ((Permutation::PixelShaderDescriptor & Permutation::LightingFlags::CharacterLight) && (CharacterLightParams.x + CharacterLightParams.y) > 0 && CharacterLightParams.z > 0) {
+		float secondaryWeight = saturate(CharacterLightParams.y / max(CharacterLightParams.x, EPSILON_DIVISION));
+		float groundFacing = saturate(dot(float2(0.164398998, -0.986393988), worldNormal.yz));
+		float characterLightFill = 0.5 * min(CharacterLightParams.z, 3.0) * (saturate(dot(viewDirection, worldNormal.xyz)) + secondaryWeight * groundFacing);
+		directionalAmbientColor *= 1.0 + characterLightFill;
+	}
+#	endif
+
 	float3 reflectionDiffuseColor = diffuseColor + directionalAmbientColor;
 
 #	if defined(TRUE_PBR) && defined(LOD_LAND_BLEND) && !defined(DEFERRED)
@@ -3017,6 +3077,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 #	if defined(ENVMAP) || defined(MULTI_LAYER_PARALLAX) || defined(EYE)
 	indirectLobeWeights.specular *= envMask;
+#	endif
+#	if defined(EYE) && defined(CS_SKIN)
+	indirectLobeWeights.specular *= eyeReflectionFactor;
 #	endif
 
 #	if !defined(TRUE_PBR)
