@@ -1,0 +1,62 @@
+{
+    "COD Bloom": {
+        "settings": {
+            "BlendFactor": 0.36,
+            "Threshold": 2.25
+        }
+    },
+    "Color Grading and Tone Mapping": {
+        "settings": {
+            "contrast": {
+                "x": 1.12,
+                "y": 1.12,
+                "z": 1.11
+            },
+            "exposureTemperatureTint": {
+                "x": 1.03,
+                "y": 72.5,
+                "z": 0.025
+            },
+            "highlightsGain": {
+                "x": 1.065,
+                "y": 1.02,
+                "z": 0.945
+            },
+            "oklchSaturation": {
+                "x": 1.11,
+                "y": 1.14
+            },
+            "shadowsGain": {
+                "x": 0.935,
+                "y": 0.948,
+                "z": 0.99
+            },
+            "shadowsOffset": {
+                "x": 0.034,
+                "y": 0.033,
+                "z": 0.03
+            }
+        }
+    },
+    "Histogram Auto Exposure": {
+        "settings": {
+            "AdaptationRange": {
+                "x": -3.2,
+                "y": -0.5
+            },
+            "ExposureCompensation": 0.0,
+            "PurkinjeStrength": 0.0
+        }
+    },
+    "Local Exposure": {
+        "settings": {
+            "HighlightContrast": 0.76,
+            "ShadowContrast": 0.86,
+            "Strength": 0.78
+        }
+    },
+    "_feature": "PostProcessing",
+    "_metadata": {
+        "description": "Post Processing scene settings overwrite (Time of Day - Sunset)"
+    }
+}
