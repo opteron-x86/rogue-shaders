@@ -348,7 +348,7 @@ DIRECT_UI_CONTROL_RE = re.compile(
     r"Input(?:Float[234]|Int[234]?|ScalarN?)|ColorEdit[34]|PercentageSlider)\s*\(")
 
 SHIFT_UNIFIED_CONTROL_RE = re.compile(
-    r"\bUtil::ShiftSlider\s*<\s*([234])\s*>\s*\(")
+    r"\bUtil::ShiftSlider(?:\s*<\s*([234])\s*>)?\s*\(")
 
 
 
@@ -2111,7 +2111,7 @@ def _summarize_numeric_control_flow(
         args = split_args(body[control.end():close])
         if len(args) < 4:
             continue
-        component_count = int(control.group(1))
+        component_count = int(control.group(1) or 3)
         control_kind = f"ShiftSliderFloat{component_count}"
         flags_expression = resolve_control_flags_expression(
             body, control.start(), control_kind, args)
@@ -3802,7 +3802,7 @@ def _project_standard_controls(
             for parameter in function.parameters)
         local_aliases = collect_local_setting_aliases(function.body)
         for control in SHIFT_UNIFIED_CONTROL_RE.finditer(function.masked_body):
-            kind = f"ShiftSliderFloat{control.group(1)}"
+            kind = f"ShiftSliderFloat{control.group(1) or '3'}"
             close = find_matching_paren(function.body, control.end() - 1)
             args = split_args(function.body[control.end():close]) if close >= 0 else []
             storage_index = control_storage_argument_index(kind)
@@ -4081,7 +4081,7 @@ def _collect_reversible_numeric_bindings(
             if direct.group(1).startswith(("Slider", "Drag", "Input")):
                 numeric_controls.append((direct, direct.group(1), 1))
         numeric_controls.extend(
-            (control, f"ShiftSliderFloat{control.group(1)}", int(control.group(1)))
+            (control, f"ShiftSliderFloat{control.group(1) or '3'}", int(control.group(1) or 3))
             for control in SHIFT_UNIFIED_CONTROL_RE.finditer(function.masked_body))
 
         function_summaries = set()
@@ -5223,6 +5223,7 @@ SOURCE_WIDGET_ENTRY_POINTS = {
     "InputScalar": ("InputScalar",),
     "InputInt": ("InputInt",),
     "PercentageSlider": ("SliderFloat",),
+    "ShiftSlider": ("SliderFloat", "SliderFloat2", "SliderFloat3", "SliderFloat4"),
     "SliderAngle": ("SliderAngle",),
     "SliderFloat": ("SliderFloat",),
     "SliderFloat2": ("SliderFloat2",),

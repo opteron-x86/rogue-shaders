@@ -1,0 +1,62 @@
+{
+    "COD Bloom": {
+        "settings": {
+            "BlendFactor": 0.3,
+            "Threshold": 2.3
+        }
+    },
+    "Color Grading and Tone Mapping": {
+        "settings": {
+            "contrast": {
+                "x": 1.08,
+                "y": 1.08,
+                "z": 1.08
+            },
+            "exposureTemperatureTint": {
+                "x": 1.02,
+                "y": 62.0,
+                "z": 0.005
+            },
+            "highlightsGain": {
+                "x": 1.035,
+                "y": 1.012,
+                "z": 0.98
+            },
+            "oklchSaturation": {
+                "x": 1.05,
+                "y": 1.09
+            },
+            "shadowsGain": {
+                "x": 0.945,
+                "y": 0.96,
+                "z": 0.998
+            },
+            "shadowsOffset": {
+                "x": 0.027,
+                "y": 0.026,
+                "z": 0.024
+            }
+        }
+    },
+    "Histogram Auto Exposure": {
+        "settings": {
+            "AdaptationRange": {
+                "x": -1.1,
+                "y": 0.7
+            },
+            "ExposureCompensation": 0.0,
+            "PurkinjeStrength": 0.18
+        }
+    },
+    "Local Exposure": {
+        "settings": {
+            "HighlightContrast": 0.76,
+            "ShadowContrast": 0.8,
+            "Strength": 0.8
+        }
+    },
+    "_feature": "PostProcessing",
+    "_metadata": {
+        "description": "Post Processing scene settings overwrite (Time of Day - Dusk)"
+    }
+}

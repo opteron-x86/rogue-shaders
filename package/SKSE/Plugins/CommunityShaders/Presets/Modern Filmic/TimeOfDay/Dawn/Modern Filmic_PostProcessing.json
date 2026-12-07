@@ -1,0 +1,62 @@
+{
+    "COD Bloom": {
+        "settings": {
+            "BlendFactor": 0.22,
+            "Threshold": 3.0
+        }
+    },
+    "Color Grading and Tone Mapping": {
+        "settings": {
+            "contrast": {
+                "x": 1.04,
+                "y": 1.04,
+                "z": 1.04
+            },
+            "exposureTemperatureTint": {
+                "x": 1.01,
+                "y": 62.0,
+                "z": 0.0
+            },
+            "highlightsGain": {
+                "x": 1.002,
+                "y": 1.0,
+                "z": 0.998
+            },
+            "oklchSaturation": {
+                "x": 0.97,
+                "y": 1.03
+            },
+            "shadowsGain": {
+                "x": 0.982,
+                "y": 0.986,
+                "z": 0.998
+            },
+            "shadowsOffset": {
+                "x": 0.013,
+                "y": 0.013,
+                "z": 0.012
+            }
+        }
+    },
+    "Histogram Auto Exposure": {
+        "settings": {
+            "AdaptationRange": {
+                "x": -0.8,
+                "y": 0.9
+            },
+            "ExposureCompensation": 0.0,
+            "PurkinjeStrength": 0.1
+        }
+    },
+    "Local Exposure": {
+        "settings": {
+            "HighlightContrast": 0.77,
+            "ShadowContrast": 0.8,
+            "Strength": 0.8
+        }
+    },
+    "_feature": "PostProcessing",
+    "_metadata": {
+        "description": "Post Processing scene settings overwrite (Time of Day - Dawn)"
+    }
+}

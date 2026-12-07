@@ -56,8 +56,8 @@ namespace
 	constexpr const char* kPipelineKey = "pipeline";
 	constexpr const char* kPipelineRevisionKey = "pipelineRevision";
 	constexpr const char* kDefaultPacksSeenKey = "defaultPacksSeen";
-	/// Packs shipped with features, best first; each is a candidate only with its requiredFeatures installed.
-	constexpr std::array<std::string_view, 2> kDefaultPackIds = { "Default Physical Sky", "Default Post Processing" };
+	/// Packs shipped with Rogue Shaders and features, best first; each is a candidate only with its requiredFeatures installed.
+	constexpr std::array<std::string_view, 3> kDefaultPackIds = { "Pi-Cho Filmic", "Default Physical Sky", "Default Post Processing" };
 
 	/** @brief Whether a pack id names one of the shipped default packs. */
 	bool IsDefaultPackId(const std::string& id)
