@@ -118,6 +118,95 @@ namespace BRDF
 		return saturate(F0 + Fc * ((1 - F0) - b * (VdotH - VdotH * VdotH)));
 	}
 
+	// [Belcour and Barla 2017, "A Practical Extension to Microfacet Theory for the Modeling of Varying Iridescence"]
+	// Analytic Fourier cosine transform of the CIE 1931 XYZ color matching functions evaluated at optical path difference OPD (nm),
+	// projected to equal-energy linear Rec.709 so OPD = 0 maps white (1, 1, 1) -> (1, 1, 1).
+	float3 ThinFilmEvalSensitivity(float OPD)
+	{
+		const float3 amp = float3(0.8465900f, 1.0002219f, 1.0011225f);
+		const float3 freq = float3(0.01056203f, 0.01128020f, 0.01387579f);
+		const float3 decay = float3(1.70854696e-07f, 3.67330884e-07f, 2.61035245e-07f);
+
+		float opd2 = OPD * OPD;
+		float3 xyz = amp * cos(freq * OPD) * exp(-decay * opd2);
+		xyz.x += 0.1538683f * cos(0.01407371f * OPD) * exp(-1.78766171e-07f * opd2);
+
+		// Equal-energy CIE XYZ to linear Rec.709 (D65 matrix scaled by D65 whitepoint so (1,1,1) -> (1,1,1)).
+		const float3x3 XYZ_TO_REC709_E = float3x3(
+			3.0799545f, -1.5371385f, -0.5428160f,
+			-0.9212583f, 1.8760108f, 0.0452474f,
+			0.0528864f, -0.2040259f, 1.1511395f);
+		return mul(XYZ_TO_REC709_E, xyz);
+	}
+
+	// [Belcour and Barla 2017, "A Practical Extension to Microfacet Theory for the Modeling of Varying Iridescence"]
+	// Analytic Airy summation (M = 2 Fourier harmonics) for an air -> dielectric film -> substrate stack.
+	// cosTheta: dot(V, H) for direct lighting or view cosine for IBL; F0: air-measured substrate reflectance;
+	// filmIOR: dielectric film index of refraction (>= 1.0); filmThicknessNm: film thickness in nanometers;
+	// filmWeight: blend weight in [0, 1] (0 returns standard Schlick Fresnel).
+	float3 F_ThinFilmIridescence(float cosTheta, float3 F0, float filmIOR, float filmThicknessNm, float filmWeight)
+	{
+		float cosTheta1 = saturate(cosTheta);
+		float omc1 = 1.0f - cosTheta1;
+		float omc1Sq = omc1 * omc1;
+		float fc1 = omc1Sq * omc1Sq * omc1;
+		float3 baseFresnel = F0 + (1.0f - F0) * fc1;
+
+		float weight = saturate(filmWeight);
+		if (weight <= 0.0f || filmThicknessNm <= 0.0f || filmIOR <= 1.0001f) {
+			return baseFresnel;
+		}
+
+		float ior = max(filmIOR, 1.0001f);
+
+		// Snell's law inside the dielectric film (outside medium is air, n1 = 1.0).
+		float sinTheta2Sq = (1.0f - cosTheta1 * cosTheta1) * rcp(ior * ior);
+		float cosTheta2 = sqrt(max(1.0f - sinTheta2Sq, 1e-6f));
+		float OPD = 2.0f * ior * filmThicknessNm * cosTheta2;
+
+		// Interface 1 -> 2 (air to film, dielectric).
+		float r12Ratio = (1.0f - ior) * rcp(1.0f + ior);
+		float R12_0 = r12Ratio * r12Ratio;
+		float R12 = R12_0 + (1.0f - R12_0) * fc1;
+		float T121 = 1.0f - R12;
+
+		// Interface 2 -> 3 (film to substrate): convert air-measured F0 algebraically without a singularity at F0 = 1.
+		// den = (1 + ior) + (1 - ior) * sqrt(F0) >= 2.0 for all ior >= 1, F0 in [0, 1].
+		float3 sqrtF0 = sqrt(saturate(F0));
+		float3 num = (1.0f - ior) + (1.0f + ior) * sqrtF0;
+		float3 den = (1.0f + ior) + (1.0f - ior) * sqrtF0;
+		float3 r23_0 = num * rcp(max(den, 1e-5f));
+		float3 R23_0 = r23_0 * r23_0;
+
+		float omc2 = 1.0f - cosTheta2;
+		float omc2Sq = omc2 * omc2;
+		float fc2 = omc2Sq * omc2Sq * omc2;
+		float3 R23 = R23_0 + (1.0f - R23_0) * fc2;
+
+		// Airy geometric series expanded into DC (C0) + 2 interference harmonics.
+		// Phase shift is pi when substrate is optically denser than the film (num >= 0), 0 otherwise;
+		// encoding that sign directly into alpha handles per-RGB-channel sign differences cleanly.
+		float3 R123 = clamp(R12 * R23, 0.0f, 0.9999f);
+		float3 r123 = sqrt(R123);
+		float3 alphaSign = float3(
+			num.x >= 0.0f ? -1.0f : 1.0f,
+			num.y >= 0.0f ? -1.0f : 1.0f,
+			num.z >= 0.0f ? -1.0f : 1.0f);
+		float3 alpha = alphaSign * r123;
+
+		float3 Rs = (T121 * T121 * R23) * rcp(1.0f - R123);
+		float3 C0 = R12 + Rs;
+		float3 Cm = Rs - T121;
+
+		float3 I = C0;
+		Cm *= alpha;
+		I += 2.0f * Cm * ThinFilmEvalSensitivity(OPD);
+		Cm *= alpha;
+		I += 2.0f * Cm * ThinFilmEvalSensitivity(2.0f * OPD);
+
+		return lerp(baseFresnel, saturate(I), weight);
+	}
+
 	// [Beckmann 1963, "The scattering of electromagnetic waves from rough surfaces"]
 	float D_Beckmann(float roughness, float NdotH)
 	{
@@ -174,17 +263,33 @@ namespace BRDF
 		return rcp(max(Vis_SmithV + Vis_SmithL, EPSILON_DIVISION)) * 0.5;
 	}
 
+	// Analytical directional albedo E_ss(roughness, NdotV) fitted to the F = 1 integral of D_GGX * Vis_SmithJointApprox.
+	// Zero texture fetches; used for Turquin (2019) / Fdez-Aguera multi-scattering GGX energy compensation.
+	float EnvBRDFApproxDirectionalAlbedo(float roughness, float NdotV)
+	{
+		float r = saturate(roughness);
+		float nv = saturate(NdotV);
+		float a = r * r;
+		float t = nv * rcp(max(nv + 1.103665f * a, EPSILON_DIVISION));
+		float x = 2.0f * t - 1.0f;
+		float grazingLoss = 1.424916f + x * (0.341704f + x * (-0.646581f - 0.742605f * x)) -
+		                    r * (0.847600f + 1.693598f * x);
+		float roughnessLoss = 1.841562f + 0.210406f * nv - 0.899554f * r;
+		return clamp(1.0f - t * ((1.0f - t) * grazingLoss + a * a * roughnessLoss), 1e-4f, 1.0f);
+	}
+
+	// [Turquin 2019, "Practical multiple scattering compensation for microfacet models"]
+	// Multi-scattering GGX energy compensation factor 1 + F0 * (1 / Ess - 1) preserving rough metal brightness.
+	float3 MultiScatterGGXCompensation(float3 F0, float roughness, float NdotV)
+	{
+		float Ess = EnvBRDFApproxDirectionalAlbedo(roughness, NdotV);
+		return 1.0f + saturate(F0) * (rcp(max(Ess, 1e-4f)) - 1.0f);
+	}
+
 	// Filament-style compensation using a fit to the F = 1 integral of D_GGX * Vis_SmithJointApprox.
 	float3 GGXEnergyCompensation(float roughness, float NdotV, float3 F0)
 	{
-		float a = roughness * roughness;
-		float t = NdotV * rcp(NdotV + 1.103665f * a);
-		float x = 2.0f * t - 1.0f;
-		float grazingLoss = 1.424916f + x * (0.341704f + x * (-0.646581f - 0.742605f * x)) -
-		                    roughness * (0.847600f + 1.693598f * x);
-		float roughnessLoss = 1.841562f + 0.210406f * NdotV - 0.899554f * roughness;
-		float singleScatterAlbedo = saturate(1.0f - t * ((1.0f - t) * grazingLoss + a * a * roughnessLoss));
-		return 1.0f + F0 * (rcp(singleScatterAlbedo) - 1.0f);
+		return MultiScatterGGXCompensation(F0, roughness, NdotV);
 	}
 
 	float Vis_SmithJoint(float roughness, float NdotV, float NdotL)

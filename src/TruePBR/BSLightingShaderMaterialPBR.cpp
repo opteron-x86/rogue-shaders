@@ -58,6 +58,9 @@ void BSLightingShaderMaterialPBR::CopyMembers(RE::BSShaderMaterial* that)
 	fuzzWeight = pbrThat->fuzzWeight;
 	fuzzRoughness = pbrThat->fuzzRoughness;
 	fuzzRoughnessTexture = pbrThat->fuzzRoughnessTexture;
+	thinFilmWeight = pbrThat->thinFilmWeight;
+	thinFilmIOR = pbrThat->thinFilmIOR;
+	thinFilmThicknessNm = pbrThat->thinFilmThicknessNm;
 	glintParameters = pbrThat->glintParameters;
 	projectedMaterialBaseColorScale = pbrThat->projectedMaterialBaseColorScale;
 	projectedMaterialRoughness = pbrThat->projectedMaterialRoughness;
@@ -90,6 +93,9 @@ std::uint32_t BSLightingShaderMaterialPBR::ComputeCRC32(uint32_t srcHash)
 		std::array<float, 3> fuzzColor = { 0.f, 0.f, 0.f };
 		float fuzzWeight = 0.f;
 		float fuzzRoughness = -1.f;
+		float thinFilmWeight = 0.f;
+		float thinFilmIOR = 1.5f;
+		float thinFilmThicknessNm = 400.f;
 		float screenSpaceScale = 0.f;
 		float logMicrofacetDensity = 0.f;
 		float microfacetRoughness = 0.f;
@@ -130,6 +136,9 @@ std::uint32_t BSLightingShaderMaterialPBR::ComputeCRC32(uint32_t srcHash)
 	hashes.fuzzColor[2] = fuzzColor[2] * 100.f;
 	hashes.fuzzWeight = fuzzWeight * 100.f;
 	hashes.fuzzRoughness = GetFuzzRoughness() * 100.f;
+	hashes.thinFilmWeight = GetThinFilmWeight() * 100.f;
+	hashes.thinFilmIOR = GetThinFilmIOR() * 100.f;
+	hashes.thinFilmThicknessNm = GetThinFilmThicknessNm();
 	hashes.screenSpaceScale = glintParameters.screenSpaceScale * 100.f;
 	hashes.logMicrofacetDensity = glintParameters.logMicrofacetDensity * 100.f;
 	hashes.microfacetRoughness = glintParameters.microfacetRoughness * 100.f;
@@ -204,6 +213,10 @@ void BSLightingShaderMaterialPBR::ApplyTextureSetData(const TruePBR::PBRTextureS
 			fuzzRoughnessTexture = textureSetData.fuzzRoughnessTexture;
 		}
 	}
+
+	thinFilmWeight = std::isfinite(textureSetData.thinFilmWeight) ? std::clamp(textureSetData.thinFilmWeight, 0.f, 1.f) : 0.f;
+	thinFilmIOR = std::isfinite(textureSetData.thinFilmIOR) ? std::clamp(textureSetData.thinFilmIOR, 1.f, 3.f) : 1.5f;
+	thinFilmThicknessNm = std::isfinite(textureSetData.thinFilmThicknessNm) ? std::clamp(textureSetData.thinFilmThicknessNm, 0.f, 2000.f) : 400.f;
 
 	glintParameters = textureSetData.glintParameters;
 
@@ -505,4 +518,19 @@ float BSLightingShaderMaterialPBR::GetFuzzRoughness() const
 const GlintParameters& BSLightingShaderMaterialPBR::GetGlintParameters() const
 {
 	return glintParameters;
+}
+
+float BSLightingShaderMaterialPBR::GetThinFilmWeight() const
+{
+	return std::isfinite(thinFilmWeight) ? std::clamp(thinFilmWeight, 0.f, 1.f) : 0.f;
+}
+
+float BSLightingShaderMaterialPBR::GetThinFilmIOR() const
+{
+	return std::isfinite(thinFilmIOR) ? std::clamp(thinFilmIOR, 1.f, 3.f) : 1.5f;
+}
+
+float BSLightingShaderMaterialPBR::GetThinFilmThicknessNm() const
+{
+	return std::isfinite(thinFilmThicknessNm) ? std::clamp(thinFilmThicknessNm, 0.f, 2000.f) : 400.f;
 }

@@ -24,29 +24,81 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	microfacetRoughness,
 	densityRandomization);
 
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
-	TruePBR::PBRTextureSetData,
-	roughnessScale,
-	displacementScale,
-	specularLevel,
-	subsurfaceColor,
-	subsurfaceOpacity,
-	subsurfaceBalance,
-	thinSurface,
-	foliage,
-	thinSurfaceSpecularWeight,
-	thinSurfaceBackSpecularWeight,
-	thinSurfaceBackRoughnessScale,
-	coatColor,
-	coatStrength,
-	coatRoughness,
-	coatSpecularLevel,
-	innerLayerDisplacementOffset,
-	fuzzColor,
-	fuzzWeight,
-	fuzzRoughness,
-	fuzzRoughnessTexture,
-	glintParameters);
+static float ReadClampedFloat(const json& j, const char* primaryKey, const char* fallbackKey, float defaultValue, float minValue, float maxValue)
+{
+	const json* entry = nullptr;
+	if (auto it = j.find(primaryKey); it != j.end() && it->is_number()) {
+		entry = &(*it);
+	} else if (fallbackKey != nullptr) {
+		if (auto fit = j.find(fallbackKey); fit != j.end() && fit->is_number()) {
+			entry = &(*fit);
+		}
+	}
+	if (!entry) {
+		return defaultValue;
+	}
+	const float value = entry->get<float>();
+	return std::isfinite(value) ? std::clamp(value, minValue, maxValue) : defaultValue;
+}
+
+void to_json(json& j, const TruePBR::PBRTextureSetData& d)
+{
+	j = json{
+		{ "roughnessScale", d.roughnessScale },
+		{ "displacementScale", d.displacementScale },
+		{ "specularLevel", d.specularLevel },
+		{ "subsurfaceColor", d.subsurfaceColor },
+		{ "subsurfaceOpacity", d.subsurfaceOpacity },
+		{ "subsurfaceBalance", d.subsurfaceBalance },
+		{ "thinSurface", d.thinSurface },
+		{ "foliage", d.foliage },
+		{ "thinSurfaceSpecularWeight", d.thinSurfaceSpecularWeight },
+		{ "thinSurfaceBackSpecularWeight", d.thinSurfaceBackSpecularWeight },
+		{ "thinSurfaceBackRoughnessScale", d.thinSurfaceBackRoughnessScale },
+		{ "coatColor", d.coatColor },
+		{ "coatStrength", d.coatStrength },
+		{ "coatRoughness", d.coatRoughness },
+		{ "coatSpecularLevel", d.coatSpecularLevel },
+		{ "innerLayerDisplacementOffset", d.innerLayerDisplacementOffset },
+		{ "fuzzColor", d.fuzzColor },
+		{ "fuzzWeight", d.fuzzWeight },
+		{ "fuzzRoughness", d.fuzzRoughness },
+		{ "fuzzRoughnessTexture", d.fuzzRoughnessTexture },
+		{ "thin_film_weight", d.thinFilmWeight },
+		{ "thin_film_ior", d.thinFilmIOR },
+		{ "thin_film_thickness_nm", d.thinFilmThicknessNm },
+		{ "glintParameters", d.glintParameters },
+	};
+}
+
+void from_json(const json& j, TruePBR::PBRTextureSetData& d)
+{
+	const TruePBR::PBRTextureSetData defaults{};
+	d.roughnessScale = j.value("roughnessScale", defaults.roughnessScale);
+	d.displacementScale = j.value("displacementScale", defaults.displacementScale);
+	d.specularLevel = j.value("specularLevel", defaults.specularLevel);
+	d.subsurfaceColor = j.value("subsurfaceColor", defaults.subsurfaceColor);
+	d.subsurfaceOpacity = j.value("subsurfaceOpacity", defaults.subsurfaceOpacity);
+	d.subsurfaceBalance = j.value("subsurfaceBalance", defaults.subsurfaceBalance);
+	d.thinSurface = j.value("thinSurface", defaults.thinSurface);
+	d.foliage = j.value("foliage", defaults.foliage);
+	d.thinSurfaceSpecularWeight = j.value("thinSurfaceSpecularWeight", defaults.thinSurfaceSpecularWeight);
+	d.thinSurfaceBackSpecularWeight = j.value("thinSurfaceBackSpecularWeight", defaults.thinSurfaceBackSpecularWeight);
+	d.thinSurfaceBackRoughnessScale = j.value("thinSurfaceBackRoughnessScale", defaults.thinSurfaceBackRoughnessScale);
+	d.coatColor = j.value("coatColor", defaults.coatColor);
+	d.coatStrength = j.value("coatStrength", defaults.coatStrength);
+	d.coatRoughness = j.value("coatRoughness", defaults.coatRoughness);
+	d.coatSpecularLevel = j.value("coatSpecularLevel", defaults.coatSpecularLevel);
+	d.innerLayerDisplacementOffset = j.value("innerLayerDisplacementOffset", defaults.innerLayerDisplacementOffset);
+	d.fuzzColor = j.value("fuzzColor", defaults.fuzzColor);
+	d.fuzzWeight = j.value("fuzzWeight", defaults.fuzzWeight);
+	d.fuzzRoughness = j.value("fuzzRoughness", defaults.fuzzRoughness);
+	d.fuzzRoughnessTexture = j.value("fuzzRoughnessTexture", defaults.fuzzRoughnessTexture);
+	d.thinFilmWeight = ReadClampedFloat(j, "thin_film_weight", "thinFilmWeight", defaults.thinFilmWeight, 0.f, 1.f);
+	d.thinFilmIOR = ReadClampedFloat(j, "thin_film_ior", "thinFilmIOR", defaults.thinFilmIOR, 1.f, 3.f);
+	d.thinFilmThicknessNm = ReadClampedFloat(j, "thin_film_thickness_nm", "thinFilmThicknessNm", defaults.thinFilmThicknessNm, 0.f, 2000.f);
+	d.glintParameters = j.value("glintParameters", defaults.glintParameters);
+}
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	TruePBR::PBRMaterialObjectData,
@@ -59,7 +111,11 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	TruePBR::Settings,
 	VertexAOStrength,
 	EnableMicroShadows,
-	MicroShadowStrength);
+	MicroShadowStrength,
+	EnableMultiScatterGGX,
+	MultiScatterStrength,
+	EnableThinFilmIridescence,
+	ThinFilmStrength);
 
 #define CHECK_PBR_TEXTURE(textureName)                                                                         \
 	if (!(pbrMaterial->textureName)) {                                                                         \
@@ -161,6 +217,26 @@ void TruePBR::DrawSettings()
 				ImGui::Text("%s", T(TKEY("micro_shadow_strength_tooltip"), "How strongly ambient occlusion darkens direct light."));
 		}
 
+		ImGui::Checkbox(T(TKEY("multi_scatter_ggx"), "Multi-Scattering GGX"), (bool*)&settings.EnableMultiScatterGGX);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::Text("%s", T(TKEY("multi_scatter_ggx_tooltip"), "Compensates for energy lost by single-scattering GGX microfacets, preserving physical brightness and saturation on rough metals such as iron, steel, gold, and Dwemer bronze."));
+
+		if (settings.EnableMultiScatterGGX) {
+			ImGui::SliderFloat(T(TKEY("multi_scatter_strength"), "Multi-Scattering Strength"), &settings.MultiScatterStrength, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::Text("%s", T(TKEY("multi_scatter_strength_tooltip"), "Controls the intensity of multi-bounce GGX specular energy compensation."));
+		}
+
+		ImGui::Checkbox(T(TKEY("thin_film_iridescence"), "Thin-Film Iridescence"), (bool*)&settings.EnableThinFilmIridescence);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::Text("%s", T(TKEY("thin_film_iridescence_tooltip"), "Enables analytical Belcour-Barla spectral thin-film interference on PBR materials configured with thin-film parameters."));
+
+		if (settings.EnableThinFilmIridescence) {
+			ImGui::SliderFloat(T(TKEY("thin_film_strength"), "Thin-Film Strength"), &settings.ThinFilmStrength, 0.f, 2.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::Text("%s", T(TKEY("thin_film_strength_tooltip"), "Global multiplier applied to per-material thin-film iridescence weights."));
+		}
+
 		ImGui::TreePop();
 	}
 
@@ -251,6 +327,20 @@ void TruePBR::DrawSettings()
 						wasEdited = true;
 					}
 				}
+				ImGui::TreePop();
+			}
+			if (ImGui::TreeNodeEx(T(TKEY("thin_film"), "Thin Film"))) {
+				if (ImGui::SliderFloat(T(TKEY("thin_film_weight"), "Thin-Film Weight"), &selectedPbrTextureSet->thinFilmWeight, 0.f, 1.f, "%.3f", ImGuiSliderFlags_AlwaysClamp)) {
+					wasEdited = true;
+				}
+				if (ImGui::SliderFloat(T(TKEY("thin_film_ior"), "Thin-Film IOR"), &selectedPbrTextureSet->thinFilmIOR, 1.f, 2.5f, "%.3f", ImGuiSliderFlags_AlwaysClamp)) {
+					wasEdited = true;
+				}
+				if (ImGui::SliderFloat(T(TKEY("thin_film_thickness_nm"), "Thin-Film Thickness (nm)"), &selectedPbrTextureSet->thinFilmThicknessNm, 0.f, 1200.f, "%.1f", ImGuiSliderFlags_AlwaysClamp)) {
+					wasEdited = true;
+				}
+				if (auto _tt = Util::HoverTooltipWrapper())
+					ImGui::Text("%s", T(TKEY("thin_film_tooltip"), "Spectral dielectric coating interference. Weight 0 disables the film. Typical IOR: 1.3-1.5 for soap/oil, 1.6-2.2 for oxide/armor/chitin. Vivid color shifts appear around 200-800 nm."));
 				ImGui::TreePop();
 			}
 			if (wasEdited) {
@@ -405,6 +495,14 @@ void TruePBR::SaveSettings(json& o_json)
 void TruePBR::LoadSettings(json& o_json)
 {
 	settings = o_json;
+	settings.VertexAOStrength = std::isfinite(settings.VertexAOStrength) ? std::clamp(settings.VertexAOStrength, 0.f, 1.f) : 1.f;
+	settings.EnableMicroShadows = settings.EnableMicroShadows ? 1u : 0u;
+	settings.MicroShadowStrength = std::isfinite(settings.MicroShadowStrength) ? std::clamp(settings.MicroShadowStrength, 0.f, 1.f) : 1.f;
+	settings.EnableMultiScatterGGX = settings.EnableMultiScatterGGX ? 1u : 0u;
+	settings.MultiScatterStrength = std::isfinite(settings.MultiScatterStrength) ? std::clamp(settings.MultiScatterStrength, 0.f, 1.f) : 1.f;
+	settings.EnableThinFilmIridescence = settings.EnableThinFilmIridescence ? 1u : 0u;
+	settings.ThinFilmStrength = std::isfinite(settings.ThinFilmStrength) ? std::clamp(settings.ThinFilmStrength, 0.f, 2.f) : 1.f;
+	settings.pad = 0;
 	enableVerboseJsonLogging = o_json.value("EnableVerboseJsonLogging", false);
 }
 
@@ -1105,6 +1203,9 @@ bool TruePBR::BSLightingShader_SetupMaterial(RE::BSLightingShader* shader, RE::B
 				lodTexParams[2] = 1.f;
 				lodTexParams[3] = pbrMaterial->terrainTexFade;
 				shadowState->SetPSConstant(lodTexParams, RE::BSGraphics::ConstantGroupLevel::PerMaterial, lightingPSConstants.LODTexParams);
+
+				std::array<float, 4> thinFilmParams{ 0.f, 1.5f, 0.f, 0.f };
+				shadowState->SetPSConstant(thinFilmParams, RE::BSGraphics::ConstantGroupLevel::PerMaterial, lightingPSConstants.IBLParams);
 			}
 		} else if (lightingType == None || lightingType == TreeAnim) {
 			auto* pbrMaterial = static_cast<const BSLightingShaderMaterialPBR*>(material);
@@ -1262,6 +1363,17 @@ bool TruePBR::BSLightingShader_SetupMaterial(RE::BSLightingShader* shader, RE::B
 			}
 
 			{
+				const float thinFilmWeight = pbrMaterial->GetThinFilmWeight();
+				const float thinFilmIOR = pbrMaterial->GetThinFilmIOR();
+				const float thinFilmThicknessNm = pbrMaterial->GetThinFilmThicknessNm();
+				std::array<float, 4> thinFilmParams{ thinFilmWeight, thinFilmIOR, thinFilmThicknessNm, 0.f };
+				shadowState->SetPSConstant(thinFilmParams, RE::BSGraphics::ConstantGroupLevel::PerMaterial, lightingPSConstants.IBLParams);
+				if (thinFilmWeight > 0.f && thinFilmThicknessNm > 0.f && thinFilmIOR > 1.0001f) {
+					shaderFlags.set(PBRShaderFlags::ThinFilm);
+				}
+			}
+
+			{
 				shadowState->SetPSConstant(shaderFlags, RE::BSGraphics::ConstantGroupLevel::PerMaterial, lightingPSConstants.PBRFlags);
 			}
 
@@ -1272,6 +1384,9 @@ bool TruePBR::BSLightingShader_SetupMaterial(RE::BSLightingShader* shader, RE::B
 				PBRParams1[2] = pbrMaterial->GetSpecularLevel();
 				shadowState->SetPSConstant(PBRParams1, RE::BSGraphics::ConstantGroupLevel::PerMaterial, lightingPSConstants.PBRParams1);
 			}
+		} else {
+			std::array<float, 4> thinFilmParams{ 0.f, 1.5f, 0.f, 0.f };
+			shadowState->SetPSConstant(thinFilmParams, RE::BSGraphics::ConstantGroupLevel::PerMaterial, lightingPSConstants.IBLParams);
 		}
 
 		{

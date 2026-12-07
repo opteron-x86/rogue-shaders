@@ -115,6 +115,71 @@ namespace PBR
 		return color;
 	}
 
+	// Mirrors PBRShaderFlags::ThinFilm in src/TruePBR/BSLightingShaderMaterialPBR.h (bit 16, non-landscape only).
+	static const uint ThinFilmFlag = (1u << 16);
+
+	/// @brief Resolve effective thin-film parameters: float3(weight, filmIOR, filmThicknessNm).
+	/// Reads per-material thin-film data from PerMaterial::IBLParams (c8) when enabled globally and flagged on the material.
+	float3 GetThinFilmParameters()
+	{
+#if defined(TRUE_PBR) && defined(LIGHTING) && !defined(LANDSCAPE) && !defined(LODLANDSCAPE) && !defined(LOD)
+		[branch] if (SharedData::truePBRSettings.EnableThinFilmIridescence != 0 && (PBRFlags & ThinFilmFlag) != 0)
+		{
+			float weight = saturate(IBLParams.x * max(SharedData::truePBRSettings.ThinFilmStrength, 0.0f));
+			if (weight > 0.0f && IBLParams.z > 0.0f) {
+				return float3(weight, max(IBLParams.y, 1.0f), IBLParams.z);
+			}
+		}
+#endif
+		return float3(0.0f, 1.5f, 0.0f);
+	}
+
+	/// @brief Gated multi-scattering GGX energy compensation factor for direct lighting.
+	float3 GetDirectMultiScatterCompensation(float3 F0, float roughness, float NdotV)
+	{
+		[branch] if (SharedData::truePBRSettings.EnableMultiScatterGGX != 0)
+		{
+			float strength = saturate(SharedData::truePBRSettings.MultiScatterStrength);
+			if (strength > 0.0f) {
+				return lerp(1.0f.xxx, BRDF::MultiScatterGGXCompensation(F0, roughness, NdotV), strength);
+			}
+		}
+		return 1.0f.xxx;
+	}
+
+	/// @brief Indirect/IBL specular directional albedo with optional thin-film iridescence and split-sum multi-scatter compensation.
+	float3 GetIndirectSpecularWeight(float3 F0, float roughness, float NdotV, float3 thinFilmParams)
+	{
+		float2 envBRDF = BRDF::EnvBRDF(roughness, NdotV);
+		float3 baseSpecular = F0 * envBRDF.x + envBRDF.y;
+		float EssIbl = clamp(envBRDF.x + envBRDF.y, 1e-4f, 1.0f);
+
+		float3 specularWeight = baseSpecular;
+		float3 effectiveF0 = F0;
+
+		[branch] if (thinFilmParams.x > 0.0f)
+		{
+			// Blend toward a mid-range microfacet cosine as roughness increases so rough dielectrics avoid false grazing halos.
+			float cosThetaIbl = lerp(NdotV, max(NdotV, 0.5f), roughness * roughness);
+			float3 F_irid = BRDF::F_ThinFilmIridescence(cosThetaIbl, F0, thinFilmParams.y, thinFilmParams.z, thinFilmParams.x);
+			float3 F_base = BRDF::F_Schlick(F0, cosThetaIbl);
+			specularWeight = saturate(baseSpecular + (F_irid - F_base) * EssIbl);
+			effectiveF0 = BRDF::F_ThinFilmIridescence(1.0f, F0, thinFilmParams.y, thinFilmParams.z, thinFilmParams.x);
+		}
+
+		[branch] if (SharedData::truePBRSettings.EnableMultiScatterGGX != 0)
+		{
+			float strength = saturate(SharedData::truePBRSettings.MultiScatterStrength);
+			if (strength > 0.0f) {
+				// Use EssIbl = envBRDF.x + envBRDF.y so a white-furnace metal (F0 = 1) integrates to 1.0 without double-counting IBL LUT energy.
+				float3 iblCompensation = 1.0f + saturate(effectiveF0) * (rcp(EssIbl) - 1.0f);
+				specularWeight *= lerp(1.0f.xxx, iblCompensation, strength);
+			}
+		}
+
+		return saturate(specularWeight);
+	}
+
 #if defined(TRUE_PBR)
 	/// @brief Resolve the fuzz layer for a view angle
 	/// @param material Material with FuzzColor, FuzzWeight and FuzzRoughness (negative uses Roughness)
@@ -172,7 +237,8 @@ namespace PBR
 
 		[branch] if (doSpecular)
 		{
-			surface.specularAlbedo = saturate(material.ThinSurfaceSpecularWeight) * saturate(SpecularDirectionalAlbedo(material.F0, material.Roughness, NdotV));
+			float3 thinFilmParams = GetThinFilmParameters();
+			surface.specularAlbedo = saturate(material.ThinSurfaceSpecularWeight) * saturate(GetIndirectSpecularWeight(material.F0, material.Roughness, NdotV, thinFilmParams));
 		}
 
 		return surface;
@@ -222,9 +288,16 @@ namespace PBR
 #	endif
 			D *= LightDisk::GGXNormalization(material.Roughness, context.lightDisk);
 			float visibility = BRDF::Vis_SmithJoint(material.Roughness, NdotV, max(specularNdotL, EPSILON_DOT_CLAMP));
-			float3 F = BRDF::F_Schlick(material.F0, VdotH);
+			float3 thinFilmParams = GetThinFilmParameters();
+			float3 F = thinFilmParams.x > 0.0f ?
+			               BRDF::F_ThinFilmIridescence(VdotH, material.F0, thinFilmParams.y, thinFilmParams.z, thinFilmParams.x) :
+			               BRDF::F_Schlick(material.F0, VdotH);
+			float3 effectiveF0 = thinFilmParams.x > 0.0f ?
+			                         BRDF::F_ThinFilmIridescence(1.0f, material.F0, thinFilmParams.y, thinFilmParams.z, thinFilmParams.x) :
+			                         material.F0;
+			float3 multiScatterComp = GetDirectMultiScatterCompensation(effectiveF0, material.Roughness, NdotV);
 			float3 detailedLightColor = context.lightColor * context.detailedShadow;
-			lightingOutput.specular = saturate(material.ThinSurfaceSpecularWeight) * D * visibility * F * detailedLightColor * specularNdotL * material.Fuzz.specularThroughput;
+			lightingOutput.specular = saturate(material.ThinSurfaceSpecularWeight) * D * visibility * F * multiScatterComp * detailedLightColor * specularNdotL * material.Fuzz.specularThroughput;
 			[branch] if (material.Fuzz.weightedAlbedo > 0.0f)
 			{
 				float3 fuzzReflection = FuzzLobe(L, material.Fuzz.ltc, context.lightDisk) * detailedLightColor;
@@ -334,22 +407,57 @@ namespace PBR
 #else
 			specularNdotL = clamp(dot(N, specularLight), EPSILON_DOT_CLAMP, 1.0f);
 #endif
+			float3 thinFilmParams = GetThinFilmParameters();
 			float3 F;  // Fresnel reflectance at current (V,H) angle
+			float3 Fr;
+			[branch] if (thinFilmParams.x > 0.0f)
+			{
+				float D = BRDF::D_GGX(material.Roughness, diskNdotH);
 #if defined(GLINT)
-			float3 Fr = SpecularMicrofacetWithGlint(material.Noise, material.Roughness, material.F0, max(specularNdotL, EPSILON_DOT_CLAMP), specularNdotV, diskNdotH, diskVdotH, mul(tbnTr, specularH),
-				material.GlintLogMicrofacetDensity, material.GlintMicrofacetRoughness, material.GlintDensityRandomization, material.GlintCache, F);
-#else
-			float3 Fr = SpecularMicrofacet(material.Roughness, material.F0, max(specularNdotL, EPSILON_DOT_CLAMP), specularNdotV, diskNdotH, diskVdotH, F);
+				[branch] if (material.GlintLogMicrofacetDensity > 1.1f)
+				{
+					float D_max = BRDF::D_GGX(material.Roughness, 1.0f);
+					D = Glints::SampleGlints2023NDF(material.Noise, material.GlintLogMicrofacetDensity, material.GlintMicrofacetRoughness,
+						material.GlintDensityRandomization, material.GlintCache, mul(tbnTr, specularH), D, D_max)
+					        .x;
+				}
 #endif
-			Fr *= LightDisk::GGXNormalization(material.Roughness, context.lightDisk);
-#if defined(TREE_ANIM)
-			float3 kD = 1.0f - saturate(SpecularDirectionalAlbedo(material.F0, material.Roughness, saturate(abs(NdotV))));
+				float G = BRDF::Vis_SmithJointApprox(material.Roughness, specularNdotV, max(specularNdotL, EPSILON_DOT_CLAMP));
+				F = BRDF::F_ThinFilmIridescence(diskVdotH, material.F0, thinFilmParams.y, thinFilmParams.z, thinFilmParams.x);
+				Fr = D * G * F;
+			}
+			else
+			{
+#if defined(GLINT)
+				Fr = SpecularMicrofacetWithGlint(material.Noise, material.Roughness, material.F0, max(specularNdotL, EPSILON_DOT_CLAMP), specularNdotV, diskNdotH, diskVdotH, mul(tbnTr, specularH),
+					material.GlintLogMicrofacetDensity, material.GlintMicrofacetRoughness, material.GlintDensityRandomization, material.GlintCache, F);
 #else
-			float3 kD = 1 - F;
+				Fr = SpecularMicrofacet(material.Roughness, material.F0, max(specularNdotL, EPSILON_DOT_CLAMP), specularNdotV, diskNdotH, diskVdotH, F);
+#endif
+			}
+			Fr *= LightDisk::GGXNormalization(material.Roughness, context.lightDisk);
+
+			float3 multiScatterComp = 1.0f.xxx;
+			[branch] if (SharedData::truePBRSettings.EnableMultiScatterGGX != 0)
+			{
+				float strength = saturate(SharedData::truePBRSettings.MultiScatterStrength);
+				if (strength > 0.0f) {
+					float3 fullComp = thinFilmParams.x > 0.0f ?
+					                      BRDF::MultiScatterGGXCompensation(
+											  BRDF::F_ThinFilmIridescence(1.0f, material.F0, thinFilmParams.y, thinFilmParams.z, thinFilmParams.x),
+											  material.Roughness, specularNdotV) :
+					                      material.DirectSpecularEnergyCompensation;
+					multiScatterComp = lerp(1.0f.xxx, fullComp, strength);
+				}
+			}
+#if defined(TREE_ANIM)
+			float3 kD = saturate(1.0f - GetIndirectSpecularWeight(material.F0, material.Roughness, saturate(abs(NdotV)), thinFilmParams));
+#else
+			float3 kD = saturate(1.0f - F);
 #endif
 
 			lightingOutput.diffuse += detailedLightColor * max(LightDisk::DiffuseCosine(NdotL, context.lightDisk), EPSILON_DOT_CLAMP) * BRDF::Diffuse_Lambert() * kD;
-			lightingOutput.specular += Fr * material.DirectSpecularEnergyCompensation * detailedLightColor * specularNdotL;
+			lightingOutput.specular += Fr * multiScatterComp * detailedLightColor * specularNdotL;
 
 #if defined(TRUE_PBR) && !defined(LANDSCAPE) && !defined(LODLANDSCAPE)
 #	if !defined(TREE_ANIM)
@@ -364,7 +472,7 @@ namespace PBR
 				const float incidentCosine = max(LightDisk::DiffuseCosine(NdotL, context.lightDisk), EPSILON_DOT_CLAMP);
 				float backScatter = saturate(incidentCosine * material.Thickness + (1.0 - material.Thickness)) * 0.5;
 				float subsurface = lerp(backScatter, 1, forwardScatter) * (1.0 - material.Thickness);
-				float3 transmissionKD = 1.0f - saturate(SpecularDirectionalAlbedo(material.F0, material.Roughness, saturate(abs(NdotV))));
+				float3 transmissionKD = saturate(1.0f - GetIndirectSpecularWeight(material.F0, material.Roughness, saturate(abs(NdotV)), thinFilmParams));
 				lightingOutput.transmission += material.SubsurfaceColor * subsurface * softLightColor * BRDF::Diffuse_Lambert() * transmissionKD;
 			}
 			else
@@ -391,13 +499,14 @@ namespace PBR
 				float3 coatFr = SpecularMicrofacet(material.CoatRoughness, material.CoatF0, coatNdotL, coatNdotV, coatNdotH, coatVdotH, coatF);
 
 				coatFr *= LightDisk::GGXNormalization(material.CoatRoughness, context.lightDisk);
+				float3 coatMultiScatterComp = GetDirectMultiScatterCompensation(material.CoatF0, material.CoatRoughness, coatNdotV);
 
 				float3 layerAttenuation = 1 - coatF * material.CoatStrength;
 				lightingOutput.diffuse *= layerAttenuation;
 				lightingOutput.specular *= layerAttenuation;
 
 				lightingOutput.coatDiffuse += context.coatLightColor * max(coatDiffuseCosine, EPSILON_DOT_CLAMP) * BRDF::Diffuse_Lambert();
-				lightingOutput.specular += coatFr * context.coatLightColor * coatNdotL * material.CoatStrength;
+				lightingOutput.specular += coatFr * coatMultiScatterComp * context.coatLightColor * coatNdotL * material.CoatStrength;
 			}
 
 			[branch] if ((PBRFlags & Flags::Fuzz) != 0)
@@ -473,28 +582,28 @@ namespace PBR
 			}
 #	endif
 #endif
+			float3 thinFilmParams = GetThinFilmParameters();
 #if defined(TREE_ANIM)
-			lobeWeights.specular = saturate(SpecularDirectionalAlbedo(material.F0, material.Roughness, NdotV));
+			lobeWeights.specular = saturate(GetIndirectSpecularWeight(material.F0, material.Roughness, NdotV, thinFilmParams));
 #else
-			lobeWeights.specular = SpecularDirectionalAlbedo(material.F0, material.Roughness, NdotV);
+			lobeWeights.specular = GetIndirectSpecularWeight(material.F0, material.Roughness, NdotV, thinFilmParams);
 #endif
 
 			// Energy conservation: diffuse receives only what specular does not reflect
-			lobeWeights.diffuse *= 1 - lobeWeights.specular;
+			lobeWeights.diffuse *= saturate(1.0f - lobeWeights.specular);
 
 #if defined(TRUE_PBR) && !defined(LANDSCAPE) && !defined(LODLANDSCAPE)
 			[branch] if ((PBRFlags & Flags::TwoLayer) != 0)
 			{
-				float2 coatSpecularBRDF = BRDF::EnvBRDF(material.CoatRoughness, NdotV);
-				float3 coatSpecularLobeSpecular = material.CoatF0 * coatSpecularBRDF.x + coatSpecularBRDF.y;
+				float3 coatSpecularLobeSpecular = GetIndirectSpecularWeight(material.CoatF0, material.CoatRoughness, NdotV, float3(0.0f, 1.5f, 0.0f));
 
-				float3 layerAttenuation = 1 - coatSpecularLobeSpecular * material.CoatStrength;
+				float3 layerAttenuation = saturate(1.0f - coatSpecularLobeSpecular * material.CoatStrength);
 				lobeWeights.diffuse *= layerAttenuation;
 				lobeWeights.specular *= layerAttenuation;
 
 				[branch] if ((PBRFlags & Flags::ColoredCoat) != 0)
 				{
-					float3 coatDiffuseLobeWeight = material.CoatColor * (1 - coatSpecularLobeSpecular);
+					float3 coatDiffuseLobeWeight = material.CoatColor * saturate(1.0f - coatSpecularLobeSpecular);
 					lobeWeights.diffuse += coatDiffuseLobeWeight * material.CoatStrength;
 				}
 				lobeWeights.specular += coatSpecularLobeSpecular * material.CoatStrength;

@@ -33,6 +33,7 @@ enum class PBRShaderFlags : uint32_t
 	Foliage = 1 << 13,
 	ThinSurface = 1 << 14,
 	HasFuzzRoughnessTexture = 1 << 15,
+	ThinFilm = 1 << 16,
 };
 
 /**
@@ -208,6 +209,13 @@ public:
 	/** @brief Returns the glint rendering parameters for this material's base surface. */
 	const GlintParameters& GetGlintParameters() const;
 
+	/** @brief Returns the thin-film iridescence blend weight in [0, 1]. */
+	float GetThinFilmWeight() const;
+	/** @brief Returns the thin-film dielectric index of refraction (>= 1.0). */
+	float GetThinFilmIOR() const;
+	/** @brief Returns the thin-film thickness in nanometers (>= 0.0). */
+	float GetThinFilmThicknessNm() const;
+
 	inline static std::unordered_map<BSLightingShaderMaterialPBR*, MaterialExtensions> All;
 	/** @brief Guards All: materials are created, copied and destroyed on the main thread and on background loader threads (Clone3D, NIF loads). Recursive for ApplyTextureSetData inside the settings iterations; never held across engine calls. */
 	inline static std::recursive_mutex AllMutex;
@@ -235,6 +243,10 @@ public:
 	float fuzzWeight = 0.f;
 	float fuzzRoughness = -1.f;
 	bool fuzzRoughnessTexture = false;
+
+	float thinFilmWeight = 0.f;
+	float thinFilmIOR = 1.5f;
+	float thinFilmThicknessNm = 400.f;
 
 	GlintParameters glintParameters;
 

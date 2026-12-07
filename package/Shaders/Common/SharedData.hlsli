@@ -494,6 +494,10 @@ namespace SharedData
 		float VertexAOStrength;
 		uint EnableMicroShadows;
 		float MicroShadowStrength;
+		uint EnableMultiScatterGGX;
+		float MultiScatterStrength;
+		uint EnableThinFilmIridescence;
+		float ThinFilmStrength;
 		uint pad;
 	};
 

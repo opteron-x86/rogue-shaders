@@ -50,9 +50,9 @@ public:
 			"that are interpreted in a physically correct BRDF, producing realistic surface "
 			"response to lighting across all weather and time-of-day conditions.",
 			std::vector<std::string>{
-				"Physically-based BRDF (energy-conserving specular & diffuse)",
+				"Physically-based BRDF (energy-conserving multi-scattering GGX specular & diffuse)",
 				"Roughness, metallic, and displacement map support",
-				"Clearcoat, subsurface scattering, and fuzz layers",
+				"Clearcoat, subsurface scattering, fuzz, and thin-film iridescence",
 				"Procedural glint rendering for sparkle effects",
 				"Full landscape and decal PBR support" });
 	}
@@ -83,15 +83,28 @@ public:
 	/** @brief Resets all PBR settings to their default values. */
 	virtual void RestoreDefaultSettings() override;
 
+	// Mirrors SharedData::TruePBRSettings in package/Shaders/Common/SharedData.hlsli.
 	struct alignas(16) Settings
 	{
 		float VertexAOStrength = 1.0f;
 		uint EnableMicroShadows = 1;
 		float MicroShadowStrength = 1.0f;
-		uint pad;
+		uint EnableMultiScatterGGX = 1;
+		float MultiScatterStrength = 1.0f;
+		uint EnableThinFilmIridescence = 1;
+		float ThinFilmStrength = 1.0f;
+		uint pad = 0;
 	};
 	STATIC_ASSERT_ALIGNAS_16(Settings);
-	static_assert(sizeof(Settings) == 16);
+	static_assert(sizeof(Settings) == 32);
+	static_assert(offsetof(Settings, VertexAOStrength) == 0);
+	static_assert(offsetof(Settings, EnableMicroShadows) == 4);
+	static_assert(offsetof(Settings, MicroShadowStrength) == 8);
+	static_assert(offsetof(Settings, EnableMultiScatterGGX) == 12);
+	static_assert(offsetof(Settings, MultiScatterStrength) == 16);
+	static_assert(offsetof(Settings, EnableThinFilmIridescence) == 20);
+	static_assert(offsetof(Settings, ThinFilmStrength) == 24);
+	static_assert(offsetof(Settings, pad) == 28);
 
 	Settings settings;
 
@@ -192,6 +205,10 @@ public:
 		float fuzzWeight = 0.f;
 		float fuzzRoughness = -1.f;
 		bool fuzzRoughnessTexture = false;
+
+		float thinFilmWeight = 0.f;
+		float thinFilmIOR = 1.5f;
+		float thinFilmThicknessNm = 400.f;
 
 		GlintParameters glintParameters;
 	};
