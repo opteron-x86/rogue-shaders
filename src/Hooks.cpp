@@ -23,6 +23,7 @@
 #include "Features/GrassOptimizations.h"
 #include "Features/HDRDisplay.h"
 #include "Features/InteriorSun.h"
+#include "Features/LandscapeSeams.h"
 #include "Features/LightLimitFix.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralAurora.h"
@@ -184,7 +185,8 @@ bool Hooks::BSShader_BeginTechnique::thunk(RE::BSShader* shader, uint32_t vertex
 		auto probeVertexDescriptor = vertexDescriptor;
 		auto probePixelDescriptor = pixelDescriptor;
 		state->ModifyShaderLookup(*shader, probeVertexDescriptor, probePixelDescriptor);
-		if (shaderCache->GetVertexShader(*shader, probeVertexDescriptor) == nullptr ||
+		if (!globals::features::landscapeSeams.IsRenderable() ||
+			shaderCache->GetVertexShader(*shader, probeVertexDescriptor) == nullptr ||
 			shaderCache->GetPixelShader(*shader, probePixelDescriptor) == nullptr) {
 			vertexDescriptor &= ~landscapeSeamsFlag;
 			pixelDescriptor &= ~landscapeSeamsFlag;

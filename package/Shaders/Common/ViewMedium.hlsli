@@ -9,6 +9,8 @@
 
 #ifdef MEDIUM_COMPOSITE
 Texture2D<float4> TexMediumCloudDepth : register(t41);
+#elif defined(PSHADER)
+Texture2D<float4> TexMediumCloudDepth : register(t56);
 #else
 Texture2D<float4> TexMediumCloudDepth : register(t116);
 #endif

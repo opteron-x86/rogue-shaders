@@ -20,12 +20,14 @@
 #include "Features/IBL.h"
 #include "Features/InteriorSun.h"
 #include "Features/LODBlending.h"
+#include "Features/LandscapeSeams.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
 #include "Features/PerformanceOverlay.h"
 #include "Features/PhysicalSky.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralAurora.h"
+#include "Features/ProceduralLightning.h"
 #include "Features/ProceduralSun.h"
 #include "Features/RainRefraction.h"
 #include "Features/RemoteControl.h"
@@ -36,6 +38,8 @@
 #include "Features/Skin.h"
 #include "Features/SkySync.h"
 #include "Features/Skylighting.h"
+#include "Features/SnowCover.h"
+#include "Features/SnowDeformation.h"
 #include "Features/StreamLOD.h"
 #include "Features/SubsurfaceScattering.h"
 #include "Features/TerrainBlending.h"
@@ -45,6 +49,7 @@
 #include "Features/TreeWind.h"
 #include "Features/UnifiedWater.h"
 #include "Features/Upscaling.h"
+#include "Features/VanillaFresnel.h"
 #include "Features/ViewAtmosphere.h"
 #include "Features/VolumetricLighting.h"
 #include "Features/VolumetricShadows.h"
@@ -117,6 +122,11 @@ namespace globals
 		PostProcessing postProcessing{};
 		ProceduralAurora proceduralAurora{};
 		StreamLOD streamLOD{};
+		VanillaFresnel vanillaFresnel{};
+		LandscapeSeams landscapeSeams{};
+		SnowCover snowCover{};
+		SnowDeformation snowDeformation{};
+		ProceduralLightning proceduralLightning{};
 
 		namespace llf
 		{

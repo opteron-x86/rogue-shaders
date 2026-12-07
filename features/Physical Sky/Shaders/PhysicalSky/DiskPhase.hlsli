@@ -3,7 +3,11 @@
 
 // Symmetric fourth-root cosine mapping resolves both narrow forward and backward lobes.
 static const uint DISK_PHASE_LUT_SIZE = 2048u;
+#if defined(PSHADER)
+Texture2D<float4> TexDiskPhaseLut : register(t57);
+#else
 Texture2D<float4> TexDiskPhaseLut : register(t106);
+#endif
 
 float4 SampleDiskPhase(float cosine, uint lightIndex)
 {

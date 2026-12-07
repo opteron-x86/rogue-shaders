@@ -1036,7 +1036,7 @@ void PhysicalSky::UpdateDiskPhaseLut()
 	auto* context = globals::d3d::context;
 	if (!diskPhaseValid || parameters != diskPhaseParameters) {
 		ID3D11ShaderResourceView* nullSrv = nullptr;
-		context->PSSetShaderResources(106, 1, &nullSrv);
+		context->PSSetShaderResources(57, 1, &nullSrv);
 		context->CSSetShaderResources(106, 1, &nullSrv);
 		diskPhaseCb->Update(parameters);
 		auto* constants = diskPhaseCb->CB();
@@ -1387,7 +1387,7 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 		state->BeginPerfEvent("Volumetric Clouds: Shadow Volume");
 		std::array<ID3D11UnorderedAccessView*, 1> uavs = { texShadowVolumeRaw->uav.get() };
 		ID3D11ShaderResourceView* nullPsShadowSrv = nullptr;
-		context->PSSetShaderResources(112, 1, &nullPsShadowSrv);
+		context->PSSetShaderResources(34, 1, &nullPsShadowSrv);
 
 		context->CSSetShaderResources(1, (uint)srvs.size(), srvs.data());
 		context->CSSetUnorderedAccessViews(0, (uint)uavs.size(), uavs.data(), nullptr);
@@ -1660,11 +1660,11 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 		ID3D11UnorderedAccessView* nullUavs[3] = {};
 		ID3D11ShaderResourceView* nullTemporalSrvs[6] = {};
 		ID3D11ShaderResourceView* nullOutputs[2] = {};
-		context->PSSetShaderResources(110, 2, nullOutputs);
-		context->PSSetShaderResources(114, 2, nullOutputs);
-		context->PSSetShaderResources(116, 1, nullOutputs);
-		context->PSSetShaderResources(113, 1, nullOutputs);
-		context->PSSetShaderResources(109, 1, nullOutputs);
+		context->PSSetShaderResources(32, 2, nullOutputs);
+		context->PSSetShaderResources(27, 2, nullOutputs);
+		context->PSSetShaderResources(56, 1, nullOutputs);
+		context->PSSetShaderResources(54, 1, nullOutputs);
+		context->PSSetShaderResources(24, 1, nullOutputs);
 		texVolCubeTr.swap(texVolCubeHistoryTr);
 		const auto voxelRect = voxelCloudManager.ScreenRect(cloudData.bottomZ, lowW, lowH);
 		const bool voxelVisible = !voxelRect.Empty() && !state->isMapMenuOpen;
@@ -2019,11 +2019,11 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 		context->CSSetShader(nullptr, nullptr, 0);
 
 		// Make results available to any later pixel-shader passes that sample PhysicalSky/Common.hlsli.
-		context->PSSetShaderResources(110, (uint)outputSrvs.size(), outputSrvs.data());
+		context->PSSetShaderResources(32, (uint)outputSrvs.size(), outputSrvs.data());
 		auto* channels = texLightningChannels->srv.get();
 		auto* reflection = texLightningCubeLum->srv.get();
-		context->PSSetShaderResources(113, 1, &channels);
-		context->PSSetShaderResources(109, 1, &reflection);
+		context->PSSetShaderResources(54, 1, &channels);
+		context->PSSetShaderResources(24, 1, &reflection);
 	}
 }
 

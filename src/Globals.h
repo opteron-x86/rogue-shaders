@@ -48,6 +48,11 @@ struct Skin;
 struct SceneManager;
 struct ProceduralAurora;
 struct StreamLOD;
+struct VanillaFresnel;
+struct LandscapeSeams;
+struct SnowCover;
+struct SnowDeformation;
+struct ProceduralLightning;
 
 class State;
 class Deferred;
@@ -151,6 +156,11 @@ namespace globals
 		extern PostProcessing postProcessing;
 		extern ProceduralAurora proceduralAurora;
 		extern StreamLOD streamLOD;
+		extern VanillaFresnel vanillaFresnel;
+		extern LandscapeSeams landscapeSeams;
+		extern SnowCover snowCover;
+		extern SnowDeformation snowDeformation;
+		extern ProceduralLightning proceduralLightning;
 
 	}
 

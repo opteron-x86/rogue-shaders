@@ -674,7 +674,7 @@ void ViewAtmosphere::CompositeAfterWater()
 	context->CSSetSamplers(0, static_cast<uint32_t>(nullSamplers.size()), nullSamplers.data());
 	if (sky.texVolFilteredAux) {
 		auto* aux = sky.texVolFilteredAux->srv.get();
-		context->PSSetShaderResources(116, 1, &aux);
+		context->PSSetShaderResources(56, 1, &aux);
 	}
 	mediumCompositeFrame = globals::state->frameCount;
 }
