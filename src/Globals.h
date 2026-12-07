@@ -52,6 +52,11 @@ struct StreamLOD;
 struct CapsuleShadows;
 struct DetailMaps;
 struct FurShells;
+struct VanillaFresnel;
+struct LandscapeSeams;
+struct SnowCover;
+struct SnowDeformation;
+struct ProceduralLightning;
 
 class State;
 class Deferred;
@@ -159,6 +164,11 @@ namespace globals
 		extern CapsuleShadows capsuleShadows;
 		extern DetailMaps detailMaps;
 		extern FurShells furShells;
+		extern VanillaFresnel vanillaFresnel;
+		extern LandscapeSeams landscapeSeams;
+		extern SnowCover snowCover;
+		extern SnowDeformation snowDeformation;
+		extern ProceduralLightning proceduralLightning;
 
 	}
 

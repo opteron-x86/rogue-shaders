@@ -24,12 +24,14 @@
 #include "Features/IBL.h"
 #include "Features/InteriorSun.h"
 #include "Features/LODBlending.h"
+#include "Features/LandscapeSeams.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
 #include "Features/PerformanceOverlay.h"
 #include "Features/PhysicalSky.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralAurora.h"
+#include "Features/ProceduralLightning.h"
 #include "Features/ProceduralSun.h"
 #include "Features/RainRefraction.h"
 #include "Features/ScreenSpaceGI.h"
@@ -38,6 +40,8 @@
 #include "Features/Skin.h"
 #include "Features/SkySync.h"
 #include "Features/Skylighting.h"
+#include "Features/SnowCover.h"
+#include "Features/SnowDeformation.h"
 #include "Features/StreamLOD.h"
 #include "Features/SubsurfaceScattering.h"
 #include "Features/TerrainBlending.h"
@@ -47,6 +51,7 @@
 #include "Features/TreeWind.h"
 #include "Features/UnifiedWater.h"
 #include "Features/Upscaling.h"
+#include "Features/VanillaFresnel.h"
 #include "Features/ViewAtmosphere.h"
 #include "Features/VolumetricLighting.h"
 #include "Features/VolumetricShadows.h"
@@ -298,7 +303,12 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::hairBacklighting,
 		&globals::features::capsuleShadows,
 		&globals::features::detailMaps,
-		&globals::features::furShells
+		&globals::features::furShells,
+		&globals::features::vanillaFresnel,
+		&globals::features::landscapeSeams,
+		&globals::features::snowCover,
+		&globals::features::snowDeformation,
+		&globals::features::proceduralLightning
 	};
 
 	return features;

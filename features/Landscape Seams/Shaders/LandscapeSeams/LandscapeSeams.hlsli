@@ -1,7 +1,9 @@
 #ifndef __LANDSCAPE_SEAMS_HLSLI__
 #define __LANDSCAPE_SEAMS_HLSLI__
 
-// Borrowed layers blend color, normal and material only; parallax height stays on the engine's six layers.
+#define TERRAIN_LAYER_COUNT 10
+#define TERRAIN_LAYER_ZEROS { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }
+
 namespace LandscapeSeams
 {
 	struct QuadData
@@ -9,45 +11,70 @@ namespace LandscapeSeams
 		float2 Origin;
 		uint Flags;
 		uint ExtraCount;
-		float2 IsSnow;
-		float2 SpecPower;
-		float4 PBRParams[2];
-		float4 GlintParams[2];
+		float4 IsSnow;
+		float4 SpecPower;
+		float4 PBRParams[4];
+		float4 GlintParams[4];
 	};
 
 	static const uint FlagPbr = 1u << 0;
+	static const uint FlagDisplacement = 1u << 4;
 	static const uint FlagGlint = 1u << 8;
+	static const uint FlagParallax = 1u << 12;
 	static const uint FlagValid = 1u << 31;
+	static const uint AnyDisplacementMask = 0xFu << 4;
+	static const uint AnyParallaxMask = 0xFu << 12;
 
 	static const float QuadSize = 2048.0;
 	static const float GridCells = 16.0;
 
-	Texture2DArray<float4> Weights : register(t117);
-	StructuredBuffer<QuadData> Quad : register(t118);
+	Texture2DArray<float4> Weights : register(t104);
+	StructuredBuffer<QuadData> Quad : register(t105);
 
-	Texture2D<float4> Color0 : register(t119);
-	Texture2D<float4> Normal0 : register(t120);
-	Texture2D<float4> Rmaos0 : register(t121);
+	Texture2D<float4> Color0 : register(t106);
+	Texture2D<float4> Normal0 : register(t107);
+	Texture2D<float4> Aux0 : register(t108);
+	Texture2D<float4> Displacement0 : register(t109);
 
-	Texture2D<float4> Color1 : register(t122);
-	Texture2D<float4> Normal1 : register(t123);
-	Texture2D<float4> Rmaos1 : register(t124);
+	Texture2D<float4> Color1 : register(t110);
+	Texture2D<float4> Normal1 : register(t111);
+	Texture2D<float4> Aux1 : register(t112);
+	Texture2D<float4> Displacement1 : register(t113);
+
+	Texture2D<float4> Color2 : register(t114);
+	Texture2D<float4> Normal2 : register(t115);
+	Texture2D<float4> Aux2 : register(t116);
+	Texture2D<float4> Displacement2 : register(t117);
+
+	Texture2D<float4> Color3 : register(t118);
+	Texture2D<float4> Normal3 : register(t119);
+	Texture2D<float4> Aux3 : register(t120);
+	Texture2D<float4> Displacement3 : register(t121);
 
 	static QuadData Data;
-	static float2 ExtraWeights = 0;
+	static float4 ExtraWeights = 0;
 
 	bool HasFlag(uint flag, uint layer)
 	{
 		return (Data.Flags & (flag << layer)) != 0;
 	}
 
-	float4 FetchSlice(int2 cell, float2 blend, int slice)
+	bool HasAnyFlag(uint mask)
 	{
-		float4 w00 = Weights.Load(int4(cell, slice, 0));
-		float4 w10 = Weights.Load(int4(cell + int2(1, 0), slice, 0));
-		float4 w01 = Weights.Load(int4(cell + int2(0, 1), slice, 0));
-		float4 w11 = Weights.Load(int4(cell + int2(1, 1), slice, 0));
-		return lerp(lerp(w00, w10, blend.x), lerp(w01, w11, blend.x), blend.y);
+		return (Data.Flags & mask) != 0;
+	}
+
+	float4 CornerWeights(int2 cell, float2 blend)
+	{
+		float4 forward = blend.x >= blend.y ? float4(1.0 - blend.x, blend.x - blend.y, 0.0, blend.y) : float4(1.0 - blend.y, 0.0, blend.y - blend.x, blend.x);
+		float4 backward = blend.x + blend.y <= 1.0 ? float4(1.0 - blend.x - blend.y, blend.x, blend.y, 0.0) : float4(0.0, 1.0 - blend.y, 1.0 - blend.x, blend.x + blend.y - 1.0);
+		return ((cell.x ^ cell.y) & 1) == 0 ? forward : backward;
+	}
+
+	float4 FetchSlice(int2 cell, float4 corners, int slice)
+	{
+		return Weights.Load(int4(cell, slice, 0)) * corners.x + Weights.Load(int4(cell + int2(1, 0), slice, 0)) * corners.y +
+		       Weights.Load(int4(cell + int2(0, 1), slice, 0)) * corners.z + Weights.Load(int4(cell + int2(1, 1), slice, 0)) * corners.w;
 	}
 
 	void Load(float2 worldXY, inout float4 weights1, inout float4 weights2)
@@ -60,19 +87,21 @@ namespace LandscapeSeams
 			float2 cellF = min(floor(grid), GridCells - 1.0);
 			float2 blend = grid - cellF;
 			int2 cell = int2(cellF);
+			float4 corners = CornerWeights(cell, blend);
 
-			float4 slice0 = FetchSlice(cell, blend, 0);
-			float4 slice1 = FetchSlice(cell, blend, 1);
+			float4 slice0 = FetchSlice(cell, corners, 0);
+			float4 slice1 = FetchSlice(cell, corners, 1);
+			float4 slice2 = FetchSlice(cell, corners, 2);
 
 			weights1 = slice0;
 			weights2.xy = slice1.xy;
-			ExtraWeights = slice1.zw;
+			ExtraWeights = float4(slice1.zw, slice2.xy);
 		}
 	}
 }
 
 #if defined(TRUE_PBR)
-#	define LANDSCAPE_SEAMS_BLEND_EXTRA(INDEX, COLOR_TEX, NORM_TEX, RMAOS_TEX, WEIGHT)                                                                                                     \
+#	define LANDSCAPE_SEAMS_BLEND_EXTRA(INDEX, COLOR_TEX, NORM_TEX, AUX_TEX, WEIGHT)                                                                                                       \
 		[branch] if ((WEIGHT) > 0.01)                                                                                                                                                      \
 		{                                                                                                                                                                                  \
 			float weight = WEIGHT;                                                                                                                                                         \
@@ -89,7 +118,7 @@ namespace LandscapeSeams
 			float4 landRMAOS;                                                                                                                                                              \
 			[branch] if (LandscapeSeams::HasFlag(LandscapeSeams::FlagPbr, INDEX))                                                                                                          \
 			{                                                                                                                                                                              \
-				landRMAOS = SampleTerrain(RMAOS_TEX, SampColorSampler, uv, sharedOffset) * float4(LandscapeSeams::Data.PBRParams[INDEX].x, 1, 1, LandscapeSeams::Data.PBRParams[INDEX].z); \
+				landRMAOS = SampleTerrain(AUX_TEX, SampColorSampler, uv, sharedOffset) * float4(LandscapeSeams::Data.PBRParams[INDEX].x, 1, 1, LandscapeSeams::Data.PBRParams[INDEX].z); \
 				[branch] if (LandscapeSeams::HasFlag(LandscapeSeams::FlagGlint, INDEX))                                                                                                    \
 				{                                                                                                                                                                          \
 					glintParameters += weight * LandscapeSeams::Data.GlintParams[INDEX];                                                                                                   \
@@ -106,12 +135,14 @@ namespace LandscapeSeams
 			blendedNormalAlpha += landNormalAlpha * weight;                                                                                                                                \
 		}
 #else
-#	define LANDSCAPE_SEAMS_BLEND_EXTRA(INDEX, COLOR_TEX, NORM_TEX, RMAOS_TEX, WEIGHT) \
+#	define LANDSCAPE_SEAMS_BLEND_EXTRA(INDEX, COLOR_TEX, NORM_TEX, AUX_TEX, WEIGHT) \
 		LIGHTING_LANDSCAPE_BLEND_ONE_LAYER(INDEX, COLOR_TEX, SampColorSampler, NORM_TEX, SampColorSampler, WEIGHT, LandscapeSeams::Data.IsSnow[INDEX])
 #endif
 
-#define LANDSCAPE_SEAMS_BLEND_EXTRAS                                                                                                        \
-	LANDSCAPE_SEAMS_BLEND_EXTRA(0, LandscapeSeams::Color0, LandscapeSeams::Normal0, LandscapeSeams::Rmaos0, LandscapeSeams::ExtraWeights.x) \
-	LANDSCAPE_SEAMS_BLEND_EXTRA(1, LandscapeSeams::Color1, LandscapeSeams::Normal1, LandscapeSeams::Rmaos1, LandscapeSeams::ExtraWeights.y)
+#define LANDSCAPE_SEAMS_BLEND_EXTRAS                                                                                                                       \
+	LANDSCAPE_SEAMS_BLEND_EXTRA(0, LandscapeSeams::Color0, LandscapeSeams::Normal0, LandscapeSeams::Aux0, LandscapeSeams::ExtraWeights.x)                  \
+	LANDSCAPE_SEAMS_BLEND_EXTRA(1, LandscapeSeams::Color1, LandscapeSeams::Normal1, LandscapeSeams::Aux1, LandscapeSeams::ExtraWeights.y)                  \
+	LANDSCAPE_SEAMS_BLEND_EXTRA(2, LandscapeSeams::Color2, LandscapeSeams::Normal2, LandscapeSeams::Aux2, LandscapeSeams::ExtraWeights.z)                  \
+	LANDSCAPE_SEAMS_BLEND_EXTRA(3, LandscapeSeams::Color3, LandscapeSeams::Normal3, LandscapeSeams::Aux3, LandscapeSeams::ExtraWeights.w)
 
 #endif

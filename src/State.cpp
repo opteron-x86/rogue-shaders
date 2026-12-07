@@ -12,7 +12,6 @@
 #include "CSEditor/SceneManager/SceneSettingsManager.h"
 #include "Deferred.h"
 #include "EngineFixes/LODBlendRingFix.h"
-#include "EngineFixes/LandscapeSeamsFix.h"
 #include "EngineFixes/SunShadowMaskFix.h"
 #include "FeatureIssues.h"
 #include "Features/CSEditor.h"
@@ -31,6 +30,7 @@
 #include "Features/Skin.h"
 #include "Features/SkySync.h"
 #include "Features/Skylighting.h"
+#include "Features/SnowDeformation.h"
 #include "Features/TerrainBlending.h"
 #include "Features/TerrainHelper.h"
 #include "Features/TreeWind.h"
@@ -195,6 +195,11 @@ void State::Draw()
 		if (terrainBlending.loaded && terrainBlending.settings.Enabled) {
 			ZoneScopedN("TerrainBlending::TerrainShaderHacks");
 			terrainBlending.TerrainShaderHacks();
+		}
+
+		if (globals::features::snowDeformation.loaded) {
+			ZoneScopedN("SnowDeformation::ApplyDrawState");
+			globals::features::snowDeformation.ApplyDrawState();
 		}
 
 		if (cloudShadows.loaded) {
@@ -406,7 +411,6 @@ void State::Reset()
 	}
 
 	Feature::ForEachLoadedFeature("Reset", [](Feature* feature) { feature->Reset(); });
-	LandscapeSeamsFix::GetInstance().Reset();
 	LODBlendRingFix::GetInstance().Update();
 	SunShadowMaskFix::Update();
 

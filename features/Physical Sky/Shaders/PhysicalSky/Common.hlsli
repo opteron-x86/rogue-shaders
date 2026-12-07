@@ -585,19 +585,32 @@ Texture2D<float4> TexSkyTail : register(t66);
 	}
 
 #	ifndef PS_PREPASS_RSRCS
+#		if defined(PSHADER)
+	Texture2D<float4> TexLightningChannels : register(t54);
+	TextureCube<float4> TexLightningReflection : register(t24);
+#		else
 	Texture2D<float4> TexLightningChannels : register(t113);
 	TextureCube<float4> TexLightningReflection : register(t109);
-	// Volumetric cloud main-view result and shadow volume. Pixel shaders use t110-t112 to avoid feature texture conflicts.
+#		endif
+	// Volumetric cloud main-view result and shadow volume. Pixel shaders use t24/t27/t28/t32-t34/t54 so Landscape Seams owns t104-t121.
 #		if defined(PS_DEFERRED_RSRCS)
 	Texture2D<float> TexVolTr : register(t18);
 	Texture2D<float4> TexVolLum : register(t19);
 	Texture3D<float> TexShadowVolume : register(t20);
 #		else
+#			if defined(PSHADER)
+	Texture2D<float> TexVolTr : register(t32);
+	Texture2D<float4> TexVolLum : register(t33);
+	Texture3D<float> TexShadowVolume : register(t34);
+	TextureCube<float> TexVolCubeTr : register(t27);
+	TextureCube<float4> TexVolCubeLum : register(t28);
+#			else
 	Texture2D<float> TexVolTr : register(t110);
 	Texture2D<float4> TexVolLum : register(t111);
 	Texture3D<float> TexShadowVolume : register(t112);
 	TextureCube<float> TexVolCubeTr : register(t114);
 	TextureCube<float4> TexVolCubeLum : register(t115);
+#			endif
 	TextureCube<float4> TexVolCubeDepth : register(t67);
 #		endif
 

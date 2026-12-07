@@ -86,6 +86,10 @@ namespace Permutation
 		static const uint IsSecunda = (1 << 14);
 		static const uint ProjectedTextureIsSRGB = (1 << 12);
 		static const uint GrassPBR = (1 << 13);
+		static const uint NoSnow = (1 << 15);
+		static const uint NoFoliageTint = (1 << 16);
+		static const uint SnowRooftop = (1 << 17);
+		static const uint SnowLODTree = (1 << 18);
 	}
 
 	namespace ExtraFeatureFlags
