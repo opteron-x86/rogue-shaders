@@ -112,23 +112,13 @@ float ComputeLocalExposure(float3 sceneColor, float baseLogLuminance, float glob
 #endif
 
 #ifdef HAS_EXPOSURE
-cbuffer AutoExposureCB : register(b1)
-{
-	float2 AdaptArea;
-	float2 AdaptationRange;
-	float AdaptLerp;
-	float ExposureCompensation;
-	float PurkinjeStartEV;
-	float PurkinjeMaxEV;
-	float PurkinjeStrength;
-	float ExposureTarget;
+#	include "Common/Random.hlsli"
+#	include "PostProcessing/HistogramAutoExposure/common.hlsli"
 
-	float2 pad;
-};
-
-// ==================== Purkinje Effect ====================
+// ==================== Purkinje & Scotopic Night Vision ====================
 // https://www.ncbi.nlm.nih.gov/pmc/articles/PMC2630540/pdf/nihms80286.pdf
-// Simulates the blue shift of human vision under low light conditions.
+// Simulates local mesopic/scotopic human night vision (Purkinje blue shift,
+// deep-scotopic rod-cone desaturation, and low-light photon/neural grain).
 // Applied AFTER compositing, on the final perceived (exposed) image.
 
 static const float4x3 RGB2LMSR_MATRIX = float4x3(
@@ -170,10 +160,10 @@ float3 PurkinjeShift(float3 c, float nightAdaptation)
 	if (nightAdaptation < 1e-5)
 		return c;
 
-	float4 lmsr = RGB2LMSR(c * logExposure);
+	float4 lmsr = RGB2LMSR(max(c, 0.0) * logExposure);
 
 	float3 lmsr_w_terms = float3(k5, k5, k6) * lmsr.w;
-	float3 denominator = 1 + (.33 / m) * (lmsr.xyz + lmsr_w_terms);
+	float3 denominator = max(1.0 + (.33 / m) * (lmsr.xyz + lmsr_w_terms), 1e-4);
 	float3 g = rsqrt(denominator);
 
 	float g_x_over_m_x = g.x / m.x;
@@ -189,6 +179,25 @@ float3 PurkinjeShift(float3 c, float nightAdaptation)
 	float3 lms_gain = float3(-half_rc_gr + 0.5 * rc_lm, half_rc_gr + 0.5 * rc_lm, rc_by + rc_lm) * nightAdaptation;
 
 	return LMS2RGB(lmsr.rgb + lms_gain) / logExposure;
+}
+
+float3 ApplyScotopicGrain(float3 color, float scotopicWeight, uint2 pixelCoord)
+{
+	if (ScotopicGrainStrength <= 1e-5 || scotopicWeight <= 1e-4)
+		return color;
+
+	uint3 hash = Random::pcg3d(uint3(pixelCoord, AutoExposureFrameCount));
+	// Zero-mean symmetric triangular PDF in (-1, 1) approximates Gaussian photon/neural noise without luminance bias.
+	float u0 = float(hash.x & 0x00FFFFFFu) * (1.0 / 16777216.0);
+	float u1 = float(hash.y & 0x00FFFFFFu) * (1.0 / 16777216.0);
+	float noise = u0 - u1;
+
+	// Photon shot-noise amplitude scales as sqrt(L), giving perceptually uniform grain
+	// across dark shadows while leaving pure black unlifted and suppressing highlights.
+	float luma = max(Color::RGBToLuminance(max(color, 0.0)), 0.0);
+	float shotScale = sqrt(luma) * rcp(1.0 + 4.0 * luma);
+	float delta = noise * (ScotopicGrainStrength * 1.5 * scotopicWeight * shotScale);
+	return max(color + delta.xxx, min(color, 0.0));
 }
 #endif  // HAS_EXPOSURE
 
@@ -371,14 +380,48 @@ float4 PSComposite(FullscreenTriangleVSOutput input) :
 
 	float3 result = sceneColor * globalExposure * localExposure + bloomContrib * globalExposure;
 
-	// Purkinje effect: applied on the final perceived (exposed + composited) image
-	if (PurkinjeStrength > 1e-3) {
-		float avgEV100 = log2(avgLuma) + 3.0;
-		float mix_term = (avgEV100 - PurkinjeMaxEV) / (PurkinjeStartEV - PurkinjeMaxEV);
-		float purkinjeMix = lerp(PurkinjeStrength, 0.0, saturate(mix_term));
+	// Local mesopic/scotopic night vision (Purkinje shift, rod desaturation, and low-light grain):
+	// Applied on the final perceived (exposed + composited) image.
+	[branch] if (PurkinjeStrength > 1e-3)
+	{
+		float avgEV100 = log2(max(avgLuma, 1e-6)) + 3.0;
+		// Smooth dark-adaptation gate driven by global adapted scene luminance.
+		// Full adaptation once avgEV100 enters the Purkinje range (<= PurkinjeStartEV),
+		// fading out over 1.5 stops above PurkinjeStartEV so bright sunlit rooms/exteriors
+		// never get false blue shadows. Preserves exact legacy behavior when PurkinjeLocalWeight == 0.
+		float darkAdaptation = 1.0 - smoothstep(PurkinjeStartEV, PurkinjeStartEV + 1.5, avgEV100);
+		if (darkAdaptation > 1e-4) {
+			float evSpan = max(PurkinjeStartEV - PurkinjeMaxEV, 1e-4);
+			float localWeight = saturate(PurkinjeLocalWeight);
+			float effectiveEV100 = avgEV100;
+			if (localWeight > 1e-4) {
+				// Back-divide exposed linear color by globalExposure to recover pre-exposed
+				// scene luminance in the exact same EV100 calibration as avgEV100.
+				float localLuma = max(Color::RGBToLuminance(max(result, 0.0)), 0.0) / max(globalExposure, 1e-6);
+				float localEV100 = log2(max(localLuma, 1e-6)) + 3.0;
+				effectiveEV100 = lerp(avgEV100, localEV100, localWeight);
+			}
 
-		if (purkinjeMix > 1e-3)
-			result = PurkinjeShift(result, purkinjeMix);
+			float scotopicFactor = (1.0 - saturate((effectiveEV100 - PurkinjeMaxEV) / evSpan)) * darkAdaptation;
+			if (scotopicFactor > 1e-4) {
+				// Smooth envelope prevents a single-frame pop when presets blend PurkinjeStrength across 1e-3.
+				float strengthEnvelope = smoothstep(0.0, 0.15, PurkinjeStrength);
+				float deepScotopic = scotopicFactor * scotopicFactor * strengthEnvelope;
+
+				// Smooth physiological rod-cone chromatic attenuation in deep scotopic luminance.
+				float desatAmount = saturate(ScotopicDesaturation) * deepScotopic;
+				if (desatAmount > 1e-4) {
+					float luma = Color::RGBToLuminance(max(result, 0.0));
+					result = lerp(result, luma.xxx, desatAmount);
+				}
+
+				float purkinjeMix = PurkinjeStrength * scotopicFactor;
+				if (purkinjeMix > 1e-3)
+					result = PurkinjeShift(result, purkinjeMix);
+
+				result = ApplyScotopicGrain(result, deepScotopic, tid);
+			}
+		}
 	}
 #else
 	// No global exposure

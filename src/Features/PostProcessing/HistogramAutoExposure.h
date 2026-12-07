@@ -30,13 +30,17 @@ struct HistogramAutoExposure : public PostProcessFeature
 
 		float AdaptSpeed = 1.5f;
 
-		// purkinje
+		// purkinje / mesopic-scotopic night vision
 		float PurkinjeStartEV = 1.5f;  // Scene EV100 before exposure, same calibration as AdaptationRange.
 		float PurkinjeMaxEV = -1.f;    // Scene EV100 before exposure.
 		float PurkinjeStrength = 0.f;
+		float PurkinjeLocalWeight = 0.75f;     // Blends global dark-adaptation EV100 with per-pixel pre-exposed EV100.
+		float ScotopicDesaturation = 0.35f;    // Rod-cone chromatic attenuation in deep scotopic luminance.
+		float ScotopicGrainStrength = 0.015f;  // Temporally animated low-light photon/neural grain in rod-dominated shadows.
 	} settings;
 
 	// buffers
+	// Mirrors AutoExposureCB in features/Post Processing/Shaders/PostProcessing/HistogramAutoExposure/common.hlsli.
 	struct alignas(16) AutoExposureCB
 	{
 		float2 AdaptArea;
@@ -47,11 +51,20 @@ struct HistogramAutoExposure : public PostProcessFeature
 		float PurkinjeMaxEV;
 		float PurkinjeStrength;
 		float ExposureTarget;  // Metered luminance after exposure, before tone mapping.
+		float PurkinjeLocalWeight;
+		float ScotopicDesaturation;
+		float ScotopicGrainStrength;
+		uint32_t AutoExposureFrameCount;
 
 		float pad[2];
 	};
-	static_assert(sizeof(AutoExposureCB) == 48);
+	STATIC_ASSERT_ALIGNAS_16(AutoExposureCB);
+	static_assert(sizeof(AutoExposureCB) == 64);
 	static_assert(offsetof(AutoExposureCB, ExposureTarget) == 36);
+	static_assert(offsetof(AutoExposureCB, PurkinjeLocalWeight) == 40);
+	static_assert(offsetof(AutoExposureCB, ScotopicDesaturation) == 44);
+	static_assert(offsetof(AutoExposureCB, ScotopicGrainStrength) == 48);
+	static_assert(offsetof(AutoExposureCB, AutoExposureFrameCount) == 52);
 	std::unique_ptr<ConstantBuffer> autoExposureCB = nullptr;
 	std::unique_ptr<StructuredBuffer> histogramSB = nullptr;
 	std::unique_ptr<StructuredBuffer> adaptationSB = nullptr;

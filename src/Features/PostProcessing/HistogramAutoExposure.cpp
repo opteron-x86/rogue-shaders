@@ -15,7 +15,10 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	AdaptSpeed,
 	PurkinjeStartEV,
 	PurkinjeMaxEV,
-	PurkinjeStrength)
+	PurkinjeStrength,
+	PurkinjeLocalWeight,
+	ScotopicDesaturation,
+	ScotopicGrainStrength)
 
 bool HistogramAutoExposure::IsActive() const
 {
@@ -150,6 +153,15 @@ void HistogramAutoExposure::DrawSettings()
 	ImGui::SliderFloat(T("feature.post_processing.histogram_auto_exposure.max_effect_ev", "Max Effect EV100"), &settings.PurkinjeMaxEV, -7.f, 3.f, "%.2f EV100");
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextUnformatted(T("feature.post_processing.histogram_auto_exposure.from_this_point_onward_the_purkinje_effect_remains", "From this point onward, the Purkinje effect remains the greatest."));
+	ImGui::SliderFloat(T("feature.post_processing.histogram_auto_exposure.purkinje_local_weight", "Local Adaptation Weight"), &settings.PurkinjeLocalWeight, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted(T("feature.post_processing.histogram_auto_exposure.purkinje_local_weight_tooltip", "Blends global scene dark adaptation with per-pixel luminance so torches, fires, and spells stay warm photopic while dark shadows shift into mesopic/scotopic vision. Set to 0 for legacy global-only Purkinje."));
+	ImGui::SliderFloat(T("feature.post_processing.histogram_auto_exposure.scotopic_desaturation", "Scotopic Desaturation"), &settings.ScotopicDesaturation, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted(T("feature.post_processing.histogram_auto_exposure.scotopic_desaturation_tooltip", "Attenuates chromatic saturation in deep rod-dominated shadows to match physiological scotopic vision."));
+	ImGui::SliderFloat(T("feature.post_processing.histogram_auto_exposure.scotopic_grain_strength", "Scotopic Grain Strength"), &settings.ScotopicGrainStrength, 0.f, 0.1f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted(T("feature.post_processing.histogram_auto_exposure.scotopic_grain_strength_tooltip", "Adds subtle temporally animated low-light photon/neural grain strictly in rod-dominated shadows. Bright sunlit and torchlit pixels receive zero grain."));
 
 	if (ImGui::CollapsingHeader(T("feature.post_processing.histogram_auto_exposure.histogram", "Histogram"))) {
 		histogramReadbackRequested = true;
@@ -253,6 +265,10 @@ void HistogramAutoExposure::RestoreDefaultSettings()
 void HistogramAutoExposure::LoadSettings(json& o_json)
 {
 	settings = o_json;
+	settings.PurkinjeStrength = std::isfinite(settings.PurkinjeStrength) ? std::max(settings.PurkinjeStrength, 0.f) : 0.f;
+	settings.PurkinjeLocalWeight = std::isfinite(settings.PurkinjeLocalWeight) ? std::clamp(settings.PurkinjeLocalWeight, 0.f, 1.f) : 0.75f;
+	settings.ScotopicDesaturation = std::isfinite(settings.ScotopicDesaturation) ? std::clamp(settings.ScotopicDesaturation, 0.f, 1.f) : 0.35f;
+	settings.ScotopicGrainStrength = std::isfinite(settings.ScotopicGrainStrength) ? std::clamp(settings.ScotopicGrainStrength, 0.f, 0.1f) : 0.015f;
 }
 
 void HistogramAutoExposure::SaveSettings(json& o_json)
@@ -355,8 +371,13 @@ void HistogramAutoExposure::Draw(TextureInfo& inout_tex)
 		.ExposureCompensation = exp2(parameters.CompensationEV),
 		.PurkinjeStartEV = settings.PurkinjeStartEV,
 		.PurkinjeMaxEV = settings.PurkinjeMaxEV,
-		.PurkinjeStrength = settings.PurkinjeStrength,
+		.PurkinjeStrength = std::max(settings.PurkinjeStrength, 0.f),
 		.ExposureTarget = parameters.ExposureTarget,
+		.PurkinjeLocalWeight = std::clamp(settings.PurkinjeLocalWeight, 0.f, 1.f),
+		.ScotopicDesaturation = std::clamp(settings.ScotopicDesaturation, 0.f, 1.f),
+		.ScotopicGrainStrength = std::clamp(settings.ScotopicGrainStrength, 0.f, 0.1f),
+		.AutoExposureFrameCount = state->frameCount,
+		.pad = { 0.f, 0.f },
 	};
 	autoExposureCB->Update(cbData);
 
