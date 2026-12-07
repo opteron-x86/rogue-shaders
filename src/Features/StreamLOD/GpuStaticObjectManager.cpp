@@ -1026,9 +1026,17 @@ void GpuStaticObjectManager::ClearPixelShaderCache()
 		staticPSDeferred_->Release();
 		staticPSDeferred_ = nullptr;
 	}
+	if (staticPSDeferredOpaque_) {
+		staticPSDeferredOpaque_->Release();
+		staticPSDeferredOpaque_ = nullptr;
+	}
 	if (staticPSForward_) {
 		staticPSForward_->Release();
 		staticPSForward_ = nullptr;
+	}
+	if (staticPSForwardOpaque_) {
+		staticPSForwardOpaque_->Release();
+		staticPSForwardOpaque_ = nullptr;
 	}
 	if (staticPSDepth_) {
 		staticPSDepth_->Release();
@@ -1272,20 +1280,26 @@ ID3D11VertexShader* GpuStaticObjectManager::GetStaticVS(StaticVsKind kind)
 	return *slotPtr;
 }
 
-ID3D11PixelShader* GpuStaticObjectManager::GetStaticPS(bool deferredPass, bool reverseZ)
+ID3D11PixelShader* GpuStaticObjectManager::GetStaticPS(bool deferredPass, bool reverseZ, bool opaqueNoDiscard)
 {
 	if (cachedPSReverseZ_ != reverseZ) {
 		ClearPixelShaderCache();
 		cachedPSReverseZ_ = reverseZ;
 	}
-	ID3D11PixelShader*& slot = deferredPass ? staticPSDeferred_ : staticPSForward_;
+	ID3D11PixelShader*& slot = deferredPass
+		? (opaqueNoDiscard ? staticPSDeferredOpaque_ : staticPSDeferred_)
+		: (opaqueNoDiscard ? staticPSForwardOpaque_ : staticPSForward_);
 	if (!slot) {
 		std::vector<std::pair<const char*, const char*>> defines;
 		streamlod::host::AppendHostShaderDefines(defines, deferredPass, reverseZ);
+		if (opaqueNoDiscard) {
+			defines.push_back({ "STATIC_NO_DISCARD", "1" });
+		}
 		slot = static_cast<ID3D11PixelShader*>(
 			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\StaticObject3D.hlsl", defines, "ps_5_0"));
 		if (!slot) {
-			logger::error("[StreamLOD] Failed to compile StaticObject3D.hlsl (ps_5_0, deferred={}, reverseZ={})", deferredPass, reverseZ);
+			logger::error("[StreamLOD] Failed to compile StaticObject3D.hlsl (ps_5_0, deferred={}, reverseZ={}, opaque={})",
+				deferredPass, reverseZ, opaqueNoDiscard);
 		}
 	}
 	return slot;
@@ -4884,10 +4898,11 @@ bool GpuStaticObjectManager::Render(ID3D11DeviceContext* ctx, const StaticRender
 
 		// Compute conservative distance threshold at which ANY instance of this variant enters
 		// `ComputeStaticDistanceAndTierFade` dither fade (either pixel-size ramp [minPx .. 1.65*minPx]
-		// or the final 8% horizon dissolve). In DepthPrepass, variants entering dither fade MUST NOT
-		// use NullPS solid depth, or deferred color dither-discards leave bright unshaded white blocks!
+		// or the final 8% horizon dissolve). Needed in both DepthPrepass (NullPS vs DepthAlpha)
+		// and Color passes (STATIC_NO_DISCARD Early-Z PS vs Discard PS).
+		const bool needFadeTracking = isDepthPrepass || !input.prepassFullStaticDepth;
 		float ditherFadeStartDistSq = 1e30f;
-		if (isDepthPrepass) {
+		if (needFadeTracking) {
 			if (vDoPixelCull) {
 				const float pxFadeWidth = std::max(vMinPx * 0.65f, 1.0f);
 				const float pxFadeTop = (vMinPx + pxFadeWidth) * 1.05f;
@@ -4901,7 +4916,7 @@ bool GpuStaticObjectManager::Render(ID3D11DeviceContext* ctx, const StaticRender
 				ditherFadeStartDistSq = std::min(ditherFadeStartDistSq, horizonStart * horizonStart);
 			}
 		}
-		bool variantDistFading = isDepthPrepass && !hasValidCamPos && (ditherFadeStartDistSq < 1e29f);
+		bool variantDistFading = needFadeTracking && !hasValidCamPos && (ditherFadeStartDistSq < 1e29f);
 
 		std::array<bool, kStaticLodTierCount> wantTier{ false, false, false };
 
@@ -4961,7 +4976,7 @@ bool GpuStaticObjectManager::Render(ID3D11DeviceContext* ctx, const StaticRender
 				const bool needMaxDist =
 					(tiers.farLodDistSq > 1.0f && !wantTier[1]) ||
 					(tiers.ultraFarLodDistSq > 1.0f && !wantTier[2]) ||
-					(isDepthPrepass && !variantDistFading && ditherFadeStartDistSq < 1e29f);
+					(needFadeTracking && !variantDistFading && ditherFadeStartDistSq < 1e29f);
 				if (needMaxDist) {
 					const float fx = std::max(std::abs(camPos.x - vc.box.min.x), std::abs(vc.box.max.x - camPos.x));
 					const float fy = std::max(std::abs(camPos.y - vc.box.min.y), std::abs(vc.box.max.y - camPos.y));
@@ -4974,14 +4989,14 @@ bool GpuStaticObjectManager::Render(ID3D11DeviceContext* ctx, const StaticRender
 					if (tiers.ultraFarLodDistSq > 1.0f && maxDistSq >= tiers.ultraFarLodDistSq) {
 						wantTier[2] = true;
 					}
-					if (isDepthPrepass && maxDistSq >= ditherFadeStartDistSq) {
+					if (needFadeTracking && maxDistSq >= ditherFadeStartDistSq) {
 						variantDistFading = true;
 					}
 				}
 				if (wantTier[0] &&
 					(tiers.farLodDistSq <= 1.0f || wantTier[1]) &&
 					(tiers.ultraFarLodDistSq <= 1.0f || wantTier[2]) &&
-					(!isDepthPrepass || variantDistFading || ditherFadeStartDistSq >= 1e29f)) {
+					(!needFadeTracking || variantDistFading || ditherFadeStartDistSq >= 1e29f)) {
 					break;
 				}
 			}
@@ -5010,7 +5025,7 @@ bool GpuStaticObjectManager::Render(ID3D11DeviceContext* ctx, const StaticRender
 					wantTier[1] = (tiers.farLodDistSq > 1.0f) && (maxDistSq >= tiers.farLodDistSq) &&
 						(tiers.ultraFarLodDistSq <= 1.0f || minDistSq <= tiers.midMaxDistSq);
 					wantTier[2] = (tiers.ultraFarLodDistSq > 1.0f) && (maxDistSq >= tiers.ultraFarLodDistSq);
-					if (isDepthPrepass && maxDistSq >= ditherFadeStartDistSq) {
+					if (needFadeTracking && maxDistSq >= ditherFadeStartDistSq) {
 						variantDistFading = true;
 					}
 				}
@@ -5078,8 +5093,14 @@ bool GpuStaticObjectManager::Render(ID3D11DeviceContext* ctx, const StaticRender
 				continue; // Pure NullPS solid occluders only
 			}
 			const bool doubleSided = (sub.materialFlags & StaticMeshMaterialFlags::DoubleSided) != 0u;
-			const bool needsDepthPs = isDepthPrepass ? (alphaTest || variantAnyDitherFade) : alphaTest;
-			const std::uint32_t bKey = (needsDepthPs ? 2u : 0u) | (doubleSided ? 1u : 0u);
+			// Under Full Static DepthPrepass (Mode 3) with read-only EQUAL depth state, StaticDepth
+			// already rejected all alpha-tested & dithered pixels so ALL 4 buckets run the zero-discard
+			// Early-Z PS. Otherwise, route opaque non-fading submeshes to buckets 0/1 (Early-Z PS)
+			// and alpha-tested or fading submeshes to buckets 2/3 (Discard PS).
+			const bool needsDiscardPs = (!isDepthPrepass && input.prepassFullStaticDepth && input.dsDepthEqual)
+				? false
+				: (alphaTest || variantAnyDitherFade);
+			const std::uint32_t bKey = (needsDiscardPs ? 2u : 0u) | (doubleSided ? 1u : 0u);
 			auto& dstBucket = drawBuckets_[bKey];
 			for (std::uint32_t t = 0u; t < kStaticLodTierCount; ++t) {
 				if (wantTier[t] && sub.indexCount[t] > 0u) {
@@ -5141,6 +5162,8 @@ bool GpuStaticObjectManager::Render(ID3D11DeviceContext* ctx, const StaticRender
 	ID3D11VertexShader* vsDepthAlpha = nullptr;
 	ID3D11VertexShader* vsColor = nullptr;
 	ID3D11PixelShader* ps = nullptr;
+	ID3D11PixelShader* psOpaque = nullptr;
+	const bool usePrepassDepthEqual = !isDepthPrepass && input.prepassFullStaticDepth && input.dsDepthEqual != nullptr;
 	if (isDepthPrepass) {
 		const bool hasNullBuckets = !drawBuckets_[0].empty() || !drawBuckets_[1].empty();
 		const bool hasAlphaBuckets = !drawBuckets_[2].empty() || !drawBuckets_[3].empty();
@@ -5159,9 +5182,22 @@ bool GpuStaticObjectManager::Render(ID3D11DeviceContext* ctx, const StaticRender
 		}
 	} else {
 		vsColor = GetStaticVS(isDeferredColor ? StaticVsKind::Deferred : StaticVsKind::Forward);
-		ps = GetStaticPS(isDeferredColor, input.reverseZ);
-		if (!vsColor || !ps) {
+		const bool hasOpaqueBuckets = !drawBuckets_[0].empty() || !drawBuckets_[1].empty();
+		const bool hasDiscardBuckets = !drawBuckets_[2].empty() || !drawBuckets_[3].empty();
+		if (!vsColor) {
 			return false;
+		}
+		if (hasOpaqueBuckets) {
+			psOpaque = GetStaticPS(isDeferredColor, input.reverseZ, true);
+			if (!psOpaque) {
+				return false;
+			}
+		}
+		if (hasDiscardBuckets) {
+			ps = GetStaticPS(isDeferredColor, input.reverseZ, false);
+			if (!ps) {
+				return false;
+			}
 		}
 	}
 
@@ -5252,10 +5288,12 @@ bool GpuStaticObjectManager::Render(ID3D11DeviceContext* ctx, const StaticRender
 		ctx->PSSetConstantBuffers(1, 1, fallbackDrawCB);
 	}
 	if (!isDepthPrepass) {
-		ctx->PSSetShader(ps, nullptr, 0);
 		ctx->PSSetConstantBuffers(3, 1, frameCB);
 		ctx->PSSetConstantBuffers(4, 3, hostPSCBs);
 		ctx->PSSetConstantBuffers(12, 1, perFrameCB);
+		if (usePrepassDepthEqual) {
+			ctx->OMSetDepthStencilState(input.dsDepthEqual, 0u);
+		}
 	}
 	ID3D11SamplerState* samplers[2]{ anisoSamp, linearSamp };
 	ctx->PSSetSamplers(0, isDepthPrepass ? 1u : 2u, samplers);
@@ -5267,16 +5305,14 @@ bool GpuStaticObjectManager::Render(ID3D11DeviceContext* ctx, const StaticRender
 	ID3D11ShaderResourceView* fallbackBlack = fallbackBlackSRV_.get();
 
 	// Optimal state-transition bucket ordering:
-	//   DepthPrepass:      0(NullPS,Solid) -> 1(NullPS,Double) -> 3(AlphaPS,Double) -> 2(AlphaPS,Solid)
-	//                      (at most 1 PSSetShader switch, 1-2 RSSetState switches!)
-	//   Color/Reflections: 0(Opaque,Solid) -> 2(Alpha,Solid)   -> 1(Opaque,Double)  -> 3(Alpha,Double)
-	//                      (0 PSSetShader switches, at most 1 RSSetState switch!)
-	static constexpr std::uint32_t kDepthBucketOrder[4]{ 0u, 1u, 3u, 2u };
-	static constexpr std::uint32_t kColorBucketOrder[4]{ 0u, 2u, 1u, 3u };
-	const std::uint32_t* bucketOrder = isDepthPrepass ? kDepthBucketOrder : kColorBucketOrder;
+	//   Both passes draw Early-Z opaque buckets (0, 1) FIRST, then discard/alpha buckets (3, 2)
+	//   for at most 1 PS switch and 1-2 RS switches while maximizing hardware Hi-Z/Early-Z rejection!
+	static constexpr std::uint32_t kBucketOrder[4]{ 0u, 1u, 3u, 2u };
+	const std::uint32_t* bucketOrder = kBucketOrder;
 
 	int lastDoubleSided = -1;
 	int lastDepthNullPs = -1;
+	int lastColorOpaquePs = -1;
 	ID3D11ShaderResourceView* lastVertSRV = nullptr;
 	ID3D11Buffer* lastIndexBuf = nullptr;
 	ID3D11ShaderResourceView* lastPsSRVs[4]{ nullptr, nullptr, nullptr, nullptr };
@@ -5301,6 +5337,12 @@ bool GpuStaticObjectManager::Render(ID3D11DeviceContext* ctx, const StaticRender
 			ctx->PSSetShader(wantNullPs ? nullptr : ps, nullptr, 0);
 			lastDepthNullPs = wantNullPs;
 			lastPsSRVs[0] = nullptr;
+		} else if (!isDepthPrepass) {
+			const int wantOpaquePs = ((bKey & 2u) == 0u) ? 1 : 0;
+			if (wantOpaquePs != lastColorOpaquePs) {
+				ctx->PSSetShader(wantOpaquePs ? psOpaque : ps, nullptr, 0);
+				lastColorOpaquePs = wantOpaquePs;
+			}
 		}
 
 		for (const std::uint32_t packed : bucket) {
@@ -5370,6 +5412,9 @@ bool GpuStaticObjectManager::Render(ID3D11DeviceContext* ctx, const StaticRender
 		}
 	}
 
+	if (usePrepassDepthEqual && input.dsRestore) {
+		ctx->OMSetDepthStencilState(input.dsRestore, 0u);
+	}
 	ID3D11ShaderResourceView* nullVsSRVs[3]{ nullptr, nullptr, nullptr };
 	ID3D11ShaderResourceView* nullPsSRVs[4]{ nullptr, nullptr, nullptr, nullptr };
 	ctx->VSSetShaderResources(0, 3, nullVsSRVs);

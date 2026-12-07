@@ -22,28 +22,25 @@
 namespace StreamLODHost
 {
 	// Converts an sRGB/authoring albedo color into the host's working lighting space.
+	// Uses LambertAlbedo (never Color::Albedo) because StreamLOD compiles with TRUE_PBR=1
+	// while sampling standard non-_SRGB diffuse textures: under gamma-space lighting
+	// (!ENABLE_LL, e.g. Effects 11), Color::Albedo would apply LinearToGamma22 a second time.
 	float3 AlbedoToWorking(float3 srgbColor)
 	{
 #if defined(STREAMLOD_HOST_CS_COLOR_MANAGEMENT)
-		return Color::Albedo(ColorManagement::DiffuseToWorking(srgbColor));
+		return Color::LambertAlbedo(ColorManagement::DiffuseToWorking(srgbColor));
 #else
 		return Color::Diffuse(srgbColor);
 #endif
 	}
 
 	// Converts an sRGB TruePBR diffuse texture into the host's working lighting space
-	// (matches hardware _SRGB decode + Effects11 ColorPow in Lighting.hlsl across both
-	// Bottled-Shaders and upstream skyrim-community-shaders without Linear Lighting curve).
+	// (matches sRGB decode + Effects11 ColorPow without Linear Lighting diffuse curve or
+	// double-gamma encoding under !ENABLE_LL).
 	float3 PbrAlbedoToWorking(float3 srgbColor)
 	{
 #if defined(STREAMLOD_HOST_CS_COLOR_MANAGEMENT)
-		float3 c = ColorManagement::SRGBToWorking(srgbColor);
-#	if defined(EFFECTS11)
-		if (SharedData::enbSettings.Enable) {
-			c = pow(max(abs(c), float3(1e-5f, 1e-5f, 1e-5f)), max(SharedData::enbSettings.ColorPow, 0.01f));
-		}
-#	endif
-		return c;
+		return Color::LambertAlbedo(ColorManagement::SRGBToWorking(srgbColor));
 #else
 		return Color::Diffuse(srgbColor);
 #endif
@@ -60,10 +57,13 @@ namespace StreamLODHost
 	}
 
 	// Evaluates the host's directional sun/moon light intensity matching Linear Lighting & Effects11.
+	// StreamLOD uses Lambertian diffuse (no 1/PI PBR BRDF division), so under upstream CS
+	// ColorManagement we intentionally avoid Color::DirectionalLight's TRUE_PBR PI multiplier
+	// (which is PI when !ENABLE_LL and would over-expose distant LOD by 3.14x under Effects 11).
 	float3 EvaluateDirectionalLightColor()
 	{
 #if defined(STREAMLOD_HOST_CS_COLOR_MANAGEMENT)
-		return Color::DirectionalLight(SharedData::DirLightColor.xyz) * Color::BRDFScale;
+		return SharedData::DirLightColor.xyz * SharedData::linearLightingSettings.directionalLightMult * Color::BRDFScale;
 #else
 		float llDirLightMult =
 			(SharedData::linearLightingSettings.enableLinearLighting &&

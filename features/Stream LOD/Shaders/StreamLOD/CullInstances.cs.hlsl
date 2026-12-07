@@ -165,7 +165,7 @@ void main(uint3 tid : SV_DispatchThreadID)
 				const float mipScale = exp2((float)level);
 				const float2 tcL = tc / mipScale;
 				const float rTL = rTexels / mipScale;
-				const int2 dimL = max(int2(ceil(hiZSize / mipScale)), int2(1, 1));
+				const int2 dimL = max(int2(hiZSize) >> level, int2(1, 1));
 
 				const int2 t0 = int2(floor(tcL - rTL));
 				const int2 t1 = int2(floor(tcL + rTL));

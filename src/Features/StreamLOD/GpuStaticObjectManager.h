@@ -251,6 +251,9 @@ struct StaticRenderInput
 	bool forceFarLod = false;
 	bool depthOccluderOnly = false;    // When true in DepthPrepass, only render large solid occluders (NullPS)
 	float occluderMinRadius = 384.0f;  // Dynamic occluder threshold for DepthPrepass occluder-only mode
+	bool prepassFullStaticDepth = false; // True in DeferredColor when DepthPrepass Mode 3 wrote ALL static depths
+	ID3D11DepthStencilState* dsDepthEqual = nullptr; // Read-only EQUAL depth state paired with prepassFullStaticDepth
+	ID3D11DepthStencilState* dsRestore = nullptr;    // Depth state to restore after prepassFullStaticDepth draw
 	ActiveCellGrid activeCells{};
 	bool enableActiveCellCull = false;
 };
@@ -770,7 +773,7 @@ private:
 	ID3D11ComputeShader* GetCullCS(bool reverseZ);
 	ID3D11ComputeShader* GetFinalizeCS();
 	ID3D11VertexShader* GetStaticVS(StaticVsKind kind);
-	ID3D11PixelShader* GetStaticPS(bool deferredPass, bool reverseZ);
+	ID3D11PixelShader* GetStaticPS(bool deferredPass, bool reverseZ, bool opaqueNoDiscard = false);
 	ID3D11PixelShader* GetStaticDepthPS(bool reverseZ);
 
 	StaticObjectConfig config_{};
@@ -874,7 +877,9 @@ private:
 	ID3D11VertexShader* staticVSDepthAlpha_ = nullptr;
 	ID3D11VertexShader* staticVSDepthNull_ = nullptr;
 	ID3D11PixelShader* staticPSDeferred_ = nullptr;
+	ID3D11PixelShader* staticPSDeferredOpaque_ = nullptr;
 	ID3D11PixelShader* staticPSForward_ = nullptr;
+	ID3D11PixelShader* staticPSForwardOpaque_ = nullptr;
 	ID3D11PixelShader* staticPSDepth_ = nullptr;
 	bool cachedPSReverseZ_ = false;
 

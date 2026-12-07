@@ -2589,6 +2589,16 @@ void StreamLOD::SetupResources()
 
 void StreamLOD::Reset()
 {
+#if STREAMLOD_HOST_HAS_LINEAR_LIGHTING
+	const bool curLinearLighting = streamlod::host::IsHostLinearLightingActive(globals::features::linearLighting);
+	if (lastLinearLightingState_ >= 0 && (lastLinearLightingState_ != 0) != curLinearLighting) {
+		logger::info("[StreamLOD] Linear Lighting active state changed ({} -> {}); clearing StreamLOD shader cache",
+			lastLinearLightingState_ != 0, curLinearLighting);
+		ClearShaderCache();
+	}
+	lastLinearLightingState_ = curLinearLighting ? 1 : 0;
+#endif
+
 	// HiZPyramid resizes automatically on resolution change.
 	prepassCullValid_ = false;
 	prepassStaticCullValid_ = false;
@@ -3918,6 +3928,13 @@ bool StreamLOD::CreatePipelineStates(ID3D11Device* device)
 		ds.DepthFunc = D3D11_COMPARISON_GREATER_EQUAL;
 		if (FAILED(device->CreateDepthStencilState(&ds, dsStateReverseZ_.put()))) return false;
 		Util::SetResourceName(dsStateReverseZ_.get(), "StreamLOD::DS_ReverseZ");
+
+		D3D11_DEPTH_STENCIL_DESC dsEq{};
+		dsEq.DepthEnable = TRUE;
+		dsEq.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+		dsEq.DepthFunc = D3D11_COMPARISON_EQUAL;
+		if (FAILED(device->CreateDepthStencilState(&dsEq, dsStateDepthEqual_.put()))) return false;
+		Util::SetResourceName(dsStateDepthEqual_.get(), "StreamLOD::DS_DepthEqual");
 	}
 	{
 		D3D11_RASTERIZER_DESC rs{};
@@ -3979,8 +3996,8 @@ bool StreamLOD::CreatePipelineStates(ID3D11Device* device)
 		sd.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
 		sd.AddressV = D3D11_TEXTURE_ADDRESS_WRAP;
 		sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
-		sd.MipLODBias = -0.5f;
-		sd.MaxAnisotropy = 8u;
+		sd.MipLODBias = -0.25f;
+		sd.MaxAnisotropy = 4u;
 		sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
 		if (FAILED(device->CreateSamplerState(&sd, anisoWrapSampler_.put()))) return false;
 	}
@@ -5528,6 +5545,14 @@ void StreamLOD::RenderWorldPass(
 				sr.forceFarLod = !isPrimaryView;
 				sr.depthOccluderOnly = isDepthPrepass && (depthPrepassMode == 2u);
 				sr.occluderMinRadius = settings.StaticOccluderMinRadius;
+				sr.prepassFullStaticDepth =
+					isDeferredColor &&
+					hasPrepassDepthThisFrame &&
+					prepassHasStatics_ &&
+					prepassStaticCullValid_ &&
+					(depthPrepassMode >= 3u);
+				sr.dsDepthEqual = dsStateDepthEqual_.get();
+				sr.dsRestore = manualReverseDS ? dsStateReverseZ_.get() : dsStateStandardZ_.get();
 				sr.activeCells = isPrimaryView ? cullGrid : liveGrid;
 				sr.enableActiveCellCull = settings.EnableActiveCellCulling;
 				(void)staticObjectManager_.Render(ctx, sr);

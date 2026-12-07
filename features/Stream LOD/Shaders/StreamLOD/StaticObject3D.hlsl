@@ -238,7 +238,8 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 	const float3 localPos = StreamLODRotateQuat(meshPos * scale, inst.rotQuat);
 	const float3 absWorldPos = inst.posAndScale.xyz + localPos;
 	const float4 worldPos = float4(absWorldPos - StreamLODCameraPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz, 1.0f);
-	vsout.Position = mul(StreamLODCameraViewProj(StreamLODGetEyeIndex(RenderFlags)), worldPos);
+	precise float4 clipPos = mul(StreamLODCameraViewProj(StreamLODGetEyeIndex(RenderFlags)), worldPos);
+	vsout.Position = clipPos;
 	return vsout;
 }
 
@@ -264,7 +265,8 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 	const float3 absWorldPos = inst.posAndScale.xyz + localPos;
 	const float4 worldPos = float4(absWorldPos - StreamLODCameraPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz, 1.0f);
 
-	vsout.Position = mul(StreamLODCameraViewProj(StreamLODGetEyeIndex(RenderFlags)), worldPos);
+	precise float4 clipPos = mul(StreamLODCameraViewProj(StreamLODGetEyeIndex(RenderFlags)), worldPos);
+	vsout.Position = clipPos;
 	vsout.TexCoord = UvMinAndRange.xy +
 		float2((float)(v.packedUv & 0xFFFFu), (float)(v.packedUv >> 16u)) * (1.0f / 65535.0f) * UvMinAndRange.zw;
 
@@ -360,7 +362,8 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 	const float4 worldPos = float4(absWorldPos - StreamLODCameraPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz, 1.0f);
 	const float4 prevWorldPos = float4(prevAbsWorldPos - StreamLODCameraPreviousPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz, 1.0f);
 
-	vsout.Position = mul(StreamLODCameraViewProj(StreamLODGetEyeIndex(RenderFlags)), worldPos);
+	precise float4 clipPos = mul(StreamLODCameraViewProj(StreamLODGetEyeIndex(RenderFlags)), worldPos);
+	vsout.Position = clipPos;
 	vsout.WorldPosition = worldPos;
 	vsout.PreviousWorldPosition = prevWorldPos;
 	vsout.NormalWS = normalWS;
@@ -518,6 +521,9 @@ struct PS_OUTPUT
 #		endif
 };
 
+#		if defined(STATIC_NO_DISCARD)
+[earlydepthstencil]
+#		endif
 PS_OUTPUT main(VS_OUTPUT input, bool isFrontFace : SV_IsFrontFace)
 {
 	PS_OUTPUT psout = (PS_OUTPUT)0;
@@ -532,6 +538,7 @@ PS_OUTPUT main(VS_OUTPUT input, bool isFrontFace : SV_IsFrontFace)
 	const float4 tex = TexDiffuse.SampleGrad(AnisoWrapSampler, input.TexCoord, duv1, duv2);
 
 	const bool alphaTest = (MaterialFlags & kMatFlagAlphaTest) != 0u;
+#		if !defined(STATIC_NO_DISCARD)
 	if (alphaTest) {
 		float alphaVal = tex.a;
 		if ((MaterialFlags & kMatFlagHasVertexAlpha) != 0u) {
@@ -557,6 +564,9 @@ PS_OUTPUT main(VS_OUTPUT input, bool isFrontFace : SV_IsFrontFace)
 			discard;
 		}
 	}
+#		endif
+
+	const float viewDist = length(input.WorldPosition.xyz);
 
 	float3 geoNormalWS = (dot(input.NormalWS, input.NormalWS) > 1e-6f)
 		? normalize(input.NormalWS)
@@ -566,7 +576,10 @@ PS_OUTPUT main(VS_OUTPUT input, bool isFrontFace : SV_IsFrontFace)
 	}
 	float3 normalWS = geoNormalWS;
 
-	const bool hasNormalMap = (MaterialFlags & kMatFlagHasNormalMap) != 0u &&
+	// Skip sub-pixel tangent-space normal & RMAOS sampling on far-horizon mountains (>40k units / ~570 m).
+	const bool withinDetailRange = viewDist < 40000.0f;
+	const bool hasNormalMap = withinDetailRange &&
+	                          (MaterialFlags & kMatFlagHasNormalMap) != 0u &&
 	                          (MaterialFlags & kMatFlagModelSpaceNorm) == 0u;
 	float roughness = 0.85f;
 	[branch]
@@ -589,7 +602,7 @@ PS_OUTPUT main(VS_OUTPUT input, bool isFrontFace : SV_IsFrontFace)
 	float metallic = 0.0f;
 	float ao = 1.0f;
 	[branch]
-	if (RoughnessParams.z > 0.5f) {
+	if (withinDetailRange && RoughnessParams.z > 0.5f) {
 		const float4 rmaos = TexRmaos.SampleGrad(AnisoWrapSampler, input.TexCoord, duv1, duv2);
 		roughness = saturate(rmaos.r * RoughnessParams.x + RoughnessParams.y);
 		metallic = saturate(rmaos.g);
@@ -621,7 +634,6 @@ PS_OUTPUT main(VS_OUTPUT input, bool isFrontFace : SV_IsFrontFace)
 
 	const bool isFoliage = ((MaterialFlags & kMatFlagFoliage) != 0u) || alphaTest;
 	const bool debugCellMode = (FogFarColorAndDebug.w > 0.5f);
-	const float viewDist = length(input.WorldPosition.xyz);
 	const float3 absWorldPos = input.WorldPosition.xyz + StreamLODCameraPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz;
 
 	// M6 host parity: upgraded BDS / Simplicity of Snow projected snow + live SnowCover accumulation.
@@ -669,40 +681,50 @@ PS_OUTPUT main(VS_OUTPUT input, bool isFrontFace : SV_IsFrontFace)
 	const float ndotl = isFoliage
 		? saturate((dot(normalWS, sunDir) + 0.25f) / 1.25f)
 		: saturate(dot(normalWS, sunDir));
-	const float worldShadow = ShadowSampling::GetWorldShadow(
-		input.WorldPosition.xyz,
-		StreamLODCameraPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz);
-
 	const float3 dirLightColor = StreamLODHost::EvaluateDirectionalLightColor();
+
+	float worldShadow = 0.0f;
 	float sunFogAtten = 1.0f;
-#		if defined(EXP_HEIGHT_FOG)
-	if (SharedData::exponentialHeightFogSettings.enabled) {
-		sunFogAtten = ExponentialHeightFog::GetSunlightFogAttenuation(
+	float3 directLight = float3(0.0f, 0.0f, 0.0f);
+	float3 directSpecular = float3(0.0f, 0.0f, 0.0f);
+
+	// Skip world-shadow, sun-fog attenuation, and GGX specular fetches/ALU on back-facing pixels.
+	[branch]
+	if (ndotl > 0.001f) {
+		worldShadow = ShadowSampling::GetWorldShadow(
 			input.WorldPosition.xyz,
 			StreamLODCameraPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz);
-	}
+#		if defined(EXP_HEIGHT_FOG)
+		if (worldShadow > 0.001f && SharedData::exponentialHeightFogSettings.enabled) {
+			sunFogAtten = ExponentialHeightFog::GetSunlightFogAttenuation(
+				input.WorldPosition.xyz,
+				StreamLODCameraPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz);
+		}
 #		endif
+		const float3 litDir = dirLightColor * (worldShadow * sunFogAtten);
+		directLight = litDir * ndotl;
 
-	const float3 directLight = dirLightColor * ndotl * worldShadow * sunFogAtten;
+		// Lightweight GGX direct sunlight specular so metallic Dwemer domes and roofs catch sunlight naturally.
+		[branch]
+		if (!isFoliage && worldShadow > 0.001f) {
+			const float3 viewDir = StreamLODSafeNormalize(-input.WorldPosition.xyz, float3(0.0f, 0.0f, 1.0f));
+			const float3 halfVec = StreamLODSafeNormalize(sunDir + viewDir, normalWS);
+			const float ndoth = saturate(dot(normalWS, halfVec));
+			const float ndotv = max(dot(normalWS, viewDir), 0.001f);
+			const float vdoth = saturate(dot(viewDir, halfVec));
+			const float r2 = max(roughness * roughness, 0.04f);
+			const float a2 = r2 * r2;
+			const float dDenom = ndoth * ndoth * (a2 - 1.0f) + 1.0f;
+			const float ggxD = a2 / (3.14159265f * max(dDenom * dDenom, 1e-5f));
+			const float kSpec = ((roughness + 1.0f) * (roughness + 1.0f)) * 0.125f;
+			const float ggxVis = 0.25f / max((ndotv * (1.0f - kSpec) + kSpec) * (ndotl * (1.0f - kSpec) + kSpec), 1e-5f);
+			const float3 fresnel = f0 + (1.0f - f0) * pow(saturate(1.0f - vdoth), 5.0f);
+			directSpecular = StreamLODSanitizeColor(litDir * (ggxD * ggxVis * ndotl) * fresnel);
+		}
+	}
+
 	const float3 ambientLight = StreamLODHost::EvaluateAmbientColor(normalWS, input.WorldPosition.xyz);
 	float3 litColor = (directLight + ambientLight) * baseAlbedo;
-
-	// Lightweight GGX direct sunlight specular so metallic Dwemer domes and roofs catch sunlight naturally.
-	const float3 viewDir = StreamLODSafeNormalize(-input.WorldPosition.xyz, float3(0.0f, 0.0f, 1.0f));
-	const float3 halfVec = StreamLODSafeNormalize(sunDir + viewDir, normalWS);
-	const float ndoth = saturate(dot(normalWS, halfVec));
-	const float ndotv = max(dot(normalWS, viewDir), 0.001f);
-	const float vdoth = saturate(dot(viewDir, halfVec));
-	const float r2 = max(roughness * roughness, 0.04f);
-	const float a2 = r2 * r2;
-	const float dDenom = ndoth * ndoth * (a2 - 1.0f) + 1.0f;
-	const float ggxD = a2 / (3.14159265f * max(dDenom * dDenom, 1e-5f));
-	const float kSpec = ((roughness + 1.0f) * (roughness + 1.0f)) * 0.125f;
-	const float ggxVis = 0.25f / max((ndotv * (1.0f - kSpec) + kSpec) * (ndotl * (1.0f - kSpec) + kSpec), 1e-5f);
-	const float3 fresnel = f0 + (1.0f - f0) * pow(saturate(1.0f - vdoth), 5.0f);
-	const float3 directSpecular = isFoliage
-		? float3(0.0f, 0.0f, 0.0f)
-		: StreamLODSanitizeColor(dirLightColor * worldShadow * sunFogAtten * (ggxD * ggxVis * ndotl) * fresnel);
 
 	// Real opaque GlowMap / OwnEmit window & rune emissive lighting (wave-uniform branch skips TexGlow on ~97% of pixels).
 	[branch]
