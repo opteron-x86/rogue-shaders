@@ -1,0 +1,1348 @@
+#!/usr/bin/env python3
+"""Rogue Shaders Agentic Lookdev, Profiler & VLM Benchmark CLI.
+
+Stdlib-first Python client and orchestrator for the embedded Rogue Shaders /
+Community Shaders loopback MCP & REST server (127.0.0.1:17842 by default).
+
+Supports both REST (`/health`, `/tools`, `/tools/<name>`) and MCP JSON-RPC 2.0
+(`/mcp`) transports, cross-vendor GPU/CPU profiling via
+`communityshaders.inspect kind=profiler` + `communityshaders.frames`,
+deterministic scene & GPU buffer capture via `rogue.scene` + `rogue.buffers`,
+and perceptual PSNR/SSIM image diffing for automated VLM lookdev loops.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import statistics
+import struct
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zlib
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 17842
+DEFAULT_RUNTIME_RELPATH = Path("Data/SKSE/Plugins/RogueShaders/remote_runtime.json")
+
+CANONICAL_SCENES: list[dict[str, Any]] = [
+    {"name": "noon_clear", "gameHour": 12.0, "weather": "SkyrimClear"},
+    {"name": "golden_dusk", "gameHour": 19.25, "weather": "SkyrimClear"},
+    {"name": "moonlit_night", "gameHour": 1.0, "weather": "SkyrimClear"},
+    {"name": "overcast_rain", "gameHour": 14.0, "weather": "SkyrimStormRain"},
+    {"name": "snow_blizzard", "gameHour": 10.5, "weather": "SkyrimStormSnow"},
+]
+
+
+class RogueClientError(RuntimeError):
+    """Raised when the loopback server is unreachable or returns a protocol error."""
+
+
+def resolve_endpoint(
+    host: str,
+    port: int | None,
+    runtime_json: Path | None,
+) -> tuple[str, int, Path | None]:
+    """Resolve target host/port from explicit flags or remote_runtime.json."""
+    if port is not None:
+        return host, port, runtime_json
+
+    candidates: list[Path] = []
+    if runtime_json is not None:
+        candidates.append(runtime_json)
+    else:
+        candidates.append(Path.cwd() / DEFAULT_RUNTIME_RELPATH)
+        candidates.append(Path(__file__).resolve().parent.parent / DEFAULT_RUNTIME_RELPATH)
+
+    for cand in candidates:
+        if not cand.is_file():
+            continue
+        try:
+            data = json.loads(cand.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        if data.get("running") is False:
+            continue
+        discovered_port = data.get("port")
+        if isinstance(discovered_port, int) and 1 <= discovered_port <= 65535:
+            discovered_host = str(data.get("host") or host)
+            return discovered_host, discovered_port, cand
+
+    return host, DEFAULT_PORT, runtime_json
+
+
+class RogueClient:
+    """Zero-dependency HTTP REST + MCP JSON-RPC 2.0 client for Rogue Shaders."""
+
+    def __init__(
+        self,
+        host: str = DEFAULT_HOST,
+        port: int = DEFAULT_PORT,
+        transport: str = "rest",
+        timeout: float = 15.0,
+    ) -> None:
+        self.host = host
+        self.port = port
+        self.transport = transport
+        self.timeout = timeout
+        self.base_url = f"http://{host}:{port}"
+        self._rpc_id = 0
+        self._mcp_initialized = False
+
+    def _http_json(
+        self,
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None = None,
+    ) -> Any:
+        url = f"{self.base_url}{path}"
+        body = json.dumps(payload).encode("utf-8") if payload is not None else None
+        headers = {"Accept": "application/json"}
+        if body is not None:
+            headers["Content-Type"] = "application/json; charset=utf-8"
+        req = urllib.request.Request(url, data=body, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                raw = resp.read().decode("utf-8", errors="replace").strip()
+                if not raw:
+                    return {}
+                return json.loads(raw)
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode("utf-8", errors="replace")
+            raise RogueClientError(f"HTTP {exc.code} on {method} {path}: {err_body}") from exc
+        except urllib.error.URLError as exc:
+            raise RogueClientError(
+                f"Cannot reach Rogue Shaders loopback server at {self.base_url} "
+                f"(enable Embedded Loopback Server in Developer Tools): {exc.reason}"
+            ) from exc
+        except json.JSONDecodeError as exc:
+            raise RogueClientError(f"Invalid JSON response from {method} {path}: {exc}") from exc
+
+    def _next_rpc_id(self) -> int:
+        self._rpc_id += 1
+        return self._rpc_id
+
+    def health(self) -> dict[str, Any]:
+        data = self._http_json("GET", "/health")
+        if not isinstance(data, dict):
+            raise RogueClientError("Unexpected /health response shape")
+        return data
+
+    def mcp_initialize(self) -> dict[str, Any]:
+        resp = self._http_json(
+            "POST",
+            "/mcp",
+            {
+                "jsonrpc": "2.0",
+                "id": self._next_rpc_id(),
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "rogue-agent-bench", "version": "1.0.0"},
+                },
+            },
+        )
+        if "error" in resp:
+            raise RogueClientError(f"MCP initialize failed: {resp['error']}")
+        self._http_json(
+            "POST",
+            "/mcp",
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        )
+        self._mcp_initialized = True
+        return resp.get("result", {})
+
+    def list_tools(self) -> list[dict[str, Any]]:
+        if self.transport == "mcp":
+            if not self._mcp_initialized:
+                self.mcp_initialize()
+            resp = self._http_json(
+                "POST",
+                "/mcp",
+                {"jsonrpc": "2.0", "id": self._next_rpc_id(), "method": "tools/list", "params": {}},
+            )
+            if "error" in resp:
+                raise RogueClientError(f"MCP tools/list failed: {resp['error']}")
+            return list(resp.get("result", {}).get("tools", []))
+
+        data = self._http_json("GET", "/tools")
+        if isinstance(data, dict) and isinstance(data.get("tools"), list):
+            return data["tools"]
+        raise RogueClientError("Unexpected /tools response shape")
+
+    def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
+        args = arguments or {}
+        if self.transport == "mcp":
+            if not self._mcp_initialized:
+                self.mcp_initialize()
+            resp = self._http_json(
+                "POST",
+                "/mcp",
+                {
+                    "jsonrpc": "2.0",
+                    "id": self._next_rpc_id(),
+                    "method": "tools/call",
+                    "params": {"name": name, "arguments": args},
+                },
+            )
+            if "error" in resp:
+                raise RogueClientError(f"MCP tools/call({name}) failed: {resp['error']}")
+            result = resp.get("result", {})
+            if isinstance(result, dict):
+                if "structuredContent" in result:
+                    return result["structuredContent"]
+                content = result.get("content", [])
+                if isinstance(content, list) and content and isinstance(content[0], dict):
+                    text = content[0].get("text", "")
+                    try:
+                        return json.loads(text)
+                    except json.JSONDecodeError:
+                        return {"text": text}
+            return result
+
+        encoded = urllib.parse.quote(name, safe="._-")
+        return self._http_json("POST", f"/tools/{encoded}", args)
+
+    def get_frame_count(self) -> int:
+        state = self.call_tool("communityshaders.inspect", {"kind": "state"})
+        return int(state.get("frame_count", 0)) if isinstance(state, dict) else 0
+
+    def wait_frames(
+        self,
+        delta_frames: int,
+        poll_interval: float = 0.05,
+        timeout: float = 30.0,
+    ) -> int:
+        if delta_frames <= 0:
+            return self.get_frame_count()
+        start_frame = self.get_frame_count()
+        target = start_frame + delta_frames
+        deadline = time.monotonic() + timeout
+        current = start_frame
+        while current < target and time.monotonic() < deadline:
+            time.sleep(poll_interval)
+            current = self.get_frame_count()
+        return current
+
+
+# ---------------------------------------------------------------------------
+# Stdlib-first image I/O (PNG / PFM / BMP) + perceptual PSNR / SSIM metrics
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class FloatImage:
+    """Normalized float32-equivalent RGB image with values in [0, 1] (or linear HDR)."""
+
+    width: int
+    height: int
+    rgb: list[tuple[float, float, float]]  # row-major length width * height
+
+
+def _paeth_predictor(a: int, b: int, c: int) -> int:
+    p = a + b - c
+    pa = abs(p - a)
+    pb = abs(p - b)
+    pc = abs(p - c)
+    if pa <= pb and pa <= pc:
+        return a
+    if pb <= pc:
+        return b
+    return c
+
+
+def _read_png_stdlib(path: Path) -> FloatImage:
+    raw = path.read_bytes()
+    if raw[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError(f"Not a valid PNG signature: {path}")
+
+    pos = 8
+    width = height = bit_depth = color_type = 0
+    idat_chunks: list[bytes] = []
+
+    while pos + 8 <= len(raw):
+        length, ctype = struct.unpack(">I4s", raw[pos : pos + 8])
+        pos += 8
+        cdata = raw[pos : pos + length]
+        pos += length + 4  # skip CRC
+        if ctype == b"IHDR":
+            width, height, bit_depth, color_type, comp, filt, interlace = struct.unpack(">IIBBBBB", cdata)
+            if comp != 0 or filt != 0 or interlace != 0:
+                raise ValueError(f"Unsupported PNG compression/interlace in {path}")
+            if bit_depth not in (8, 16):
+                raise ValueError(f"Unsupported PNG bit depth {bit_depth} in {path}")
+        elif ctype == b"IDAT":
+            idat_chunks.append(cdata)
+        elif ctype == b"IEND":
+            break
+
+    channels_map = {0: 1, 2: 3, 4: 2, 6: 4}
+    if color_type not in channels_map:
+        raise ValueError(f"Unsupported PNG color type {color_type} in {path} (install Pillow for paletted PNGs)")
+    channels = channels_map[color_type]
+    bytes_per_sample = bit_depth // 8
+    bpp = channels * bytes_per_sample
+    stride = width * bpp
+
+    decompressed = zlib.decompress(b"".join(idat_chunks))
+    expected_len = height * (stride + 1)
+    if len(decompressed) < expected_len:
+        raise ValueError(f"Truncated PNG image data in {path}")
+
+    prev_row = bytearray(stride)
+    rgb: list[tuple[float, float, float]] = []
+    inv_max = 1.0 / (65535.0 if bit_depth == 16 else 255.0)
+
+    idx = 0
+    for _ in range(height):
+        filt_type = decompressed[idx]
+        idx += 1
+        row = bytearray(decompressed[idx : idx + stride])
+        idx += stride
+
+        if filt_type == 1:  # Sub
+            for i in range(bpp, stride):
+                row[i] = (row[i] + row[i - bpp]) & 0xFF
+        elif filt_type == 2:  # Up
+            for i in range(stride):
+                row[i] = (row[i] + prev_row[i]) & 0xFF
+        elif filt_type == 3:  # Average
+            for i in range(stride):
+                left = row[i - bpp] if i >= bpp else 0
+                row[i] = (row[i] + ((left + prev_row[i]) >> 1)) & 0xFF
+        elif filt_type == 4:  # Paeth
+            for i in range(stride):
+                left = row[i - bpp] if i >= bpp else 0
+                up = prev_row[i]
+                up_left = prev_row[i - bpp] if i >= bpp else 0
+                row[i] = (row[i] + _paeth_predictor(left, up, up_left)) & 0xFF
+        elif filt_type != 0:
+            raise ValueError(f"Unknown PNG filter type {filt_type} in {path}")
+
+        if bit_depth == 8:
+            for x in range(width):
+                off = x * bpp
+                if channels == 1 or channels == 2:
+                    g = row[off] * inv_max
+                    rgb.append((g, g, g))
+                else:
+                    rgb.append((row[off] * inv_max, row[off + 1] * inv_max, row[off + 2] * inv_max))
+        else:
+            for x in range(width):
+                off = x * bpp
+                if channels == 1 or channels == 2:
+                    g = ((row[off] << 8) | row[off + 1]) * inv_max
+                    rgb.append((g, g, g))
+                else:
+                    r = ((row[off] << 8) | row[off + 1]) * inv_max
+                    g = ((row[off + 2] << 8) | row[off + 3]) * inv_max
+                    b = ((row[off + 4] << 8) | row[off + 5]) * inv_max
+                    rgb.append((r, g, b))
+        prev_row = row
+
+    return FloatImage(width=width, height=height, rgb=rgb)
+
+
+def _read_pfm_stdlib(path: Path) -> FloatImage:
+    with path.open("rb") as f:
+        magic = f.readline().strip()
+        if magic not in (b"PF", b"Pf"):
+            raise ValueError(f"Invalid PFM header in {path}")
+        dims_line = f.readline().strip()
+        while dims_line.startswith(b"#"):
+            dims_line = f.readline().strip()
+        w_str, h_str = dims_line.split()
+        width, height = int(w_str), int(h_str)
+        scale = float(f.readline().strip())
+        endian = "<" if scale < 0 else ">"
+        channels = 3 if magic == b"PF" else 1
+        data = f.read(width * height * channels * 4)
+
+    floats = struct.unpack(f"{endian}{width * height * channels}f", data)
+    # PFM scanlines are stored bottom-to-top.
+    rgb: list[tuple[float, float, float]] = [(0.0, 0.0, 0.0)] * (width * height)
+    for y in range(height):
+        src_y = height - 1 - y
+        for x in range(width):
+            dst_idx = y * width + x
+            src_idx = (src_y * width + x) * channels
+            if channels == 1:
+                v = floats[src_idx]
+                rgb[dst_idx] = (v, v, v)
+            else:
+                rgb[dst_idx] = (floats[src_idx], floats[src_idx + 1], floats[src_idx + 2])
+    return FloatImage(width=width, height=height, rgb=rgb)
+
+
+def _read_bmp_stdlib(path: Path) -> FloatImage:
+    raw = path.read_bytes()
+    if raw[:2] != b"BM":
+        raise ValueError(f"Invalid BMP header in {path}")
+    pixel_offset = struct.unpack_from("<I", raw, 10)[0]
+    width, height_signed = struct.unpack_from("<ii", raw, 18)
+    bpp = struct.unpack_from("<H", raw, 28)[0]
+    compression = struct.unpack_from("<I", raw, 30)[0]
+    if compression != 0 or bpp not in (24, 32):
+        raise ValueError(f"Unsupported BMP format (bpp={bpp}, comp={compression}) in {path}")
+    height = abs(height_signed)
+    top_down = height_signed < 0
+    bytes_per_px = bpp // 8
+    row_stride = ((width * bytes_per_px + 3) // 4) * 4
+
+    rgb: list[tuple[float, float, float]] = [(0.0, 0.0, 0.0)] * (width * height)
+    inv = 1.0 / 255.0
+    for y in range(height):
+        src_y = y if top_down else (height - 1 - y)
+        row_start = pixel_offset + src_y * row_stride
+        for x in range(width):
+            off = row_start + x * bytes_per_px
+            b, g, r = raw[off], raw[off + 1], raw[off + 2]
+            rgb[y * width + x] = (r * inv, g * inv, b * inv)
+    return FloatImage(width=width, height=height, rgb=rgb)
+
+
+def load_image_rgb(path: Path) -> FloatImage:
+    """Load PNG, PFM, or BMP into normalized RGB FloatImage (uses Pillow if available)."""
+    suffix = path.suffix.lower()
+    if suffix == ".pfm":
+        return _read_pfm_stdlib(path)
+
+    try:
+        from PIL import Image  # type: ignore
+
+        with Image.open(path) as im:
+            im_rgb = im.convert("RGB")
+            width, height = im_rgb.size
+            raw_bytes = im_rgb.tobytes()
+            inv = 1.0 / 255.0
+            rgb = [
+                (raw_bytes[i] * inv, raw_bytes[i + 1] * inv, raw_bytes[i + 2] * inv)
+                for i in range(0, len(raw_bytes), 3)
+            ]
+            return FloatImage(width=width, height=height, rgb=rgb)
+    except ImportError:
+        pass
+
+    if suffix == ".png":
+        return _read_png_stdlib(path)
+    if suffix == ".bmp":
+        return _read_bmp_stdlib(path)
+    raise ValueError(f"Unsupported image format '{suffix}' without Pillow installed: {path}")
+
+
+def save_png_rgb(path: Path, width: int, height: int, rgb_bytes: bytes) -> None:
+    """Write an 8-bit RGB PNG using pure Python stdlib (zlib + struct)."""
+    if len(rgb_bytes) != width * height * 3:
+        raise ValueError("rgb_bytes length must equal width * height * 3")
+
+    def png_chunk(chunk_type: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(chunk_type)
+        crc = zlib.crc32(data, crc) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", crc)
+
+    raw_rows = bytearray()
+    stride = width * 3
+    for y in range(height):
+        raw_rows.append(0)  # Filter type 0 (None)
+        raw_rows.extend(rgb_bytes[y * stride : (y + 1) * stride])
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    idat = zlib.compress(bytes(raw_rows), level=6)
+    png_data = (
+        b"\x89PNG\r\n\x1a\n"
+        + png_chunk(b"IHDR", ihdr)
+        + png_chunk(b"IDAT", idat)
+        + png_chunk(b"IEND", b"")
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(png_data)
+
+
+def _turbo_heatmap_byte(t: float) -> tuple[int, int, int]:
+    """Simple perceptual false-color ramp from dark indigo (0) -> cyan -> yellow -> red (1)."""
+    v = max(0.0, min(1.0, t))
+    if v < 0.25:
+        u = v / 0.25
+        r, g, b = 0.05 * u, 0.15 * u, 0.25 + 0.55 * u
+    elif v < 0.5:
+        u = (v - 0.25) / 0.25
+        r, g, b = 0.05 + 0.15 * u, 0.15 + 0.70 * u, 0.80 - 0.20 * u
+    elif v < 0.75:
+        u = (v - 0.5) / 0.25
+        r, g, b = 0.20 + 0.75 * u, 0.85 + 0.10 * u, 0.60 - 0.55 * u
+    else:
+        u = (v - 0.75) / 0.25
+        r, g, b = 0.95 + 0.05 * u, 0.95 - 0.80 * u, 0.05
+    return int(round(r * 255)), int(round(g * 255)), int(round(b * 255))
+
+
+def compute_image_metrics(
+    baseline: FloatImage,
+    candidate: FloatImage,
+    diff_out: Path | None = None,
+    diff_gain: float = 4.0,
+    change_threshold: float = 0.02,
+) -> dict[str, Any]:
+    """Compute MAE, MSE, RMSE, PSNR (dB), and windowed Rec.709 SSIM between two images."""
+    if baseline.width != candidate.width or baseline.height != candidate.height:
+        raise ValueError(
+            f"Image dimension mismatch: baseline={baseline.width}x{baseline.height}, "
+            f"candidate={candidate.width}x{candidate.height}"
+        )
+
+    w, h = baseline.width, baseline.height
+    n = w * h
+    if n == 0:
+        raise ValueError("Cannot compare empty images")
+
+    sum_sq = 0.0
+    sum_abs = 0.0
+    ch_abs = [0.0, 0.0, 0.0]
+    max_abs = 0.0
+    changed_px = 0
+    luma_a = [0.0] * n
+    luma_b = [0.0] * n
+    heatmap = bytearray(n * 3) if diff_out is not None else None
+
+    for i in range(n):
+        ar, ag, ab = baseline.rgb[i]
+        br, bg, bb = candidate.rgb[i]
+        dr = abs(ar - br)
+        dg = abs(ag - bg)
+        db = abs(ab - bb)
+        ch_abs[0] += dr
+        ch_abs[1] += dg
+        ch_abs[2] += db
+        px_mae = (dr + dg + db) / 3.0
+        sum_abs += px_mae
+        sum_sq += (dr * dr + dg * dg + db * db) / 3.0
+        px_max = max(dr, dg, db)
+        if px_max > max_abs:
+            max_abs = px_max
+        if px_max > change_threshold:
+            changed_px += 1
+        luma_a[i] = 0.2126 * ar + 0.7152 * ag + 0.0722 * ab
+        luma_b[i] = 0.2126 * br + 0.7152 * bg + 0.0722 * bb
+        if heatmap is not None:
+            hr, hg, hb = _turbo_heatmap_byte(px_mae * diff_gain)
+            off = i * 3
+            heatmap[off] = hr
+            heatmap[off + 1] = hg
+            heatmap[off + 2] = hb
+
+    mse = sum_sq / n
+    rmse = math.sqrt(mse)
+    mae = sum_abs / n
+    psnr_db = float("inf") if mse <= 1e-12 else 10.0 * math.log10(1.0 / mse)
+
+    # 8x8 windowed luminance SSIM (Wang et al. 2004, L=1.0).
+    c1 = 0.01 * 0.01
+    c2 = 0.03 * 0.03
+    win = 8
+    ssim_sum = 0.0
+    ssim_blocks = 0
+    for y0 in range(0, h, win):
+        y1 = min(h, y0 + win)
+        for x0 in range(0, w, win):
+            x1 = min(w, x0 + win)
+            count = (y1 - y0) * (x1 - x0)
+            if count <= 0:
+                continue
+            ma = mb = 0.0
+            for y in range(y0, y1):
+                row_off = y * w
+                for x in range(x0, x1):
+                    idx = row_off + x
+                    ma += luma_a[idx]
+                    mb += luma_b[idx]
+            ma /= count
+            mb /= count
+            va = vb = cov = 0.0
+            for y in range(y0, y1):
+                row_off = y * w
+                for x in range(x0, x1):
+                    idx = row_off + x
+                    da = luma_a[idx] - ma
+                    db = luma_b[idx] - mb
+                    va += da * da
+                    vb += db * db
+                    cov += da * db
+            denom_var = max(1, count - 1)
+            va /= denom_var
+            vb /= denom_var
+            cov /= denom_var
+            num = (2.0 * ma * mb + c1) * (2.0 * cov + c2)
+            den = (ma * ma + mb * mb + c1) * (va + vb + c2)
+            ssim_sum += num / den if den > 0.0 else 1.0
+            ssim_blocks += 1
+
+    mean_ssim = ssim_sum / max(1, ssim_blocks)
+
+    result: dict[str, Any] = {
+        "width": w,
+        "height": h,
+        "mae": round(mae, 6),
+        "mse": round(mse, 8),
+        "rmse": round(rmse, 6),
+        "psnrDb": None if math.isinf(psnr_db) else round(psnr_db, 3),
+        "identical": math.isinf(psnr_db),
+        "ssim": round(mean_ssim, 6),
+        "maxAbsDelta": round(max_abs, 6),
+        "changedPixelPct": round((changed_px / n) * 100.0, 3),
+        "channelMae": {
+            "r": round(ch_abs[0] / n, 6),
+            "g": round(ch_abs[1] / n, 6),
+            "b": round(ch_abs[2] / n, 6),
+        },
+    }
+
+    if diff_out is not None and heatmap is not None:
+        save_png_rgb(diff_out, w, h, bytes(heatmap))
+        result["diffHeatmap"] = str(diff_out)
+
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Profiler & FrameRecorder helpers (cross-vendor: AMD + NVIDIA + Intel)
+# ---------------------------------------------------------------------------
+
+
+def _percentile(sorted_vals: list[float], pct: float) -> float:
+    if not sorted_vals:
+        return 0.0
+    k = (len(sorted_vals) - 1) * (pct / 100.0)
+    lo = math.floor(k)
+    hi = math.ceil(k)
+    if lo == hi:
+        return sorted_vals[lo]
+    return sorted_vals[lo] * (hi - k) + sorted_vals[hi] * (k - lo)
+
+
+def summarize_series(values: list[float]) -> dict[str, float]:
+    if not values:
+        return {"count": 0, "meanMs": 0.0, "medianMs": 0.0, "p95Ms": 0.0, "p99Ms": 0.0, "minMs": 0.0, "maxMs": 0.0}
+    ordered = sorted(float(v) for v in values)
+    return {
+        "count": len(ordered),
+        "meanMs": round(statistics.fmean(ordered), 4),
+        "medianMs": round(statistics.median(ordered), 4),
+        "p95Ms": round(_percentile(ordered, 95.0), 4),
+        "p99Ms": round(_percentile(ordered, 99.0), 4),
+        "minMs": round(ordered[0], 4),
+        "maxMs": round(ordered[-1], 4),
+    }
+
+
+def record_frame_window(client: RogueClient, duration_sec: float) -> dict[str, Any]:
+    """Capture Present-to-Present frame and CPU timings via communityshaders.frames."""
+    started = client.call_tool("communityshaders.frames", {"action": "start"})
+    if isinstance(started, dict) and "error" in started:
+        return {"error": started["error"]}
+    time.sleep(max(0.05, duration_sec))
+    client.call_tool("communityshaders.frames", {"action": "stop"})
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        st = client.call_tool("communityshaders.frames", {"action": "status"})
+        if isinstance(st, dict) and not st.get("recording", False):
+            break
+        time.sleep(0.025)
+    rec = client.call_tool("communityshaders.frames", {"action": "read"})
+    cols = rec.get("columns", {}) if isinstance(rec, dict) else {}
+    frame_ms = cols.get("frameMs", [])
+    thread_cpu = cols.get("presentThreadCpuMs", [])
+    proc_cpu = cols.get("processCpuMs", [])
+    fg_flags = cols.get("frameGeneration", [])
+    frame_summary = summarize_series(frame_ms)
+    fps = round(1000.0 / frame_summary["meanMs"], 2) if frame_summary["meanMs"] > 0.0 else 0.0
+    return {
+        "id": rec.get("id", 0),
+        "frames": rec.get("frames", len(frame_ms)),
+        "full": rec.get("full", False),
+        "fps": fps,
+        "frameGenerationActive": any(bool(x) for x in fg_flags),
+        "frameMs": frame_summary,
+        "presentThreadCpuMs": summarize_series(thread_cpu),
+        "processCpuMs": summarize_series(proc_cpu),
+    }
+
+
+def collect_profiler_snapshot(
+    client: RogueClient,
+    pass_filter: str = "",
+    duration_sec: float = 0.0,
+    include_nvperf: bool = False,
+) -> dict[str, Any]:
+    """Collect cross-vendor GPU pass timings + optional FrameRecorder window."""
+    # Prime the profiler in case it was idle, then wait a few frames for live timestamps.
+    first = client.call_tool("communityshaders.inspect", {"kind": "profiler", "filter": pass_filter})
+    if isinstance(first, dict) and not first.get("passes"):
+        client.wait_frames(4)
+        first = client.call_tool("communityshaders.inspect", {"kind": "profiler", "filter": pass_filter})
+
+    passes = list(first.get("passes", [])) if isinstance(first, dict) else []
+    passes.sort(key=lambda p: float(p.get("gpuAvgMs", p.get("gpuMs", 0.0))), reverse=True)
+    report: dict[str, Any] = {
+        "frame": first.get("frame", {}) if isinstance(first, dict) else {},
+        "totalGpuMs": first.get("totalGpuMs", 0.0) if isinstance(first, dict) else 0.0,
+        "totalCpuMs": first.get("totalCpuMs", 0.0) if isinstance(first, dict) else 0.0,
+        "frame_count": first.get("frame_count", 0) if isinstance(first, dict) else 0,
+        "passes": passes,
+    }
+    if duration_sec > 0.0:
+        report["frames"] = record_frame_window(client, duration_sec)
+    if include_nvperf:
+        report["nvperf"] = client.call_tool("communityshaders.nvperf", {"action": "status"})
+    return report
+
+
+# ---------------------------------------------------------------------------
+# Subcommand handlers
+# ---------------------------------------------------------------------------
+
+
+def cmd_status(client: RogueClient, args: argparse.Namespace) -> int:
+    health = client.health()
+    state = client.call_tool("communityshaders.inspect", {"kind": "state"})
+    cache = client.call_tool("communityshaders.inspect", {"kind": "shadercache"})
+    scene = client.call_tool("rogue.scene", {"action": "get"})
+    payload = {"health": health, "state": state, "shadercache": cache, "scene": scene}
+    if args.json:
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    print(f"Endpoint:    {client.base_url} (transport={client.transport})")
+    print(f"Service:     {health.get('service')} / {health.get('plugin')} v{health.get('version')} (pid={health.get('pid')})")
+    print(f"Frame Count: {state.get('frame_count')} | Tools: {health.get('toolCount')}")
+    print(
+        f"ShaderCache: compiling={cache.get('compiling')} completed={cache.get('completedTasks')}/"
+        f"{cache.get('totalTasks')} failed={cache.get('currentFailedCount')}"
+    )
+    if isinstance(scene, dict) and scene.get("time"):
+        t = scene["time"]
+        w = (scene.get("weather") or {}).get("current") or {}
+        loc = scene.get("location") or {}
+        cell = loc.get("cell") or {}
+        print(
+            f"Scene:       hour={t.get('gameHour', 0):.2f} scale={t.get('timeScale', 0):.1f} "
+            f"weather={w.get('editorId') or w.get('formId') or 'unknown'} "
+            f"cell={cell.get('editorId') or cell.get('name') or 'unknown'} (interior={loc.get('interior')})"
+        )
+    return 0
+
+
+def cmd_tools(client: RogueClient, args: argparse.Namespace) -> int:
+    tools = client.list_tools()
+    if args.json:
+        print(json.dumps({"tools": tools}, indent=2))
+        return 0
+    print(f"Registered tools ({len(tools)} via {client.transport} @ {client.base_url}):")
+    for tool in tools:
+        name = tool.get("name", "")
+        desc = str(tool.get("description", ""))
+        summary = desc.split(". ", 1)[0]
+        print(f"  - {name}: {summary}")
+        if args.verbose:
+            print("      schema:", json.dumps(tool.get("inputSchema", {})))
+    return 0
+
+
+def cmd_profile(client: RogueClient, args: argparse.Namespace) -> int:
+    report = collect_profiler_snapshot(
+        client,
+        pass_filter=args.filter,
+        duration_sec=args.duration,
+        include_nvperf=args.nvperf,
+    )
+    if args.out:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+    if args.json:
+        print(json.dumps(report, indent=2))
+        return 0
+
+    frame = report.get("frame", {})
+    print(
+        f"Frame: avg={frame.get('avgMs', 0.0):.3f}ms p95={frame.get('p95Ms', 0.0):.3f}ms "
+        f"p99={frame.get('p99Ms', 0.0):.3f}ms | Total GPU={report.get('totalGpuMs', 0.0):.3f}ms "
+        f"CPU={report.get('totalCpuMs', 0.0):.3f}ms (FG={frame.get('frameGeneration', False)})"
+    )
+    if "frames" in report and isinstance(report["frames"], dict) and "frameMs" in report["frames"]:
+        fr = report["frames"]
+        fm = fr["frameMs"]
+        print(
+            f"FrameRecorder ({fr['frames']} frames): {fr['fps']:.1f} FPS | "
+            f"mean={fm['meanMs']:.3f}ms p95={fm['p95Ms']:.3f}ms p99={fm['p99Ms']:.3f}ms | "
+            f"presentThreadCpu={fr['presentThreadCpuMs']['meanMs']:.3f}ms"
+        )
+    passes = report.get("passes", [])[: args.top]
+    if passes:
+        print(f"\nTop {len(passes)} GPU passes:")
+        print(f"  {'Pass':<42} {'GPU Avg':>9} {'GPU P95':>9} {'CPU Avg':>9}")
+        for p in passes:
+            print(
+                f"  {str(p.get('name', '')):<42} "
+                f"{float(p.get('gpuAvgMs', 0.0)):>8.3f}ms "
+                f"{float(p.get('gpuP95Ms', 0.0)):>8.3f}ms "
+                f"{float(p.get('cpuAvgMs', 0.0)):>8.3f}ms"
+            )
+    if "nvperf" in report:
+        nv = report["nvperf"]
+        print(
+            f"\nNsight Perf: built={nv.get('built')} gpuSupported={nv.get('gpuSupported')} "
+            f"device={nv.get('device') or nv.get('deviceError') or 'n/a'}"
+        )
+    return 0
+
+
+def _apply_optional_scene_args(client: RogueClient, args: argparse.Namespace) -> dict[str, Any] | None:
+    scene_params: dict[str, Any] = {"action": "set"}
+    if getattr(args, "hour", None) is not None:
+        scene_params["gameHour"] = args.hour
+    if getattr(args, "timescale", None) is not None:
+        scene_params["timeScale"] = args.timescale
+    if getattr(args, "weather", None):
+        scene_params["weather"] = args.weather
+        scene_params["override"] = True
+    if getattr(args, "cell", None):
+        scene_params["cell"] = args.cell
+    if getattr(args, "pos", None):
+        scene_params["position"] = list(args.pos)
+    if getattr(args, "angle_deg", None):
+        scene_params["angleDeg"] = list(args.angle_deg)
+    if getattr(args, "fov", None) is not None:
+        scene_params["fov"] = args.fov
+    if getattr(args, "free_camera", None) is not None:
+        scene_params["freeCamera"] = args.free_camera
+    if len(scene_params) == 1:
+        return None
+    return client.call_tool("rogue.scene", scene_params)
+
+
+def cmd_capture(client: RogueClient, args: argparse.Namespace) -> int:
+    scene_applied = _apply_optional_scene_args(client, args)
+    if scene_applied is not None and args.settle_frames > 0:
+        client.wait_frames(args.settle_frames)
+
+    buf_list = [b.strip() for b in args.buffers.split(",") if b.strip()]
+    req: dict[str, Any] = {
+        "action": "capture",
+        "buffers": "all" if buf_list == ["all"] else buf_list,
+        "format": args.format,
+        "includeScreenshot": not args.no_screenshot,
+        "exposure": args.exposure,
+    }
+    if args.output_dir:
+        req["outputDir"] = str(args.output_dir)
+    if args.prefix:
+        req["prefix"] = args.prefix
+
+    dump = client.call_tool("rogue.buffers", req)
+    scene_snap = client.call_tool("rogue.scene", {"action": "get"})
+    manifest = {"capture": dump, "scene": scene_snap}
+    if scene_applied is not None:
+        manifest["sceneApplied"] = scene_applied
+
+    out_dir_str = dump.get("outputDir") if isinstance(dump, dict) else None
+    if out_dir_str:
+        out_dir = Path(out_dir_str)
+        if out_dir.is_dir():
+            (out_dir / f"{args.prefix or 'capture'}_manifest.json").write_text(
+                json.dumps(manifest, indent=2), encoding="utf-8"
+            )
+
+    if args.json:
+        print(json.dumps(manifest, indent=2))
+        return 0
+
+    print(f"Capture #{dump.get('captureId')} -> {dump.get('outputDir')}")
+    for name, meta in (dump.get("buffers") or {}).items():
+        paths = [f"{k}={v}" for k, v in meta.items() if k in ("png", "dds", "pfm")]
+        print(f"  [ok]   {name:<18} {meta.get('width')}x{meta.get('height')} {meta.get('format')}  {', '.join(paths)}")
+    for name, reason in (dump.get("skipped") or {}).items():
+        print(f"  [skip] {name:<18} {reason}")
+    shot = dump.get("screenshot") or {}
+    if shot.get("requested"):
+        print(f"  [shot] Screenshot queued -> {shot.get('directory')}")
+    return 0
+
+
+def _parse_kv_setting(expr: str) -> tuple[str, Any]:
+    if "=" not in expr:
+        raise ValueError(f"Expected Key=Value setting, got '{expr}'")
+    key, raw_val = expr.split("=", 1)
+    key = key.strip()
+    raw_val = raw_val.strip()
+    try:
+        return key, json.loads(raw_val)
+    except json.JSONDecodeError:
+        return key, raw_val
+
+
+def cmd_ab_diff(client: RogueClient | None, args: argparse.Namespace) -> int:
+    # Mode 1: Pure offline perceptual image diff (no live game needed).
+    if args.baseline and args.candidate:
+        img_a = load_image_rgb(args.baseline)
+        img_b = load_image_rgb(args.candidate)
+        metrics = compute_image_metrics(
+            img_a,
+            img_b,
+            diff_out=args.diff_out,
+            diff_gain=args.diff_gain,
+        )
+        report = {
+            "mode": "offline",
+            "baseline": str(args.baseline),
+            "candidate": str(args.candidate),
+            "metrics": metrics,
+        }
+        if args.report_out:
+            args.report_out.parent.mkdir(parents=True, exist_ok=True)
+            args.report_out.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        if args.json:
+            print(json.dumps(report, indent=2))
+            return 0
+        psnr_str = "INF (identical)" if metrics["identical"] else f"{metrics['psnrDb']:.2f} dB"
+        print(
+            f"A/B Diff ({metrics['width']}x{metrics['height']}): "
+            f"PSNR={psnr_str} | SSIM={metrics['ssim']:.5f} | "
+            f"MAE={metrics['mae']:.5f} | Changed={metrics['changedPixelPct']:.2f}%"
+        )
+        if args.diff_out:
+            print(f"Diff heatmap saved: {args.diff_out}")
+        return 0
+
+    # Mode 2: Live A/B capture & diff against running game.
+    if client is None or not args.feature:
+        raise RogueClientError("Specify either (--baseline AND --candidate) or --feature <ShortName> for live A/B diff.")
+
+    out_dir = (args.output_dir or Path(f"ab_diff_{args.feature}_{int(time.time())}")).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    buf_list = [b.strip() for b in args.buffers.split(",") if b.strip()]
+
+    orig_settings = client.call_tool("communityshaders.feature", {"action": "get", "shortName": args.feature})
+    feature_list = client.call_tool("communityshaders.feature", {"action": "list"})
+    orig_loaded = None
+    if isinstance(feature_list, list):
+        for entry in feature_list:
+            if entry.get("shortName") == args.feature:
+                orig_loaded = bool(entry.get("loaded", True))
+                break
+
+    candidate_patch: dict[str, Any] = {}
+    for expr in args.set_setting or []:
+        k, v = _parse_kv_setting(expr)
+        candidate_patch[k] = v
+
+    try:
+        # Capture A (baseline)
+        client.wait_frames(args.settle_frames)
+        prof_a = collect_profiler_snapshot(client, duration_sec=args.duration)
+        cap_a = client.call_tool(
+            "rogue.buffers",
+            {
+                "action": "capture",
+                "buffers": buf_list,
+                "format": "png",
+                "outputDir": str(out_dir),
+                "prefix": "A_baseline",
+                "includeScreenshot": False,
+            },
+        )
+
+        # Apply B (candidate)
+        if args.toggle:
+            client.call_tool("communityshaders.feature", {"action": "toggle", "shortName": args.feature})
+        if candidate_patch:
+            merged = dict(orig_settings) if isinstance(orig_settings, dict) else {}
+            merged.update(candidate_patch)
+            client.call_tool(
+                "communityshaders.feature",
+                {"action": "set", "shortName": args.feature, "settings": merged},
+            )
+
+        client.wait_frames(args.settle_frames)
+        prof_b = collect_profiler_snapshot(client, duration_sec=args.duration)
+        cap_b = client.call_tool(
+            "rogue.buffers",
+            {
+                "action": "capture",
+                "buffers": buf_list,
+                "format": "png",
+                "outputDir": str(out_dir),
+                "prefix": "B_candidate",
+                "includeScreenshot": False,
+            },
+        )
+    finally:
+        # Always restore baseline state.
+        if args.toggle and orig_loaded is not None:
+            client.call_tool(
+                "communityshaders.feature",
+                {"action": "toggle", "shortName": args.feature, "enabled": orig_loaded},
+            )
+        if candidate_patch and isinstance(orig_settings, dict):
+            client.call_tool(
+                "communityshaders.feature",
+                {"action": "set", "shortName": args.feature, "settings": orig_settings},
+            )
+
+    buffer_diffs: dict[str, Any] = {}
+    bufs_a = cap_a.get("buffers", {}) if isinstance(cap_a, dict) else {}
+    bufs_b = cap_b.get("buffers", {}) if isinstance(cap_b, dict) else {}
+    for name in bufs_a:
+        if name not in bufs_b:
+            continue
+        p_a = Path(bufs_a[name].get("png", ""))
+        p_b = Path(bufs_b[name].get("png", ""))
+        if p_a.is_file() and p_b.is_file():
+            heatmap_path = out_dir / f"diff_{name}.png"
+            buffer_diffs[name] = compute_image_metrics(
+                load_image_rgb(p_a),
+                load_image_rgb(p_b),
+                diff_out=heatmap_path,
+                diff_gain=args.diff_gain,
+            )
+
+    gpu_a = float(prof_a.get("totalGpuMs", 0.0))
+    gpu_b = float(prof_b.get("totalGpuMs", 0.0))
+    report = {
+        "mode": "live",
+        "feature": args.feature,
+        "toggle": bool(args.toggle),
+        "patch": candidate_patch,
+        "outputDir": str(out_dir),
+        "perf": {
+            "baselineGpuMs": round(gpu_a, 4),
+            "candidateGpuMs": round(gpu_b, 4),
+            "deltaGpuMs": round(gpu_b - gpu_a, 4),
+            "baselineFrame": prof_a.get("frame", {}),
+            "candidateFrame": prof_b.get("frame", {}),
+            "baselineFrames": prof_a.get("frames"),
+            "candidateFrames": prof_b.get("frames"),
+        },
+        "buffers": buffer_diffs,
+        "captures": {"baseline": cap_a, "candidate": cap_b},
+    }
+    report_path = args.report_out or (out_dir / "ab_report.json")
+    report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+    if args.json:
+        print(json.dumps(report, indent=2))
+        return 0
+
+    print(f"Live A/B Diff for {args.feature} -> {report_path}")
+    print(f"  GPU total: {gpu_a:.3f}ms -> {gpu_b:.3f}ms (delta {gpu_b - gpu_a:+.3f}ms)")
+    for name, m in buffer_diffs.items():
+        psnr_str = "INF" if m["identical"] else f"{m['psnrDb']:.2f}dB"
+        print(f"  {name:<18} PSNR={psnr_str:<10} SSIM={m['ssim']:.5f} Changed={m['changedPixelPct']:.2f}%")
+    return 0
+
+
+def cmd_benchmark(client: RogueClient, args: argparse.Namespace) -> int:
+    scenes = (
+        json.loads(args.scenes.read_text(encoding="utf-8"))
+        if args.scenes
+        else CANONICAL_SCENES
+    )
+    if not isinstance(scenes, list) or not scenes:
+        raise RogueClientError("Scenes file must be a non-empty JSON array of scene objects.")
+
+    out_dir = (args.output_dir or Path(f"rogue_benchmark_{int(time.time())}")).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    buf_list = [b.strip() for b in args.buffers.split(",") if b.strip()]
+
+    orig_scene = client.call_tool("rogue.scene", {"action": "get"})
+    orig_scale = ((orig_scene.get("time") or {}).get("timeScale")) if isinstance(orig_scene, dict) else None
+
+    results: list[dict[str, Any]] = []
+    try:
+        for idx, spec in enumerate(scenes):
+            name = str(spec.get("name") or f"scene_{idx:02d}")
+            set_args: dict[str, Any] = {"action": "set", "timeScale": 0.0}
+            for key in ("gameHour", "weather", "override", "cell", "position", "angle", "angleDeg", "fov", "freeCamera"):
+                if key in spec:
+                    set_args[key] = spec[key]
+            if "weather" in spec and "override" not in set_args:
+                set_args["override"] = True
+
+            client.call_tool("rogue.scene", set_args)
+            client.wait_frames(args.settle_frames)
+
+            prof = collect_profiler_snapshot(client, duration_sec=args.duration, include_nvperf=args.nvperf)
+            cap = None
+            if not args.no_capture:
+                cap = client.call_tool(
+                    "rogue.buffers",
+                    {
+                        "action": "capture",
+                        "buffers": buf_list,
+                        "format": args.format,
+                        "outputDir": str(out_dir / name),
+                        "prefix": name,
+                        "includeScreenshot": not args.no_screenshot,
+                    },
+                )
+            results.append({"name": name, "spec": spec, "profiler": prof, "capture": cap})
+    finally:
+        if orig_scale is not None:
+            client.call_tool("rogue.scene", {"action": "set_time", "timeScale": orig_scale})
+        client.call_tool("rogue.scene", {"action": "set_weather", "release": True})
+
+    summary = {
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "endpoint": client.base_url,
+        "outputDir": str(out_dir),
+        "scenes": results,
+    }
+    summary_path = out_dir / "benchmark_summary.json"
+    summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+
+    md_lines = [
+        "# Rogue Shaders Multi-Scene Benchmark",
+        "",
+        "| Scene | Avg Frame (ms) | P95 Frame (ms) | FPS | Total GPU (ms) | Total CPU (ms) |",
+        "| --- | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for entry in results:
+        prof = entry["profiler"]
+        fr = (prof.get("frames") or {}).get("frameMs") or {}
+        mean_ms = fr.get("meanMs", (prof.get("frame") or {}).get("avgMs", 0.0))
+        p95_ms = fr.get("p95Ms", (prof.get("frame") or {}).get("p95Ms", 0.0))
+        fps = (prof.get("frames") or {}).get("fps", 1000.0 / mean_ms if mean_ms > 0 else 0.0)
+        md_lines.append(
+            f"| {entry['name']} | {mean_ms:.3f} | {p95_ms:.3f} | {fps:.1f} | "
+            f"{float(prof.get('totalGpuMs', 0.0)):.3f} | {float(prof.get('totalCpuMs', 0.0)):.3f} |"
+        )
+    md_path = out_dir / "benchmark_summary.md"
+    md_path.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+
+    if args.json:
+        print(json.dumps(summary, indent=2))
+    else:
+        print("\n".join(md_lines))
+        print(f"\nSaved benchmark report: {summary_path}")
+    return 0
+
+
+def cmd_self_test(_args: argparse.Namespace) -> int:
+    """Verify REST + MCP clients and pure-stdlib PNG/PFM/PSNR/SSIM math offline."""
+    mock_tools = [
+        {"name": "communityshaders.inspect", "description": "Inspect state.", "inputSchema": {"type": "object"}},
+        {"name": "rogue.scene", "description": "Scene control.", "inputSchema": {"type": "object"}},
+    ]
+
+    class MockHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *a: Any) -> None:  # noqa: A002
+            return
+
+        def _send_json(self, code: int, obj: Any) -> None:
+            raw = json.dumps(obj).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self) -> None:
+            if self.path == "/health":
+                self._send_json(200, {"status": "ok", "service": "Mock", "plugin": "CommunityShaders", "toolCount": 2})
+            elif self.path == "/tools":
+                self._send_json(200, {"tools": mock_tools})
+            else:
+                self._send_json(404, {"error": "not found"})
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+            if self.path == "/tools/communityshaders.inspect":
+                self._send_json(200, {"plugin": "CommunityShaders", "frame_count": 42})
+            elif self.path == "/mcp":
+                method = body.get("method")
+                if "id" not in body:
+                    self.send_response(202)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                rid = body["id"]
+                if method == "initialize":
+                    self._send_json(200, {"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": "2024-11-05"}})
+                elif method == "tools/list":
+                    self._send_json(200, {"jsonrpc": "2.0", "id": rid, "result": {"tools": mock_tools}})
+                elif method == "tools/call":
+                    payload = {"plugin": "CommunityShaders", "frame_count": 99}
+                    self._send_json(
+                        200,
+                        {
+                            "jsonrpc": "2.0",
+                            "id": rid,
+                            "result": {
+                                "content": [{"type": "text", "text": json.dumps(payload)}],
+                                "structuredContent": payload,
+                                "isError": False,
+                            },
+                        },
+                    )
+            else:
+                self._send_json(404, {"error": "not found"})
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), MockHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        rest = RogueClient("127.0.0.1", port, transport="rest")
+        assert rest.health()["status"] == "ok"
+        assert len(rest.list_tools()) == 2
+        assert rest.call_tool("communityshaders.inspect", {"kind": "state"})["frame_count"] == 42
+
+        mcp = RogueClient("127.0.0.1", port, transport="mcp")
+        assert len(mcp.list_tools()) == 2
+        assert mcp.call_tool("communityshaders.inspect", {"kind": "state"})["frame_count"] == 99
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            w, h = 16, 16
+            img_a_bytes = bytes([(x * 15) & 255 for y in range(h) for x in range(w) for _ in range(3)])
+            img_b_bytes = bytes([min(255, ((x * 15) & 255) + 10) for y in range(h) for x in range(w) for _ in range(3)])
+            pa, pb, pdiff = tmp_dir / "a.png", tmp_dir / "b.png", tmp_dir / "diff.png"
+            save_png_rgb(pa, w, h, img_a_bytes)
+            save_png_rgb(pb, w, h, img_b_bytes)
+
+            ia = load_image_rgb(pa)
+            ib = load_image_rgb(pb)
+            same = compute_image_metrics(ia, ia)
+            assert same["identical"] and same["ssim"] == 1.0
+            diff = compute_image_metrics(ia, ib, diff_out=pdiff)
+            assert not diff["identical"] and 20.0 < diff["psnrDb"] < 40.0
+            assert 0.5 < diff["ssim"] < 1.0
+            assert pdiff.is_file() and pdiff.stat().st_size > 0
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    print("self-test OK: REST client, MCP JSON-RPC 2.0 client, stdlib PNG/PSNR/SSIM verified.")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="rogue_agent_bench.py",
+        description="Rogue Shaders Loopback MCP/REST CLI, Profiler & VLM Lookdev Bench.",
+    )
+    parser.add_argument("--host", default=DEFAULT_HOST, help="Loopback host (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=None, help="Loopback port (overrides --runtime-json; default: 17842)")
+    parser.add_argument("--runtime-json", type=Path, default=None, help="Path to remote_runtime.json")
+    parser.add_argument("--transport", choices=("rest", "mcp"), default="rest", help="Wire transport: rest or mcp")
+    parser.add_argument("--timeout", type=float, default=15.0, help="HTTP request timeout in seconds")
+    parser.add_argument("--json", action="store_true", help="Emit structured JSON output")
+
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("status", help="Inspect server health, shader cache, and current Skyrim scene")
+
+    p_tools = sub.add_parser("tools", help="List tools registered on the loopback server")
+    p_tools.add_argument("--verbose", action="store_true", help="Include full JSON inputSchema per tool")
+
+    p_prof = sub.add_parser("profile", help="Collect cross-vendor GPU/CPU pass timings and frame timings")
+    p_prof.add_argument("--filter", default="", help="Substring filter for pass names")
+    p_prof.add_argument("--duration", type=float, default=2.0, help="FrameRecorder duration in seconds (0 to skip)")
+    p_prof.add_argument("--top", type=int, default=20, help="Number of heaviest GPU passes to print")
+    p_prof.add_argument("--nvperf", action="store_true", help="Also query NVIDIA Nsight Perf status")
+    p_prof.add_argument("--out", type=Path, default=None, help="Write full profiler report JSON to file")
+
+    p_cap = sub.add_parser("capture", help="Capture diagnostic GPU buffers and optional screenshot")
+    p_cap.add_argument("--buffers", default="hdr,normal_roughness,depth,ao,gi,ssr", help="Comma-separated buffers or 'all'")
+    p_cap.add_argument("--format", choices=("png", "dds", "pfm", "both", "all"), default="png")
+    p_cap.add_argument("--output-dir", type=Path, default=None)
+    p_cap.add_argument("--prefix", default="")
+    p_cap.add_argument("--exposure", type=float, default=1.0, help="HDR-to-PNG preview exposure multiplier")
+    p_cap.add_argument("--no-screenshot", action="store_true", help="Do not trigger ScreenshotFeature alongside buffer dump")
+    p_cap.add_argument("--hour", type=float, default=None, help="Optional scene gameHour [0..24)")
+    p_cap.add_argument("--timescale", type=float, default=None, help="Optional scene timeScale (0 pauses)")
+    p_cap.add_argument("--weather", default=None, help="Optional weather EditorID or hex FormID")
+    p_cap.add_argument("--cell", default=None, help="Optional cell EditorID for coc teleport")
+    p_cap.add_argument("--pos", type=float, nargs=3, metavar=("X", "Y", "Z"), default=None)
+    p_cap.add_argument("--angle-deg", type=float, nargs=3, metavar=("RX", "RY", "RZ"), default=None)
+    p_cap.add_argument("--fov", type=float, default=None)
+    p_cap.add_argument("--free-camera", type=lambda s: s.lower() in ("1", "true", "yes", "on"), default=None)
+    p_cap.add_argument("--settle-frames", type=int, default=8, help="Frames to settle after scene edits")
+
+    p_ab = sub.add_parser("ab-diff", help="Compute perceptual PSNR/SSIM diff (offline pair or live A/B feature test)")
+    p_ab.add_argument("--baseline", type=Path, default=None, help="Baseline image path (offline mode)")
+    p_ab.add_argument("--candidate", type=Path, default=None, help="Candidate image path (offline mode)")
+    p_ab.add_argument("--diff-out", type=Path, default=None, help="Optional PNG heatmap output path (offline mode)")
+    p_ab.add_argument("--diff-gain", type=float, default=4.0, help="Heatmap visual error gain multiplier")
+    p_ab.add_argument("--feature", default=None, help="Feature shortName for live A/B test")
+    p_ab.add_argument("--set", dest="set_setting", action="append", help="Candidate setting Key=JsonValue (repeatable)")
+    p_ab.add_argument("--toggle", action="store_true", help="Toggle the feature loaded state for candidate B")
+    p_ab.add_argument("--buffers", default="hdr,normal_roughness,ao,gi,ssr", help="Buffers to compare in live A/B mode")
+    p_ab.add_argument("--settle-frames", type=int, default=12, help="Frames to settle before each capture")
+    p_ab.add_argument("--duration", type=float, default=2.0, help="FrameRecorder duration per A/B leg (seconds)")
+    p_ab.add_argument("--output-dir", type=Path, default=None, help="Output directory for live A/B artifacts")
+    p_ab.add_argument("--report-out", type=Path, default=None, help="Write A/B JSON report to path")
+
+    p_bench = sub.add_parser("benchmark", help="Run multi-scene visual + cross-vendor performance benchmark")
+    p_bench.add_argument("--scenes", type=Path, default=None, help="JSON file of scene specs (defaults to canonical suite)")
+    p_bench.add_argument("--buffers", default="hdr,normal_roughness,depth,ao,gi,ssr")
+    p_bench.add_argument("--format", choices=("png", "dds", "pfm", "both", "all"), default="png")
+    p_bench.add_argument("--duration", type=float, default=3.0, help="FrameRecorder seconds per scene")
+    p_bench.add_argument("--settle-frames", type=int, default=16, help="Frames to settle after each scene switch")
+    p_bench.add_argument("--output-dir", type=Path, default=None)
+    p_bench.add_argument("--no-capture", action="store_true", help="Skip buffer dumps (timings only)")
+    p_bench.add_argument("--no-screenshot", action="store_true", help="Skip ScreenshotFeature trigger")
+    p_bench.add_argument("--nvperf", action="store_true", help="Include Nsight Perf status per scene")
+
+    sub.add_parser("self-test", help="Run offline unit verification of REST/MCP client and PNG/PSNR/SSIM")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.command == "self-test":
+        return cmd_self_test(args)
+
+    if args.command == "ab-diff" and args.baseline and args.candidate:
+        return cmd_ab_diff(None, args)
+
+    host, port, _ = resolve_endpoint(args.host, args.port, args.runtime_json)
+    client = RogueClient(host=host, port=port, transport=args.transport, timeout=args.timeout)
+
+    try:
+        if args.command == "status":
+            return cmd_status(client, args)
+        if args.command == "tools":
+            return cmd_tools(client, args)
+        if args.command == "profile":
+            return cmd_profile(client, args)
+        if args.command == "capture":
+            return cmd_capture(client, args)
+        if args.command == "ab-diff":
+            return cmd_ab_diff(client, args)
+        if args.command == "benchmark":
+            return cmd_benchmark(client, args)
+        parser.error(f"Unknown command: {args.command}")
+    except RogueClientError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

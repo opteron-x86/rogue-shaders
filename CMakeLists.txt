@@ -226,10 +226,11 @@ target_link_libraries(
         windowsapp
         windowscodecs
         comdlg32
+        ws2_32
 )
 
 # devbench bridge: opt-out via -DDEVBENCH_BRIDGE=OFF. When off, the port isn't required
-# and DevBenchBridge.cpp compiles to an empty Install().
+# and DevBenchBridge.cpp skips external registration while RemoteToolsRegistry and LoopbackServer remain active.
 if(DEVBENCH_BRIDGE)
     target_link_libraries(${PROJECT_NAME} PRIVATE DevBench::API)
     target_compile_definitions(${PROJECT_NAME} PRIVATE DEVBENCH_BRIDGE_ENABLED)

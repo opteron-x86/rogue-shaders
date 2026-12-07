@@ -42,17 +42,21 @@ void DeveloperTools::DataLoaded()
 void DeveloperTools::SaveSettings(json& o_json)
 {
 	globals::features::renderDoc.SaveSettings(o_json["RenderDoc"]);
+	globals::features::remoteControl.SaveSettings(o_json["RemoteControl"]);
 }
 
 void DeveloperTools::LoadSettings(json& o_json)
 {
 	if (o_json.contains("RenderDoc") && o_json["RenderDoc"].is_object())
 		globals::features::renderDoc.LoadSettings(o_json["RenderDoc"]);
+	if (o_json.contains("RemoteControl") && o_json["RemoteControl"].is_object())
+		globals::features::remoteControl.LoadSettings(o_json["RemoteControl"]);
 }
 
 void DeveloperTools::RestoreDefaultSettings()
 {
 	globals::features::renderDoc.RestoreDefaultSettings();
+	globals::features::remoteControl.RestoreDefaultSettings();
 }
 
 std::vector<Feature::SettingSearchEntry> DeveloperTools::GetSettingsSearchEntries()
@@ -74,6 +78,7 @@ std::vector<Feature::SettingSearchEntry> DeveloperTools::GetSettingsSearchEntrie
 		entries.push_back({ "capture_frames", T("feature.renderdoc.capture_frames", "Capture Frames"), "RenderDoc Capture Frames", select(Tool::RenderDoc) });
 	entries.push_back({ "nsight", T(TKEY("nsight"), "Nsight Perf"), "NvPerf GPU counters", select(Tool::NsightPerf) });
 	entries.push_back({ "devbench", T(TKEY("devbench"), "devbench"), T(TKEY("devbench_blurb"), "Drive Community Shaders from AI assistants over MCP and REST."), select(Tool::DevBench) });
+	entries.push_back({ "loopback_server", T("feature.remote_control.loopback.enable", "Enable Embedded Loopback Server"), "MCP REST localhost loopback 127.0.0.1", select(Tool::DevBench) });
 	return entries;
 }
 
@@ -151,20 +156,30 @@ void DeveloperTools::DrawSettings()
 		nvperfCard.actionTooltip = T(TKEY("nvperf_capture_tooltip"), "Measures the next frames with the metrics and ranges set below.");
 	}
 
-	// devbench
+	// Remote Control / devbench + Embedded Loopback Server
 	auto& devbenchCard = cards[static_cast<size_t>(Tool::DevBench)];
 	devbenchCard.icon = ICON_TI_ROBOT;
 	devbenchCard.title = T(TKEY("devbench"), "devbench");
 	devbenchCard.description = T(TKEY("devbench_blurb"), "Drive Community Shaders from AI assistants over MCP and REST.");
+	const bool loopbackRunning = remoteControl.IsLoopbackServerRunning();
+	const int loopbackPort = static_cast<int>(remoteControl.GetLoopbackServerPort());
 	const bool devbenchPresent = RemoteControl::IsDevBenchHostPresent();
 	const int devbenchPort = devbenchPresent ? RemoteControl::GetDevBenchPort() : 0;
+	const std::string loopbackConnected = std::vformat(
+		T(TKEY("loopback_running_port"), "Loopback on port {}"),
+		std::make_format_args(loopbackPort));
 	const std::string devbenchConnected = devbenchPort > 0 ?
 	                                          std::vformat(T(TKEY("devbench_connected_port"), "Connected on port {}"), std::make_format_args(devbenchPort)) :
 	                                          std::string(T(TKEY("devbench_connected"), "Connected"));
-	if (!RemoteControl::IsDevBenchBridgeBuilt()) {
-		devbenchCard.status = T(TKEY("devbench_not_built"), "Not in this build");
-		devbenchCard.statusColor = palette.Disable;
-		devbenchCard.unavailable = true;
+	if (loopbackRunning) {
+		devbenchCard.status = loopbackConnected.c_str();
+		devbenchCard.statusColor = palette.SuccessColor;
+		if (devbenchPresent) {
+			devbenchCard.status2 = devbenchConnected.c_str();
+			devbenchCard.status2Color = palette.SuccessColor;
+		}
+		devbenchCard.action = T(TKEY("loopback_copy_mcp"), "Copy MCP URL");
+		devbenchCard.actionTooltip = T(TKEY("loopback_copy_mcp_tooltip"), "Copies the embedded loopback MCP endpoint URL to the clipboard.");
 	} else if (devbenchPresent) {
 		devbenchCard.status = devbenchConnected.c_str();
 		devbenchCard.statusColor = palette.SuccessColor;
@@ -173,10 +188,10 @@ void DeveloperTools::DrawSettings()
 			devbenchCard.actionTooltip = T(TKEY("devbench_copy_endpoint_tooltip"), "Copies the devbench REST endpoint to the clipboard.");
 		}
 	} else {
-		devbenchCard.status = T(TKEY("devbench_missing"), "devbench not installed");
-		devbenchCard.statusColor = palette.Warning;
-		devbenchCard.action = T(TKEY("devbench_get"), "Get devbench");
-		devbenchCard.actionTooltip = kDevBenchNexusUrl;
+		devbenchCard.status = T(TKEY("loopback_off"), "Off (opt-in)");
+		devbenchCard.statusColor = palette.Disable;
+		devbenchCard.action = T(TKEY("loopback_enable_action"), "Enable loopback");
+		devbenchCard.actionTooltip = T(TKEY("loopback_enable_action_tooltip"), "Starts the localhost-only (127.0.0.1) MCP and REST server.");
 	}
 
 	// Opens on the tool in use the first time; after that the last pick stays for the session
@@ -184,7 +199,7 @@ void DeveloperTools::DrawSettings()
 		selectionInitialized = true;
 		if (renderDocActive)
 			selectedTool = Tool::RenderDoc;
-		else if (devbenchPresent)
+		else if (loopbackRunning || devbenchPresent)
 			selectedTool = Tool::DevBench;
 	}
 
@@ -227,10 +242,16 @@ void DeveloperTools::DrawSettings()
 				remoteControl.RequestNvPerfCapture();
 			break;
 		case Tool::DevBench:
-			if (devbenchPresent)
+			if (loopbackRunning) {
+				ImGui::SetClipboardText(std::format("http://127.0.0.1:{}/mcp", loopbackPort).c_str());
+			} else if (devbenchPresent) {
 				ImGui::SetClipboardText(std::format("http://127.0.0.1:{}", devbenchPort).c_str());
-			else
-				OpenDevBenchNexusPage();
+			} else {
+				remoteControl.settings.enableLoopbackServer = true;
+				remoteControl.SyncLoopbackServerState();
+				globals::state->InvalidateEditsUnderBaselines(this);
+				globals::state->CheckFeatureSettingsChanged(this);
+			}
 			break;
 		default:
 			break;

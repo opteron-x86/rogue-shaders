@@ -1,8 +1,11 @@
 #pragma once
 
+#include "Features/RemoteControl/LoopbackServer.h"
+
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <nlohmann/json.hpp>
 #include <string>
 #include <vector>
 
@@ -12,24 +15,49 @@ namespace NvPerf
 }
 
 /**
- * @brief devbench bridge and Nsight Perf panels. A component of the Developer Tools feature, not a feature itself.
+ * @brief Embedded loopback MCP/REST server, external devbench bridge, and Nsight Perf panels.
  *
- * Exposes shader tools (feature, inspect, shadercache, capture, nvperf, settings) to AI assistants
- * through the external devbench host (see src/Features/RemoteControl/DevBenchBridge.cpp), accessible
- * via MCP and REST. Also hosts the Nsight Perf capture controls (Features/RemoteControl/NvPerf).
+ * A component of the Developer Tools feature, not a standalone feature itself. Exposes
+ * Community Shaders and Rogue Shaders tools (`communityshaders.*`, `rogue.scene`, `rogue.buffers`)
+ * through both the opt-in localhost LoopbackServer (127.0.0.1 HTTP REST + MCP JSON-RPC 2.0) and
+ * the optional external devbench SKSE plugin (`DevBenchBridge`), plus hosts the Nsight Perf UI.
  */
 class RemoteControl
 {
 public:
 	static RemoteControl* GetSingleton();
 
+	/** @brief Persisted opt-in settings for the embedded loopback MCP/REST server. */
+	struct Settings
+	{
+		bool enableLoopbackServer = false;                          ///< Opt-in localhost MCP/REST server; disabled by default.
+		std::uint16_t loopbackPort = LoopbackServer::kDefaultPort;  ///< TCP port bound strictly to 127.0.0.1.
+	} settings;
+
 	/**
-	 * @brief Registers the plugin's tools into the devbench host. Called from DeveloperTools::DataLoaded.
+	 * @brief Registers tools into devbench (when present) and starts the loopback server if opted in.
 	 *
-	 * Runs at DataLoaded rather than Load: Load runs during SKSEPluginLoad, before devbench's
-	 * kPostLoad init, so its cross-plugin interface isn't ready yet.
+	 * Called from `DeveloperTools::DataLoaded` after plugins and features have finished loading.
 	 */
 	void DataLoaded();
+
+	/** @brief Persists RemoteControl settings into Developer Tools' settings JSON. */
+	void SaveSettings(nlohmann::json& o_json);
+
+	/** @brief Loads RemoteControl settings from Developer Tools' settings JSON and reconciles server state. */
+	void LoadSettings(nlohmann::json& o_json);
+
+	/** @brief Resets RemoteControl settings to defaults (loopback server disabled) and stops the server. */
+	void RestoreDefaultSettings();
+
+	/** @brief Starts, restarts, or stops the embedded loopback server to match `settings`. */
+	void SyncLoopbackServerState();
+
+	/** @brief True while the embedded localhost MCP/REST server is actively listening. */
+	bool IsLoopbackServerRunning() const { return loopbackServer.IsRunning(); }
+
+	/** @brief Returns the active loopback server port, or 0 when stopped. */
+	std::uint16_t GetLoopbackServerPort() const { return loopbackServer.GetBoundPort(); }
 
 	/** @brief True when the devbench host's cross-plugin interface is present. */
 	static bool IsDevBenchHostPresent();
@@ -37,7 +65,7 @@ public:
 	/** @brief True when this build was compiled with the devbench bridge. */
 	static bool IsDevBenchBridgeBuilt();
 
-	/** @brief Renders the devbench tab: host status, bound port and the registered tools. */
+	/** @brief Renders the Remote Control panel: embedded loopback server controls, devbench host status, and tool list. */
 	void DrawDevBenchPanel();
 
 	/** @brief Renders the Nsight Perf tab: GPU support, the capture's metrics and ranges, recent captures and the viewed result. */
@@ -53,7 +81,7 @@ public:
 	void UpdateNvPerfHistory();
 
 	RemoteControl() = default;
-	~RemoteControl() = default;
+	~RemoteControl();
 
 	RemoteControl(const RemoteControl&) = delete;
 	RemoteControl& operator=(const RemoteControl&) = delete;
@@ -61,6 +89,10 @@ public:
 	RemoteControl& operator=(RemoteControl&&) = delete;
 
 private:
+	LoopbackServer loopbackServer;
+	bool dataLoaded = false;
+	int portInput = LoopbackServer::kDefaultPort;
+
 	// The Nsight Perf section's inputs. UI state only: nothing here is saved.
 	struct NvPerfPanel
 	{

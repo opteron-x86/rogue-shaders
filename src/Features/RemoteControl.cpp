@@ -11,13 +11,18 @@
 
 #include "Features/RemoteControl.h"
 
+#include "Features/DeveloperTools.h"
 #include "Features/RemoteControl/DevBenchBridge.h"
 #include "Features/RemoteControl/NvPerf.h"
 #include "Features/RemoteControl/NvPerfHost.h"
+#include "Features/RemoteControl/RemoteToolsRegistry.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
+#include "IconsTabler.h"
 #include "Menu.h"
 #include "Menu/AdvancedSettingsRenderer.h"
+#include "Menu/ThemeManager.h"
+#include "State.h"
 #include "Utils/FileSystem.h"
 #include "Utils/Format.h"
 #include "Utils/UI.h"
@@ -98,18 +103,63 @@ RemoteControl* RemoteControl::GetSingleton()
 	return &globals::features::remoteControl;
 }
 
+RemoteControl::~RemoteControl()
+{
+	loopbackServer.Stop();
+}
+
 /**
- * @brief Registers the plugin's tools into the devbench host.
+ * @brief Registers the plugin's tools into the devbench host and starts the opt-in loopback server if enabled.
  *
- * Idempotent and inert when the host is absent or the devbench bridge is disabled.
+ * Idempotent and inert when the external host is absent and the embedded server is disabled.
  */
 void RemoteControl::DataLoaded()
 {
-	// Register the plugin's tools into the devbench host. This component owns the install; it runs at
-	// DataLoaded rather than Load because devbench publishes its cross-plugin interface at
-	// kPostLoad — by DataLoaded it's ready. Inert (logged) when no host is present or the
-	// bridge was built disabled; idempotent on the devbench side (re-registering replaces).
+	dataLoaded = true;
 	DevBenchBridge::Install();
+	SyncLoopbackServerState();
+}
+
+void RemoteControl::SaveSettings(json& o_json)
+{
+	o_json["EnableLoopbackServer"] = settings.enableLoopbackServer;
+	o_json["LoopbackPort"] = settings.loopbackPort;
+}
+
+void RemoteControl::LoadSettings(json& o_json)
+{
+	settings = {};
+	if (o_json.contains("EnableLoopbackServer") && o_json["EnableLoopbackServer"].is_boolean())
+		settings.enableLoopbackServer = o_json["EnableLoopbackServer"].get<bool>();
+	if (o_json.contains("LoopbackPort") && o_json["LoopbackPort"].is_number_integer()) {
+		const int port = std::clamp(
+			o_json["LoopbackPort"].get<int>(),
+			static_cast<int>(LoopbackServer::kMinPort),
+			static_cast<int>(LoopbackServer::kMaxPort));
+		settings.loopbackPort = static_cast<std::uint16_t>(port);
+	}
+	portInput = static_cast<int>(settings.loopbackPort);
+	if (dataLoaded)
+		SyncLoopbackServerState();
+}
+
+void RemoteControl::RestoreDefaultSettings()
+{
+	settings = {};
+	portInput = static_cast<int>(settings.loopbackPort);
+	SyncLoopbackServerState();
+}
+
+void RemoteControl::SyncLoopbackServerState()
+{
+	if (settings.enableLoopbackServer) {
+		if (!loopbackServer.IsRunning() || loopbackServer.GetBoundPort() != settings.loopbackPort) {
+			if (!loopbackServer.Start(settings.loopbackPort))
+				settings.enableLoopbackServer = false;
+		}
+	} else if (loopbackServer.IsRunning()) {
+		loopbackServer.Stop();
+	}
 }
 
 bool RemoteControl::IsDevBenchHostPresent()
@@ -157,66 +207,200 @@ int RemoteControl::GetDevBenchPort()
 void RemoteControl::DrawDevBenchPanel()
 {
 	const auto& theme = Menu::GetSingleton()->GetTheme().StatusPalette;
+	const float uiScale = Util::GetUIScale();
+	const float buttonGap = ThemeManager::Constants::BUTTON_SPACING * uiScale;
 
 	ImGui::TextWrapped("%s",
 		T("feature.remote_control.devbench.description",
-			"Registers graphics-feature, inspect, capture, shader-cache, and settings tools "
-			"into the external devbench host so AI assistants (Claude Code, Cursor, etc.) can "
-			"toggle features, inspect engine state, trigger captures, and save/load settings "
-			"over MCP and REST. There is no in-game server — install the devbench SKSE plugin "
-			"to enable the integration."));
+			"Exposes Community Shaders and Rogue Shaders graphics-feature, inspect, scene, "
+			"buffer-dump, capture, profiler, shader-cache, and settings tools to AI assistants "
+			"over MCP and REST — either via the opt-in embedded localhost server or through "
+			"the external devbench SKSE plugin."));
 	ImGui::Spacing();
 
-#ifdef DEVBENCH_BRIDGE_ENABLED
-	auto* dvb = DevBenchAPI::GetDevBenchInterface001();
-	if (dvb) {
-		ImGui::TextColored(theme.SuccessColor, T("feature.remote_control.devbench.host_present", "devbench host present (build %u)"), dvb->GetBuildNumber());
+	// Embedded Loopback MCP/REST Server (opt-in, strictly 127.0.0.1)
+	{
+		Util::SectionCard loopbackCard(
+			"##LoopbackServerCard",
+			ICON_TI_ARROWS_EXCHANGE,
+			T("feature.remote_control.loopback.title", "Embedded Loopback MCP / REST Server"));
 
-		const int port = GetDevBenchPort();
-		if (port > 0) {
-			const std::string endpoint = std::format("http://127.0.0.1:{}", port);
-			ImGui::AlignTextToFramePadding();
-			ImGui::Text(T("feature.remote_control.devbench.rest_endpoint", "REST endpoint: %s"), endpoint.c_str());
-			ImGui::SameLine();
-			if (Util::Button(T("feature.remote_control.devbench.copy_endpoint", "Copy")))
-				ImGui::SetClipboardText(endpoint.c_str());
-			ImGui::TextDisabled("%s", T("feature.remote_control.devbench.mcp_hint", "MCP clients connect through devbench's own bridge executable, which forwards to this endpoint."));
-		} else {
-			ImGui::TextDisabled(
-				T("feature.remote_control.devbench.port_unknown", "Port unknown — devbench writes it to %s once it binds."),
-				kRuntimeJsonPath);
+		ImGui::TextWrapped("%s",
+			T("feature.remote_control.loopback.description",
+				"Lightweight WinSock2 HTTP server bound strictly to 127.0.0.1 (disabled by default). "
+				"Serves GET /health, GET /tools, POST /tools/<name>, and POST /mcp (JSON-RPC 2.0)."));
+		ImGui::Spacing();
+
+		bool enableServer = settings.enableLoopbackServer;
+		if (ImGui::Checkbox(T("feature.remote_control.loopback.enable", "Enable Embedded Loopback Server"), &enableServer)) {
+			settings.enableLoopbackServer = enableServer;
+			SyncLoopbackServerState();
+			if (globals::state) {
+				globals::state->InvalidateEditsUnderBaselines(&globals::features::developerTools);
+				globals::state->CheckFeatureSettingsChanged(&globals::features::developerTools);
+			}
 		}
-		if (const auto request = DevBenchBridge::GetLastRequest())
-			ImGui::Text(T("feature.remote_control.devbench.last_request", "Last request: %s, %s"), request->tool.c_str(), Util::FormatTimeAgo(request->time).c_str());
-		else
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::TextWrapped("%s",
+				T("feature.remote_control.loopback.enable_tooltip",
+					"Opt-in local server for automated visual lookdev, profiling, and MCP clients. "
+					"Only accepts loopback connections from 127.0.0.1 and shuts down cleanly on game exit."));
+		}
+
+		ImGui::SetNextItemWidth(ImGui::GetFontSize() * ThemeManager::Constants::FONTS_PAGE_ROLE_LIST_FONT_SIZES);
+		if (ImGui::InputInt(T("feature.remote_control.loopback.port", "Loopback Port"), &portInput, 1, 100)) {
+			portInput = std::clamp(
+				portInput,
+				static_cast<int>(LoopbackServer::kMinPort),
+				static_cast<int>(LoopbackServer::kMaxPort));
+		}
+		const bool portDirty = portInput != static_cast<int>(settings.loopbackPort);
+		if (ImGui::IsItemDeactivatedAfterEdit() && portDirty) {
+			settings.loopbackPort = static_cast<std::uint16_t>(portInput);
+			SyncLoopbackServerState();
+			if (globals::state) {
+				globals::state->InvalidateEditsUnderBaselines(&globals::features::developerTools);
+				globals::state->CheckFeatureSettingsChanged(&globals::features::developerTools);
+			}
+		}
+		ImGui::SameLine(0.0f, buttonGap);
+		{
+			Util::DisableGuard noPortChange(!portDirty);
+			if (Util::Button(T("feature.remote_control.loopback.apply_port", "Apply Port"))) {
+				settings.loopbackPort = static_cast<std::uint16_t>(portInput);
+				SyncLoopbackServerState();
+				if (globals::state) {
+					globals::state->InvalidateEditsUnderBaselines(&globals::features::developerTools);
+					globals::state->CheckFeatureSettingsChanged(&globals::features::developerTools);
+				}
+			}
+		}
+
+		ImGui::Spacing();
+		if (loopbackServer.IsRunning()) {
+			const std::uint16_t activePort = loopbackServer.GetBoundPort();
+			const std::string restUrl = std::format("http://127.0.0.1:{}", activePort);
+			const std::string mcpUrl = std::format("http://127.0.0.1:{}/mcp", activePort);
+
+			ImGui::TextColored(
+				theme.SuccessColor,
+				T("feature.remote_control.loopback.status_running", "Listening on http://127.0.0.1:%u (%llu requests served)"),
+				static_cast<unsigned int>(activePort),
+				static_cast<unsigned long long>(loopbackServer.GetRequestCount()));
+
+			if (Util::Button(T("feature.remote_control.loopback.copy_rest", "Copy REST URL")))
+				ImGui::SetClipboardText(restUrl.c_str());
+			ImGui::SameLine(0.0f, buttonGap);
+			if (Util::Button(T("feature.remote_control.loopback.copy_mcp", "Copy MCP URL")))
+				ImGui::SetClipboardText(mcpUrl.c_str());
+
+			ImGui::TextDisabled(
+				T("feature.remote_control.loopback.runtime_path", "Runtime discovery file: %s"),
+				LoopbackServer::kRuntimeJsonRelativePath);
+		} else if (const std::string err = loopbackServer.GetLastError(); !err.empty()) {
+			ImGui::TextColored(
+				theme.Error,
+				T("feature.remote_control.loopback.status_error", "Loopback server error: %s"),
+				err.c_str());
+		} else {
+			ImGui::TextColored(
+				theme.Disable,
+				"%s",
+				T("feature.remote_control.loopback.status_stopped", "Stopped (opt-in; enable above to bind 127.0.0.1)."));
+		}
+
+		if (const auto request = RemoteToolsRegistry::GetLastRequest()) {
+			ImGui::Text(
+				T("feature.remote_control.devbench.last_request", "Last request: %s, %s"),
+				request->tool.c_str(),
+				Util::FormatTimeAgo(request->time).c_str());
+		} else {
 			ImGui::TextDisabled("%s", T("feature.remote_control.devbench.no_requests", "No requests yet this session."));
-	} else {
-		ImGui::TextColored(theme.Warning, "%s",
-			T("feature.remote_control.devbench.host_not_detected",
-				"devbench host not detected. Install the devbench SKSE plugin; "
-				"the tools register automatically once it is present."));
+		}
 	}
 
-	if (Util::Button(T("menu.advanced.development_conditions", "Development Conditions")))
-		AdvancedSettingsRenderer::RunDevelopmentConditions();
-	Util::AddTooltip(AdvancedSettingsRenderer::GetDevelopmentConditionsTooltip());
+	// External devbench host status (preserved for compatibility when DevBench::API is built)
+	{
+		Util::SectionCard devbenchCard(
+			"##ExternalDevBenchCard",
+			ICON_TI_ROBOT,
+			T("feature.remote_control.devbench.host_title", "External devbench Host"));
 
-	ImGui::Separator();
-	ImGui::TextUnformatted(T("feature.remote_control.devbench.tools_header", "Tools exposed through devbench:"));
-	ImGui::BulletText("%s", T("feature.remote_control.devbench.tool_feature", "communityshaders.feature — list / get / set / reset / toggle features"));
-	ImGui::BulletText("%s", T("feature.remote_control.devbench.tool_inspect", "communityshaders.inspect — engine state and shader-cache status"));
-	ImGui::BulletText("%s", T("feature.remote_control.devbench.tool_shadercache", "communityshaders.shadercache — clear / delete the compiled cache"));
-	ImGui::BulletText("%s", T("feature.remote_control.devbench.tool_capture", "communityshaders.capture — RenderDoc / screenshot capture"));
-	ImGui::BulletText("%s", T("feature.remote_control.nvperf.tool_bullet", "communityshaders.nvperf — Nsight Perf GPU counters per render pass"));
-	ImGui::BulletText("%s", T("feature.remote_control.devbench.tool_settings", "communityshaders.settings — save / load / reset the global config"));
-	ImGui::TextDisabled("%s",
-		T("feature.remote_control.devbench.console_note", "Note: the console tool is provided by devbench itself, not this plugin."));
+#ifdef DEVBENCH_BRIDGE_ENABLED
+		auto* dvb = DevBenchAPI::GetDevBenchInterface001();
+		if (dvb) {
+			ImGui::TextColored(theme.SuccessColor, T("feature.remote_control.devbench.host_present", "devbench host present (build %u)"), dvb->GetBuildNumber());
+
+			const int port = GetDevBenchPort();
+			if (port > 0) {
+				const std::string endpoint = std::format("http://127.0.0.1:{}", port);
+				ImGui::AlignTextToFramePadding();
+				ImGui::Text(T("feature.remote_control.devbench.rest_endpoint", "REST endpoint: %s"), endpoint.c_str());
+				ImGui::SameLine(0.0f, buttonGap);
+				if (Util::Button(T("feature.remote_control.devbench.copy_endpoint", "Copy")))
+					ImGui::SetClipboardText(endpoint.c_str());
+				ImGui::TextDisabled("%s", T("feature.remote_control.devbench.mcp_hint", "MCP clients connect through devbench's own bridge executable, which forwards to this endpoint."));
+			} else {
+				ImGui::TextDisabled(
+					T("feature.remote_control.devbench.port_unknown", "Port unknown — devbench writes it to %s once it binds."),
+					kRuntimeJsonPath);
+			}
+		} else {
+			ImGui::TextColored(theme.Warning, "%s",
+				T("feature.remote_control.devbench.host_not_detected",
+					"devbench host not detected. Install the devbench SKSE plugin or use the embedded loopback server above."));
+		}
 #else
-	ImGui::TextColored(theme.Warning, "%s",
-		T("feature.remote_control.devbench.bridge_disabled",
-			"This build was compiled without the devbench bridge "
-			"(DEVBENCH_BRIDGE=OFF). No tools are registered."));
+		ImGui::TextColored(theme.Disable, "%s",
+			T("feature.remote_control.devbench.bridge_disabled_fallback",
+				"External devbench C-ABI bridge was not compiled in (DEVBENCH_BRIDGE=OFF). "
+				"All tools remain available through the embedded loopback server above."));
 #endif
+
+		if (Util::Button(T("menu.advanced.development_conditions", "Development Conditions")))
+			AdvancedSettingsRenderer::RunDevelopmentConditions();
+		Util::AddTooltip(AdvancedSettingsRenderer::GetDevelopmentConditionsTooltip());
+	}
+
+	// Shared tool catalog (live from RemoteToolsRegistry)
+	{
+		Util::SectionCard toolsCard(
+			"##RemoteToolsCard",
+			ICON_TI_TOOLS,
+			T("feature.remote_control.tools.title", "Registered Tools"));
+
+		const auto& tools = RemoteToolsRegistry::GetTools();
+		ImGui::TextDisabled(
+			T("feature.remote_control.tools.count", "%zu tools registered for MCP and REST:"),
+			tools.size());
+		ImGui::Spacing();
+
+		if (ImGui::BeginTable("##RemoteToolsTable", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingFixedFit)) {
+			ImGui::TableSetupColumn(T("feature.remote_control.tools.col_name", "Tool"));
+			ImGui::TableSetupColumn(T("feature.remote_control.tools.col_desc", "Summary"), ImGuiTableColumnFlags_WidthStretch);
+			ImGui::TableHeadersRow();
+			for (const auto& tool : tools) {
+				ImGui::PushID(tool.name.c_str());
+				ImGui::TableNextRow();
+				ImGui::TableNextColumn();
+				ImGui::TextUnformatted(tool.name.c_str());
+				ImGui::TableNextColumn();
+				// Show first sentence in the table row and full documentation on hover.
+				const auto dotPos = tool.description.find(". ");
+				const std::string shortSummary = dotPos != std::string::npos ?
+				                                     tool.description.substr(0, dotPos + 1) :
+				                                     tool.description;
+				ImGui::TextWrapped("%s", shortSummary.c_str());
+				if (auto _tt = Util::HoverTooltipWrapper())
+					ImGui::TextWrapped("%s", tool.description.c_str());
+				ImGui::PopID();
+			}
+			ImGui::EndTable();
+		}
+
+		ImGui::TextDisabled("%s",
+			T("feature.remote_control.devbench.console_note", "Note: the console tool is provided by devbench itself, not this plugin."));
+	}
 }
 
 #define I18N_KEY_PREFIX "feature.remote_control.nvperf."
