@@ -91,7 +91,7 @@ QualityPresetValues GetQualityPresetValues(
         break;
 
     case QualityPreset::Balanced:
-        v.depthPrepassMode = 3u;
+        v.depthPrepassMode = 2u;
         v.impostorQualityPreset = 1u;
         v.maxImpostorSlices = 512u;
         v.enableTree3DMeshes = true;
@@ -115,7 +115,7 @@ QualityPresetValues GetQualityPresetValues(
         break;
 
     case QualityPreset::High:
-        v.depthPrepassMode = 3u;
+        v.depthPrepassMode = 2u;
         v.impostorQualityPreset = 1u;
         v.maxImpostorSlices = 512u;
         v.enableTree3DMeshes = true;
@@ -139,7 +139,7 @@ QualityPresetValues GetQualityPresetValues(
         break;
 
     case QualityPreset::Ultra:
-        v.depthPrepassMode = 3u;
+        v.depthPrepassMode = 2u;
         v.impostorQualityPreset = 2u;
         v.maxImpostorSlices = 0u;
         v.enableTree3DMeshes = true;

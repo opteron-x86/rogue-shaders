@@ -145,7 +145,12 @@ namespace StreamLODHost
 	// =========================================================================
 
 #if defined(PSHADER) && defined(SNOW_COVER) && defined(STREAMLOD_USE_SNOW_COVER)
-	// Matches SnowCover.hlsli albedo decode for hardware-linearized _SRGB snow/ice maps.
+	// Matches SnowCover.hlsli albedo decode for hardware-linearized _SRGB snow/ice maps
+	// (e.g. DXGI_FORMAT_BC1_UNORM_SRGB). Unlike AlbedoToWorking() (which takes non-_SRGB
+	// vanilla diffuse textures and uses Color::LambertAlbedo to avoid double-gamma), using
+	// Color::Albedo() here is intentional: under !ENABLE_LL && TRUE_PBR its LinearToGamma22
+	// re-encodes the hardware-linearized sample once (((s^2.2)^ColorPow)^(1/2.2) = s^ColorPow),
+	// matching foreground SnowCover.hlsli 1:1.
 	float3 DecodeSnowCoverAlbedo(float3 linearSrgbSample, float3 tint)
 	{
 #	if defined(STREAMLOD_HOST_CS_COLOR_MANAGEMENT)

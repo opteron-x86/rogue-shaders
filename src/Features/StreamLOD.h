@@ -94,7 +94,7 @@ public:
 		bool SuppressVanillaTreeLOD = true;
 		bool EnableBosSwaps = true;
 		bool EnableDepthPrepass = true;
-		uint32_t DepthPrepassMode = 3u; // 0 = Off, 1 = Terrain & Trees, 2 = Terrain + Trees + Large Occluders, 3 = Full (All Statics + Early-Z EQUAL)
+		uint32_t DepthPrepassMode = 2u; // 0 = Off, 1 = Terrain & Trees, 2 = Terrain + Trees + Large Occluders, 3 = Full (All Statics + Early-Z EQUAL; doubles StaticDepth draws)
 		uint32_t ImpostorQualityPreset = static_cast<uint32_t>(ImpostorQuality::Balanced);
 		uint32_t MaxImpostorSlices = 512u; // 0 = Unlimited (up to 2048)
 		uint32_t MaxBakesPerFrame = 2u;

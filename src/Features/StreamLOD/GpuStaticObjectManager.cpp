@@ -4819,7 +4819,7 @@ bool GpuStaticObjectManager::Render(ID3D11DeviceContext* ctx, const StaticRender
 	// 1. CPU per-variant & per-cluster Frustum + Active-Cell + Distance + MinPixelSize + 3-Tier culling,
 	//    optional occluder-only DepthPrepass filtering, camera-coherent async zero-instance bucket
 	//    skipping, and 4-bucket state sorting.
-	//    Bucket bits: bit 1 = alphaTest (or fading in DepthPrepass), bit 0 = doubleSided.
+	//    Bucket bits: bit 1 = needsDiscardPs (alpha-test or dither-fading in both DepthPrepass and Color passes), bit 0 = doubleSided.
 	for (auto& bucket : drawBuckets_) {
 		bucket.clear();
 	}
@@ -4961,6 +4961,11 @@ bool GpuStaticObjectManager::Render(ID3D11DeviceContext* ctx, const StaticRender
 
 				if (input.forceFarLod) {
 					wantTier[2] = true;
+					// Conservatively preserve horizon/pixel-size dither fade for reflection passes
+					// instead of checking only the first visible cluster before breaking.
+					if (needFadeTracking && ditherFadeStartDistSq < 1e29f) {
+						variantDistFading = true;
+					}
 					break;
 				}
 				if (!hasValidCamPos) {
@@ -5016,15 +5021,17 @@ bool GpuStaticObjectManager::Render(ID3D11DeviceContext* ctx, const StaticRender
 				const float minDistSq = clx * clx + cly * cly + clz * clz;
 				if (effectiveMaxDistSq > 0.0f && minDistSq > effectiveMaxDistSq) {
 					wantTier = { false, false, false };
-				} else if (!input.forceFarLod) {
+				} else {
 					const float fx = std::max(std::abs(camPos.x - box.min.x), std::abs(box.max.x - camPos.x));
 					const float fy = std::max(std::abs(camPos.y - box.min.y), std::abs(box.max.y - camPos.y));
 					const float fz = std::max(std::abs(camPos.z - box.min.z), std::abs(box.max.z - camPos.z));
 					const float maxDistSq = fx * fx + fy * fy + fz * fz;
-					wantTier[0] = (minDistSq <= tiers.nearMaxDistSq);
-					wantTier[1] = (tiers.farLodDistSq > 1.0f) && (maxDistSq >= tiers.farLodDistSq) &&
-						(tiers.ultraFarLodDistSq <= 1.0f || minDistSq <= tiers.midMaxDistSq);
-					wantTier[2] = (tiers.ultraFarLodDistSq > 1.0f) && (maxDistSq >= tiers.ultraFarLodDistSq);
+					if (!input.forceFarLod) {
+						wantTier[0] = (minDistSq <= tiers.nearMaxDistSq);
+						wantTier[1] = (tiers.farLodDistSq > 1.0f) && (maxDistSq >= tiers.farLodDistSq) &&
+							(tiers.ultraFarLodDistSq <= 1.0f || minDistSq <= tiers.midMaxDistSq);
+						wantTier[2] = (tiers.ultraFarLodDistSq > 1.0f) && (maxDistSq >= tiers.ultraFarLodDistSq);
+					}
 					if (needFadeTracking && maxDistSq >= ditherFadeStartDistSq) {
 						variantDistFading = true;
 					}
@@ -5094,11 +5101,13 @@ bool GpuStaticObjectManager::Render(ID3D11DeviceContext* ctx, const StaticRender
 			}
 			const bool doubleSided = (sub.materialFlags & StaticMeshMaterialFlags::DoubleSided) != 0u;
 			// Under Full Static DepthPrepass (Mode 3) with read-only EQUAL depth state, StaticDepth
-			// already rejected all alpha-tested & dithered pixels so ALL 4 buckets run the zero-discard
-			// Early-Z PS. Otherwise, route opaque non-fading submeshes to buckets 0/1 (Early-Z PS)
-			// and alpha-tested or fading submeshes to buckets 2/3 (Discard PS).
-			const bool needsDiscardPs = (!isDepthPrepass && input.prepassFullStaticDepth && input.dsDepthEqual)
-				? false
+			// already rejected dithered pixels so non-alphaTest statics run the zero-discard Early-Z PS,
+			// while alphaTest submeshes stay on the discard PS so coplanar overlays cannot overwrite a
+			// base surface's G-buffer pixels with transparent texels. Outside Mode 3 EQUAL, route opaque
+			// non-fading submeshes to buckets 0/1 (Early-Z PS) and alphaTest or fading submeshes to 2/3.
+			const bool usePrepassEqual = !isDepthPrepass && input.prepassFullStaticDepth && (input.dsDepthEqual != nullptr);
+			const bool needsDiscardPs = usePrepassEqual
+				? alphaTest
 				: (alphaTest || variantAnyDitherFade);
 			const std::uint32_t bKey = (needsDiscardPs ? 2u : 0u) | (doubleSided ? 1u : 0u);
 			auto& dstBucket = drawBuckets_[bKey];
@@ -5187,16 +5196,22 @@ bool GpuStaticObjectManager::Render(ID3D11DeviceContext* ctx, const StaticRender
 		if (!vsColor) {
 			return false;
 		}
-		if (hasOpaqueBuckets) {
-			psOpaque = GetStaticPS(isDeferredColor, input.reverseZ, true);
-			if (!psOpaque) {
-				return false;
-			}
-		}
 		if (hasDiscardBuckets) {
 			ps = GetStaticPS(isDeferredColor, input.reverseZ, false);
 			if (!ps) {
 				return false;
+			}
+		}
+		if (hasOpaqueBuckets) {
+			psOpaque = GetStaticPS(isDeferredColor, input.reverseZ, true);
+			if (!psOpaque) {
+				if (!ps) {
+					ps = GetStaticPS(isDeferredColor, input.reverseZ, false);
+				}
+				if (!ps) {
+					return false;
+				}
+				psOpaque = ps;
 			}
 		}
 	}

@@ -5547,15 +5547,19 @@ void StreamLOD::RenderWorldPass(
 				sr.occluderMinRadius = settings.StaticOccluderMinRadius;
 				sr.prepassFullStaticDepth =
 					isDeferredColor &&
-					hasPrepassDepthThisFrame &&
-					prepassHasStatics_ &&
-					prepassStaticCullValid_ &&
+					reuseStaticPrepassCull &&
+					!lastPrepassUsedFallbackPerFrame_ &&
+					(perFrameOverride == nullptr) &&
 					(depthPrepassMode >= 3u);
 				sr.dsDepthEqual = dsStateDepthEqual_.get();
 				sr.dsRestore = manualReverseDS ? dsStateReverseZ_.get() : dsStateStandardZ_.get();
 				sr.activeCells = isPrimaryView ? cullGrid : liveGrid;
 				sr.enableActiveCellCull = settings.EnableActiveCellCulling;
-				(void)staticObjectManager_.Render(ctx, sr);
+				const bool staticRendered = staticObjectManager_.Render(ctx, sr);
+				if (isDepthPrepass && !staticRendered) {
+					prepassHasStatics_ = false;
+					prepassStaticCullValid_ = false;
+				}
 				if (isPrimaryView) {
 					globals::profiler->EndPass();
 					const uint32_t sDraws = staticObjectManager_.GetStats().lastSubmittedDraws;

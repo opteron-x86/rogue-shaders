@@ -576,8 +576,11 @@ PS_OUTPUT main(VS_OUTPUT input, bool isFrontFace : SV_IsFrontFace)
 	}
 	float3 normalWS = geoNormalWS;
 
-	// Skip sub-pixel tangent-space normal & RMAOS sampling on far-horizon mountains (>40k units / ~570 m).
-	const bool withinDetailRange = viewDist < 40000.0f;
+	// Smoothly fade out sub-pixel tangent-space normal & RMAOS detail over 32k..40k units
+	// (~450..570 m) so far-horizon mountains stop sampling at 40k with zero moving seam
+	// across normals, snow slope masks, roughness, metallic, AO, SSGI, or SSR.
+	const float detailFade = 1.0f - smoothstep(32000.0f, 40000.0f, viewDist);
+	const bool withinDetailRange = detailFade > 0.001f;
 	const bool hasNormalMap = withinDetailRange &&
 	                          (MaterialFlags & kMatFlagHasNormalMap) != 0u &&
 	                          (MaterialFlags & kMatFlagModelSpaceNorm) == 0u;
@@ -592,9 +595,13 @@ PS_OUTPUT main(VS_OUTPUT input, bool isFrontFace : SV_IsFrontFace)
 		if (dot(perturbed, perturbed) > 1e-6f) {
 			const float3 cand = normalize(perturbed);
 			// Guard against degenerate UV derivatives flipping normals behind the surface on distant roofs/ruins.
-			normalWS = (dot(cand, geoNormalWS) > 0.05f) ? cand : geoNormalWS;
+			const float3 mappedNormal = (dot(cand, geoNormalWS) > 0.05f) ? cand : geoNormalWS;
+			normalWS = (detailFade < 0.999f)
+				? StreamLODSafeNormalize(lerp(geoNormalWS, mappedNormal, detailFade), geoNormalWS)
+				: mappedNormal;
 		}
-		roughness = lerp(0.90f, 0.58f, saturate(normalSample.a));
+		const float mappedRoughness = lerp(0.90f, 0.58f, saturate(normalSample.a));
+		roughness = lerp(0.85f, mappedRoughness, detailFade);
 	}
 
 	float3 rawAlbedo = saturate(tex.rgb * ColorScale.rgb * input.VertexColor.rgb);
@@ -604,9 +611,10 @@ PS_OUTPUT main(VS_OUTPUT input, bool isFrontFace : SV_IsFrontFace)
 	[branch]
 	if (withinDetailRange && RoughnessParams.z > 0.5f) {
 		const float4 rmaos = TexRmaos.SampleGrad(AnisoWrapSampler, input.TexCoord, duv1, duv2);
-		roughness = saturate(rmaos.r * RoughnessParams.x + RoughnessParams.y);
-		metallic = saturate(rmaos.g);
-		ao = lerp(0.60f, 1.0f, saturate(rmaos.b));
+		const float rmaosRoughness = saturate(rmaos.r * RoughnessParams.x + RoughnessParams.y);
+		roughness = lerp(0.85f, rmaosRoughness, detailFade);
+		metallic = saturate(rmaos.g) * detailFade;
+		ao = lerp(1.0f, lerp(0.60f, 1.0f, saturate(rmaos.b)), detailFade);
 	}
 
 	// Directional snow mask for snowy Skyrim mountains, cliffs, rocks, and northern architecture.
