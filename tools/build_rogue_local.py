@@ -536,6 +536,9 @@ def deploy_to_mo2(dll_path: Path, pdb_path: Path, deploy_dir: Path, fresh_base: 
             src_sub = feat_dir / sub
             if src_sub.is_dir():
                 shutil.copytree(src_sub, deploy_dir / sub, dirs_exist_ok=True)
+    detail_pack_shaders = REPO_ROOT / "packs" / "Detail Maps Pack" / "Shaders"
+    if detail_pack_shaders.is_dir():
+        shutil.copytree(detail_pack_shaders, deploy_dir / "Shaders", dirs_exist_ok=True)
 
     # Copy compiled DLL & PDB
     (deploy_dir / "SKSE" / "Plugins").mkdir(parents=True, exist_ok=True)
