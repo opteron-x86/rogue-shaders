@@ -18,6 +18,50 @@ namespace Skin
 		return length(float2(dot(dNdx, dNdx), dot(dNdy, dNdy)));
 	}
 
+	static const float EYE_FACE_POLISH_FADE_START = 250.0f;
+	static const float EYE_FACE_POLISH_MAX_DIST = 700.0f;
+	static const float EYE_FACE_POLISH_MAX_DIST_SQ = EYE_FACE_POLISH_MAX_DIST * EYE_FACE_POLISH_MAX_DIST;
+
+	float GetCloseRangePolishFade(float3 worldPosition)
+	{
+		const float distSq = dot(worldPosition, worldPosition);
+		if (distSq >= EYE_FACE_POLISH_MAX_DIST_SQ)
+			return 0.0f;
+		const float t = saturate((EYE_FACE_POLISH_MAX_DIST - sqrt(distSq)) / (EYE_FACE_POLISH_MAX_DIST - EYE_FACE_POLISH_FADE_START));
+		return t * t * (3.0f - 2.0f * t);
+	}
+
+	float FilterRoughness(float roughness, float3 normalDx, float3 normalDy)
+	{
+		const float variance = 0.25 * (dot(normalDx, normalDx) + dot(normalDy, normalDy));
+		const float alpha = roughness * roughness;
+		return sqrt(sqrt(saturate(alpha * alpha + min(2.0 * variance, 0.18))));
+	}
+
+	void AddEyeCornealCatchlight(inout float3 specular, DirectContext context, float corneaRoughness, float catchlightWeight)
+	{
+		const float3 N = context.worldNormal;
+		const float3 V = context.viewDir;
+		const float3 L = LightDisk::SpecularDirection(N, V, context.lightDir, context.lightDisk);
+		const float NdotL = dot(N, L);
+		if (NdotL <= 0.0f || context.detailedShadow <= 0.0f)
+			return;
+		const float3 H = context.lightDisk.x > 0.0f ? normalize(V + L) : context.halfVector;
+		const float NdotV = saturate(abs(dot(N, V)) + EPSILON_DOT_CLAMP);
+		const float NdotH = saturate(dot(N, H));
+		const float VdotH = saturate(dot(V, H));
+		const float D = BRDF::D_GGX(corneaRoughness, NdotH) * LightDisk::GGXNormalization(corneaRoughness, context.lightDisk);
+		const float G = BRDF::Vis_SmithJointApprox(corneaRoughness, NdotV, NdotL);
+		const float3 F = BRDF::F_Schlick(float3(0.035f, 0.035f, 0.035f), VdotH);
+		const float3 glint = min(D * G * F * NdotL, 4.0f);
+#if defined(TRUE_PBR)
+		const float scale = context.detailedShadow * catchlightWeight;
+#else
+		const float scale = context.detailedShadow * catchlightWeight * Color::PBRLightingCompensation * Color::PBRLightingScale;
+#endif
+		specular += glint * context.lightColor * scale;
+	}
+
 #if defined(PSHADER)
 	cbuffer SkinPerGeometry : register(b7)
 	{
@@ -113,11 +157,29 @@ namespace Skin
 		return D * G * F;
 	}
 
-	float FilterRoughness(float roughness, float3 normalDx, float3 normalDy)
+	void ApplyFacePolish(inout MaterialProperties material, float3 baseColor, float glossSignal, float microSpecStrength, float lipMoistureStrength, float closeFade)
 	{
-		const float variance = 0.25 * (dot(normalDx, normalDx) + dot(normalDy, normalDy));
-		const float alpha = roughness * roughness;
-		return sqrt(sqrt(saturate(alpha * alpha + min(2.0 * variance, 0.18))));
+		const float microSpec = saturate(microSpecStrength) * closeFade;
+		if (microSpec > 0.0f) {
+			material.RoughnessSecondary *= lerp(1.0f, 0.72f, microSpec);
+			material.SecondarySpecIntensity = saturate(material.SecondarySpecIntensity + 0.08f * microSpec * saturate(0.45f + glossSignal));
+			material.F0 += (0.004f * microSpec).xxx;
+		}
+
+		const float lipMoisture = saturate(lipMoistureStrength) * closeFade;
+		if (lipMoisture > 0.0f) {
+			const float glossMask = smoothstep(0.32f, 0.72f, glossSignal);
+			const float luma = max(Color::RGBToLuminance(baseColor), 0.08f);
+			const float lipWarmth = saturate((baseColor.r - max(baseColor.g, baseColor.b)) / luma);
+			const float moistureMask = glossMask * lerp(0.55f, 1.0f, smoothstep(0.10f, 0.45f, lipWarmth));
+			const float lipEffect = moistureMask * lipMoisture;
+			if (lipEffect > 0.0f) {
+				material.Roughness = lerp(material.Roughness, min(material.Roughness, 0.24f), lipEffect * 0.55f);
+				material.RoughnessSecondary = lerp(material.RoughnessSecondary, min(material.RoughnessSecondary, 0.14f), lipEffect * 0.65f);
+				material.SecondarySpecIntensity = saturate(material.SecondarySpecIntensity + 0.14f * lipEffect);
+				material.F0 = lerp(material.F0, max(material.F0, float3(0.036f, 0.036f, 0.036f)), lipEffect * 0.50f);
+			}
+		}
 	}
 
 	float3 CharlieSpecular(float3 N, float3 V, float3 L, float NdotV, MaterialProperties material)

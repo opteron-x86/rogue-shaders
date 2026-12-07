@@ -293,6 +293,14 @@ Skin::SkinData Skin::MakeData(const SkinMaterials::Material& a_material, bool a_
 	data.fuzzParams = { p[Parameter::Fuzz], p[Parameter::FuzzRoughness], p[Parameter::FuzzF0], p[Parameter::ExtraEdgeRoughness] };
 	data.physicalParams = { p[Parameter::PhysicalMainRoughnessMultiplier], p[Parameter::PhysicalSecondRoughnessMultiplier], p[Parameter::PhysicalSpecularStrength], p[Parameter::WetResponse] };
 	data.wetParams = settings.WetParams;
+	if (settings.EnableEyeFacePolish) {
+		data.eyeFacePolishParams = {
+			settings.EyeCatchlightBoost,
+			settings.EyeReflectionPolish,
+			a_head ? settings.FaceMicroSpecular : 0.0f,
+			a_head ? settings.LipMoisturePolish : 0.0f
+		};
+	}
 	return data;
 }
 

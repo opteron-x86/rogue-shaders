@@ -15,6 +15,7 @@
 #include "Features/GrassLighting.h"
 #include "Features/GrassOptimizations.h"
 #include "Features/HDRDisplay.h"
+#include "Features/HairBacklighting.h"
 #include "Features/HairSpecular.h"
 #include "Features/HorizonFix.h"
 #include "Features/IBL.h"
@@ -79,6 +80,7 @@ namespace globals
 		LightLimitFix lightLimitFix{};
 		LinearLighting linearLighting{};
 		LODBlending lodBlending{};
+		HairBacklighting hairBacklighting{};
 		HairSpecular hairSpecular{};
 		HorizonFix horizonFix{};
 		InteriorSun interiorSun{};

@@ -9,6 +9,7 @@ struct ExtendedMaterials;
 struct GrassCollision;
 struct GrassLighting;
 struct GrassOptimizations;
+struct HairBacklighting;
 struct HairSpecular;
 struct HorizonFix;
 struct IBL;
@@ -108,6 +109,7 @@ namespace globals
 		extern GrassCollision grassCollision;
 		extern GrassLighting grassLighting;
 		extern GrassOptimizations grassOptimizations;
+		extern HairBacklighting hairBacklighting;
 		extern HairSpecular hairSpecular;
 		extern HorizonFix horizonFix;
 		extern IBL ibl;
