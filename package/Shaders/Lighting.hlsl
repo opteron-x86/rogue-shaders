@@ -3164,6 +3164,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	ltcBaseEligible = ltcPointEnabled && ltcSpecBlend > 0.0 && !isThinSurface && (material.Fuzz.weightedAlbedo <= 0.0f);
 #					if !defined(LANDSCAPE) && !defined(LODLANDSCAPE)
 	ltcBaseEligible = ltcBaseEligible && ((PBRFlags & (PBR::Flags::HairMarschner | PBR::Flags::TwoLayer)) == 0);
+#						if !defined(LOD)
+	ltcBaseEligible = ltcBaseEligible && !(SharedData::truePBRSettings.EnableThinFilmIridescence != 0 && (PBRFlags & PBR::ThinFilmFlag) != 0);
+#						endif
 #					endif
 #					if defined(GLINT)
 	ltcBaseEligible = ltcBaseEligible && (material.GlintLogMicrofacetDensity <= 1.1f);
@@ -3175,7 +3178,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		float2 ltcBaseUv = 0.0;
 		ltcBaseInvM = LTC::SampleInverseMatrix(LightLimitFix::LTC_Mat, LinearSampler, material.Roughness, ltcBaseNdotV, ltcBaseBasis, ltcBaseUv);
 		float2 ltcBaseAmp = LTC::SampleAmplitude(LightLimitFix::LTC_Amp, LinearSampler, ltcBaseUv);
-		ltcBaseTint = LTC::ComputeSpecularTint(material.F0, ltcBaseAmp) * material.DirectSpecularEnergyCompensation * material.Fuzz.specularThroughput;
+		ltcBaseTint = LTC::ComputeSpecularTint(material.F0, ltcBaseAmp) * PBR::GetDirectMultiScatterCompensation(material.F0, material.Roughness, ltcBaseNdotV) * material.Fuzz.specularThroughput;
 	}
 #				elif defined(VANILLA_FRESNEL)
 	ltcBaseEligible = ltcPointEnabled && ltcSpecBlend > 0.0 &&
