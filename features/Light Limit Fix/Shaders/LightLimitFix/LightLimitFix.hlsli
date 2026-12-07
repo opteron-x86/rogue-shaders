@@ -36,9 +36,40 @@ namespace LightLimitFix
 	StructuredBuffer<LocalShadowData> LocalShadows : register(t102);
 	Texture2DArray<float> LocalShadowMaps : register(t103);
 
+	// Precomputed 64x64 GGX LTC LUTs (t75 & t124 are conflict-free across all PS/CS features).
+	Texture2D<float4> LTC_Mat : register(t75);
+	Texture2D<float2> LTC_Amp : register(t124);
+
 	static const uint LOCAL_SHADOW_TYPE_SPOT = 0;
 	static const uint LOCAL_SHADOW_TYPE_HEMISPHERE = 1;
 	static const uint LOCAL_SHADOW_TYPE_OMNI = 2;
+
+	// Mirrors LightLimitFix::PerFrame::LTCPointLightRadiusScale / LTCPointLightStrength (packed in SharedData::lightLimitFixSettings.pad0.xy).
+	float GetLTCPointLightRadiusScale()
+	{
+		return SharedData::lightLimitFixSettings.pad0.x;
+	}
+
+	float GetLTCPointLightStrength()
+	{
+		return SharedData::lightLimitFixSettings.pad0.y;
+	}
+
+	/** @brief Derives a physical spherical emitter radius (game units) for a local or particle light. */
+	float GetPointLightEmitterRadius(Light light, float radiusScale)
+	{
+		float baseRadius;
+		if (light.lightFlags & LightFlags::Lightning) {
+			baseRadius = sqrt(max(light.sizeBias, 0.0));
+		} else if (light.lightFlags & LightFlags::InverseSquare) {
+			baseRadius = clamp(sqrt(max(light.sizeBias, 0.0)) * 0.28, 5.0, min(light.radius * 0.12, 32.0));
+		} else if (light.lightFlags & LightFlags::Simple) {
+			baseRadius = clamp(light.radius * 0.07, 4.0, 18.0);
+		} else {
+			baseRadius = clamp(light.radius * 0.035, 6.0, 28.0);
+		}
+		return baseRadius * radiusScale;
+	}
 
 	bool GetClusterIndex(in float2 uv, in float z, inout uint clusterIndex)
 	{

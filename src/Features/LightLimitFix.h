@@ -9,6 +9,96 @@ struct LightLimitFix : OverlayFeature
 	// ClusterCullingCS stages every light in one thread group (16 x 16 x 4) of shared memory.
 	static_assert(MAX_LIGHTS <= 16 * 16 * 4);
 
+	static constexpr uint32_t MAX_AREA_LIGHTS = 256;
+	static constexpr uint32_t AREA_LIGHT_TYPE_QUAD = 0;
+	static constexpr uint32_t AREA_LIGHT_TYPE_TUBE = 1;
+	static constexpr uint32_t AREA_LIGHT_TYPE_DISK = 2;
+	static constexpr uint32_t AREA_LIGHT_FLAG_TWO_SIDED = (1u << 0);
+	static constexpr uint32_t LTC_MAT_PS_SLOT = 75;
+	static constexpr uint32_t LTC_AMP_PS_SLOT = 124;
+	static constexpr uint32_t AREA_LIGHT_SCAN_INTERVAL = 15;
+	static constexpr float AREA_LIGHT_RESCAN_DISTANCE = 128.0f;
+
+	enum class AreaLightTimeMode : uint8_t
+	{
+		Always = 0,
+		Night,
+		Day,
+		InteriorWindow
+	};
+
+	struct AreaLightRule
+	{
+		std::string id;
+		std::vector<std::string> matchEditorIds;
+		std::vector<std::string> matchModels;
+		std::vector<std::string> excludeEditorIds;
+		std::vector<std::string> excludeModels;
+		uint32_t shape = AREA_LIGHT_TYPE_QUAD;
+		float halfWidth = 32.0f;
+		float halfHeight = 32.0f;
+		float tubeRadius = 6.0f;
+		RE::NiPoint3 localOffset{};
+		RE::NiPoint3 axisU{ 1.0f, 0.0f, 0.0f };
+		RE::NiPoint3 axisV{ 0.0f, 1.0f, 0.0f };
+		float3 color{ 1.0f, 0.7f, 0.35f };
+		float intensity = 1.0f;
+		float maxDistance = 640.0f;
+		bool twoSided = true;
+		float flicker = 0.0f;
+		AreaLightTimeMode timeMode = AreaLightTimeMode::Always;
+	};
+
+	struct AreaLightCatalogStore
+	{
+		std::vector<AreaLightRule> rules;
+
+		/** @brief Loads JSON area light emitter definitions from Data/SKSE/Plugins/CommunityShaders/AreaLights and fallback Data/AreaLights. */
+		void Load();
+	};
+
+	struct TrackedAreaLight
+	{
+		RE::FormID refID = 0;
+		RE::NiPoint3 worldCenter{};
+		RE::NiPoint3 worldHalfU{};
+		RE::NiPoint3 worldHalfV{};
+		float3 color{ 1.0f, 1.0f, 1.0f };
+		float intensity = 1.0f;
+		float maxDistance = 640.0f;
+		float tubeRadius = 0.0f;
+		uint32_t type = AREA_LIGHT_TYPE_QUAD;
+		uint32_t flags = 0;
+		float flicker = 0.0f;
+		float flickerPhase = 0.0f;
+		AreaLightTimeMode timeMode = AreaLightTimeMode::Always;
+		float boundingRadius = 64.0f;
+	};
+
+	// Mirrors LTC::AreaLightData in package/Shaders/Common/LTC.hlsli (64 bytes).
+	struct alignas(16) AreaLightData
+	{
+		float3 centerWS;
+		float maxDistance;
+		float3 color;
+		float tubeRadius;
+		float3 halfExtentU;
+		uint32_t type;
+		float3 halfExtentV;
+		uint32_t flags;
+	};
+	STATIC_ASSERT_ALIGNAS_16(AreaLightData);
+
+	// Mirrors LTCAreaLightsCB (register b0) in package/Shaders/DeferredCompositeCS.hlsl.
+	struct alignas(16) AreaLightCB
+	{
+		uint32_t AreaLightCount;
+		uint32_t EnableLTCAreaLights;
+		float LTCAreaLightIntensity;
+		uint32_t pad0;
+	};
+	STATIC_ASSERT_ALIGNAS_16(AreaLightCB);
+
 	struct ParticleLightConfig
 	{
 		bool cull = false;
@@ -252,7 +342,9 @@ public:
 	{
 		uint EnableLightsVisualisation;
 		uint LightsVisualisationMode;
-		float pad0[2];
+		// Mirrors SharedData::lightLimitFixSettings.pad0.xy (keeps 48-byte cbuffer layout unchanged).
+		float LTCPointLightRadiusScale;
+		float LTCPointLightStrength;
 		uint ClusterSize[4];
 		uint EnableLocalShadows;
 		uint LocalShadowSamples;
@@ -293,6 +385,43 @@ public:
 	eastl::unique_ptr<Buffer> lightIndexCounter = nullptr;
 	eastl::unique_ptr<Buffer> lightIndexList = nullptr;
 	eastl::unique_ptr<Buffer> lightGrid = nullptr;
+
+	// Hybrid LTC LUTs and Tier-2 Area Light GPU resources
+	eastl::unique_ptr<Texture2D> ltcMatTexture = nullptr;
+	eastl::unique_ptr<Texture2D> ltcAmpTexture = nullptr;
+	eastl::unique_ptr<Buffer> areaLights = nullptr;
+	eastl::unique_ptr<ConstantBuffer> areaLightCB = nullptr;
+
+	AreaLightCatalogStore areaLightCatalog;
+	ankerl::unordered_dense::map<RE::FormID, int32_t> areaLightBaseCache;
+	eastl::vector<TrackedAreaLight> trackedAreaLights;
+	uint32_t activeAreaLightCount = 0;
+	uint32_t areaLightScanFrame = 0;
+	RE::NiPoint3 areaLightLastScanPos{};
+	RE::TESObjectCELL* areaLightLastCell = nullptr;
+	bool areaLightCatalogDirty = true;
+
+	/** @brief Returns the LTC inverse matrix LUT SRV, or nullptr if not yet initialized. */
+	ID3D11ShaderResourceView* GetLTCMatSRV() const { return ltcMatTexture ? ltcMatTexture->srv.get() : nullptr; }
+	/** @brief Returns the LTC amplitude/Fresnel LUT SRV, or nullptr if not yet initialized. */
+	ID3D11ShaderResourceView* GetLTCAmpSRV() const { return ltcAmpTexture ? ltcAmpTexture->srv.get() : nullptr; }
+	/** @brief Returns the Tier-2 AreaLightData structured buffer SRV, or nullptr if not yet initialized. */
+	ID3D11ShaderResourceView* GetAreaLightsSRV() const { return areaLights ? areaLights->srv.get() : nullptr; }
+	/** @brief Returns the Tier-2 AreaLightCB constant buffer, or nullptr if not yet initialized. */
+	ID3D11Buffer* GetAreaLightCB() const { return areaLightCB ? areaLightCB->CB() : nullptr; }
+	/** @brief True when both precomputed 64x64 LTC LUT SRVs are ready for GPU sampling. */
+	bool HasLTCLuts() const { return ltcMatTexture && ltcMatTexture->srv && ltcAmpTexture && ltcAmpTexture->srv; }
+	/** @brief True when Tier-2 LTC area lights are enabled, ready, and at least one emitter is visible this frame. */
+	bool HasActiveAreaLights() const { return settings.EnableLTCAreaLights && HasLTCLuts() && areaLights && areaLightCB && activeAreaLightCount > 0; }
+
+	/** @brief Draws the Hybrid LTC Area Lights settings UI. */
+	void DrawLTCSettings();
+	/** @brief Reloads JSON area light emitter rules and invalidates the base-form match cache. */
+	void ReloadAreaLightCatalog();
+	/** @brief Scans active-cell references in range against the JSON area light catalog. */
+	void ScanActiveCellAreaLights();
+	/** @brief Culls, modulates, and uploads visible Tier-2 area lights for DeferredCompositeCS. */
+	void UpdateAreaLights();
 
 	std::uint32_t lightCount = 0;
 	std::uint32_t particleLightCount = 0;
@@ -484,6 +613,14 @@ public:
 
 		// Light attach gate: skips the engine's per-frame attach walk for unchanged dynamic lights.
 		bool SkipRedundantLightAttach = true;
+
+		// Hybrid LTC Area Lights (Tier 1 point/particle sphere upgrade + Tier 2 polygonal/tube catalog).
+		bool EnableLTCPointLights = true;
+		float LTCPointLightRadiusScale = 1.0f;
+		float LTCPointLightStrength = 1.0f;
+		bool EnableLTCAreaLights = true;
+		float LTCAreaLightIntensity = 1.0f;
+		float LTCAreaLightMaxDistance = 3072.0f;
 	};
 
 	uint clusterSize[3] = { 16 };

@@ -941,6 +941,7 @@ float GetSnowParameterY(float texProjTmp, float alpha)
 #	endif
 
 #	if defined(LIGHT_LIMIT_FIX)
+#		include "Common/LTC.hlsli"
 #		include "LightLimitFix/LightLimitFix.hlsli"
 #	endif
 
@@ -3150,6 +3151,70 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	const bool localShadowSkinned = false;
 #			endif
 
+	// Hoist per-pixel LTC LUT fetches outside the clustered light loop so every light shares 2 LUT samples.
+	const float ltcRadiusScale = LightLimitFix::GetLTCPointLightRadiusScale();
+	const float ltcSpecBlend = LightLimitFix::GetLTCPointLightStrength();
+	const bool ltcPointEnabled = ltcRadiusScale > 0.0 && totalLightCount > 0;
+
+#			if defined(TRUE_PBR) || defined(VANILLA_FRESNEL)
+	bool ltcBaseEligible = false;
+	float3x3 ltcBaseInvM = (float3x3)0;
+	float3 ltcBaseTint = 0.0;
+#				if defined(TRUE_PBR)
+	ltcBaseEligible = ltcPointEnabled && ltcSpecBlend > 0.0 && !isThinSurface && (material.Fuzz.weightedAlbedo <= 0.0f);
+#					if !defined(LANDSCAPE) && !defined(LODLANDSCAPE)
+	ltcBaseEligible = ltcBaseEligible && ((PBRFlags & (PBR::Flags::HairMarschner | PBR::Flags::TwoLayer)) == 0);
+#					endif
+#					if defined(GLINT)
+	ltcBaseEligible = ltcBaseEligible && (material.GlintLogMicrofacetDensity <= 1.1f);
+#					endif
+	[branch] if (ltcBaseEligible)
+	{
+		float ltcBaseNdotV = PBR::GetDirectSpecularNdotV(dot(worldNormal.xyz, viewDirection));
+		float3x3 ltcBaseBasis = LTC::BuildTangentBasis(worldNormal.xyz, viewDirection);
+		float2 ltcBaseUv = 0.0;
+		ltcBaseInvM = LTC::SampleInverseMatrix(LightLimitFix::LTC_Mat, LinearSampler, material.Roughness, ltcBaseNdotV, ltcBaseBasis, ltcBaseUv);
+		float2 ltcBaseAmp = LTC::SampleAmplitude(LightLimitFix::LTC_Amp, LinearSampler, ltcBaseUv);
+		ltcBaseTint = LTC::ComputeSpecularTint(material.F0, ltcBaseAmp) * material.DirectSpecularEnergyCompensation * material.Fuzz.specularThroughput;
+	}
+#				elif defined(VANILLA_FRESNEL)
+	ltcBaseEligible = ltcPointEnabled && ltcSpecBlend > 0.0 &&
+	                  SharedData::vanillaFresnelSettings.Enable && SharedData::vanillaFresnelSettings.EnableGGX;
+#					if defined(CS_HAIR_SHADING)
+	ltcBaseEligible = ltcBaseEligible && !SharedData::hairSpecularSettings.Enabled;
+#					endif
+#					if defined(CS_SKIN_SHADING)
+	ltcBaseEligible = ltcBaseEligible && !(Skin::GetSkinData().skinParams.w > 0.0f);
+#					endif
+	[branch] if (ltcBaseEligible)
+	{
+		float ltcBaseNdotV = saturate(abs(dot(worldNormal.xyz, viewDirection)) + EPSILON_DOT_CLAMP);
+		float3x3 ltcBaseBasis = LTC::BuildTangentBasis(worldNormal.xyz, viewDirection);
+		float2 ltcBaseUv = 0.0;
+		ltcBaseInvM = LTC::SampleInverseMatrix(LightLimitFix::LTC_Mat, LinearSampler, material.Roughness, ltcBaseNdotV, ltcBaseBasis, ltcBaseUv);
+		float2 ltcBaseAmp = LTC::SampleAmplitude(LightLimitFix::LTC_Amp, LinearSampler, ltcBaseUv);
+		float3 ltcEnergyComp = 1.0 + material.F0 * (rcp(max(ltcBaseAmp.x, 1e-4)) - 1.0);
+		ltcBaseTint = LTC::ComputeSpecularTint(material.F0, ltcBaseAmp) * ltcEnergyComp * Color::PBRLightingCompensation * Color::PBRLightingScale;
+	}
+#				endif
+#			endif
+
+#			if defined(WETNESS_EFFECTS)
+	const bool ltcWetEligible = ltcPointEnabled && ltcSpecBlend > 0.0 && waterRoughnessSpecular < 1.0;
+	float3x3 ltcWetInvM = (float3x3)0;
+	float3 ltcWetTint = 0.0;
+	[branch] if (ltcWetEligible)
+	{
+		float ltcWetNdotV = saturate(abs(dot(wetnessNormal, viewDirection)) + EPSILON_DOT_CLAMP);
+		float3x3 ltcWetBasis = LTC::BuildTangentBasis(wetnessNormal, viewDirection);
+		float2 ltcWetUv = 0.0;
+		ltcWetInvM = LTC::SampleInverseMatrix(LightLimitFix::LTC_Mat, LinearSampler, waterRoughnessSpecular, ltcWetNdotV, ltcWetBasis, ltcWetUv);
+		float2 ltcWetAmp = LTC::SampleAmplitude(LightLimitFix::LTC_Amp, LinearSampler, ltcWetUv);
+		float wetnessStrength = saturate(1.0 - waterRoughnessSpecular);
+		ltcWetTint = LTC::ComputeSpecularTint(0.02.xxx, ltcWetAmp) * wetnessStrength;
+	}
+#			endif
+
 	[loop] for (uint lightIndex = 0; lightIndex < totalLightCount; lightIndex++)
 	{
 		LightLimitFix::Light light;
@@ -3247,15 +3312,71 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		}
 #				endif
 #			endif
+		float ltcEmitterRadius = 0.0;
+		float ltcAngularWeight = 0.0;
+		if (ltcPointEnabled) {
+			ltcEmitterRadius = LightLimitFix::GetPointLightEmitterRadius(light, ltcRadiusScale);
+			float sinTheta = min(ltcEmitterRadius / max(lightDist, 1e-3), 0.95);
+			float cosTheta = sqrt(saturate(1.0 - sinTheta * sinTheta));
+			pointLightContext.lightDisk = float2(sinTheta, cosTheta);
+			ltcAngularWeight = smoothstep(0.004, 0.014, sinTheta) * ltcSpecBlend;
+		}
+
 		EvaluateLighting(pointLightContext, material,
 			tbnTr, uvOriginal, uvOriginal_ddx, uvOriginal_ddy, pointLightOutput);
+
+#			if defined(TRUE_PBR) || defined(VANILLA_FRESNEL)
+		[branch] if (ltcBaseEligible && ltcAngularWeight > 0.0)
+		{
+			float3 ltcSpec = LTC::EvaluateSphereSpecular(ltcBaseInvM, ltcBaseTint, lightDirection, ltcEmitterRadius) * (lightColor * pointLightShadow);
+#				if defined(TRUE_PBR)
+			[branch] if (SharedData::truePBRSettings.EnableMicroShadows != 0)
+			{
+				float microShadow = lerp(1.0f, ApproximateDirectOcculusion(material.AO, lightAngle), SharedData::truePBRSettings.MicroShadowStrength);
+				ltcSpec *= microShadow;
+			}
+#				endif
+			pointLightOutput.specular = lerp(pointLightOutput.specular, ltcSpec, ltcAngularWeight);
+		}
+#			endif
 #			if defined(EYE) && defined(CS_SKIN)
 		if (eyeCatchlightWeight > 0.0f)
 			Skin::AddEyeCornealCatchlight(pointLightOutput.specular, pointLightContext, eyeCorneaRoughness, eyeCatchlightWeight);
 #			endif
 #			if defined(WETNESS_EFFECTS)
-		if (waterRoughnessSpecular < 1)
-			EvaluateWetnessLighting(wetnessNormal, pointLightContext, waterRoughnessSpecular, pointLightOutput);
+		if (waterRoughnessSpecular < 1) {
+			[branch] if (ltcWetEligible && ltcAngularWeight > 0.0)
+			{
+				float3 wetThroughput = 1.0 - ltcWetTint;
+#				if defined(TRUE_PBR)
+				float3 ltcWetLightColor = pointLightContext.coatLightColor;
+#				else
+				float3 ltcWetLightColor = lightColor * (pointLightShadow * Color::PBRLightingCompensation * Color::PBRLightingScale);
+#				endif
+				float3 ltcWetSpec = LTC::EvaluateSphereSpecular(ltcWetInvM, ltcWetTint, lightDirection, ltcEmitterRadius) * ltcWetLightColor;
+				if (ltcAngularWeight >= 0.999) {
+					pointLightOutput.diffuse *= wetThroughput;
+					pointLightOutput.specular = pointLightOutput.specular * wetThroughput + ltcWetSpec;
+#				if defined(TRUE_PBR)
+					if (PBR::IsThinSurfaceMaterial(PBRFlags))
+						pointLightOutput.transmission *= wetThroughput;
+#				endif
+				} else {
+					DirectLightingOutput wetBaseOut = pointLightOutput;
+					EvaluateWetnessLighting(wetnessNormal, pointLightContext, waterRoughnessSpecular, wetBaseOut);
+					pointLightOutput.diffuse = lerp(wetBaseOut.diffuse, pointLightOutput.diffuse * wetThroughput, ltcAngularWeight);
+					pointLightOutput.specular = lerp(wetBaseOut.specular, pointLightOutput.specular * wetThroughput + ltcWetSpec, ltcAngularWeight);
+#				if defined(TRUE_PBR)
+					if (PBR::IsThinSurfaceMaterial(PBRFlags))
+						pointLightOutput.transmission = lerp(wetBaseOut.transmission, pointLightOutput.transmission * wetThroughput, ltcAngularWeight);
+#				endif
+				}
+			}
+			else
+			{
+				EvaluateWetnessLighting(wetnessNormal, pointLightContext, waterRoughnessSpecular, pointLightOutput);
+			}
+		}
 #			endif
 
 		lightsDiffuseColor += pointLightOutput.diffuse;

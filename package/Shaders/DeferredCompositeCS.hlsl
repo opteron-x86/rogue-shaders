@@ -25,12 +25,30 @@ Texture2D<float> DepthTexture : register(t4);
 Texture2D<SCENE_DEPTH_FORMAT> DepthTexture : register(t4);
 #endif
 
-#if defined(DYNAMIC_CUBEMAPS)
+#if defined(DYNAMIC_CUBEMAPS) || defined(LIGHT_LIMIT_FIX)
 Texture2D<float3> ReflectanceTexture : register(t5);
+SamplerState LinearSampler : register(s0);
+#endif
+
+#if defined(DYNAMIC_CUBEMAPS)
 TextureCube<float3> EnvTexture : register(t6);
 TextureCube<float3> EnvReflectionsTexture : register(t7);
+#endif
 
-SamplerState LinearSampler : register(s0);
+#if defined(LIGHT_LIMIT_FIX)
+#	include "Common/LTC.hlsli"
+
+cbuffer LTCAreaLightsCB : register(b0)
+{
+	uint AreaLightCount;
+	uint EnableLTCAreaLights;
+	float LTCAreaLightIntensity;
+	uint LTCAreaLightsPad0;
+};
+
+StructuredBuffer<LTC::AreaLightData> AreaLights : register(t29);
+Texture2D<float4> LTC_Mat : register(t75);
+Texture2D<float2> LTC_Amp : register(t124);
 #endif
 
 #if defined(CAPSULE_SHADOWS)
@@ -248,6 +266,55 @@ Texture2D<float4> SsrTexture : register(t23);
 #endif
 
 	float3 color = linDiffuseColor + specularColor;
+
+#if defined(LIGHT_LIMIT_FIX)
+	[branch] if (EnableLTCAreaLights != 0 && AreaLightCount > 0 && depth != FrameBuffer::FarPlaneDepth())
+	{
+		float3 ltcV = LTC::SafeNormalize(-positionWS.xyz);
+		float ltcNdotV = saturate(abs(dot(normalWS, ltcV)) + EPSILON_DOT_CLAMP);
+		float ltcRoughness = clamp(1.0 - glossiness, 0.04, 1.0);
+
+		float3x3 worldToTangent = LTC::BuildTangentBasis(normalWS, ltcV);
+		float2 ltcLutUV = 0.0;
+		float3x3 M_invSpec = LTC::SampleInverseMatrix(LTC_Mat, LinearSampler, ltcRoughness, ltcNdotV, worldToTangent, ltcLutUV);
+		float2 ltcAmp = LTC::SampleAmplitude(LTC_Amp, LinearSampler, ltcLutUV);
+
+		float3 ltcLinAlbedo = ColorManagement::SceneToLinear(albedo / Color::PBRLightingScale);
+		float3 ltcReflectance = ReflectanceTexture[dispatchID.xy];
+		float2 envBRDF = BRDF::EnvBRDF(ltcRoughness, ltcNdotV);
+		float envAlbedo = max(envBRDF.x + envBRDF.y, 1e-4);
+		float3 ltcSpecTint = ltcReflectance * clamp(ltcAmp.x / envAlbedo, 0.5, 1.5);
+#	if !defined(DYNAMIC_CUBEMAPS)
+		if (all(ltcReflectance <= 0.0) && glossiness > 0.01) {
+			ltcSpecTint = LTC::ComputeSpecularTint(0.04.xxx, ltcAmp) * glossiness;
+		}
+#	endif
+
+		float3 areaDiffuseAccum = 0.0;
+		float3 areaSpecAccum = 0.0;
+		const uint areaCount = min(AreaLightCount, 256u);
+
+		[loop] for (uint areaIdx = 0; areaIdx < areaCount; ++areaIdx)
+		{
+			LTC::AreaLightData areaLight = AreaLights[areaIdx];
+			float diffIntegral = 0.0;
+			float specIntegral = 0.0;
+			LTC::EvaluateAreaLight(areaLight, positionWS.xyz, worldToTangent, M_invSpec, diffIntegral, specIntegral);
+
+			if (diffIntegral > 0.0 || specIntegral > 0.0) {
+				float3 lightRadiance = areaLight.color * SharedData::linearLightingSettings.pointLightMult;
+				areaDiffuseAccum += lightRadiance * diffIntegral;
+				areaSpecAccum += lightRadiance * specIntegral;
+			}
+		}
+
+		float3 areaContrib = (ltcLinAlbedo * areaDiffuseAccum + ltcSpecTint * areaSpecAccum) * LTCAreaLightIntensity;
+#	if defined(CAPSULE_SHADOWS)
+		areaContrib *= capsuleVisibility.y;
+#	endif
+		color += areaContrib;
+	}
+#endif
 
 #if defined(DYNAMIC_CUBEMAPS)
 
