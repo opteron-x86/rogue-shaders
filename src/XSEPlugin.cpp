@@ -53,7 +53,8 @@ extern "C" DLLEXPORT bool SKSEAPI SKSEPlugin_Load(const SKSE::LoadInterface* a_s
 #endif
 	InitializeLog();
 	SKSE::Init(a_skse);
-	logger::info("Community Shaders {} | branch: {} | describe: {} | hash: {}{}",
+	logger::info("{} {} | branch: {} | describe: {} | hash: {}{}",
+		Plugin::DISPLAY_NAME,
 		Util::GetFormattedVersion(Plugin::VERSION),
 		Plugin::BUILD_BRANCH.empty() ? "(detached)" : Plugin::BUILD_BRANCH,
 		Plugin::BUILD_DESCRIBE,
@@ -122,7 +123,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 		{
 			for (auto it = errors.begin(); it != errors.end(); ++it) {
 				auto& errorMessage = *it;
-				RE::DebugMessageBox(std::format("Community Shaders\n{}, will disable all hooks and features", errorMessage).c_str());
+				RE::DebugMessageBox(std::format("{}\n{}, will disable all hooks and features", Plugin::DISPLAY_NAME, errorMessage).c_str());
 			}
 
 			if (errors.empty()) {

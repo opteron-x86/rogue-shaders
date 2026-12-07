@@ -57,9 +57,7 @@ namespace
 	}
 
 	constexpr ImGuiWindowFlags SKIP_WINDOW_FLAGS = ImGuiWindowFlags_Tooltip | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoMove;
-	constexpr const char* MAIN_WINDOW_PREFIX = "Community Shaders";
-
-	bool IsMainWindow(ImGuiWindow* win) { return win->Name && strncmp(win->Name, MAIN_WINDOW_PREFIX, strlen(MAIN_WINDOW_PREFIX)) == 0; }
+	bool IsMainWindow(ImGuiWindow* win) { return win->Name && strncmp(win->Name, Plugin::DISPLAY_NAME.data(), Plugin::DISPLAY_NAME.size()) == 0; }
 
 	/**
 	 * @brief Keeps a status card from covering the menu: when the main menu window is displayed behind the card, the
