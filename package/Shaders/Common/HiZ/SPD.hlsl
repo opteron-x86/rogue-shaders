@@ -22,28 +22,29 @@
 // THE SOFTWARE.
 
 // Hi-Z uses six output mips on D3D11. Extended reductions require more UAVs and a completion counter.
+// Dual-channel RG32F: .x = farthest depth (occlusion culling), .y = closest depth (SSR ray marching).
 #ifndef SPD_MAX_MIPS
 #	define SPD_MAX_MIPS 6
 #endif
 
-globallycoherent RWTexture2D<float> SpdMip1 : register(u0);
-globallycoherent RWTexture2D<float> SpdMip2 : register(u1);
-globallycoherent RWTexture2D<float> SpdMip3 : register(u2);
-globallycoherent RWTexture2D<float> SpdMip4 : register(u3);
-globallycoherent RWTexture2D<float> SpdMip5 : register(u4);
-globallycoherent RWTexture2D<float> SpdMip6 : register(u5);
+globallycoherent RWTexture2D<float2> SpdMip1 : register(u0);
+globallycoherent RWTexture2D<float2> SpdMip2 : register(u1);
+globallycoherent RWTexture2D<float2> SpdMip3 : register(u2);
+globallycoherent RWTexture2D<float2> SpdMip4 : register(u3);
+globallycoherent RWTexture2D<float2> SpdMip5 : register(u4);
+globallycoherent RWTexture2D<float2> SpdMip6 : register(u5);
 #if SPD_MAX_MIPS > 6
-globallycoherent RWTexture2D<float> SpdMip7 : register(u6);
-globallycoherent RWTexture2D<float> SpdMip8 : register(u7);
-globallycoherent RWTexture2D<float> SpdMip9 : register(u8);
-globallycoherent RWTexture2D<float> SpdMip10 : register(u9);
-globallycoherent RWTexture2D<float> SpdMip11 : register(u10);
-globallycoherent RWTexture2D<float> SpdMip12 : register(u11);
+globallycoherent RWTexture2D<float2> SpdMip7 : register(u6);
+globallycoherent RWTexture2D<float2> SpdMip8 : register(u7);
+globallycoherent RWTexture2D<float2> SpdMip9 : register(u8);
+globallycoherent RWTexture2D<float2> SpdMip10 : register(u9);
+globallycoherent RWTexture2D<float2> SpdMip11 : register(u10);
+globallycoherent RWTexture2D<float2> SpdMip12 : register(u11);
 globallycoherent RWByteAddressBuffer SpdCounter : register(u12);
 #endif
 
 // Mip 0 has a dedicated SRV so reads never overlap the output UAVs.
-Texture2D<float> SpdSource : register(t0);
+Texture2D<float2> SpdSource : register(t0);
 
 cbuffer SpdParams : register(b0)
 {
@@ -52,23 +53,23 @@ cbuffer SpdParams : register(b0)
 	uint SpdNumWorkGroups;  // Group count for tail completion.
 };
 
-groupshared float spdIntermediate[16][16];
+groupshared float2 spdIntermediate[16][16];
 #if SPD_MAX_MIPS > 6
 groupshared uint spdCounterValue;
 
 // The tail reads texture mip 6 after all groups have written it.
-float SpdLoad(int2 tex)
+float2 SpdLoad(int2 tex)
 {
 	return SpdMip6[tex];
 }
 #endif
 
-float SpdLoadSource(int2 tex)
+float2 SpdLoadSource(int2 tex)
 {
 	return SpdSource.Load(int3(clamp(tex, int2(0, 0), int2(SpdSourceSize) - 1), 0));
 }
 
-void SpdStore(int2 pix, float value, uint index)
+void SpdStore(int2 pix, float2 value, uint index)
 {
 	switch (index) {
 	case 0:
@@ -112,17 +113,21 @@ void SpdStore(int2 pix, float value, uint index)
 	}
 }
 
-float SpdReduce4(float a, float b, float c, float d)
+float2 SpdReduce4(float2 a, float2 b, float2 c, float2 d)
 {
-	return max(max(a, b), max(c, d));
+#ifdef REVERSE_Z
+	return float2(min(min(a.x, b.x), min(c.x, d.x)), max(max(a.y, b.y), max(c.y, d.y)));
+#else
+	return float2(max(max(a.x, b.x), max(c.x, d.x)), min(min(a.y, b.y), min(c.y, d.y)));
+#endif
 }
 
-void SpdStoreIntermediate(uint x, uint y, float value)
+void SpdStoreIntermediate(uint x, uint y, float2 value)
 {
 	spdIntermediate[x][y] = value;
 }
 
-float SpdLoadIntermediate(uint x, uint y)
+float2 SpdLoadIntermediate(uint x, uint y)
 {
 	return spdIntermediate[x][y];
 }
@@ -137,42 +142,42 @@ bool SpdExitWorkgroup(uint numWorkGroups, uint localInvocationIndex)
 }
 #endif
 
-float SpdReduceIntermediate(uint2 i0, uint2 i1, uint2 i2, uint2 i3)
+float2 SpdReduceIntermediate(uint2 i0, uint2 i1, uint2 i2, uint2 i3)
 {
-	float v0 = SpdLoadIntermediate(i0.x, i0.y);
-	float v1 = SpdLoadIntermediate(i1.x, i1.y);
-	float v2 = SpdLoadIntermediate(i2.x, i2.y);
-	float v3 = SpdLoadIntermediate(i3.x, i3.y);
+	float2 v0 = SpdLoadIntermediate(i0.x, i0.y);
+	float2 v1 = SpdLoadIntermediate(i1.x, i1.y);
+	float2 v2 = SpdLoadIntermediate(i2.x, i2.y);
+	float2 v3 = SpdLoadIntermediate(i3.x, i3.y);
 	return SpdReduce4(v0, v1, v2, v3);
 }
 #if SPD_MAX_MIPS > 6
-float SpdReduceLoad4(uint2 i0, uint2 i1, uint2 i2, uint2 i3)
+float2 SpdReduceLoad4(uint2 i0, uint2 i1, uint2 i2, uint2 i3)
 {
-	float v0 = SpdLoad(int2(i0));
-	float v1 = SpdLoad(int2(i1));
-	float v2 = SpdLoad(int2(i2));
-	float v3 = SpdLoad(int2(i3));
+	float2 v0 = SpdLoad(int2(i0));
+	float2 v1 = SpdLoad(int2(i1));
+	float2 v2 = SpdLoad(int2(i2));
+	float2 v3 = SpdLoad(int2(i3));
 	return SpdReduce4(v0, v1, v2, v3);
 }
 
-float SpdReduceLoad4(uint2 base)
+float2 SpdReduceLoad4(uint2 base)
 {
 	return SpdReduceLoad4(uint2(base + uint2(0, 0)), uint2(base + uint2(0, 1)), uint2(base + uint2(1, 0)), uint2(base + uint2(1, 1)));
 }
 #endif
 
-float SpdReduceLoadSource(int2 base)
+float2 SpdReduceLoadSource(int2 base)
 {
-	float v0 = SpdLoadSource(base + int2(0, 0));
-	float v1 = SpdLoadSource(base + int2(0, 1));
-	float v2 = SpdLoadSource(base + int2(1, 0));
-	float v3 = SpdLoadSource(base + int2(1, 1));
+	float2 v0 = SpdLoadSource(base + int2(0, 0));
+	float2 v1 = SpdLoadSource(base + int2(0, 1));
+	float2 v2 = SpdLoadSource(base + int2(1, 0));
+	float2 v3 = SpdLoadSource(base + int2(1, 1));
 	return SpdReduce4(v0, v1, v2, v3);
 }
 
 void SpdDownsampleMips_0_1(uint x, uint y, uint2 workGroupID, uint localInvocationIndex, uint mip)
 {
-	float v[4];
+	float2 v[4];
 
 	int2 tex = int2(workGroupID.xy * 64) + int2(x * 2, y * 2);
 	int2 pix = int2(workGroupID.xy * 32) + int2(x, y);
@@ -218,7 +223,7 @@ void SpdDownsampleMips_0_1(uint x, uint y, uint2 workGroupID, uint localInvocati
 void SpdDownsampleMip_2(uint x, uint y, uint2 workGroupID, uint localInvocationIndex, uint mip)
 {
 	if (localInvocationIndex < 64) {
-		float v = SpdReduceIntermediate(uint2(x * 2 + 0, y * 2 + 0), uint2(x * 2 + 1, y * 2 + 0), uint2(x * 2 + 0, y * 2 + 1), uint2(x * 2 + 1, y * 2 + 1));
+		float2 v = SpdReduceIntermediate(uint2(x * 2 + 0, y * 2 + 0), uint2(x * 2 + 1, y * 2 + 0), uint2(x * 2 + 0, y * 2 + 1), uint2(x * 2 + 1, y * 2 + 1));
 		SpdStore(int2(workGroupID.xy * 8) + int2(x, y), v, mip);
 		// Scatter shared values to reduce bank conflicts in the next stage.
 		SpdStoreIntermediate(x * 2 + y % 2, y * 2, v);
@@ -228,7 +233,7 @@ void SpdDownsampleMip_2(uint x, uint y, uint2 workGroupID, uint localInvocationI
 void SpdDownsampleMip_3(uint x, uint y, uint2 workGroupID, uint localInvocationIndex, uint mip)
 {
 	if (localInvocationIndex < 16) {
-		float v = SpdReduceIntermediate(uint2(x * 4 + 0 + 0, y * 4 + 0), uint2(x * 4 + 2 + 0, y * 4 + 0), uint2(x * 4 + 0 + 1, y * 4 + 2), uint2(x * 4 + 2 + 1, y * 4 + 2));
+		float2 v = SpdReduceIntermediate(uint2(x * 4 + 0 + 0, y * 4 + 0), uint2(x * 4 + 2 + 0, y * 4 + 0), uint2(x * 4 + 0 + 1, y * 4 + 2), uint2(x * 4 + 2 + 1, y * 4 + 2));
 		SpdStore(int2(workGroupID.xy * 4) + int2(x, y), v, mip);
 		SpdStoreIntermediate(x * 4 + y, y * 4, v);
 	}
@@ -237,7 +242,7 @@ void SpdDownsampleMip_3(uint x, uint y, uint2 workGroupID, uint localInvocationI
 void SpdDownsampleMip_4(uint x, uint y, uint2 workGroupID, uint localInvocationIndex, uint mip)
 {
 	if (localInvocationIndex < 4) {
-		float v = SpdReduceIntermediate(uint2(x * 8 + 0 + 0 + y * 2, y * 8 + 0),
+		float2 v = SpdReduceIntermediate(uint2(x * 8 + 0 + 0 + y * 2, y * 8 + 0),
 			uint2(x * 8 + 4 + 0 + y * 2, y * 8 + 0),
 			uint2(x * 8 + 0 + 1 + y * 2, y * 8 + 4),
 			uint2(x * 8 + 4 + 1 + y * 2, y * 8 + 4));
@@ -249,7 +254,7 @@ void SpdDownsampleMip_4(uint x, uint y, uint2 workGroupID, uint localInvocationI
 void SpdDownsampleMip_5(uint2 workGroupID, uint localInvocationIndex, uint mip)
 {
 	if (localInvocationIndex < 1) {
-		float v = SpdReduceIntermediate(uint2(0, 0), uint2(1, 0), uint2(2, 0), uint2(3, 0));
+		float2 v = SpdReduceIntermediate(uint2(0, 0), uint2(1, 0), uint2(2, 0), uint2(3, 0));
 		SpdStore(int2(workGroupID.xy), v, mip);
 	}
 }
@@ -258,29 +263,29 @@ void SpdDownsampleMips_6_7(uint x, uint y, uint mips)
 {
 	int2 tex = int2(x * 4 + 0, y * 4 + 0);
 	int2 pix = int2(x * 2 + 0, y * 2 + 0);
-	float v0 = SpdReduceLoad4(tex);
+	float2 v0 = SpdReduceLoad4(tex);
 	SpdStore(pix, v0, 6);
 
 	tex = int2(x * 4 + 2, y * 4 + 0);
 	pix = int2(x * 2 + 1, y * 2 + 0);
-	float v1 = SpdReduceLoad4(tex);
+	float2 v1 = SpdReduceLoad4(tex);
 	SpdStore(pix, v1, 6);
 
 	tex = int2(x * 4 + 0, y * 4 + 2);
 	pix = int2(x * 2 + 0, y * 2 + 1);
-	float v2 = SpdReduceLoad4(tex);
+	float2 v2 = SpdReduceLoad4(tex);
 	SpdStore(pix, v2, 6);
 
 	tex = int2(x * 4 + 2, y * 4 + 2);
 	pix = int2(x * 2 + 1, y * 2 + 1);
-	float v3 = SpdReduceLoad4(tex);
+	float2 v3 = SpdReduceLoad4(tex);
 	SpdStore(pix, v3, 6);
 
 	if (mips <= 7)
 		return;
 	// Values are local to this thread; no barrier is needed.
 
-	float v = SpdReduce4(v0, v1, v2, v3);
+	float2 v = SpdReduce4(v0, v1, v2, v3);
 	SpdStore(int2(x, y), v, 7);
 	SpdStoreIntermediate(x, y, v);
 }

@@ -16,7 +16,8 @@ namespace E11Handoff
 			"CloudShadows",
 			"ExponentialHeightFog",
 			"ProceduralAurora",
-			"PhysicalSky"
+			"PhysicalSky",
+			"ScreenSpaceReflections"
 		};
 
 		/** @brief An Effects 11 setting a feature replaces; an empty key covers its whole category. */
@@ -40,6 +41,8 @@ namespace E11Handoff
 			E11Setting{ Feature::HeightFog, "ENVIRONMENT", "FogColorFilterAmount" },
 			E11Setting{ Feature::ProceduralAurora, "SKY", "AuroraBorealisIntensity" },
 			E11Setting{ Feature::ProceduralAurora, "SKY", "AuroraBorealisCurve" },
+			E11Setting{ Feature::SSR, "REFLECTION", {} },
+			E11Setting{ Feature::SSR, "EFFECT", "EnableReflection" },
 		};
 
 		/** @brief Whether CS replaces this feature's E11 settings; a disabled procedural aurora leaves the vanilla ribbons on them. */

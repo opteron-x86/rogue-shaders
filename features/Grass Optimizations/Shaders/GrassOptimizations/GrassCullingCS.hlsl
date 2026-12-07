@@ -156,7 +156,12 @@ bool OccludedSphere(float3 centerDV, float radius)
 	const float3 ndcLo = ndc - extent - 1e-5;
 	const float3 ndcHi = ndc + extent + 1e-5;
 
+#ifdef REVERSE_Z
+	const bool reversedMatrix = NDCDepthNumerator > 0.0;
+	[branch] if (reversedMatrix ? ndcHi.z >= 1.0 : ndcLo.z <= 0.0) return false;
+#else
 	[branch] if (ndcLo.z <= 0.0) return false;
+#endif
 
 	const float2 tcLo = saturate(float2(ndcLo.x, -ndcHi.y) * 0.5 + 0.5) * HiZSize;
 	const float2 tcHi = saturate(float2(ndcHi.x, -ndcLo.y) * 0.5 + 0.5) * HiZSize;
@@ -171,6 +176,16 @@ bool OccludedSphere(float3 centerDV, float radius)
 	const int2 dimL = max(int2(ceil(HiZSize / scale)), int2(1, 1));
 	const int2 lo = clamp(int2(floor(tcLo / scale)), int2(0, 0), dimL - 1);
 	const int2 hi = clamp(int2(floor(tcHi / scale)), int2(0, 0), dimL - 1);
+#ifdef REVERSE_Z
+	const float tileFar = min(min(HiZ.Load(int3(lo, level)), HiZ.Load(int3(hi.x, lo.y, level))),
+		min(HiZ.Load(int3(lo.x, hi.y, level)), HiZ.Load(int3(hi, level))));
+
+	// View-space bias stays proportional to occluder depth.
+	if (minW > HiZViewDepth(reversedMatrix ? tileFar : 1.0 - tileFar) * (1.0 + OcclusionDepthBias))
+		return true;
+
+	[branch] if (wantLevel < 2.0 || NDCDepthNumerator == 0.0) return false;
+#else
 	const float tileMax = max(max(HiZ.Load(int3(lo, level)), HiZ.Load(int3(hi.x, lo.y, level))),
 		max(HiZ.Load(int3(lo.x, hi.y, level)), HiZ.Load(int3(hi, level))));
 
@@ -180,6 +195,7 @@ bool OccludedSphere(float3 centerDV, float radius)
 
 	// Refining by two mips covers at most 5x5 texels and requires a negative inverse-depth coefficient.
 	[branch] if (wantLevel < 2.0 || NDCDepthNumerator >= 0.0) return false;
+#endif
 
 	// Compare in NDC to avoid a division for each texel.
 	const float ndcLimit = NDCDepthAtInfinity + NDCDepthNumerator * (1.0 + OcclusionDepthBias) / minW;
@@ -194,8 +210,14 @@ bool OccludedSphere(float3 centerDV, float radius)
 	{
 		[loop] for (int x = fineLo.x; x <= fineHi.x; ++x)
 		{
+#ifdef REVERSE_Z
+			const float texel = HiZ.Load(int3(x, y, fineLevel));
+			if (reversedMatrix ? texel <= ndcLimit : 1.0 - texel >= ndcLimit)
+				return false;
+#else
 			if (HiZ.Load(int3(x, y, fineLevel)) >= ndcLimit)
 				return false;
+#endif
 		}
 	}
 	return true;
@@ -287,7 +309,12 @@ uint CullInstance(uint idx, GrassInstance::CullGroup group, out float2 wind, out
 
 	const float4 clipOffset = float4(CameraViewProj[0].w, CameraViewProj[1].w, CameraViewProj[2].w, CameraViewProj[3].w);
 	const float4 clip = ProjectDirection(dv) + clipOffset;
+#ifdef REVERSE_Z
+	const float clipZ = dot(CameraViewProj[2].xyz, CameraViewProj[3].xyz) < 0.0 ? clip.w - clip.z : clip.z;
+	const float distFade = 1.0 - saturate((length(float3(clip.xy, clipZ)) - AlphaParam1) / AlphaParam2);
+#else
 	const float distFade = 1.0 - saturate((length(clip.xyz) - AlphaParam1) / AlphaParam2);
+#endif
 	const float spawnFade = saturate((FadeNow - group.FadeStart) * FadeInTimeRcp);
 
 	fade = distFade * spawnFade * lodFade * edgeFade;

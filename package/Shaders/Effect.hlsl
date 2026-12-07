@@ -100,6 +100,7 @@ struct VS_OUTPUT
 cbuffer VS_PerFrame : register(b12)
 {
 	row_major float4x4 ScreenProj : packoffset(c0);
+	row_major float4x4 Proj : packoffset(c4);
 	row_major float4x4 ViewProj : packoffset(c8);
 #	if defined(SKINNED)
 	float3 BonesPivot : packoffset(c40);
@@ -188,7 +189,12 @@ VS_OUTPUT main(VS_INPUT input)
 		transpose(float3x3(transpose(World)[0], transpose(World)[1], transpose(World)[2]));
 
 #	if defined(SKY_OBJECT)
-	float4x4 viewProj = float4x4(ViewProj[0], ViewProj[1], ViewProj[3], ViewProj[3]);
+#		ifdef REVERSE_Z
+	float4 skyObjectDepthRow = FrameBuffer::IsReverseProjection(Proj) ? ViewProj[3] * 2e-9 : ViewProj[3];
+#		else
+	float4 skyObjectDepthRow = ViewProj[3];
+#		endif
+	float4x4 viewProj = float4x4(ViewProj[0], ViewProj[1], skyObjectDepthRow, ViewProj[3]);
 #	else
 	row_major float4x4 viewProj = ViewProj;
 #	endif
@@ -235,7 +241,7 @@ VS_OUTPUT main(VS_INPUT input)
 
 #	if !defined(MOTIONVECTORS_NORMALS)
 	float fogColorParam = min(FogParam.w,
-		exp2(FogParam.z * log2(saturate(length(viewPos.xyz) * FogParam.y - FogParam.x))));
+		exp2(FogParam.z * log2(saturate(length(FrameBuffer::ToStandardClip(viewPos, FrameBuffer::IsReverseProjection(Proj))) * FogParam.y - FogParam.x))));
 
 	vsout.FogParam.xyz = lerp(ColorManagement::SRGBToWorking(FogNearColor.xyz), ColorManagement::SRGBToWorking(FogFarColor.xyz), fogColorParam);
 	vsout.FogParam.w = fogColorParam;
@@ -685,8 +691,18 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float softMul = 1;
 	float depth = 1;
+	float nativeDepth = 1;
+#	ifdef REVERSE_Z
+	if (FrameBuffer::IsReverseProjection())
+		nativeDepth = 0;
+#	endif
 #	if defined(SOFT)
 	depth = TexDepthSamplerEffect.Load(int3(input.Position.xy, 0)).x;
+	nativeDepth = depth;
+#		ifdef REVERSE_Z
+	if (FrameBuffer::IsReverseProjection())
+		depth = 1 - depth;
+#		endif
 	softMul = saturate(-input.TexCoord0.w + LightingInfluence.y / ((1 - depth) * CameraDataEffect.z + CameraDataEffect.y));
 #	endif
 
@@ -827,7 +843,7 @@ PS_OUTPUT main(PS_INPUT input)
 		alpha = saturate(alpha * SharedData::enbSettings.VolumetricFogOpacity);
 		float volumetricFogShadow = 1.0;
 		[branch] if (SharedData::enbSettings.VolumetricFogEnableShadows)
-			volumetricFogShadow = GetViewRayShadow(input.WorldPosition.xyz, input.Position.xy, depth);
+			volumetricFogShadow = GetViewRayShadow(input.WorldPosition.xyz, input.Position.xy, nativeDepth);
 		float3 volumetricFogScale = SharedData::enbSettings.VolumetricFogIntensity * SharedData::enbSettings.VolumetricFogColorFilter;
 		[branch] if (SharedData::enbSettings.VolumetricFogEnableLighting)
 		{
@@ -926,7 +942,7 @@ PS_OUTPUT main(PS_INPUT input)
 	if (applyViewRayShadow) {
 		// One call site: each GetShadowedSceneLight inlines the whole view-ray shadow loop.
 		const float3 sceneLight = ShadowSampling::GetSceneLightingColor(input.WorldPosition.xyz);
-		const float3 shadowedLight = GetShadowedSceneLight(sceneLight, input.WorldPosition.xyz, input.Position.xy, depth, shadowVariance);
+		const float3 shadowedLight = GetShadowedSceneLight(sceneLight, input.WorldPosition.xyz, input.Position.xy, nativeDepth, shadowVariance);
 #		if defined(PHYSICAL_SKY)
 		if (SharedData::physSkyData.enabled && SharedData::physSkyData.lightSkyStatics)
 			lightColor = baseColor.xyz * shadowedLight * SharedData::physSkyData.skyStaticsBrightness / Math::PI;

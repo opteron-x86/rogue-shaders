@@ -73,6 +73,9 @@ namespace SceneSettingsPolicy
 		{ "ScreenSpaceGI", "EnableGI" },
 		{ "ScreenSpaceGI", "EnableTemporalDenoiser" },
 		{ "ScreenSpaceGI", "EnableExperimentalSpecularGI" },
+		// Shader defines: a change recompiles deferred composite or SSR compute shaders.
+		{ "ScreenSpaceReflections", "Enabled" },
+		{ "ScreenSpaceReflections", "HalfRes" },
 		// Debug section: backend log verbosity, read only at startup
 		{ "Upscaling", "streamlineLogLevel" },
 		{ "VolumetricLighting" },
@@ -87,6 +90,7 @@ namespace SceneSettingsPolicy
 		{ "PhysicalSky" },
 		{ "PostProcessing" },
 		{ "ScreenSpaceGI" },
+		{ "ScreenSpaceReflections" },
 		{ "ScreenSpaceShadows" },
 		{ "SubsurfaceScattering" },
 	};

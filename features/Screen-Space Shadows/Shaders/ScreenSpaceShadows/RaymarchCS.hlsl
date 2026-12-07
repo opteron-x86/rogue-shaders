@@ -8,7 +8,7 @@
 #if defined(TERRAIN_BLENDING)
 Texture2D<float> DepthTexture : register(t0);  // Depth Buffer Texture (R32_FLOAT)
 #else
-Texture2D<unorm float> DepthTexture : register(t0);  // Depth Buffer Texture (R24_UNORM_X8_TYPELESS)
+Texture2D<SCENE_DEPTH_FORMAT> DepthTexture : register(t0);  // Depth Buffer Texture (R24_UNORM_X8_TYPELESS)
 #endif
 RWTexture2D<unorm float2> OutputTexture : register(u0);  // Front- and back-facing screen-space shadow visibility (R8G8_UNORM)
 SamplerState PointBorderSampler : register(s0);          // A point sampler, with Wrap Mode set to Clamp-To-Border-Color (D3D12_TEXTURE_ADDRESS_MODE_BORDER), and Border Color set to "FarDepthValue" (typically zero), or some other far-depth value out of DepthBounds.
@@ -43,8 +43,8 @@ cbuffer PerFrame : register(b1)
 
 	parameters.LightCoordinate = LightCoordinate;
 	parameters.WaveOffset = WaveOffset;
-	parameters.FarDepthValue = 1;
-	parameters.NearDepthValue = 0;
+	parameters.FarDepthValue = FarDepthValue;
+	parameters.NearDepthValue = NearDepthValue;
 	parameters.InvDepthTextureSize = InvDepthTextureSize;
 	parameters.DepthTexture = DepthTexture;
 	parameters.OutputTexture = OutputTexture;
@@ -56,7 +56,11 @@ cbuffer PerFrame : register(b1)
 
 	parameters.DynamicRes = DynamicRes;
 
+#ifdef REVERSE_Z
+	parameters.UsePrecisionOffset = false;
+#else
 	parameters.UsePrecisionOffset = true;
+#endif
 
 	WriteScreenSpaceShadow(parameters, groupID, groupThreadID);
 }

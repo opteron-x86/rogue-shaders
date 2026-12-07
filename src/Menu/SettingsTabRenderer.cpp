@@ -12,6 +12,7 @@
 
 #include "BackgroundBlur.h"
 #include "CursorLoader.h"
+#include "Features/ReverseZ.h"
 #include "Features/ScreenshotFeature.h"
 #include "FontAtlasState.h"
 #include "FontSelector.h"
@@ -739,10 +740,15 @@ void SettingsTabRenderer::RenderShadersSection()
 		Util::SectionCard card("##ShaderOptions", ICON_TI_SPARKLES, T("menu.settings.card_shader_options", "Shaders & Disk Cache"));
 		Util::SettingColumns columns("##ShaderOptionColumns");
 
+		const bool reverseZActive = globals::features::reverseZ.IsActive();
 		bool useCustomShaders = shaderCache->IsEnabled();
-		if (ImGui::Checkbox(T("menu.settings.use_custom_shaders", "Use Custom Shaders"), &useCustomShaders))
-			shaderCache->SetEnabled(useCustomShaders);
-		Util::SettingHint(T("menu.settings.use_custom_shaders_tooltip", "Disabling this effectively disables all features."));
+		{
+			auto _disabled = Util::DisableGuard(reverseZActive);
+			if (ImGui::Checkbox(T("menu.settings.use_custom_shaders", "Use Custom Shaders"), &useCustomShaders))
+				shaderCache->SetEnabled(useCustomShaders);
+		}
+		Util::SettingHint(reverseZActive ? T("menu.settings.use_custom_shaders_reverse_z", "Always on while Reverse Z is active: vanilla shaders cannot render reversed depth.") :
+		                                   T("menu.settings.use_custom_shaders_tooltip", "Disabling this effectively disables all features."));
 
 		ImGui::Spacing();
 		bool useAsync = shaderCache->IsAsync();

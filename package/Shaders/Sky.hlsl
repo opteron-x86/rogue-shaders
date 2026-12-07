@@ -111,7 +111,13 @@ float GetSunGlareVisibility()
 	[unroll] for (uint i = 0; i < FlareOcclusion::SampleCount; i++)
 	{
 		float2 sampleUV = sunUV + FlareOcclusion::GetSampleOffset(i);
-		visibleSamples += FrameBuffer::IsOutsideFrame(sampleUV) || SharedData::GetDepth(sampleUV) >= 1.0;
+		float sampleDepth = SharedData::GetDepth(sampleUV);
+#		ifdef REVERSE_Z
+		bool isSky = FrameBuffer::IsReverseProjection() ? sampleDepth <= 0.0 : sampleDepth >= 1.0;
+#		else
+		bool isSky = sampleDepth >= 1.0;
+#		endif
+		visibleSamples += FrameBuffer::IsOutsideFrame(sampleUV) || isSky;
 	}
 	return FlareOcclusion::GetVisibility(visibleSamples);
 }
@@ -221,7 +227,21 @@ VS_OUTPUT main(VS_INPUT input)
 #		endif
 #	endif  // OCCLUSION MOONMASK HORIZFADE
 
+#	ifdef REVERSE_Z
+	float4 skyPosition = mul(WorldViewProj, inputPosition);
+	bool reverseProjection = FrameBuffer::IsReverseProjection();
+#		if defined(MOONMASK)
+	float skyDepthLayer = 1e-9;
+#		elif defined(TEX) && !defined(DITHER)
+	float skyDepthLayer = 2e-9;
+#		else
+	float skyDepthLayer = 0.0;
+#		endif
+	float skyLayerClipZ = reverseProjection ? skyDepthLayer * skyPosition.w : 0.0;
+	vsout.Position = float4(skyPosition.xy, FrameBuffer::FarPlaneClipZ(skyPosition.w, reverseProjection) + skyLayerClipZ, skyPosition.w);
+#	else
 	vsout.Position = mul(WorldViewProj, inputPosition).xyww;
+#	endif
 	vsout.WorldPosition = mul(World, inputPosition);
 	vsout.FogPosition = vsout.WorldPosition.xyz - EyePosition.xyz;
 	vsout.PreviousWorldPosition = mul(PreviousWorld, previousInputPosition);
@@ -825,7 +845,11 @@ PS_OUTPUT main(PS_INPUT input)
 
 	// Keep sun behind scene depth to prevent halo leaks through geometry.
 	float depth = TexDepthSampler.Load(int3(input.Position.xy, 0));
+#		ifdef REVERSE_Z
+	if (depth > 0.0 && depth < 1.0 && SharedData::GetScreenDepth(depth) < SharedData::GetScreenDepth(input.Position.z) * 0.99)
+#		else
 	if (depth < input.Position.z)
+#		endif
 		psout.Color.w = 0;
 
 #	elif !defined(DITHER) || !defined(TEX)
@@ -835,7 +859,11 @@ PS_OUTPUT main(PS_INPUT input)
 	[branch] if ((Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsSun) && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) && psout.Color.w > 0.0)
 	{
 		float depth = TexDepthSampler.Load(int3(input.Position.xy, 0));
+#		ifdef REVERSE_Z
+		if (depth > 0.0 && depth < 1.0 && SharedData::GetScreenDepth(depth) < SharedData::GetScreenDepth(input.Position.z) * 0.99)
+#		else
 		if (depth < input.Position.z)
+#		endif
 			psout.Color.w = 0;
 	}
 #	endif

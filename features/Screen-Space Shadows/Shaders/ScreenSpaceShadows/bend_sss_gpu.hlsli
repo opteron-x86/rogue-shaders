@@ -118,7 +118,7 @@ struct DispatchParameters
 #if defined(TERRAIN_BLENDING)
 	Texture2D<float> DepthTexture;  // Depth Buffer Texture (rasterized non-linear depth, R32_FLOAT)
 #else
-	Texture2D<unorm float> DepthTexture;  // Depth Buffer Texture (rasterized non-linear depth, R24_UNORM_X8_TYPELESS)
+	Texture2D<SCENE_DEPTH_FORMAT> DepthTexture;  // Depth Buffer Texture (rasterized non-linear depth, R24_UNORM_X8_TYPELESS)
 #endif
 	RWTexture2D<unorm float2> OutputTexture;  // Front- and back-facing shadow visibility (typically R8G8_UNORM)
 

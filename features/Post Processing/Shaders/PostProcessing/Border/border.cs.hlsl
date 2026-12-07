@@ -1,3 +1,5 @@
+#include "Common/FrameBuffer.hlsli"
+
 Texture2D<float4> InputTexture : register(t0);
 Texture2D<float> DepthTexture : register(t1);
 
@@ -14,7 +16,7 @@ cbuffer BorderCB : register(b1)
 	if (any(DTid.xy >= uint2(BufferDim.xy)))
 		return;
 
-	float depth = DepthTexture[DTid.xy];
+	float depth = FrameBuffer::ToStandardDepth(DepthTexture[DTid.xy]);
 	float3 borderColor = BorderColor.xyz;
 	float depthThreshold = BorderColor.w;
 	if (depth > depthThreshold || depthThreshold == 0.0f) {

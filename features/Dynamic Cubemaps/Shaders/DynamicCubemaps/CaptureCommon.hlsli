@@ -70,7 +70,7 @@ bool SampleCapture(uint3 texel, out float3 position, out float3 color, out float
 #endif
 	if (excludeSky) {
 		float4 depths = DepthTexture.GatherRed(LinearSampler, sampleUV);
-		if (any(depths >= 1.0))
+		if (any(FrameBuffer::ToStandardDepth(depths) >= 1.0))
 			return false;
 	}
 	float depth = DepthTexture.SampleLevel(LinearSampler, sampleUV, 0);

@@ -64,7 +64,8 @@ bool HiZPyramid::CreateTexture(ID3D11Device* device, uint32_t dstW, uint32_t dst
 	textureDesc.MipLevels = Util::MipChainLength(dstW, dstH, outputMipCount + 1);
 	outputMipCount = textureDesc.MipLevels - 1;
 	textureDesc.ArraySize = 1;
-	textureDesc.Format = DXGI_FORMAT_R32_FLOAT;
+	// R = farthest native depth (occlusion culling), G = closest native depth (SSR ray marching).
+	textureDesc.Format = DXGI_FORMAT_R32G32_FLOAT;
 	textureDesc.SampleDesc.Count = 1;
 	textureDesc.Usage = D3D11_USAGE_DEFAULT;
 	textureDesc.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
@@ -73,7 +74,7 @@ bool HiZPyramid::CreateTexture(ID3D11Device* device, uint32_t dstW, uint32_t dst
 		auto newTexture = std::make_unique<Texture2D>(textureDesc, "HiZPyramid::Texture");
 
 		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-		srvDesc.Format = DXGI_FORMAT_R32_FLOAT;
+		srvDesc.Format = DXGI_FORMAT_R32G32_FLOAT;
 		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
 		srvDesc.Texture2D.MipLevels = textureDesc.MipLevels;
 		newTexture->CreateSRV(srvDesc);
@@ -85,7 +86,7 @@ bool HiZPyramid::CreateTexture(ID3D11Device* device, uint32_t dstW, uint32_t dst
 		Util::SetResourceName(newMip0SRV.get(), "HiZPyramid::Texture Mip0 SRV");
 
 		D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
-		uavDesc.Format = DXGI_FORMAT_R32_FLOAT;
+		uavDesc.Format = DXGI_FORMAT_R32G32_FLOAT;
 		uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
 		newTexture->CreateUAV(uavDesc);
 

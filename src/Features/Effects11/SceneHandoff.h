@@ -15,6 +15,7 @@ namespace E11Handoff
 		HeightFog,
 		ProceduralAurora,
 		PhysicalSky,
+		SSR,
 		Count
 	};
 
