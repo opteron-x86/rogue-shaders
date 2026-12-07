@@ -4,13 +4,16 @@
 #include "CSEditor/SceneManager/SceneSettingsManager.h"
 #include "Deferred.h"
 #include "Features/CSEditor.h"
+#include "Features/CapsuleShadows.h"
 #include "Features/CloudShadows.h"
+#include "Features/DetailMaps.h"
 #include "Features/DeveloperTools.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/ExtendedMaterials.h"
 #include "Features/ExtendedTranslucency.h"
+#include "Features/FurShells.h"
 #include "Features/GrassCollision.h"
 #include "Features/GrassLighting.h"
 #include "Features/GrassOptimizations.h"
@@ -117,6 +120,9 @@ namespace globals
 		PostProcessing postProcessing{};
 		ProceduralAurora proceduralAurora{};
 		StreamLOD streamLOD{};
+		CapsuleShadows capsuleShadows{};
+		DetailMaps detailMaps{};
+		FurShells furShells{};
 
 		namespace llf
 		{

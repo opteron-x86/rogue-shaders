@@ -9,9 +9,11 @@
 #include "VanillaBinding.h"
 
 #include "Features/CSEditor.h"
+#include "Features/CapsuleShadows.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
+#include "Features/FurShells.h"
 #include "Features/IBL.h"
 #include "Features/PhysicalSky.h"
 #include "Features/ScreenSpaceGI.h"
@@ -368,10 +370,15 @@ void Deferred::DeferredPasses()
 
 	auto& ibl = globals::features::ibl;
 
+	auto& capsuleShadows = globals::features::capsuleShadows;
+	if (capsuleShadows.loaded)
+		capsuleShadows.Draw();
+
 	auto& physSky = globals::features::physicalSky;
 
 	// Matches SKYLIGHTING_COVERAGE_REGISTER in DeferredCompositeCS.hlsl; t16-t20 are physical sky
 	constexpr UINT SKYLIGHTING_COVERAGE_SLOT = 21;
+	constexpr UINT CAPSULE_SHADOWS_SLOT = 24;
 
 	// Deferred Composite
 	{
@@ -384,7 +391,7 @@ void Deferred::DeferredPasses()
 			albedo.SRV,                                                                           // t1  AlbedoTexture
 			normalRoughness.SRV,                                                                  // t2  NormalRoughnessTexture
 			masks.SRV,                                                                            // t3  MasksTexture
-			dynamicCubemaps.loaded ? Util::GetCurrentSceneDepthSRV(false) : nullptr,              // t4  DepthTexture (24/32-bit; HLSL type baked at compile via TERRAIN_BLENDING)
+			Util::GetCurrentSceneDepthSRV(false),                                                 // t4  DepthTexture (24/32-bit; HLSL type baked at compile via TERRAIN_BLENDING)
 			dynamicCubemaps.loaded ? reflectance.SRV : nullptr,                                   // t5  ReflectanceTexture
 			dynamicCubemaps.loaded ? dynamicCubemaps.envTexture->srv.get() : nullptr,             // t6  EnvTexture
 			dynamicCubemaps.loaded ? dynamicCubemaps.envReflectionsTexture->srv.get() : nullptr,  // t7  EnvReflectionsTexture
@@ -406,6 +413,7 @@ void Deferred::DeferredPasses()
 			skylightingReady ? skylighting.texProbeCoverage->srv.get() : nullptr,    // t21 SkylightingProbeCoverage
 			skylightingReady ? skylighting.texZenithOcclusion->srv.get() : nullptr,  // t22 SkylightingZenithDepth
 		};
+		ID3D11ShaderResourceView* capsuleOcclusionSrv = capsuleShadows.loaded ? capsuleShadows.GetOcclusionSRV() : nullptr;
 
 		ID3D11SamplerState* samplers[]{
 			dynamicCubemaps.loaded ? linearSampler : nullptr,
@@ -415,6 +423,7 @@ void Deferred::DeferredPasses()
 
 		context->CSSetShaderResources(0, ARRAYSIZE(srvs), srvs);
 		context->CSSetShaderResources(SKYLIGHTING_COVERAGE_SLOT, ARRAYSIZE(skylightingCoverageSrvs), skylightingCoverageSrvs);
+		context->CSSetShaderResources(CAPSULE_SHADOWS_SLOT, 1, &capsuleOcclusionSrv);
 		globals::features::viewAtmosphere.Bind(true);
 
 		ID3D11UnorderedAccessView* uavs[3]{ main.UAV, normals.UAV, motionVectors.UAV };
@@ -436,6 +445,7 @@ void Deferred::DeferredPasses()
 		ID3D11ShaderResourceView* views[21]{};
 		context->CSSetShaderResources(0, ARRAYSIZE(views), views);
 		context->CSSetShaderResources(SKYLIGHTING_COVERAGE_SLOT, 2, views);
+		context->CSSetShaderResources(CAPSULE_SHADOWS_SLOT, 1, views);
 
 		ID3D11UnorderedAccessView* uavs[3]{ nullptr, nullptr, nullptr };
 		context->CSSetUnorderedAccessViews(0, ARRAYSIZE(uavs), uavs, nullptr);
@@ -721,6 +731,9 @@ ID3D11ComputeShader* Deferred::GetComputeMainComposite()
 		if (globals::features::screenSpaceGI.loaded)
 			defines.push_back({ "SSGI", nullptr });
 
+		if (globals::features::capsuleShadows.loaded)
+			defines.push_back({ "CAPSULE_SHADOWS", nullptr });
+
 		if (globals::features::ibl.loaded)
 			defines.push_back({ "IBL", nullptr });
 
@@ -750,6 +763,9 @@ ID3D11ComputeShader* Deferred::GetComputeMainCompositeInterior()
 
 		if (globals::features::screenSpaceGI.loaded)
 			defines.push_back({ "SSGI", nullptr });
+
+		if (globals::features::capsuleShadows.loaded)
+			defines.push_back({ "CAPSULE_SHADOWS", nullptr });
 
 		if (globals::features::ibl.loaded)
 			defines.push_back({ "IBL", nullptr });
@@ -814,6 +830,10 @@ void Deferred::Hooks::Main_RenderWorld_BlendedDecals::thunk(RE::BSShaderAccumula
 			streamLOD.RenderDeferred();
 		}
 	}
+
+	auto& furShells = globals::features::furShells;
+	if (furShells.loaded)
+		furShells.RenderDeferredShells();
 
 	// Deferred blended decals
 

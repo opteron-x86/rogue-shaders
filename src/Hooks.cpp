@@ -241,6 +241,8 @@ bool Hooks::BSShader_BeginTechnique::thunk(RE::BSShader* shader, uint32_t vertex
 	state->lastModifiedVertexDescriptor = state->modifiedVertexDescriptor;
 	state->lastModifiedPixelDescriptor = state->modifiedPixelDescriptor;
 
+	state->BeginLightingVariants(shader, skipPixelShader, shaderFound);
+
 	return shaderFound;
 }
 
@@ -252,6 +254,7 @@ namespace LightingExtensions
 		{
 			globals::state->UpdateLightingShaderPermutation(pass);
 			func(shader, pass, renderFlags);
+			globals::state->UpdateLightingVariant(pass);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};

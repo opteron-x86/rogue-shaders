@@ -18,6 +18,7 @@
 #include "Utils/ShaderCompileFlags.h"
 #include "Utils/ShaderContentStore.h"
 
+#include "Features/DetailMaps.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/RenderDoc.h"
 #include "Features/TreeWind.h"
@@ -186,7 +187,7 @@ namespace SIE
 		static void GetLightingShaderDefines(uint32_t descriptor, std::span<D3D_SHADER_MACRO> defines)
 		{
 			static REL::Relocation<void(uint32_t, D3D_SHADER_MACRO*)> VanillaGetLightingShaderDefines(RELOCATION_ID(101631, 108698));
-			VanillaGetLightingShaderDefines(descriptor, defines.data());
+			VanillaGetLightingShaderDefines(descriptor & ~static_cast<uint32_t>(ShaderCache::LightingShaderFlags::DetailMaps), defines.data());
 
 			size_t lastIndex = std::ranges::find_if(defines, [](const D3D_SHADER_MACRO& macro) { return macro.Name == nullptr; }) - defines.begin();
 
@@ -201,6 +202,15 @@ namespace SIE
 			}
 			if ((descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::LandscapeSeams)) != 0) {
 				defines[lastIndex++] = { "LANDSCAPE_SEAMS", nullptr };
+			}
+			if ((descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::FurShells)) != 0) {
+				defines[lastIndex++] = { "FUR_SHELLS", nullptr };
+				if ((descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::FurShellsDepth)) != 0) {
+					defines[lastIndex++] = { "FUR_SHELLS_DEPTH", nullptr };
+				}
+			}
+			if ((descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::DetailMaps)) != 0) {
+				defines[lastIndex++] = { "DETAIL_MAPS", nullptr };
 			}
 
 			for (auto* feature : Feature::GetFeatureList()) {
@@ -2349,13 +2359,26 @@ namespace SIE
 			}
 		}
 
+		RE::BSGraphics::PixelShader* cachedShader = nullptr;
+		bool found = false;
 		{
 			std::lock_guard lockGuard(pixelShadersMutex);
 			auto& typeCache = pixelShaders[static_cast<size_t>(shader.shaderType.underlying())];
 			auto it = typeCache.find(descriptor);
 			if (it != typeCache.end()) {
-				return it->second.get();
+				cachedShader = it->second.get();
+				found = true;
 			}
+		}
+
+		if (a_precompile && shader.shaderType.get() == RE::BSShader::Type::Lighting &&
+			(descriptor & static_cast<uint32_t>(LightingShaderFlags::DetailMaps)) == 0 &&
+			globals::features::detailMaps.ShouldPrecompile(descriptor)) {
+			std::ignore = GetPixelShader(shader, descriptor | static_cast<uint32_t>(LightingShaderFlags::DetailMaps), true);
+		}
+
+		if (found) {
+			return cachedShader;
 		}
 
 		if (IsAsync()) {
@@ -2365,6 +2388,14 @@ namespace SIE
 		}
 
 		return nullptr;
+	}
+
+	RE::BSGraphics::PixelShader* ShaderCache::FindPixelShader(const RE::BSShader& shader, uint32_t descriptor)
+	{
+		std::lock_guard lockGuard(pixelShadersMutex);
+		auto& typeCache = pixelShaders[static_cast<size_t>(shader.shaderType.underlying())];
+		auto it = typeCache.find(descriptor);
+		return it != typeCache.end() ? it->second.get() : nullptr;
 	}
 
 	bool ShaderCache::HasPixelShaders(RE::BSShader::Type type, std::span<const uint32_t> descriptors)

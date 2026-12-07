@@ -408,6 +408,22 @@ public:
 	 */
 	void UpdateLightingShaderPermutation(RE::BSRenderPass* a_pass);
 
+	struct LightingVariantState
+	{
+		RE::BSShader* shader = nullptr;
+		uint descriptor = 0;
+		ID3D11PixelShader* full = nullptr;
+		ID3D11PixelShader* detail = nullptr;
+		ID3D11PixelShader* bound = nullptr;
+		bool resolved = false;
+		bool detailEligible = false;
+		bool detailResolved = false;
+	};
+	LightingVariantState lightingVariant;
+
+	void BeginLightingVariants(RE::BSShader* a_shader, bool a_skipPixelShader, bool a_shaderFound);
+	void UpdateLightingVariant(RE::BSRenderPass* a_pass);
+
 	/** @brief Bitflags describing extra shader-specific properties. */
 	enum class ExtraShaderDescriptors : uint32_t
 	{

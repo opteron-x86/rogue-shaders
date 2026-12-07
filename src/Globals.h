@@ -48,6 +48,9 @@ struct Skin;
 struct SceneManager;
 struct ProceduralAurora;
 struct StreamLOD;
+struct CapsuleShadows;
+struct DetailMaps;
+struct FurShells;
 
 class State;
 class Deferred;
@@ -151,6 +154,9 @@ namespace globals
 		extern PostProcessing postProcessing;
 		extern ProceduralAurora proceduralAurora;
 		extern StreamLOD streamLOD;
+		extern CapsuleShadows capsuleShadows;
+		extern DetailMaps detailMaps;
+		extern FurShells furShells;
 
 	}
 
