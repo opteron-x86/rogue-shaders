@@ -70,8 +70,27 @@ namespace texture_streaming
 		bool protectSkyWaterAndLUTs = true;
 	};
 
+	/** @brief Canonical BCn compression family ignoring UNORM/SRGB/SNORM/TYPELESS view variants. */
+	enum class BcFormatFamily : uint8_t
+	{
+		Unknown = 0,
+		BC1,
+		BC2,
+		BC3,
+		BC4,
+		BC5,
+		BC6H,
+		BC7
+	};
+
 	/** @brief Normalizes a Skyrim texture path to lowercase, backslash-separated, Data-relative form. */
 	std::string NormalizeResourcePath(std::string_view a_rawPath);
+
+	/** @brief Maps a DXGI_FORMAT to its canonical BCn family, or BcFormatFamily::Unknown for non-BCn formats. */
+	BcFormatFamily GetBcFormatFamily(DXGI_FORMAT a_format) noexcept;
+
+	/** @brief Returns bytes per 4x4 block for a canonical BCn family (8 for BC1/BC4, 16 for BC2/BC3/BC5/BC6H/BC7). */
+	uint32_t GetBcFamilyBytesPerBlock(BcFormatFamily a_family) noexcept;
 
 	/** @brief Returns true if a_format is a DXGI block-compressed format (BC1 through BC7). */
 	bool IsBlockCompressedFormat(DXGI_FORMAT a_format) noexcept;

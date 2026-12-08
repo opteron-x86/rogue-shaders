@@ -47,11 +47,16 @@ namespace texture_streaming
 
 		std::string out;
 		out.reserve(a_rawPath.size());
+		bool prevSlash = false;
 		for (const char ch : a_rawPath) {
-			if (ch == '/') {
-				out.push_back('\\');
+			if (ch == '/' || ch == '\\') {
+				if (!prevSlash) {
+					out.push_back('\\');
+					prevSlash = true;
+				}
 			} else {
 				out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+				prevSlash = false;
 			}
 		}
 
@@ -71,68 +76,75 @@ namespace texture_streaming
 			}
 		}
 
+		while (out.starts_with("\\")) {
+			out.erase(0, 1);
+		}
+
 		return out;
+	}
+
+	BcFormatFamily GetBcFormatFamily(DXGI_FORMAT a_format) noexcept
+	{
+		switch (a_format) {
+		case DXGI_FORMAT_BC1_TYPELESS:
+		case DXGI_FORMAT_BC1_UNORM:
+		case DXGI_FORMAT_BC1_UNORM_SRGB:
+			return BcFormatFamily::BC1;
+		case DXGI_FORMAT_BC2_TYPELESS:
+		case DXGI_FORMAT_BC2_UNORM:
+		case DXGI_FORMAT_BC2_UNORM_SRGB:
+			return BcFormatFamily::BC2;
+		case DXGI_FORMAT_BC3_TYPELESS:
+		case DXGI_FORMAT_BC3_UNORM:
+		case DXGI_FORMAT_BC3_UNORM_SRGB:
+			return BcFormatFamily::BC3;
+		case DXGI_FORMAT_BC4_TYPELESS:
+		case DXGI_FORMAT_BC4_UNORM:
+		case DXGI_FORMAT_BC4_SNORM:
+			return BcFormatFamily::BC4;
+		case DXGI_FORMAT_BC5_TYPELESS:
+		case DXGI_FORMAT_BC5_UNORM:
+		case DXGI_FORMAT_BC5_SNORM:
+			return BcFormatFamily::BC5;
+		case DXGI_FORMAT_BC6H_TYPELESS:
+		case DXGI_FORMAT_BC6H_UF16:
+		case DXGI_FORMAT_BC6H_SF16:
+			return BcFormatFamily::BC6H;
+		case DXGI_FORMAT_BC7_TYPELESS:
+		case DXGI_FORMAT_BC7_UNORM:
+		case DXGI_FORMAT_BC7_UNORM_SRGB:
+			return BcFormatFamily::BC7;
+		default:
+			return BcFormatFamily::Unknown;
+		}
+	}
+
+	uint32_t GetBcFamilyBytesPerBlock(BcFormatFamily a_family) noexcept
+	{
+		switch (a_family) {
+		case BcFormatFamily::BC1:
+		case BcFormatFamily::BC4:
+			return 8u;
+		case BcFormatFamily::BC2:
+		case BcFormatFamily::BC3:
+		case BcFormatFamily::BC5:
+		case BcFormatFamily::BC6H:
+		case BcFormatFamily::BC7:
+			return 16u;
+		case BcFormatFamily::Unknown:
+		default:
+			return 0u;
+		}
 	}
 
 	bool IsBlockCompressedFormat(DXGI_FORMAT a_format) noexcept
 	{
-		switch (a_format) {
-		case DXGI_FORMAT_BC1_TYPELESS:
-		case DXGI_FORMAT_BC1_UNORM:
-		case DXGI_FORMAT_BC1_UNORM_SRGB:
-		case DXGI_FORMAT_BC2_TYPELESS:
-		case DXGI_FORMAT_BC2_UNORM:
-		case DXGI_FORMAT_BC2_UNORM_SRGB:
-		case DXGI_FORMAT_BC3_TYPELESS:
-		case DXGI_FORMAT_BC3_UNORM:
-		case DXGI_FORMAT_BC3_UNORM_SRGB:
-		case DXGI_FORMAT_BC4_TYPELESS:
-		case DXGI_FORMAT_BC4_UNORM:
-		case DXGI_FORMAT_BC4_SNORM:
-		case DXGI_FORMAT_BC5_TYPELESS:
-		case DXGI_FORMAT_BC5_UNORM:
-		case DXGI_FORMAT_BC5_SNORM:
-		case DXGI_FORMAT_BC6H_TYPELESS:
-		case DXGI_FORMAT_BC6H_UF16:
-		case DXGI_FORMAT_BC6H_SF16:
-		case DXGI_FORMAT_BC7_TYPELESS:
-		case DXGI_FORMAT_BC7_UNORM:
-		case DXGI_FORMAT_BC7_UNORM_SRGB:
-			return true;
-		default:
-			return false;
-		}
+		return GetBcFormatFamily(a_format) != BcFormatFamily::Unknown;
 	}
 
 	uint32_t GetBlockCompressedBytesPerBlock(DXGI_FORMAT a_format) noexcept
 	{
-		switch (a_format) {
-		case DXGI_FORMAT_BC1_TYPELESS:
-		case DXGI_FORMAT_BC1_UNORM:
-		case DXGI_FORMAT_BC1_UNORM_SRGB:
-		case DXGI_FORMAT_BC4_TYPELESS:
-		case DXGI_FORMAT_BC4_UNORM:
-		case DXGI_FORMAT_BC4_SNORM:
-			return 8u;
-		case DXGI_FORMAT_BC2_TYPELESS:
-		case DXGI_FORMAT_BC2_UNORM:
-		case DXGI_FORMAT_BC2_UNORM_SRGB:
-		case DXGI_FORMAT_BC3_TYPELESS:
-		case DXGI_FORMAT_BC3_UNORM:
-		case DXGI_FORMAT_BC3_UNORM_SRGB:
-		case DXGI_FORMAT_BC5_TYPELESS:
-		case DXGI_FORMAT_BC5_UNORM:
-		case DXGI_FORMAT_BC5_SNORM:
-		case DXGI_FORMAT_BC6H_TYPELESS:
-		case DXGI_FORMAT_BC6H_UF16:
-		case DXGI_FORMAT_BC6H_SF16:
-		case DXGI_FORMAT_BC7_TYPELESS:
-		case DXGI_FORMAT_BC7_UNORM:
-		case DXGI_FORMAT_BC7_UNORM_SRGB:
-			return 16u;
-		default:
-			return 0u;
-		}
+		return GetBcFamilyBytesPerBlock(GetBcFormatFamily(a_format));
 	}
 
 	uint32_t ComputeEffectiveMipLevels(uint32_t a_width, uint32_t a_height, uint32_t a_mipLevels) noexcept
@@ -274,6 +286,8 @@ namespace texture_streaming
 		if (ContainsAny(a_normalizedPath, {
 											  "actors\\character",
 											  "facegendata",
+											  "facetint",
+											  "tintmasks",
 											  "eyes",
 											  "hair",
 											  "brows",

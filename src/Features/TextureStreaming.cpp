@@ -5,8 +5,12 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <deque>
 #include <format>
+#include <limits>
 #include <mutex>
+
+#include <ankerl/unordered_dense.h>
 
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
 #include "Globals.h"
@@ -14,7 +18,16 @@
 #include "Menu.h"
 #include "Menu/ThemeManager.h"
 #include "RE/A/ArchiveStream.h"
+#include "RE/A/AsyncStream.h"
+#include "RE/B/BGSTextureSet.h"
+#include "RE/B/BSShaderTextureSet.h"
+#include "RE/B/BSTextureSet.h"
 #include "RE/C/CompressedArchiveStream.h"
+#include "RE/G/GlobalLocations.h"
+#include "RE/G/GlobalPaths.h"
+#include "RE/L/Location.h"
+#include "RE/L/LocationTree.h"
+#include "RE/L/LooseFileLocation.h"
 #include "RE/L/LooseFileStream.h"
 #include "RE/N/NiSourceTexture.h"
 #include "Utils/DebugSection.h"
@@ -44,19 +57,63 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 namespace
 {
 	constexpr std::array<uint32_t, 5> kResolutionCaps = { 512u, 1024u, 2048u, 4096u, 8192u };
-	constexpr uint64_t kThreadDdsPathStaleMs = 3000ull;
+	constexpr uint64_t kThreadDdsPathStaleMs = 1500ull;
+	constexpr uint64_t kHashFingerprintStaleMs = 30000ull;
+	constexpr uint64_t kHeaderOrSizeStaleMs = 4000ull;
+	constexpr size_t kFingerprintRingSize = 1024u;
+	constexpr size_t kAsyncOpenRingSize = 256u;
+	constexpr size_t kMaxActiveStreams = 4096u;
 	constexpr double kBytesPerMB = 1024.0 * 1024.0;
 	constexpr double kBytesPerGB = 1024.0 * 1024.0 * 1024.0;
 
+	constexpr uint32_t kDdsMagic = 0x20534444u;       // 'DDS '
+	constexpr uint32_t kDdsHeaderSize = 128u;         // 4-byte magic + 124-byte DDS_HEADER
+	constexpr uint32_t kDdsDx10HeaderSize = 148u;     // 128 + 20-byte DDS_HEADER_DXT10
+	constexpr uint32_t kDdsPixelFormatFourCC = 0x4u;  // DDPF_FOURCC
+	constexpr uint32_t kDdsCaps2Cubemap = 0x200u;     // DDSCAPS2_CUBEMAP
+	constexpr uint32_t kDdsDx10MiscCubemap = 0x4u;    // D3D11_RESOURCE_MISC_TEXTURECUBE
+	constexpr uint32_t kDdsDx10DimTex2D = 3u;         // D3D11_RESOURCE_DIMENSION_TEXTURE2D
+
+	constexpr uint32_t MakeFourCC(char a, char b, char c, char d) noexcept
+	{
+		return static_cast<uint32_t>(static_cast<uint8_t>(a)) |
+		       (static_cast<uint32_t>(static_cast<uint8_t>(b)) << 8u) |
+		       (static_cast<uint32_t>(static_cast<uint8_t>(c)) << 16u) |
+		       (static_cast<uint32_t>(static_cast<uint8_t>(d)) << 24u);
+	}
+
+	uint32_t ReadU32LE(const uint8_t* a_ptr) noexcept
+	{
+		uint32_t val = 0u;
+		std::memcpy(&val, a_ptr, sizeof(val));
+		return val;
+	}
+
+	uint64_t HashBytesFnv1a64(const uint8_t* a_data, size_t a_len) noexcept
+	{
+		uint64_t h = 14695981039346656037ull;
+		for (size_t i = 0u; i < a_len; ++i) {
+			h ^= static_cast<uint64_t>(a_data[i]);
+			h *= 1099511628211ull;
+		}
+		return (h == 0ull) ? 1ull : h;  // Reserve 0 to mean "not hashed yet"
+	}
+
 	std::atomic<bool> g_deviceHooksInstalled{ false };
 	std::atomic<bool> g_engineHooksInstalled{ false };
+	std::atomic<bool> g_shutdownStarted{ false };
 	std::mutex g_hookInstallMutex;
 
 	thread_local bool t_inCreateTexture2DHook = false;
 	thread_local bool t_inCreateSRVHook = false;
-	thread_local const RE::BSResource::Stream* t_lastObservedStream = nullptr;
+	thread_local bool t_inStreamNameQuery = false;
+	thread_local std::string t_pendingOpenDdsPath;
 	thread_local std::string t_lastDdsPath;
 	thread_local uint64_t t_lastDdsPathTickMs = 0u;
+	thread_local bool t_lastDdsHeaderValid = false;
+	thread_local uint32_t t_lastDdsWidth = 0u;
+	thread_local uint32_t t_lastDdsHeight = 0u;
+	thread_local texture_streaming::BcFormatFamily t_lastDdsBcFamily = texture_streaming::BcFormatFamily::Unknown;
 
 	struct ScopedBoolGuard
 	{
@@ -72,6 +129,21 @@ namespace
 
 		ScopedBoolGuard(const ScopedBoolGuard&) = delete;
 		ScopedBoolGuard& operator=(const ScopedBoolGuard&) = delete;
+	};
+
+	struct ScopedPendingOpenPath
+	{
+		std::string previous;
+
+		explicit ScopedPendingOpenPath(std::string_view a_path) :
+			previous(std::move(t_pendingOpenDdsPath))
+		{
+			t_pendingOpenDdsPath.assign(a_path);
+		}
+		~ScopedPendingOpenPath() { t_pendingOpenDdsPath = std::move(previous); }
+
+		ScopedPendingOpenPath(const ScopedPendingOpenPath&) = delete;
+		ScopedPendingOpenPath& operator=(const ScopedPendingOpenPath&) = delete;
 	};
 
 	struct ScopedStyleColor
@@ -102,44 +174,828 @@ namespace
 		return _strnicmp(suffix.data(), ".dds", 4u) == 0;
 	}
 
-	void CaptureStreamDdsPath(const RE::BSResource::Stream* a_stream, bool a_forceRefresh)
+	bool IsMoreSpecificPath(std::string_view a_candidate, std::string_view a_existing) noexcept
 	{
-		if (a_stream == nullptr || texture_streaming::ScopedInternalCallGuard::IsActive()) {
-			return;
+		if (a_existing.empty()) {
+			return !a_candidate.empty();
 		}
-		if (!a_forceRefresh && a_stream == t_lastObservedStream) {
-			return;
+		if (a_candidate.empty()) {
+			return false;
 		}
-		t_lastObservedStream = a_stream;
-
-		RE::BSFixedString name;
-		if (a_stream->DoGetName(name) && name.c_str() != nullptr && name.c_str()[0] != '\0') {
-			const std::string_view sv(name.c_str());
-			if (EndsWithDdsInsensitive(sv)) {
-				t_lastDdsPath = texture_streaming::NormalizeResourcePath(sv);
-				t_lastDdsPathTickMs = GetTickCount64();
-			}
+		const bool candHasDir = a_candidate.find('\\') != std::string_view::npos;
+		const bool existHasDir = a_existing.find('\\') != std::string_view::npos;
+		if (candHasDir && !existHasDir) {
+			return true;
 		}
+		if (!candHasDir && existHasDir) {
+			return false;
+		}
+		return a_candidate.size() > a_existing.size();
 	}
 
-	std::string_view PeekThreadDdsPath() noexcept
+	void SetThreadDdsPathHint(std::string_view a_normPath)
 	{
-		if (t_lastDdsPath.empty()) {
-			return {};
+		if (a_normPath.empty()) {
+			return;
 		}
-		const uint64_t nowMs = GetTickCount64();
-		if ((nowMs - t_lastDdsPathTickMs) > kThreadDdsPathStaleMs) {
-			t_lastDdsPath.clear();
-			return {};
+		t_lastDdsPath.assign(a_normPath);
+		t_lastDdsPathTickMs = GetTickCount64();
+		t_lastDdsHeaderValid = false;
+	}
+
+	void SetThreadDdsHeaderHint(std::string_view a_normPath, uint32_t a_width, uint32_t a_height, texture_streaming::BcFormatFamily a_bcFamily)
+	{
+		if (a_normPath.empty()) {
+			return;
 		}
-		return t_lastDdsPath;
+		t_lastDdsPath.assign(a_normPath);
+		t_lastDdsPathTickMs = GetTickCount64();
+		t_lastDdsHeaderValid = true;
+		t_lastDdsWidth = a_width;
+		t_lastDdsHeight = a_height;
+		t_lastDdsBcFamily = a_bcFamily;
 	}
 
 	void ClearThreadDdsPath() noexcept
 	{
 		t_lastDdsPath.clear();
 		t_lastDdsPathTickMs = 0u;
+		t_lastDdsHeaderValid = false;
+		t_lastDdsWidth = 0u;
+		t_lastDdsHeight = 0u;
+		t_lastDdsBcFamily = texture_streaming::BcFormatFamily::Unknown;
 	}
+
+	struct ParsedDdsHeader
+	{
+		uint32_t width = 0;
+		uint32_t height = 0;
+		uint32_t effectiveMips = 0;
+		uint32_t headerSize = 0;
+		uint32_t expectedRowPitch = 0;
+		uint32_t blocksH = 0;
+		size_t sampleLen = 0;
+		uint64_t mip0MidOffset = 0;
+		texture_streaming::BcFormatFamily bcFamily = texture_streaming::BcFormatFamily::Unknown;
+		bool valid = false;
+		bool needsDx10 = false;
+	};
+
+	bool TryParseDdsHeader(const uint8_t* a_buf, size_t a_avail, ParsedDdsHeader& a_out) noexcept
+	{
+		a_out = {};
+		if (a_buf == nullptr || a_avail < kDdsHeaderSize) {
+			return false;
+		}
+		if (ReadU32LE(a_buf + 0u) != kDdsMagic || ReadU32LE(a_buf + 4u) != 124u) {
+			return false;
+		}
+
+		const uint32_t height = ReadU32LE(a_buf + 12u);
+		const uint32_t width = ReadU32LE(a_buf + 16u);
+		const uint32_t mipCountRaw = ReadU32LE(a_buf + 28u);
+		const uint32_t pfSize = ReadU32LE(a_buf + 76u);
+		const uint32_t pfFlags = ReadU32LE(a_buf + 80u);
+		const uint32_t fourCC = ReadU32LE(a_buf + 84u);
+		const uint32_t caps2 = ReadU32LE(a_buf + 112u);
+
+		if (pfSize != 32u || (pfFlags & kDdsPixelFormatFourCC) == 0u || (caps2 & kDdsCaps2Cubemap) != 0u) {
+			return false;
+		}
+		if (width == 0u || height == 0u || width > 16384u || height > 16384u || (width % 4u) != 0u || (height % 4u) != 0u) {
+			return false;
+		}
+
+		texture_streaming::BcFormatFamily family = texture_streaming::BcFormatFamily::Unknown;
+		uint32_t headerSize = kDdsHeaderSize;
+
+		if (fourCC == MakeFourCC('D', 'X', '1', '0')) {
+			if (a_avail < kDdsDx10HeaderSize) {
+				a_out.needsDx10 = true;
+				return false;
+			}
+			const auto dxgiFormat = static_cast<DXGI_FORMAT>(ReadU32LE(a_buf + 128u));
+			const uint32_t resDim = ReadU32LE(a_buf + 132u);
+			const uint32_t miscFlag = ReadU32LE(a_buf + 136u);
+			const uint32_t arraySize = ReadU32LE(a_buf + 140u);
+			if (resDim != kDdsDx10DimTex2D || (miscFlag & kDdsDx10MiscCubemap) != 0u || arraySize > 1u) {
+				return false;
+			}
+			family = texture_streaming::GetBcFormatFamily(dxgiFormat);
+			headerSize = kDdsDx10HeaderSize;
+		} else if (fourCC == MakeFourCC('D', 'X', 'T', '1')) {
+			family = texture_streaming::BcFormatFamily::BC1;
+		} else if (fourCC == MakeFourCC('D', 'X', 'T', '2') || fourCC == MakeFourCC('D', 'X', 'T', '3')) {
+			family = texture_streaming::BcFormatFamily::BC2;
+		} else if (fourCC == MakeFourCC('D', 'X', 'T', '4') || fourCC == MakeFourCC('D', 'X', 'T', '5')) {
+			family = texture_streaming::BcFormatFamily::BC3;
+		} else if (fourCC == MakeFourCC('A', 'T', 'I', '1') || fourCC == MakeFourCC('B', 'C', '4', 'U') || fourCC == MakeFourCC('B', 'C', '4', 'S')) {
+			family = texture_streaming::BcFormatFamily::BC4;
+		} else if (fourCC == MakeFourCC('A', 'T', 'I', '2') || fourCC == MakeFourCC('B', 'C', '5', 'U') || fourCC == MakeFourCC('B', 'C', '5', 'S')) {
+			family = texture_streaming::BcFormatFamily::BC5;
+		}
+
+		if (family == texture_streaming::BcFormatFamily::Unknown) {
+			return false;
+		}
+
+		const uint32_t bytesPerBlock = texture_streaming::GetBcFamilyBytesPerBlock(family);
+		const uint32_t blocksW = (width + 3u) / 4u;
+		const uint32_t blocksH = (height + 3u) / 4u;
+		const uint32_t expectedRowPitch = blocksW * bytesPerBlock;
+		const size_t sampleLen = std::min<size_t>(64u, expectedRowPitch);
+		if (sampleLen < 8u) {
+			return false;
+		}
+
+		a_out.width = width;
+		a_out.height = height;
+		a_out.effectiveMips = texture_streaming::ComputeEffectiveMipLevels(width, height, (mipCountRaw > 0u) ? mipCountRaw : 1u);
+		a_out.headerSize = headerSize;
+		a_out.expectedRowPitch = expectedRowPitch;
+		a_out.blocksH = blocksH;
+		a_out.sampleLen = sampleLen;
+		a_out.mip0MidOffset = static_cast<uint64_t>(headerSize) + static_cast<uint64_t>(blocksH / 2u) * static_cast<uint64_t>(expectedRowPitch);
+		a_out.bcFamily = family;
+		a_out.valid = true;
+		return true;
+	}
+
+	void ComputeMip0Hashes(
+		const D3D11_TEXTURE2D_DESC& a_desc,
+		const D3D11_SUBRESOURCE_DATA* a_initialData,
+		texture_streaming::BcFormatFamily a_bcFamily,
+		uint64_t& a_outHashHead,
+		uint64_t& a_outHashMid) noexcept
+	{
+		a_outHashHead = 0u;
+		a_outHashMid = 0u;
+		if (a_initialData == nullptr || a_initialData[0].pSysMem == nullptr) {
+			return;
+		}
+		const uint32_t bytesPerBlock = texture_streaming::GetBcFamilyBytesPerBlock(a_bcFamily);
+		if (bytesPerBlock == 0u || a_desc.Width == 0u || a_desc.Height == 0u) {
+			return;
+		}
+		const uint32_t blocksW = (a_desc.Width + 3u) / 4u;
+		const uint32_t blocksH = (a_desc.Height + 3u) / 4u;
+		const uint32_t expectedRowPitch = blocksW * bytesPerBlock;
+		const size_t sampleLen = std::min<size_t>(64u, expectedRowPitch);
+		if (sampleLen < 8u || a_initialData[0].SysMemPitch < expectedRowPitch) {
+			return;
+		}
+
+		const auto* p0 = static_cast<const uint8_t*>(a_initialData[0].pSysMem);
+		a_outHashHead = HashBytesFnv1a64(p0, sampleLen);
+		if (blocksH >= 2u) {
+			const size_t midRowOffset = static_cast<size_t>(blocksH / 2u) * static_cast<size_t>(a_initialData[0].SysMemPitch);
+			a_outHashMid = HashBytesFnv1a64(p0 + midRowOffset, sampleLen);
+		}
+	}
+
+	/**
+	 * @brief Cross-thread BSResource stream & DDS header/Mip-0 fingerprint correlation table.
+	 *
+	 * Allocated as an immortal heap singleton so background I/O threads can never race against static
+	 * destructors during DLL_PROCESS_DETACH. Protected by a leaf mutex that never calls into game/D3D code.
+	 */
+	class StreamPathTracker
+	{
+	public:
+		struct ActiveStreamState
+		{
+			uint64_t streamSeq = 0;
+			std::string normalizedPath;
+			uint32_t totalSize = 0;
+			uint64_t streamPos = 0;
+			std::array<uint8_t, 256> prefixBuf{};
+			uint32_t prefixFilled = 0;
+			ParsedDdsHeader header{};
+			bool notDds = false;
+			uint64_t hashHead = 0;
+			uint64_t hashMid = 0;
+			uint32_t fingerprintSlot = std::numeric_limits<uint32_t>::max();
+			uint64_t fingerprintSeq = 0;
+		};
+
+		// Compact 32-byte L1-friendly key scanned during CreateTexture2D correlation.
+		struct FingerprintHotKey
+		{
+			uint64_t hashHead = 0;
+			uint64_t hashMid = 0;
+			uint32_t width = 0;
+			uint32_t height = 0;
+			uint16_t effectiveMips = 0;
+			uint8_t bcFamily = 0;
+			uint8_t consumed = 0;
+			uint32_t threadId = 0;
+		};
+		static_assert(sizeof(FingerprintHotKey) == 32u);
+
+		struct FingerprintMeta
+		{
+			uint64_t seq = 0;
+			uint64_t tickMs = 0;
+			std::string normalizedPath;
+		};
+
+		struct AsyncOpenEntry
+		{
+			uint64_t tickMs = 0;
+			uint32_t threadId = 0;
+			uint32_t totalSize = 0;
+			std::string normalizedPath;
+			bool consumed = false;
+		};
+
+		void RegisterStream(const RE::BSResource::StreamBase* a_stream, std::string_view a_normPath, uint32_t a_totalSize, bool a_isAsync)
+		{
+			if (a_stream == nullptr || a_normPath.empty() || g_shutdownStarted.load(std::memory_order_acquire)) {
+				return;
+			}
+			const uint64_t nowMs = GetTickCount64();
+			const uint32_t tid = GetCurrentThreadId();
+
+			std::scoped_lock lock(mutex_);
+			if (!a_isAsync) {
+				if (const auto it = activeStreams_.find(a_stream); it != activeStreams_.end()) {
+					if (IsMoreSpecificPath(a_normPath, it->second.normalizedPath)) {
+						it->second.normalizedPath.assign(a_normPath);
+						UpdatePublishedPathLocked(it->second);
+					}
+					if (a_totalSize != 0u && it->second.totalSize == 0u) {
+						it->second.totalSize = a_totalSize;
+					}
+				} else {
+					ActiveStreamState st{};
+					st.streamSeq = ++nextStreamSeq_;
+					st.normalizedPath.assign(a_normPath);
+					st.totalSize = a_totalSize;
+					const uint64_t seq = st.streamSeq;
+					activeStreams_.emplace(a_stream, std::move(st));
+					activeOrder_.emplace_back(a_stream, seq);
+					EvictOverflowStreamsLocked();
+				}
+			}
+
+			if (a_isAsync && a_totalSize >= kDdsHeaderSize) {
+				auto& slot = asyncRing_[asyncWriteIdx_ % kAsyncOpenRingSize];
+				++asyncWriteIdx_;
+				slot.tickMs = nowMs;
+				slot.threadId = tid;
+				slot.totalSize = a_totalSize;
+				slot.normalizedPath.assign(a_normPath);
+				slot.consumed = false;
+			}
+		}
+
+		bool HasTrackedStream(const RE::BSResource::StreamBase* a_stream) const
+		{
+			if (a_stream == nullptr || g_shutdownStarted.load(std::memory_order_acquire)) {
+				return false;
+			}
+			std::scoped_lock lock(mutex_);
+			return activeStreams_.contains(a_stream);
+		}
+
+		void OnStreamOpen(const RE::BSResource::StreamBase* a_stream, std::string_view a_fallbackPath, uint32_t a_totalSize)
+		{
+			if (a_stream == nullptr || g_shutdownStarted.load(std::memory_order_acquire)) {
+				return;
+			}
+			std::scoped_lock lock(mutex_);
+			if (const auto it = activeStreams_.find(a_stream); it != activeStreams_.end()) {
+				it->second.streamPos = 0u;
+				if (a_totalSize != 0u) {
+					it->second.totalSize = a_totalSize;
+				}
+				if (IsMoreSpecificPath(a_fallbackPath, it->second.normalizedPath)) {
+					it->second.normalizedPath.assign(a_fallbackPath);
+					UpdatePublishedPathLocked(it->second);
+				}
+				return;
+			}
+			if (!a_fallbackPath.empty()) {
+				ActiveStreamState st{};
+				st.streamSeq = ++nextStreamSeq_;
+				st.normalizedPath.assign(a_fallbackPath);
+				st.totalSize = a_totalSize;
+				const uint64_t seq = st.streamSeq;
+				activeStreams_.emplace(a_stream, std::move(st));
+				activeOrder_.emplace_back(a_stream, seq);
+				EvictOverflowStreamsLocked();
+			}
+		}
+
+		void OnStreamClose(const RE::BSResource::StreamBase* a_stream)
+		{
+			if (a_stream == nullptr || g_shutdownStarted.load(std::memory_order_acquire)) {
+				return;
+			}
+			std::scoped_lock lock(mutex_);
+			activeStreams_.erase(a_stream);
+		}
+
+		void OnStreamClone(const RE::BSResource::StreamBase* a_src, const RE::BSResource::StreamBase* a_dst, bool a_dstIsAsync)
+		{
+			if (a_src == nullptr || a_dst == nullptr || g_shutdownStarted.load(std::memory_order_acquire)) {
+				return;
+			}
+			std::string copiedPath;
+			uint32_t totalSize = 0u;
+			{
+				std::scoped_lock lock(mutex_);
+				const auto it = activeStreams_.find(a_src);
+				if (it == activeStreams_.end() || it->second.normalizedPath.empty()) {
+					return;
+				}
+				copiedPath = it->second.normalizedPath;
+				totalSize = (a_dst->totalSize != 0u) ? a_dst->totalSize : it->second.totalSize;
+			}
+			RegisterStream(a_dst, copiedPath, totalSize, a_dstIsAsync);
+		}
+
+		void OnStreamSeek(const RE::BSResource::StreamBase* a_stream, uint64_t a_newPos)
+		{
+			if (a_stream == nullptr || g_shutdownStarted.load(std::memory_order_acquire)) {
+				return;
+			}
+			std::scoped_lock lock(mutex_);
+			if (const auto it = activeStreams_.find(a_stream); it != activeStreams_.end()) {
+				it->second.streamPos = a_newPos;
+			}
+		}
+
+		void OnStreamRead(
+			const RE::BSResource::StreamBase* a_stream,
+			const uint8_t* a_buf,
+			uint64_t a_read,
+			std::string_view a_fallbackPath,
+			std::string& a_outThreadPath,
+			ParsedDdsHeader& a_outHeader)
+		{
+			a_outThreadPath.clear();
+			a_outHeader = {};
+			if (a_stream == nullptr || a_buf == nullptr || a_read == 0u || g_shutdownStarted.load(std::memory_order_acquire)) {
+				return;
+			}
+
+			const uint64_t nowMs = GetTickCount64();
+			const uint32_t tid = GetCurrentThreadId();
+
+			std::scoped_lock lock(mutex_);
+			auto it = activeStreams_.find(a_stream);
+			if (it == activeStreams_.end()) {
+				if (a_fallbackPath.empty()) {
+					return;
+				}
+				ActiveStreamState st{};
+				st.streamSeq = ++nextStreamSeq_;
+				st.normalizedPath.assign(a_fallbackPath);
+				st.totalSize = a_stream->totalSize;
+				const uint64_t seq = st.streamSeq;
+				auto [insIt, inserted] = activeStreams_.emplace(a_stream, std::move(st));
+				activeOrder_.emplace_back(a_stream, seq);
+				EvictOverflowStreamsLocked();
+				it = insIt;
+			}
+
+			auto& st = it->second;
+			if (IsMoreSpecificPath(a_fallbackPath, st.normalizedPath)) {
+				st.normalizedPath.assign(a_fallbackPath);
+				UpdatePublishedPathLocked(st);
+			}
+
+			const uint64_t readOffset = st.streamPos;
+			st.streamPos += a_read;
+
+			if (st.notDds || st.normalizedPath.empty()) {
+				return;
+			}
+
+			// Accumulate the first 256 bytes across arbitrary chunked or split header reads.
+			if (readOffset < st.prefixBuf.size()) {
+				const size_t dstOff = static_cast<size_t>(readOffset);
+				const size_t copyLen = static_cast<size_t>(std::min<uint64_t>(a_read, st.prefixBuf.size() - dstOff));
+				std::memcpy(st.prefixBuf.data() + dstOff, a_buf, copyLen);
+				if (dstOff <= st.prefixFilled) {
+					st.prefixFilled = std::max<uint32_t>(st.prefixFilled, static_cast<uint32_t>(dstOff + copyLen));
+				}
+			}
+
+			bool fingerprintChanged = false;
+			if (!st.header.valid && st.prefixFilled >= kDdsHeaderSize) {
+				ParsedDdsHeader parsed{};
+				if (TryParseDdsHeader(st.prefixBuf.data(), st.prefixFilled, parsed)) {
+					st.header = parsed;
+					fingerprintChanged = true;
+				} else if (!parsed.needsDx10) {
+					st.notDds = true;
+					return;
+				}
+			}
+
+			if (st.header.valid) {
+				const uint64_t readEnd = readOffset + a_read;
+				const uint64_t headStart = st.header.headerSize;
+				const uint64_t headEnd = headStart + st.header.sampleLen;
+
+				if (st.hashHead == 0u) {
+					if (st.prefixFilled >= headEnd) {
+						st.hashHead = HashBytesFnv1a64(st.prefixBuf.data() + headStart, st.header.sampleLen);
+						fingerprintChanged = true;
+					} else if (readOffset <= headStart && readEnd >= headEnd) {
+						st.hashHead = HashBytesFnv1a64(a_buf + (headStart - readOffset), st.header.sampleLen);
+						fingerprintChanged = true;
+					}
+				}
+
+				if (st.hashMid == 0u && st.header.blocksH >= 2u) {
+					const uint64_t midStart = st.header.mip0MidOffset;
+					const uint64_t midEnd = midStart + st.header.sampleLen;
+					if (readOffset <= midStart && readEnd >= midEnd) {
+						st.hashMid = HashBytesFnv1a64(a_buf + (midStart - readOffset), st.header.sampleLen);
+						fingerprintChanged = true;
+					}
+				}
+
+				if (fingerprintChanged) {
+					PublishFingerprintLocked(st, tid, nowMs);
+					a_outThreadPath = st.normalizedPath;
+					a_outHeader = st.header;
+				}
+			}
+		}
+
+		std::string ResolveHashMatch(
+			uint32_t a_width,
+			uint32_t a_height,
+			uint32_t a_effectiveMips,
+			texture_streaming::BcFormatFamily a_bcFamily,
+			uint64_t a_hashHead,
+			uint64_t a_hashMid,
+			uint32_t a_threadId)
+		{
+			if (a_hashHead == 0u || g_shutdownStarted.load(std::memory_order_acquire)) {
+				return {};
+			}
+
+			const uint64_t nowMs = GetTickCount64();
+			const uint8_t familyByte = static_cast<uint8_t>(a_bcFamily);
+
+			std::scoped_lock lock(mutex_);
+
+			// Tier 1 & Tier 2: Scan compact L1-resident hot keys for exact Mip 0 pixel hash matches across any thread.
+			size_t bestDualSlot = kFingerprintRingSize;
+			int bestDualScore = -1;
+			size_t bestHeadSlot = kFingerprintRingSize;
+			int bestHeadScore = -1;
+			uint64_t bestDualSeq = 0u;
+			uint64_t bestHeadSeq = 0u;
+
+			for (size_t i = 0u; i < kFingerprintRingSize; ++i) {
+				const auto& key = hotKeys_[i];
+				if (key.hashHead != a_hashHead ||
+					key.width != a_width ||
+					key.height != a_height ||
+					key.bcFamily != familyByte ||
+					key.effectiveMips != static_cast<uint16_t>(a_effectiveMips)) {
+					continue;
+				}
+				const auto& meta = metas_[i];
+				if (meta.seq == 0u || (nowMs - meta.tickMs) > kHashFingerprintStaleMs || meta.normalizedPath.empty()) {
+					continue;
+				}
+
+				const int baseScore = (key.consumed == 0u ? 4 : 0) + (key.threadId == a_threadId ? 2 : 0);
+
+				// Tier 1: Dual hash match (head + middle row of Mip 0).
+				if (a_hashMid != 0u && key.hashMid != 0u) {
+					if (key.hashMid == a_hashMid) {
+						const int score = baseScore + 10;
+						if (score > bestDualScore || (score == bestDualScore && meta.seq > bestDualSeq)) {
+							bestDualScore = score;
+							bestDualSeq = meta.seq;
+							bestDualSlot = i;
+						}
+					}
+					// Reject entries whose middle-row hash explicitly contradicts this texture (prevents black-corner collisions).
+					continue;
+				}
+
+				// Tier 2: Head hash match when one side did not hash the middle row.
+				if (baseScore > bestHeadScore || (baseScore == bestHeadScore && meta.seq > bestHeadSeq)) {
+					bestHeadScore = baseScore;
+					bestHeadSeq = meta.seq;
+					bestHeadSlot = i;
+				}
+			}
+
+			const size_t chosen = (bestDualSlot < kFingerprintRingSize) ? bestDualSlot : bestHeadSlot;
+			if (chosen < kFingerprintRingSize) {
+				hotKeys_[chosen].consumed = 1u;
+				return metas_[chosen].normalizedPath;
+			}
+			return {};
+		}
+
+		std::string ResolveHeaderOrSizeFallback(
+			uint32_t a_width,
+			uint32_t a_height,
+			uint32_t a_effectiveMips,
+			texture_streaming::BcFormatFamily a_bcFamily,
+			uint64_t a_origBytes)
+		{
+			if (g_shutdownStarted.load(std::memory_order_acquire)) {
+				return {};
+			}
+
+			const uint64_t nowMs = GetTickCount64();
+			const uint8_t familyByte = static_cast<uint8_t>(a_bcFamily);
+
+			std::scoped_lock lock(mutex_);
+
+			// Tier 4: Unambiguous cross-thread DDS header match (only when exactly one recent unconsumed header matches).
+			{
+				size_t uniqueSlot = kFingerprintRingSize;
+				bool ambiguous = false;
+				for (size_t i = 0u; i < kFingerprintRingSize; ++i) {
+					const auto& key = hotKeys_[i];
+					if (key.consumed != 0u ||
+						key.hashHead != 0u ||
+						key.width != a_width ||
+						key.height != a_height ||
+						key.bcFamily != familyByte ||
+						key.effectiveMips != static_cast<uint16_t>(a_effectiveMips)) {
+						continue;
+					}
+					const auto& meta = metas_[i];
+					if (meta.seq == 0u || (nowMs - meta.tickMs) > kHeaderOrSizeStaleMs || meta.normalizedPath.empty()) {
+						continue;
+					}
+					if (uniqueSlot == kFingerprintRingSize) {
+						uniqueSlot = i;
+					} else if (metas_[uniqueSlot].normalizedPath != meta.normalizedPath) {
+						ambiguous = true;
+						break;
+					}
+				}
+				if (!ambiguous && uniqueSlot < kFingerprintRingSize) {
+					hotKeys_[uniqueSlot].consumed = 1u;
+					return metas_[uniqueSlot].normalizedPath;
+				}
+			}
+
+			// Tier 5: Unambiguous AsyncStream totalSize match (128 + origBytes or 148 + origBytes).
+			if (a_origBytes > 0u) {
+				const uint64_t expectedStd = kDdsHeaderSize + a_origBytes;
+				const uint64_t expectedDx10 = kDdsDx10HeaderSize + a_origBytes;
+				size_t uniqueAsync = kAsyncOpenRingSize;
+				bool ambiguous = false;
+				for (size_t i = 0u; i < kAsyncOpenRingSize; ++i) {
+					const auto& entry = asyncRing_[i];
+					if (entry.consumed || entry.normalizedPath.empty() || (nowMs - entry.tickMs) > kHeaderOrSizeStaleMs) {
+						continue;
+					}
+					const uint64_t sz = entry.totalSize;
+					if (sz != expectedStd && sz != expectedDx10) {
+						continue;
+					}
+					if (uniqueAsync == kAsyncOpenRingSize) {
+						uniqueAsync = i;
+					} else if (asyncRing_[uniqueAsync].normalizedPath != entry.normalizedPath) {
+						ambiguous = true;
+						break;
+					}
+				}
+				if (!ambiguous && uniqueAsync < kAsyncOpenRingSize) {
+					asyncRing_[uniqueAsync].consumed = true;
+					return asyncRing_[uniqueAsync].normalizedPath;
+				}
+			}
+
+			return {};
+		}
+
+	private:
+		void EvictOverflowStreamsLocked()
+		{
+			while (activeOrder_.size() > kMaxActiveStreams) {
+				const auto [oldest, oldestSeq] = activeOrder_.front();
+				activeOrder_.pop_front();
+				if (const auto it = activeStreams_.find(oldest);
+					it != activeStreams_.end() && it->second.streamSeq == oldestSeq) {
+					activeStreams_.erase(it);
+				}
+			}
+		}
+
+		void UpdatePublishedPathLocked(const ActiveStreamState& a_st)
+		{
+			if (a_st.fingerprintSlot < kFingerprintRingSize &&
+				metas_[a_st.fingerprintSlot].seq == a_st.fingerprintSeq) {
+				metas_[a_st.fingerprintSlot].normalizedPath = a_st.normalizedPath;
+			}
+		}
+
+		void PublishFingerprintLocked(ActiveStreamState& a_st, uint32_t a_threadId, uint64_t a_nowMs)
+		{
+			uint32_t slot = a_st.fingerprintSlot;
+			if (slot >= kFingerprintRingSize || metas_[slot].seq != a_st.fingerprintSeq) {
+				slot = static_cast<uint32_t>(fingerprintWriteIdx_ % kFingerprintRingSize);
+				++fingerprintWriteIdx_;
+				a_st.fingerprintSlot = slot;
+				a_st.fingerprintSeq = ++nextSeq_;
+			}
+
+			auto& key = hotKeys_[slot];
+			key.hashHead = a_st.hashHead;
+			key.hashMid = a_st.hashMid;
+			key.width = a_st.header.width;
+			key.height = a_st.header.height;
+			key.effectiveMips = static_cast<uint16_t>(a_st.header.effectiveMips);
+			key.bcFamily = static_cast<uint8_t>(a_st.header.bcFamily);
+			key.consumed = 0u;
+			key.threadId = a_threadId;
+
+			auto& meta = metas_[slot];
+			meta.seq = a_st.fingerprintSeq;
+			meta.tickMs = a_nowMs;
+			meta.normalizedPath = a_st.normalizedPath;
+		}
+
+		mutable std::mutex mutex_;
+		ankerl::unordered_dense::map<const RE::BSResource::StreamBase*, ActiveStreamState> activeStreams_;
+		std::deque<std::pair<const RE::BSResource::StreamBase*, uint64_t>> activeOrder_;
+		uint64_t nextStreamSeq_ = 0u;
+
+		std::array<FingerprintHotKey, kFingerprintRingSize> hotKeys_{};
+		std::array<FingerprintMeta, kFingerprintRingSize> metas_{};
+		size_t fingerprintWriteIdx_ = 0u;
+		uint64_t nextSeq_ = 0u;
+
+		std::array<AsyncOpenEntry, kAsyncOpenRingSize> asyncRing_{};
+		size_t asyncWriteIdx_ = 0u;
+	};
+
+	StreamPathTracker& GetStreamTracker()
+	{
+		static auto* s_tracker = new StreamPathTracker();
+		return *s_tracker;
+	}
+
+	std::string BuildLocationNormalizedPath(RE::BSResource::Location* a_this, int a_locationKind, const char* a_path)
+	{
+		if (a_path == nullptr || a_path[0] == '\0' || !EndsWithDdsInsensitive(a_path)) {
+			return {};
+		}
+
+		std::string norm = texture_streaming::NormalizeResourcePath(a_path);
+		if (a_locationKind == 2 && a_this != nullptr &&
+			!norm.starts_with("textures\\") &&
+			!norm.starts_with("interface\\") &&
+			!norm.starts_with("menus\\")) {
+			const auto* looseLoc = static_cast<const RE::BSResource::LooseFileLocation*>(a_this);
+			if (const char* pfx = looseLoc->prefix.c_str(); pfx != nullptr && pfx[0] != '\0') {
+				std::string combined;
+				combined.reserve(std::strlen(pfx) + 1u + std::strlen(a_path));
+				combined.append(pfx);
+				combined.push_back('\\');
+				combined.append(a_path);
+				norm = texture_streaming::NormalizeResourcePath(combined);
+			}
+		}
+		return norm;
+	}
+
+	std::string TryFallbackStreamDdsPath(const RE::BSResource::Stream* a_stream)
+	{
+		if (!t_pendingOpenDdsPath.empty()) {
+			return t_pendingOpenDdsPath;
+		}
+		if (a_stream == nullptr || t_inStreamNameQuery) {
+			return {};
+		}
+		ScopedBoolGuard guard(t_inStreamNameQuery);
+		RE::BSFixedString name;
+		if (a_stream->DoGetName(name) && name.c_str() != nullptr && name.c_str()[0] != '\0') {
+			const std::string_view sv(name.c_str());
+			if (EndsWithDdsInsensitive(sv)) {
+				return texture_streaming::NormalizeResourcePath(sv);
+			}
+		}
+		return {};
+	}
+
+	std::string ResolveDdsPathForTexture(
+		uint32_t a_width,
+		uint32_t a_height,
+		uint32_t a_effectiveMips,
+		texture_streaming::BcFormatFamily a_bcFamily,
+		uint64_t a_origBytes,
+		uint64_t a_hashHead,
+		uint64_t a_hashMid,
+		texture_streaming::PathMatchSource& a_outSource)
+	{
+		a_outSource = texture_streaming::PathMatchSource::None;
+		const uint32_t tid = GetCurrentThreadId();
+		auto& tracker = GetStreamTracker();
+
+		// Tier 1 & 2: Exact cross-thread Mip 0 pixel hash match.
+		if (std::string matched = tracker.ResolveHashMatch(
+				a_width, a_height, a_effectiveMips, a_bcFamily, a_hashHead, a_hashMid, tid);
+			!matched.empty()) {
+			a_outSource = texture_streaming::PathMatchSource::HashMatch;
+			return matched;
+		}
+
+		// Tier 3: Fresh same-thread path hint (checked before Tier 4/5 so we never consume an unrelated fallback slot).
+		if (!t_lastDdsPath.empty()) {
+			const uint64_t nowMs = GetTickCount64();
+			if ((nowMs - t_lastDdsPathTickMs) <= kThreadDdsPathStaleMs) {
+				const bool headerMatches = !t_lastDdsHeaderValid ||
+				                           (t_lastDdsWidth == a_width && t_lastDdsHeight == a_height && t_lastDdsBcFamily == a_bcFamily);
+				if (headerMatches) {
+					a_outSource = texture_streaming::PathMatchSource::ThreadLocal;
+					return t_lastDdsPath;
+				}
+			} else {
+				ClearThreadDdsPath();
+			}
+		}
+
+		// Tier 4 & 5: Unambiguous cross-thread DDS header or AsyncStream totalSize fallback.
+		if (std::string fallback = tracker.ResolveHeaderOrSizeFallback(
+				a_width, a_height, a_effectiveMips, a_bcFamily, a_origBytes);
+			!fallback.empty()) {
+			a_outSource = texture_streaming::PathMatchSource::HeaderOrSize;
+			return fallback;
+		}
+
+		return {};
+	}
+
+	template <int LocationKind>
+	struct BSResourceLocation_DoCreateStream
+	{
+		static RE::BSResource::ErrorCode thunk(
+			RE::BSResource::Location* a_this,
+			const char* a_path,
+			RE::BSTSmartPointer<RE::BSResource::Stream>& a_stream,
+			RE::BSResource::Location*& a_location,
+			bool a_readOnly)
+		{
+			if (texture_streaming::ScopedInternalCallGuard::IsActive() ||
+				g_shutdownStarted.load(std::memory_order_acquire)) {
+				return func(a_this, a_path, a_stream, a_location, a_readOnly);
+			}
+
+			const std::string normPath = BuildLocationNormalizedPath(a_this, LocationKind, a_path);
+			if (normPath.empty()) {
+				return func(a_this, a_path, a_stream, a_location, a_readOnly);
+			}
+
+			ScopedPendingOpenPath pendingGuard(normPath);
+			SetThreadDdsPathHint(normPath);
+
+			const auto result = func(a_this, a_path, a_stream, a_location, a_readOnly);
+			if (result == RE::BSResource::ErrorCode::kNone && a_stream.get() != nullptr) {
+				GetStreamTracker().RegisterStream(a_stream.get(), normPath, a_stream->totalSize, false);
+			}
+			return result;
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
+	template <int LocationKind>
+	struct BSResourceLocation_DoCreateAsyncStream
+	{
+		static RE::BSResource::ErrorCode thunk(
+			RE::BSResource::Location* a_this,
+			const char* a_path,
+			RE::BSTSmartPointer<RE::BSResource::AsyncStream>& a_out,
+			RE::BSResource::Location*& a_location,
+			bool a_readOnly)
+		{
+			if (texture_streaming::ScopedInternalCallGuard::IsActive() ||
+				g_shutdownStarted.load(std::memory_order_acquire)) {
+				return func(a_this, a_path, a_out, a_location, a_readOnly);
+			}
+
+			const std::string normPath = BuildLocationNormalizedPath(a_this, LocationKind, a_path);
+			if (normPath.empty()) {
+				return func(a_this, a_path, a_out, a_location, a_readOnly);
+			}
+
+			SetThreadDdsPathHint(normPath);
+			const auto result = func(a_this, a_path, a_out, a_location, a_readOnly);
+			if (result == RE::BSResource::ErrorCode::kNone && a_out.get() != nullptr) {
+				GetStreamTracker().RegisterStream(a_out.get(), normPath, a_out->totalSize, true);
+			}
+			return result;
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
 
 	template <int StreamKind>
 	struct BSResourceStream_DoOpen
@@ -147,10 +1003,50 @@ namespace
 		static RE::BSResource::ErrorCode thunk(RE::BSResource::Stream* a_this)
 		{
 			const auto result = func(a_this);
-			if (result == RE::BSResource::ErrorCode::kNone) {
-				CaptureStreamDdsPath(a_this, true);
+			if (result == RE::BSResource::ErrorCode::kNone &&
+				a_this != nullptr &&
+				!texture_streaming::ScopedInternalCallGuard::IsActive() &&
+				!g_shutdownStarted.load(std::memory_order_acquire)) {
+				auto& tracker = GetStreamTracker();
+				std::string fallbackPath;
+				if (!tracker.HasTrackedStream(a_this)) {
+					fallbackPath = TryFallbackStreamDdsPath(a_this);
+				}
+				tracker.OnStreamOpen(a_this, fallbackPath, a_this->totalSize);
+				if (!fallbackPath.empty()) {
+					SetThreadDdsPathHint(fallbackPath);
+				}
 			}
 			return result;
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
+	template <int StreamKind>
+	struct BSResourceStream_DoClose
+	{
+		static void thunk(RE::BSResource::Stream* a_this)
+		{
+			if (a_this != nullptr && !g_shutdownStarted.load(std::memory_order_acquire)) {
+				GetStreamTracker().OnStreamClose(a_this);
+			}
+			func(a_this);
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
+	template <int StreamKind>
+	struct BSResourceStream_DoClone
+	{
+		static void thunk(const RE::BSResource::Stream* a_this, RE::BSTSmartPointer<RE::BSResource::Stream>& a_out)
+		{
+			func(a_this, a_out);
+			if (a_this != nullptr &&
+				a_out.get() != nullptr &&
+				!texture_streaming::ScopedInternalCallGuard::IsActive() &&
+				!g_shutdownStarted.load(std::memory_order_acquire)) {
+				GetStreamTracker().OnStreamClone(a_this, a_out.get(), false);
+			}
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -160,8 +1056,114 @@ namespace
 	{
 		static RE::BSResource::ErrorCode thunk(const RE::BSResource::Stream* a_this, void* a_buffer, std::uint64_t a_toRead, std::uint64_t& a_read)
 		{
-			CaptureStreamDdsPath(a_this, false);
-			return func(a_this, a_buffer, a_toRead, a_read);
+			const auto result = func(a_this, a_buffer, a_toRead, a_read);
+			if (result == RE::BSResource::ErrorCode::kNone &&
+				a_this != nullptr &&
+				a_buffer != nullptr &&
+				a_read > 0u &&
+				!texture_streaming::ScopedInternalCallGuard::IsActive() &&
+				!g_shutdownStarted.load(std::memory_order_acquire)) {
+				auto& tracker = GetStreamTracker();
+				std::string fallbackPath;
+				if (!tracker.HasTrackedStream(a_this)) {
+					fallbackPath = TryFallbackStreamDdsPath(a_this);
+				}
+				std::string parsedPath;
+				ParsedDdsHeader parsedHeader{};
+				tracker.OnStreamRead(a_this, static_cast<const uint8_t*>(a_buffer), a_read, fallbackPath, parsedPath, parsedHeader);
+				if (!parsedPath.empty() && parsedHeader.valid) {
+					SetThreadDdsHeaderHint(parsedPath, parsedHeader.width, parsedHeader.height, parsedHeader.bcFamily);
+				}
+			}
+			return result;
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
+	template <int StreamKind>
+	struct BSResourceStream_DoSeek
+	{
+		static RE::BSResource::ErrorCode thunk(const RE::BSResource::Stream* a_this, std::uint64_t a_toSeek, RE::BSResource::SeekMode a_mode, std::uint64_t& a_sought)
+		{
+			const auto result = func(a_this, a_toSeek, a_mode, a_sought);
+			if (result == RE::BSResource::ErrorCode::kNone &&
+				a_this != nullptr &&
+				!texture_streaming::ScopedInternalCallGuard::IsActive() &&
+				!g_shutdownStarted.load(std::memory_order_acquire)) {
+				GetStreamTracker().OnStreamSeek(a_this, a_sought);
+			}
+			return result;
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
+	template <int StreamKind>
+	struct BSResourceStream_DoCreateAsync
+	{
+		static RE::BSResource::ErrorCode thunk(const RE::BSResource::Stream* a_this, RE::BSTSmartPointer<RE::BSResource::AsyncStream>& a_streamOut)
+		{
+			const auto result = func(a_this, a_streamOut);
+			if (result == RE::BSResource::ErrorCode::kNone &&
+				a_this != nullptr &&
+				a_streamOut.get() != nullptr &&
+				!texture_streaming::ScopedInternalCallGuard::IsActive() &&
+				!g_shutdownStarted.load(std::memory_order_acquire)) {
+				GetStreamTracker().OnStreamClone(a_this, a_streamOut.get(), true);
+			}
+			return result;
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
+	template <int SetKind>
+	struct BSTextureSet_SetTexture
+	{
+		static void thunk(RE::BSTextureSet* a_this, RE::BSTextureSet::Texture a_texture, RE::NiSourceTexturePtr& a_srcTexture)
+		{
+			if (a_this == nullptr ||
+				texture_streaming::ScopedInternalCallGuard::IsActive() ||
+				g_shutdownStarted.load(std::memory_order_acquire)) {
+				func(a_this, a_texture, a_srcTexture);
+				return;
+			}
+
+			std::string normHint;
+			if (static_cast<uint32_t>(a_texture) < static_cast<uint32_t>(RE::BSTextureSet::Texture::kTotal)) {
+				if (const char* rawPath = a_this->GetTexturePath(a_texture); rawPath != nullptr && rawPath[0] != '\0' && EndsWithDdsInsensitive(rawPath)) {
+					normHint = texture_streaming::NormalizeResourcePath(rawPath);
+					SetThreadDdsPathHint(normHint);
+				}
+			}
+
+			if (!normHint.empty()) {
+				ScopedPendingOpenPath pendingGuard(normHint);
+				func(a_this, a_texture, a_srcTexture);
+			} else {
+				func(a_this, a_texture, a_srcTexture);
+			}
+
+			if (auto* srcTex = a_srcTexture.get()) {
+				std::string bestPath;
+				if (srcTex->name.c_str() != nullptr && srcTex->name.c_str()[0] != '\0') {
+					bestPath = texture_streaming::NormalizeResourcePath(srcTex->name.c_str());
+				} else {
+					bestPath = normHint;
+				}
+
+				if (!bestPath.empty() && srcTex->resourceStream != nullptr) {
+					GetStreamTracker().RegisterStream(srcTex->resourceStream, bestPath, srcTex->resourceStream->totalSize, false);
+				}
+
+				if (srcTex->rendererTexture != nullptr && srcTex->rendererTexture->texture != nullptr) {
+					if (auto* instance = TextureStreaming::GetSingleton()) {
+						const bool isNormalSlot = (a_texture == RE::BSTextureSet::Texture::kNormal);
+						const bool forcePin = isNormalSlot && instance->GetBudgetManager().GetConfig().protectNormalMaps;
+						if (!bestPath.empty() || forcePin) {
+							instance->GetStreamWorker().ObserveNiSourceTexturePath(srcTex, bestPath, forcePin);
+						}
+					}
+				}
+			}
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -171,8 +1173,10 @@ namespace
 		// MSVC x64 scalar deleting destructor takes (this, flags) and returns this.
 		static void* thunk(RE::NiSourceTexture* a_this, std::uint32_t a_flags)
 		{
-			if (auto* instance = TextureStreaming::GetSingleton()) {
-				instance->GetStreamWorker().OnNiSourceTextureDestroyed(a_this);
+			if (!g_shutdownStarted.load(std::memory_order_acquire)) {
+				if (auto* instance = TextureStreaming::GetSingleton()) {
+					instance->GetStreamWorker().OnNiSourceTextureDestroyed(a_this);
+				}
 			}
 			return func(a_this, a_flags);
 		}
@@ -181,8 +1185,7 @@ namespace
 
 	void EraseStalePendingIfNonTrimmed(TextureStreaming* a_instance, HRESULT a_hr, ID3D11Texture2D** a_outTexture)
 	{
-		if (SUCCEEDED(a_hr) && a_outTexture != nullptr && *a_outTexture != nullptr &&
-			a_instance != nullptr && a_instance->GetStreamWorker().HasTrimmedPendingRecords()) {
+		if (SUCCEEDED(a_hr) && a_outTexture != nullptr && *a_outTexture != nullptr && a_instance != nullptr) {
 			a_instance->GetStreamWorker().ErasePendingCreatedTexture(*a_outTexture);
 		}
 	}
@@ -199,6 +1202,7 @@ namespace
 			if (instance == nullptr ||
 				!instance->IsActive() ||
 				!instance->GetBudgetManager().IsEnabledFast() ||
+				g_shutdownStarted.load(std::memory_order_acquire) ||
 				a_desc == nullptr ||
 				a_initialData == nullptr ||
 				a_outTexture == nullptr ||
@@ -211,16 +1215,39 @@ namespace
 
 			ScopedBoolGuard reentrancyGuard(t_inCreateTexture2DHook);
 
-			const std::string_view normPath = PeekThreadDdsPath();
-			texture_streaming::TextureCategory category = texture_streaming::TextureCategory::Other;
-			bool pinned = false;
-			const uint32_t skip = instance->GetBudgetManager().ComputeLoadTimeMipSkip(*a_desc, a_initialData, normPath, category, pinned);
-
-			if (pinned) {
+			// Fast pass-through for render targets, cubemaps, arrays, small (<1K), non-BCn, and 1-mip textures.
+			if (!texture_streaming::IsDescEligibleForStreaming(*a_desc, true, a_initialData)) {
 				if (texture_streaming::IsBlockCompressedFormat(a_desc->Format) && (a_desc->Width >= 1024u || a_desc->Height >= 1024u)) {
 					instance->GetStreamWorker().RecordLoadTimePinned();
-					ClearThreadDdsPath();
 				}
+				const HRESULT hr = func(a_this, a_desc, a_initialData, a_outTexture);
+				EraseStalePendingIfNonTrimmed(instance, hr, a_outTexture);
+				return hr;
+			}
+
+			const uint32_t origMips = texture_streaming::ComputeEffectiveMipLevels(a_desc->Width, a_desc->Height, a_desc->MipLevels);
+			const uint64_t origBytes = texture_streaming::EstimateTexture2DBytes(a_desc->Width, a_desc->Height, origMips, a_desc->Format);
+			const auto bcFamily = texture_streaming::GetBcFormatFamily(a_desc->Format);
+
+			uint64_t hashHead = 0u;
+			uint64_t hashMid = 0u;
+			ComputeMip0Hashes(*a_desc, a_initialData, bcFamily, hashHead, hashMid);
+
+			texture_streaming::PathMatchSource matchSource = texture_streaming::PathMatchSource::None;
+			const std::string resolvedPath = ResolveDdsPathForTexture(
+				a_desc->Width, a_desc->Height, origMips, bcFamily, origBytes, hashHead, hashMid, matchSource);
+			instance->GetStreamWorker().RecordLoadTimePathMatch(matchSource);
+
+			texture_streaming::TextureCategory category = texture_streaming::TextureCategory::Other;
+			bool pinned = false;
+			const uint32_t skip = instance->GetBudgetManager().ComputeLoadTimeMipSkip(*a_desc, a_initialData, resolvedPath, category, pinned);
+
+			if (matchSource == texture_streaming::PathMatchSource::ThreadLocal) {
+				ClearThreadDdsPath();
+			}
+
+			if (pinned) {
+				instance->GetStreamWorker().RecordLoadTimePinned();
 				const HRESULT hr = func(a_this, a_desc, a_initialData, a_outTexture);
 				EraseStalePendingIfNonTrimmed(instance, hr, a_outTexture);
 				return hr;
@@ -228,12 +1255,9 @@ namespace
 
 			if (skip == 0u) {
 				const HRESULT hr = func(a_this, a_desc, a_initialData, a_outTexture);
-				if (SUCCEEDED(hr) && *a_outTexture != nullptr &&
-					texture_streaming::IsDescEligibleForStreaming(*a_desc, true, a_initialData)) {
-					const uint32_t origMips = texture_streaming::ComputeEffectiveMipLevels(a_desc->Width, a_desc->Height, a_desc->MipLevels);
-					const uint64_t origBytes = texture_streaming::EstimateTexture2DBytes(a_desc->Width, a_desc->Height, origMips, a_desc->Format);
+				if (SUCCEEDED(hr) && *a_outTexture != nullptr) {
 					texture_streaming::CreatedTextureRecord rec{};
-					rec.normalizedPath = std::string(normPath);
+					rec.normalizedPath = resolvedPath;
 					rec.category = category;
 					rec.pinned = false;
 					rec.originalWidth = a_desc->Width;
@@ -248,14 +1272,12 @@ namespace
 					rec.actualBytes = origBytes;
 					rec.savedBytes = 0u;
 					instance->GetStreamWorker().RecordCreatedTexture(*a_outTexture, rec);
-					ClearThreadDdsPath();
 				} else {
 					EraseStalePendingIfNonTrimmed(instance, hr, a_outTexture);
 				}
 				return hr;
 			}
 
-			const uint32_t origMips = texture_streaming::ComputeEffectiveMipLevels(a_desc->Width, a_desc->Height, a_desc->MipLevels);
 			D3D11_TEXTURE2D_DESC trimmedDesc = *a_desc;
 			trimmedDesc.Width = a_desc->Width >> skip;
 			trimmedDesc.Height = a_desc->Height >> skip;
@@ -269,11 +1291,10 @@ namespace
 				return hr;
 			}
 
-			const uint64_t origBytes = texture_streaming::EstimateTexture2DBytes(a_desc->Width, a_desc->Height, origMips, a_desc->Format);
 			const uint64_t actualBytes = texture_streaming::EstimateTexture2DBytes(trimmedDesc.Width, trimmedDesc.Height, trimmedDesc.MipLevels, trimmedDesc.Format);
 
 			texture_streaming::CreatedTextureRecord rec{};
-			rec.normalizedPath = std::string(normPath);
+			rec.normalizedPath = resolvedPath;
 			rec.category = category;
 			rec.pinned = false;
 			rec.originalWidth = a_desc->Width;
@@ -289,7 +1310,6 @@ namespace
 			rec.savedBytes = (origBytes > actualBytes) ? (origBytes - actualBytes) : 0u;
 
 			instance->GetStreamWorker().RecordCreatedTexture(*a_outTexture, rec);
-			ClearThreadDdsPath();
 			return hr;
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
@@ -407,6 +1427,7 @@ TextureStreaming::TextureStreaming()
 	if (s_instance == nullptr) {
 		s_instance = this;
 	}
+	streamWorker_.BindBudgetManager(&budgetManager_);
 	SyncBudgetConfig();
 }
 
@@ -444,15 +1465,45 @@ void TextureStreaming::InstallEngineHooks()
 		return;
 	}
 
-	logger::info("[TextureStreaming] Installing BSResource stream path and NiSourceTexture lifetime hooks");
+	logger::info("[TextureStreaming] Installing BSResource location/stream, BSTextureSet, and NiSourceTexture hooks");
+	// BSResource::Location: 0x03 = DoCreateStream, 0x04 = DoCreateAsyncStream.
+	stl::write_vfunc<0x03, BSResourceLocation_DoCreateStream<0>>(RE::VTABLE_BSResource____GlobalLocations[0]);
+	stl::write_vfunc<0x04, BSResourceLocation_DoCreateAsyncStream<0>>(RE::VTABLE_BSResource____GlobalLocations[0]);
+
+	stl::write_vfunc<0x03, BSResourceLocation_DoCreateStream<1>>(RE::VTABLE_BSResource____GlobalPaths[0]);
+	stl::write_vfunc<0x04, BSResourceLocation_DoCreateAsyncStream<1>>(RE::VTABLE_BSResource____GlobalPaths[0]);
+
+	stl::write_vfunc<0x03, BSResourceLocation_DoCreateStream<2>>(RE::VTABLE_BSResource__LooseFileLocation[0]);
+	stl::write_vfunc<0x04, BSResourceLocation_DoCreateAsyncStream<2>>(RE::VTABLE_BSResource__LooseFileLocation[0]);
+
+	stl::write_vfunc<0x03, BSResourceLocation_DoCreateStream<3>>(RE::VTABLE_BSResource____LocationTree[0]);
+	stl::write_vfunc<0x04, BSResourceLocation_DoCreateAsyncStream<3>>(RE::VTABLE_BSResource____LocationTree[0]);
+
+	// BSResource::Stream: 0x01 = DoOpen, 0x02 = DoClose, 0x05 = DoClone, 0x06 = DoRead, 0x08 = DoSeek, 0x0B = DoCreateAsync.
 	stl::write_vfunc<0x01, BSResourceStream_DoOpen<0>>(RE::VTABLE_BSResource____LooseFileStream[0]);
+	stl::write_vfunc<0x02, BSResourceStream_DoClose<0>>(RE::VTABLE_BSResource____LooseFileStream[0]);
+	stl::write_vfunc<0x05, BSResourceStream_DoClone<0>>(RE::VTABLE_BSResource____LooseFileStream[0]);
 	stl::write_vfunc<0x06, BSResourceStream_DoRead<0>>(RE::VTABLE_BSResource____LooseFileStream[0]);
+	stl::write_vfunc<0x08, BSResourceStream_DoSeek<0>>(RE::VTABLE_BSResource____LooseFileStream[0]);
+	stl::write_vfunc<0x0B, BSResourceStream_DoCreateAsync<0>>(RE::VTABLE_BSResource____LooseFileStream[0]);
 
 	stl::write_vfunc<0x01, BSResourceStream_DoOpen<1>>(RE::VTABLE_BSResource__ArchiveStream[0]);
+	stl::write_vfunc<0x02, BSResourceStream_DoClose<1>>(RE::VTABLE_BSResource__ArchiveStream[0]);
+	stl::write_vfunc<0x05, BSResourceStream_DoClone<1>>(RE::VTABLE_BSResource__ArchiveStream[0]);
 	stl::write_vfunc<0x06, BSResourceStream_DoRead<1>>(RE::VTABLE_BSResource__ArchiveStream[0]);
+	stl::write_vfunc<0x08, BSResourceStream_DoSeek<1>>(RE::VTABLE_BSResource__ArchiveStream[0]);
+	stl::write_vfunc<0x0B, BSResourceStream_DoCreateAsync<1>>(RE::VTABLE_BSResource__ArchiveStream[0]);
 
 	stl::write_vfunc<0x01, BSResourceStream_DoOpen<2>>(RE::VTABLE_BSResource__CompressedArchiveStream[0]);
+	stl::write_vfunc<0x02, BSResourceStream_DoClose<2>>(RE::VTABLE_BSResource__CompressedArchiveStream[0]);
+	stl::write_vfunc<0x05, BSResourceStream_DoClone<2>>(RE::VTABLE_BSResource__CompressedArchiveStream[0]);
 	stl::write_vfunc<0x06, BSResourceStream_DoRead<2>>(RE::VTABLE_BSResource__CompressedArchiveStream[0]);
+	stl::write_vfunc<0x08, BSResourceStream_DoSeek<2>>(RE::VTABLE_BSResource__CompressedArchiveStream[0]);
+	stl::write_vfunc<0x0B, BSResourceStream_DoCreateAsync<2>>(RE::VTABLE_BSResource__CompressedArchiveStream[0]);
+
+	// BSTextureSet: 0x26 = SetTexture (captures texture path hints, resourceStream tags, and NiSourceTexture backfills).
+	stl::write_vfunc<0x26, BSTextureSet_SetTexture<0>>(RE::VTABLE_BSShaderTextureSet[0]);
+	stl::write_vfunc<0x26, BSTextureSet_SetTexture<1>>(RE::VTABLE_BGSTextureSet[1]);
 
 	stl::write_vfunc<0x00, NiSourceTexture_Dtor>(RE::VTABLE_NiSourceTexture[0]);
 	g_engineHooksInstalled.store(true, std::memory_order_release);
@@ -563,6 +1614,7 @@ void TextureStreaming::GameReset()
 
 void TextureStreaming::Shutdown(bool a_fromDestructor)
 {
+	g_shutdownStarted.store(true, std::memory_order_release);
 	const bool detachForExit = a_fromDestructor || globals::game::quitGame.load(std::memory_order_acquire);
 	texture_streaming::BudgetConfig disabled{};
 	disabled.enabled = false;
@@ -839,6 +1891,18 @@ void TextureStreaming::DrawDebugSection()
 		ImGui::Text(T(TKEY("value_load_counts"), "%llu trimmed | %llu pinned"),
 			static_cast<unsigned long long>(telemetry.loadTimeTrimmedTotal),
 			static_cast<unsigned long long>(telemetry.loadTimePinnedTotal));
+
+		ImGui::TableNextRow();
+		ImGui::TableNextColumn();
+		ImGui::TextUnformatted(T(TKEY("metric_path_tagging"), "Path Tagging"));
+		ImGui::TableNextColumn();
+		ImGui::Text(T(TKEY("value_path_tagging"), "Tagged: %llu (Hash: %llu, Thread: %llu, Backfill: %llu) | Untagged: %llu | Pinned Restored: %llu"),
+			static_cast<unsigned long long>(telemetry.loadTimeTaggedTotal),
+			static_cast<unsigned long long>(telemetry.loadTimeHashMatchTotal),
+			static_cast<unsigned long long>(telemetry.loadTimeThreadMatchTotal + telemetry.loadTimeHeaderMatchTotal),
+			static_cast<unsigned long long>(telemetry.retroactivelyTaggedTotal),
+			static_cast<unsigned long long>(telemetry.loadTimeUntaggedTotal),
+			static_cast<unsigned long long>(telemetry.pinnedRestoredCount));
 
 		ImGui::TableNextRow();
 		ImGui::TableNextColumn();

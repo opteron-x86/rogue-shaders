@@ -66,6 +66,15 @@ namespace texture_streaming
 		uint64_t savedBytes = 0;
 	};
 
+	/** @brief Mechanism that resolved a texture path at CreateTexture2D load time. */
+	enum class PathMatchSource : uint8_t
+	{
+		None = 0,
+		HashMatch,    ///< Cross-thread DDS header + Mip 0 block hash match
+		ThreadLocal,  ///< Same-thread BSResource / BSTextureSet path hint
+		HeaderOrSize  ///< Unambiguous cross-thread DDS header or AsyncStream size match
+	};
+
 	/** @brief Action recorded in the recent stream activity ring buffer for Debug telemetry. */
 	enum class StreamAction : uint8_t
 	{
@@ -84,7 +93,8 @@ namespace texture_streaming
 		uint32_t oldHeight = 0;
 		uint32_t newWidth = 0;
 		uint32_t newHeight = 0;
-		int64_t deltaBytes = 0;  ///< Negative = VRAM saved, positive = VRAM restored
+		int64_t deltaBytes = 0;              ///< Negative = VRAM saved, positive = VRAM restored
+		ID3D11Texture2D* texture = nullptr;  ///< Opaque correlation key for retroactive path backfill (never dereferenced)
 	};
 
 	/** @brief Live thread-safe telemetry snapshot rendered in Settings and Debug UI. */
@@ -98,6 +108,14 @@ namespace texture_streaming
 		uint64_t loadTimeTrimmedTotal = 0;
 		uint64_t loadTimePinnedTotal = 0;
 		uint64_t loadTimeBytesSaved = 0;
+
+		uint64_t loadTimeTaggedTotal = 0;
+		uint64_t loadTimeUntaggedTotal = 0;
+		uint64_t loadTimeHashMatchTotal = 0;
+		uint64_t loadTimeThreadMatchTotal = 0;
+		uint64_t loadTimeHeaderMatchTotal = 0;
+		uint64_t retroactivelyTaggedTotal = 0;
+		uint64_t pinnedRestoredCount = 0;
 
 		int64_t runtimeNetBytesDelta = 0;  ///< Net runtime bytes change (negative = saved via demotions)
 		uint64_t promotedCount = 0;
@@ -137,6 +155,9 @@ namespace texture_streaming
 		MipStreamWorker(const MipStreamWorker&) = delete;
 		MipStreamWorker& operator=(const MipStreamWorker&) = delete;
 
+		/** @brief Binds the budget manager early so load-time hooks can consult user pinning config before SetupResources. */
+		void BindBudgetManager(TextureBudgetManager* a_budgetManager) noexcept { budgetManager_ = a_budgetManager; }
+
 		/** @brief Starts the background streaming worker thread bound to the given D3D11 device and budget manager. */
 		void Initialize(ID3D11Device* a_device, TextureBudgetManager* a_budgetManager);
 
@@ -161,6 +182,17 @@ namespace texture_streaming
 
 		/** @brief Increments pinned texture load counter without allocating a map entry. */
 		void RecordLoadTimePinned() noexcept { loadTimePinnedTotal_.fetch_add(1u, std::memory_order_relaxed); }
+
+		/** @brief Records whether an eligible load-time CreateTexture2D resolved its DDS path and via which tier. */
+		void RecordLoadTimePathMatch(PathMatchSource a_source);
+
+		/**
+		 * @brief Retroactively backfills texture path/pinning when a NiSourceTexture is observed (thread-safe).
+		 *
+		 * Updates matching pending CreateTexture2D records, untagged StreamEvent log entries, and TrackedTexture
+		 * entries; if a trimmed texture is discovered to be pinned, registers it immediately for Mip 0 restoration.
+		 */
+		void ObserveNiSourceTexturePath(RE::NiSourceTexture* a_tex, std::string_view a_fallbackPath, bool a_forcePin);
 
 		/**
 		 * @brief Fast lookup used by ID3D11Device::CreateShaderResourceView hook to clamp MipLevels on trimmed textures.
@@ -235,6 +267,7 @@ namespace texture_streaming
 			uint32_t targetMipBias = 0;
 			uint64_t estimatedUploadBytes = 0;
 			bool isPromotion = true;
+			bool isPinnedRestore = false;
 		};
 
 		struct CompletedSwap
@@ -255,6 +288,7 @@ namespace texture_streaming
 			uint32_t newMipBias = 0;
 			uint64_t newBytes = 0;
 			bool isPromotion = true;
+			bool isPinnedRestore = false;
 			bool succeeded = false;
 		};
 
@@ -280,7 +314,9 @@ namespace texture_streaming
 		void ApplyCompletedSwaps(const BudgetConfig& a_cfg);
 		void ScanNearbySceneTextures(const BudgetConfig& a_cfg);
 		void CollectTexturesFromObject(RE::NiAVObject* a_obj, float a_distSq, bool a_forcePin, const BudgetConfig& a_cfg, uint32_t a_depth);
-		void TouchOrRegisterNiTexture(RE::NiSourceTexture* a_tex, float a_distSq, bool a_forcePin, const BudgetConfig& a_cfg);
+		void TouchOrRegisterNiTexture(RE::NiSourceTexture* a_tex, float a_distSq, bool a_forcePin, const BudgetConfig& a_cfg, std::string_view a_fallbackPath = {});
+		void BackfillPendingAndEvents(ID3D11Texture2D* a_texture, std::string_view a_normalizedPath, TextureCategory a_category, bool a_pinned);
+		void InvalidateEventLogTextureTag(ID3D11Texture2D* a_texture);
 		void ScheduleStreamingWork(const VramSnapshot& a_vram, const BudgetConfig& a_cfg);
 		void ClearShadowStateReferences(ID3D11ShaderResourceView* a_oldSRV);
 		void PushEvent(StreamEvent a_event);
@@ -311,7 +347,7 @@ namespace texture_streaming
 
 		// Render-thread owned 3-frame deferred-release ring.
 		std::array<std::vector<DeferredReleaseItem>, kDeferredReleaseFrames> deferredReleaseRing_{};
-		uint64_t currentFrame_ = 0;
+		std::atomic<uint64_t> currentFrame_{ 0 };
 		uint64_t lastScanFrame_ = 0;
 
 		mutable std::mutex eventMutex_;
@@ -320,6 +356,14 @@ namespace texture_streaming
 		std::atomic<uint64_t> loadTimeTrimmedTotal_{ 0 };
 		std::atomic<uint64_t> loadTimePinnedTotal_{ 0 };
 		std::atomic<uint64_t> loadTimeBytesSaved_{ 0 };
+		std::atomic<uint64_t> loadTimeTaggedTotal_{ 0 };
+		std::atomic<uint64_t> loadTimeUntaggedTotal_{ 0 };
+		std::atomic<uint64_t> loadTimeHashMatchTotal_{ 0 };
+		std::atomic<uint64_t> loadTimeThreadMatchTotal_{ 0 };
+		std::atomic<uint64_t> loadTimeHeaderMatchTotal_{ 0 };
+		std::atomic<uint64_t> retroactivelyTaggedTotal_{ 0 };
+		std::atomic<uint64_t> pinnedRestoredCount_{ 0 };
+		std::atomic<uint32_t> pathSummaryLogStage_{ 0 };
 		std::atomic<int64_t> runtimeNetBytesDelta_{ 0 };
 		std::atomic<uint64_t> promotedCount_{ 0 };
 		std::atomic<uint64_t> demotedCount_{ 0 };
