@@ -527,9 +527,9 @@ void TreeWind::Reset()
 	statusStorminess = storminess;
 	statusGust = gustStrength;
 
-	// Capped so a hitch or a load does not jump the trees
+	// Capped so a hitch or a load does not jump the trees or wind field
 	const bool paused = globals::game::ui && globals::game::ui->GameIsPaused();
-	const double deltaTime = paused ? 0.0 : std::min(static_cast<double>(RE::GetSecondsSinceLastFrame()), 0.25);
+	const double deltaTime = paused ? 0.0 : std::clamp(static_cast<double>(RE::GetSecondsSinceLastFrame()), 0.0, 0.1);
 	prevPhase = phase;
 	phase += deltaTime * (settings.BaseSpeed + settings.WindSpeedGain * std::clamp(windSpeed, 0.0f, 1.0f));
 	// Wraps at 200 pi, a whole number of cycles for every sway frequency in TreeWind.hlsli, and keeps float

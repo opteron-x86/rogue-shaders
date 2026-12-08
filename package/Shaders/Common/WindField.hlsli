@@ -11,19 +11,31 @@ namespace WindField
 	// Mirrors TreeWind::WindFieldCBData in src/Features/TreeWind/WindFieldVolume.h.
 	cbuffer WindFieldCB : register(b11)
 	{
-		float4 OriginAndStrength;    // xyz: snapped world-space min corner, w: overall field strength
-		float4 InvExtentAndEnabled;  // xyz: 1.0 / volumeWorldExtent, w: 1.0 when active
-		float4 GlobalWind;           // xyz: live global wind velocity (m/s), w: global gust baseline [0, 1+]
-		float4 ConsumerScales;       // x: grassWindScale, y: particleWindScale, z: treeFieldWeight, w: time (sec)
-		float4 PrevTimeAndParams;    // x: prevTime (sec), y: storminess [0, 1], z: inInterior (0/1), w: impulseStrength
+		float4 OriginAndStrength;        // xyz: snapped world-space min corner, w: overall field strength
+		float4 InvExtentAndEnabled;      // xyz: 1.0 / volumeWorldExtent, w: 1.0 when active
+		float4 GlobalWind;               // xyz: live global wind velocity (m/s), w: global gust baseline [0, 1+]
+		float4 ConsumerScales;           // x: grassWindScale, y: particleWindScale, z: treeFieldWeight, w: time (sec)
+		float4 PrevTimeAndParams;        // x: prevTime (sec), y: storminess [0, 1], z: inInterior (0/1), w: impulseStrength
+		float4 GrassWaveParams;          // x: primaryWavePhase (rad), y: waveDir.x, z: waveDir.y, w: secondaryWavePhase (rad)
+		float4 PrevOriginAndStrength;    // xyz: prev snapped world-space min corner, w: prev overall field strength
+		float4 PrevInvExtentAndEnabled;  // xyz: prev 1.0 / volumeWorldExtent, w: 1.0 when active on previous frame
+		float4 PrevGlobalWind;           // xyz: prev global wind velocity (m/s), w: prev global gust baseline
+		float4 PrevGrassWaveParams;      // x: prev primaryWavePhase (rad), y: prev waveDir.x, z: prev waveDir.y, w: prev secondaryWavePhase (rad)
+		float4 PrevConsumerParams;       // x: prev grassWindScale, y: prev inInterior (0/1), z: unused, w: unused
 	};
 
 	Texture3D<float4> WindFieldTex : register(t121);
+	Texture3D<float4> PrevWindFieldTex : register(t123);
 	SamplerState WindFieldSampler : register(s15);
 
 	bool IsActive()
 	{
 		return InvExtentAndEnabled.w > 0.5;
+	}
+
+	bool WasPreviousActive()
+	{
+		return PrevInvExtentAndEnabled.w > 0.5;
 	}
 #endif
 
@@ -64,19 +76,32 @@ namespace WindField
 			GlobalWind);
 		return result;
 	}
+
+	// Samples last frame's unmodified 3D wind volume with last frame's snapped origin and global fallback
+	// so grass motion vectors match previous-frame vertex positions exactly for TAA/FSR/DLSS/FrameGen.
+	float4 SamplePrevious(float3 worldPos)
+	{
+		float4 result = SampleWindVolume(
+			PrevWindFieldTex,
+			WindFieldSampler,
+			worldPos,
+			PrevOriginAndStrength.xyz,
+			PrevInvExtentAndEnabled.xyz,
+			PrevGlobalWind);
+		return result;
+	}
 #endif
 
-	// Computes 3D grass blade displacement from a sampled wind vector (m/s) + gust scalar.
-	// Uses quadratic blade stiffness (roots anchored) and soft exponential saturation so
-	// travelling synoptic gusts and shout/dragon blasts bend blades naturally without tearing.
-	// All arithmetic is marked precise so RENDER_DEPTH (1 call) and color passes (2 calls:
-	// current + previous frame for motion vectors) produce bit-identical SV_POSITION for
-	// DepthFunc = EQUAL Early-Z without FXC CSE/reassociation or RADV/ACO FMA contraction drift.
+	// Computes smooth, flowing 3D grass blade displacement from a sampled wind vector (m/s) + gust scalar,
+	// evaluated at the static clump root position so every vertex of a clump bends cohesively without
+	// intra-clump tearing or high-frequency buzzing. Uses CPU-integrated continuous wave phases so
+	// frequency never drifts or explodes with uptime. All arithmetic is marked precise so RENDER_DEPTH
+	// and color passes produce bit-identical SV_POSITION for DepthFunc = EQUAL Early-Z.
 	float3 ComputeGrassDisplacement(
 		float4 windSample,
-		float3 worldPos,
+		float3 clumpWorldPos,
 		float bladeWeight,
-		float time,
+		float4 grassWaveParams,
 		float grassScale)
 	{
 		precise float flex = saturate(bladeWeight);
@@ -86,30 +111,46 @@ namespace WindField
 
 		precise float2 velXY = windSample.xy;
 		precise float speed = length(velXY);
-		precise float2 windDir = speed > 1e-4 ? (velXY / speed) : float2(1.0, 0.0);
-		precise float2 windPerp = float2(-windDir.y, windDir.x);
+		if (speed <= 1e-4 && abs(windSample.z) <= 1e-4)
+			return 0.0.xxx;
 
-		// Per-clump flutter excited by local speed and gust turbulence.
-		// Keep crossFreq and crossSeed explicitly pre-combined under precise so the compiler
-		// cannot reassociate (time * flutterFreq) * 1.37 vs time * (flutterFreq * 1.37).
-		precise float spatialSeed = dot(worldPos.xy, float2(0.053, 0.041));
-		precise float flutterFreq = 3.2 + min(speed, 24.0) * 0.28;
-		precise float crossFreq = flutterFreq * 1.37;
-		precise float crossSeed = spatialSeed * 1.73 + 1.1;
-		precise float mainPhase = time * flutterFreq + spatialSeed;
-		precise float crossPhase = time * crossFreq + crossSeed;
-		precise float flutterMain = sin(mainPhase);
-		precise float flutterCross = sin(crossPhase);
+		precise float safeSpeed = max(speed, 1e-4);
+		precise float2 localDir = velXY / safeSpeed;
+		precise float2 localPerp = float2(-localDir.y, localDir.x);
+
+		// Coherent rolling wind waves travelling smoothly downstream along the smoothed wind direction.
+		// Angled cross-wave (~32 deg off main wind) must match CPU lever-arm constants in WindFieldVolume.cpp.
+		precise float2 waveDir = grassWaveParams.yz;
+		precise float2 wavePerp = float2(-waveDir.y, waveDir.x);
+		precise float2 crossDir = waveDir * 0.8480481 + wavePerp * 0.52991926;
+
+		precise float alongMain = dot(clumpWorldPos.xy, waveDir);
+		precise float alongCross = dot(clumpWorldPos.xy, crossDir);
+		precise float phaseMain = alongMain * 0.0146 - grassWaveParams.x;
+		precise float phaseCross = alongCross * 0.0085 - grassWaveParams.w;
+		precise float waveMain = sin(phaseMain);
+		precise float waveCross = sin(phaseCross);
 
 		precise float gust = max(windSample.w, 0.0);
-		precise float alongScale = 0.95 + 0.35 * gust + 0.18 * flutterMain;
-		precise float perpAmp = (0.35 + 0.45 * gust) * min(speed * 0.35 + 0.5, 6.0);
-		precise float perpScale = flutterCross * perpAmp;
+		precise float clampedGust = min(gust, 2.0);
+		// Attenuate rolling wave modulation during strong shout/blast impulses (>10 m/s) so blades bend cleanly with the blast
+		precise float impulseCalm = 1.0 - smoothstep(10.0, 24.0, speed);
+		precise float waveBlend = 0.65 * waveMain + 0.35 * waveCross;
+
+		// Smooth calm-weather response: calm air stays serene and gentle without buzzing or cross-shake
+		precise float windResponse = smoothstep(0.0, 1.8, speed);
+		precise float alongMod = 0.68 + 0.14 * clampedGust + (0.32 * impulseCalm) * waveBlend;
+		precise float alongGain = 1.15 * lerp(0.55, 1.0, windResponse);
+
+		// Gentle lateral billow strictly proportional to local wind speed (zero in calm air)
+		precise float lateralAmp = speed * (0.14 + 0.08 * clampedGust) * windResponse * impulseCalm;
+		precise float lateralOffset = waveCross * lateralAmp;
+
 		precise float horizScale = grassScale * flex;
-		precise float2 rawHorizontal = (velXY * alongScale + windPerp * perpScale) * horizScale;
+		precise float2 rawHorizontal = (velXY * (alongGain * alongMod) + localPerp * lateralOffset) * horizScale;
 
 		// Soft saturation prevents extreme shout/dragon impulses from over-stretching triangles
-		precise float maxBend = 34.0 * max(grassScale, 0.25) * flex;
+		precise float maxBend = 32.0 * max(grassScale, 0.25) * flex;
 		precise float rawMag = length(rawHorizontal);
 		precise float safeMaxBend = max(maxBend, 1e-3);
 		precise float clampedMag = rawMag > 1e-4 ? maxBend * (1.0 - exp(-rawMag / safeMaxBend)) : 0.0;
@@ -117,7 +158,7 @@ namespace WindField
 
 		// Preserve approximate blade arc length by dipping downward as the blade bends,
 		// plus respond directly to vertical downwash (e.g., dragon wingbeats).
-		precise float droopZ = -min(clampedMag * 0.28, 12.0 * flex);
+		precise float droopZ = -min(clampedMag * 0.30, 12.0 * flex);
 		precise float verticalWindZ = clamp(windSample.z * 0.45 * grassScale, -10.0, 4.0) * flex;
 
 		precise float3 disp = float3(dispXY, droopZ + verticalWindZ);

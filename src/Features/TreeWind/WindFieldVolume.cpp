@@ -15,6 +15,20 @@ namespace
 	constexpr size_t kMaxPersistentImpulses = 12;
 	constexpr size_t kMaxActorsScanned = 64;
 	constexpr float kTeleportThreshold = 600.0f;
+	constexpr float kCameraTeleportThreshold = 2048.0f;
+
+	// Wave spatial frequencies and angled cross-wave basis shared verbatim with
+	// WindFieldUpdateCS.hlsl and WindField.hlsli for exact camera lever-arm compensation.
+	constexpr double kTwoPi = 2.0 * std::numbers::pi;
+	constexpr double kGustWarpWavenumber = 0.0011;
+	constexpr double kGustPrimaryWavenumber = 0.0032;
+	constexpr double kGustSecondaryWavenumber = 0.0046;
+	constexpr double kGustAngledCos = 0.94385836;
+	constexpr double kGustAngledSin = 0.33035042;
+	constexpr double kGrassMainWavenumber = 0.0146;
+	constexpr double kGrassCrossWavenumber = 0.0085;
+	constexpr double kGrassCrossCos = 0.8480481;
+	constexpr double kGrassCrossSin = 0.52991926;
 
 	float3 SafeNormalize(const float3& a_v, const float3& a_fallback = { 0.0f, 1.0f, 0.0f })
 	{
@@ -24,6 +38,44 @@ namespace
 			return { a_v.x * invLen, a_v.y * invLen, a_v.z * invLen };
 		}
 		return a_fallback;
+	}
+
+	float ExpAlpha(float a_dt, float a_tau)
+	{
+		if (a_dt <= 0.0f || a_tau <= 1e-5f)
+			return 0.0f;
+		return 1.0f - std::exp(-a_dt / a_tau);
+	}
+
+	float Smoothstep(float a_edge0, float a_edge1, float a_x)
+	{
+		const float t = std::clamp((a_x - a_edge0) / std::max(a_edge1 - a_edge0, 1e-6f), 0.0f, 1.0f);
+		return t * t * (3.0f - 2.0f * t);
+	}
+
+	double WrapTwoPi(double a_phase)
+	{
+		double wrapped = std::fmod(a_phase, kTwoPi);
+		if (wrapped < 0.0)
+			wrapped += kTwoPi;
+		return wrapped;
+	}
+
+	float2 SmoothDirection(const float2& a_curr, const float2& a_target, float a_alpha)
+	{
+		const float dotVal = a_curr.x * a_target.x + a_curr.y * a_target.y;
+		float2 blended{};
+		if (dotVal < -0.995f) {
+			// Anti-parallel reversal: nudge perpendicular so the vector rotates smoothly without collapsing to zero
+			blended = { a_curr.x - a_curr.y * a_alpha, a_curr.y + a_curr.x * a_alpha };
+		} else {
+			blended = {
+				std::lerp(a_curr.x, a_target.x, a_alpha),
+				std::lerp(a_curr.y, a_target.y, a_alpha)
+			};
+		}
+		const float len = std::hypot(blended.x, blended.y);
+		return len > 1e-5f ? float2{ blended.x / len, blended.y / len } : a_target;
 	}
 }
 
@@ -58,9 +110,15 @@ void WindFieldVolume::SetupResources()
 		uavDesc.Texture3D.FirstWSlice = 0;
 		uavDesc.Texture3D.WSize = kDimZ;
 
-		volumeTex = std::make_unique<Texture3D>(texDesc, "TreeWind::WindFieldVolume");
-		volumeTex->CreateSRV(srvDesc);
-		volumeTex->CreateUAV(uavDesc);
+		constexpr const char* kVolumeNames[2] = { "TreeWind::WindFieldVolume0", "TreeWind::WindFieldVolume1" };
+		for (size_t i = 0; i < volumeTex.size(); ++i) {
+			volumeTex[i] = std::make_unique<Texture3D>(texDesc, kVolumeNames[i]);
+			volumeTex[i]->CreateSRV(srvDesc);
+			volumeTex[i]->CreateUAV(uavDesc);
+		}
+		currentVolumeIdx = 0;
+		boundPrevVolumeIdx = 0;
+		hasValidPrevVolume = false;
 	}
 
 	{
@@ -124,7 +182,8 @@ void WindFieldVolume::SetupResources()
 	}
 
 	CompileShaders();
-	resourcesReady = volumeTex && volumeTex->srv && volumeTex->uav &&
+	resourcesReady = volumeTex[0] && volumeTex[0]->srv && volumeTex[0]->uav &&
+	                 volumeTex[1] && volumeTex[1]->srv && volumeTex[1]->uav &&
 	                 debugSliceTex && debugSliceTex->srv && debugSliceTex->uav &&
 	                 impulseBuffer && impulseBuffer->srv &&
 	                 updateCB && windFieldCB && linearClampSampler;
@@ -134,7 +193,8 @@ void WindFieldVolume::SetupResources()
 
 	if (auto* context = globals::d3d::context; context && resourcesReady) {
 		constexpr float kZero[4]{ 0.0f, 0.0f, 0.0f, 0.0f };
-		context->ClearUnorderedAccessViewFloat(volumeTex->uav.get(), kZero);
+		context->ClearUnorderedAccessViewFloat(volumeTex[0]->uav.get(), kZero);
+		context->ClearUnorderedAccessViewFloat(volumeTex[1]->uav.get(), kZero);
 		context->ClearUnorderedAccessViewFloat(debugSliceTex->uav.get(), kZero);
 	}
 }
@@ -168,10 +228,15 @@ void WindFieldVolume::GameReset()
 	}
 	persistentImpulses.clear();
 	actorPrevPositions.clear();
+	actorSmoothedVel.clear();
 	dragonRaceCache.clear();
 	hasPrevPlayerPos = false;
+	smoothedPlayerVel = {};
 	prevPlayerVoiceTimer = 0.0f;
 	lastShoutEventTime = -10.0;
+	hasValidPrevVolume = false;
+	hasSmoothedWeather = false;
+	hasPrevCameraPos = false;
 }
 
 void WindFieldVolume::QueueShoutImpulse(const float3& a_position, const float3& a_direction, float a_strength, float a_radius, float a_lifetime)
@@ -280,8 +345,10 @@ bool WindFieldVolume::IsDragonRace(RE::TESRace* a_race)
 void WindFieldVolume::GatherActorImpulses(const float3& a_cameraPos, float a_halfExtentXY, float a_dt, std::vector<ActiveImpulse>& a_outTransient)
 {
 	const float invDt = a_dt > 1e-4f ? (1.0f / a_dt) : 0.0f;
+	const float velAlpha = ExpAlpha(a_dt, 0.14f);
 
-	// 1. Player movement wake and shout cooldown fallback detection
+	// 1. Player movement wake (exponentially smoothed velocity + C1 ramp so wakes never pop at walk speed)
+	// and shout cooldown fallback detection.
 	if (auto* player = RE::PlayerCharacter::GetSingleton(); player && player->Is3DLoaded()) {
 		const RE::NiPoint3 posNI = player->GetPosition();
 		const float3 pos{ posNI.x, posNI.y, posNI.z };
@@ -289,21 +356,37 @@ void WindFieldVolume::GatherActorImpulses(const float3& a_cameraPos, float a_hal
 		if (hasPrevPlayerPos && invDt > 0.0f) {
 			const float3 delta{ pos.x - prevPlayerPos.x, pos.y - prevPlayerPos.y, pos.z - prevPlayerPos.z };
 			const float distSq = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
-			if (distSq > 1.0f && distSq < kTeleportThreshold * kTeleportThreshold) {
-				const float speed = std::sqrt(distSq) * invDt;
-				if (speed > 150.0f) {
-					ActiveImpulse wake{};
-					wake.kind = ImpulseKind::ActorWake;
-					wake.position = { pos.x, pos.y, pos.z + 55.0f };
-					wake.direction = SafeNormalize(delta);
-					wake.radius = std::clamp(170.0f + speed * 0.24f, 170.0f, 340.0f);
-					wake.strength = std::clamp((speed - 110.0f) * 0.026f, 1.5f, 15.0f);
-					wake.age = 0.0f;
-					wake.lifetime = 1.0f;
-					a_outTransient.push_back(wake);
-				}
+			if (distSq < kTeleportThreshold * kTeleportThreshold) {
+				const float3 instVel{ delta.x * invDt, delta.y * invDt, delta.z * invDt };
+				smoothedPlayerVel = {
+					std::lerp(smoothedPlayerVel.x, instVel.x, velAlpha),
+					std::lerp(smoothedPlayerVel.y, instVel.y, velAlpha),
+					std::lerp(smoothedPlayerVel.z, instVel.z, velAlpha)
+				};
+			} else {
+				smoothedPlayerVel = {};
 			}
+		} else if (!hasPrevPlayerPos) {
+			smoothedPlayerVel = {};
 		}
+
+		const float smoothedSpeed = std::sqrt(
+			smoothedPlayerVel.x * smoothedPlayerVel.x +
+			smoothedPlayerVel.y * smoothedPlayerVel.y +
+			smoothedPlayerVel.z * smoothedPlayerVel.z);
+		const float wakeWeight = Smoothstep(110.0f, 260.0f, smoothedSpeed);
+		if (wakeWeight > 1e-3f) {
+			ActiveImpulse wake{};
+			wake.kind = ImpulseKind::ActorWake;
+			wake.position = { pos.x, pos.y, pos.z + 55.0f };
+			wake.direction = SafeNormalize(smoothedPlayerVel);
+			wake.radius = std::clamp(170.0f + smoothedSpeed * 0.24f, 170.0f, 340.0f);
+			wake.strength = wakeWeight * std::clamp(2.5f + (smoothedSpeed - 110.0f) * 0.028f, 2.5f, 13.0f);
+			wake.age = 0.0f;
+			wake.lifetime = 1.0f;
+			a_outTransient.push_back(wake);
+		}
+
 		prevPlayerPos = pos;
 		hasPrevPlayerPos = true;
 
@@ -332,6 +415,7 @@ void WindFieldVolume::GatherActorImpulses(const float3& a_cameraPos, float a_hal
 		prevPlayerVoiceTimer = voiceTimer;
 	} else {
 		hasPrevPlayerPos = false;
+		smoothedPlayerVel = {};
 		prevPlayerVoiceTimer = 0.0f;
 	}
 
@@ -342,7 +426,10 @@ void WindFieldVolume::GatherActorImpulses(const float3& a_cameraPos, float a_hal
 
 	const float maxDistSq = a_halfExtentXY * a_halfExtentXY;
 	std::unordered_map<RE::FormID, float3> nextActorPositions;
-	nextActorPositions.reserve(std::min<size_t>(processLists->highActorHandles.size(), kMaxActorsScanned));
+	std::unordered_map<RE::FormID, float3> nextActorSmoothedVel;
+	const size_t reserveCount = std::min<size_t>(processLists->highActorHandles.size(), kMaxActorsScanned);
+	nextActorPositions.reserve(reserveCount);
+	nextActorSmoothedVel.reserve(reserveCount);
 
 	size_t scanned = 0;
 	for (auto& handle : processLists->highActorHandles) {
@@ -371,7 +458,8 @@ void WindFieldVolume::GatherActorImpulses(const float3& a_cameraPos, float a_hal
 
 		if (isFlying || isDragon) {
 			const float seed = static_cast<float>(formID & 0xFFu) * 0.13f;
-			const float wingWave = 0.45f + 0.55f * std::max(0.0f, std::sin(static_cast<float>(simTime) * 5.2f + seed));
+			const float s = 0.5f + 0.5f * std::sin(static_cast<float>(simTime) * 4.8f + seed);
+			const float wingWave = 0.40f + 0.60f * (s * s);
 			ActiveImpulse wing{};
 			wing.kind = ImpulseKind::WingbeatDownwash;
 			wing.position = { pos.x, pos.y, pos.z - 40.0f };
@@ -382,28 +470,44 @@ void WindFieldVolume::GatherActorImpulses(const float3& a_cameraPos, float a_hal
 			wing.lifetime = 1.0f;
 			a_outTransient.push_back(wing);
 		} else if (boundRadius > 75.0f && invDt > 0.0f) {
+			float3 smoothedVel{};
+			if (const auto velIt = actorSmoothedVel.find(formID); velIt != actorSmoothedVel.end())
+				smoothedVel = velIt->second;
+
 			if (const auto it = actorPrevPositions.find(formID); it != actorPrevPositions.end()) {
 				const float3 delta{ pos.x - it->second.x, pos.y - it->second.y, pos.z - it->second.z };
 				const float distSq = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
-				if (distSq > 4.0f && distSq < kTeleportThreshold * kTeleportThreshold) {
-					const float speed = std::sqrt(distSq) * invDt;
-					if (speed > 110.0f) {
-						ActiveImpulse wake{};
-						wake.kind = ImpulseKind::ActorWake;
-						wake.position = { pos.x, pos.y, pos.z + boundRadius * 0.6f };
-						wake.direction = SafeNormalize(delta);
-						wake.radius = std::clamp(boundRadius * 3.0f, 220.0f, 520.0f);
-						wake.strength = std::clamp((speed - 80.0f) * 0.03f * (boundRadius / 85.0f), 2.0f, 20.0f);
-						wake.age = 0.0f;
-						wake.lifetime = 1.0f;
-						a_outTransient.push_back(wake);
-					}
+				if (distSq < kTeleportThreshold * kTeleportThreshold) {
+					const float3 instVel{ delta.x * invDt, delta.y * invDt, delta.z * invDt };
+					smoothedVel = {
+						std::lerp(smoothedVel.x, instVel.x, velAlpha),
+						std::lerp(smoothedVel.y, instVel.y, velAlpha),
+						std::lerp(smoothedVel.z, instVel.z, velAlpha)
+					};
+				} else {
+					smoothedVel = {};
 				}
+			}
+			nextActorSmoothedVel.emplace(formID, smoothedVel);
+
+			const float speed = std::sqrt(smoothedVel.x * smoothedVel.x + smoothedVel.y * smoothedVel.y + smoothedVel.z * smoothedVel.z);
+			const float wakeWeight = Smoothstep(90.0f, 220.0f, speed);
+			if (wakeWeight > 1e-3f) {
+				ActiveImpulse wake{};
+				wake.kind = ImpulseKind::ActorWake;
+				wake.position = { pos.x, pos.y, pos.z + boundRadius * 0.6f };
+				wake.direction = SafeNormalize(smoothedVel);
+				wake.radius = std::clamp(boundRadius * 3.0f, 220.0f, 520.0f);
+				wake.strength = wakeWeight * std::clamp((2.0f + (speed - 90.0f) * 0.03f) * (boundRadius / 85.0f), 2.0f, 18.0f);
+				wake.age = 0.0f;
+				wake.lifetime = 1.0f;
+				a_outTransient.push_back(wake);
 			}
 		}
 	}
 
 	actorPrevPositions.swap(nextActorPositions);
+	actorSmoothedVel.swap(nextActorSmoothedVel);
 }
 
 void WindFieldVolume::UploadImpulses(ID3D11DeviceContext* a_context, const std::vector<ActiveImpulse>& a_combined)
@@ -435,16 +539,18 @@ void WindFieldVolume::DispatchUpdate(ID3D11DeviceContext* a_context, const Updat
 	if (!a_context || !updateCS || !resourcesReady)
 		return;
 
-	// Prevent D3D11 SRV/UAV hazard if the 3D volume remained bound on VS t121 from the previous frame.
+	// Prevent D3D11 SRV/UAV hazard: unbind both current (t121) and previous (t123) volume SRVs on VS
+	// before binding volumeTex[currentVolumeIdx] as CS u0 (leaves t122 untouched for FurShells).
 	ID3D11ShaderResourceView* nullVSSRV = nullptr;
 	a_context->VSSetShaderResources(kVSSRVSlot, 1, &nullVSSRV);
+	a_context->VSSetShaderResources(kVSPrevSRVSlot, 1, &nullVSSRV);
 
 	updateCB->Update(a_updateCB);
 
 	ID3D11Buffer* cbs[1] = { updateCB->CB() };
 	ID3D11ShaderResourceView* srvs[1] = { impulseBuffer->srv.get() };
 	ID3D11UnorderedAccessView* uavs[2] = {
-		volumeTex->uav.get(),
+		volumeTex[currentVolumeIdx]->uav.get(),
 		a_writeDebugSlice ? debugSliceTex->uav.get() : nullptr
 	};
 
@@ -470,23 +576,7 @@ void WindFieldVolume::DispatchUpdate(ID3D11DeviceContext* a_context, const Updat
 
 void WindFieldVolume::Update(const FrameInput& a_input)
 {
-	const float clampedWind = std::clamp(a_input.windSpeed, 0.0f, 1.0f);
-	const float clampedStorm = std::clamp(a_input.storminess, 0.0f, 1.0f);
-
-	// Global meteorological wind vector (m/s): 1.5 m/s gentle calm breeze up to ~20 m/s storm gale
-	const float windSpeedMPS = (a_input.enabled && !a_input.inMenu && !a_input.inInterior) ?
-	                               (1.5f + 10.0f * clampedWind + 8.5f * clampedStorm) :
-	                               0.0f;
-	globalWindVelocity = {
-		std::cos(a_input.windAngle) * windSpeedMPS,
-		std::sin(a_input.windAngle) * windSpeedMPS,
-		0.0f
-	};
-	const float globalGust = (a_input.enabled && !a_input.inMenu && !a_input.inInterior) ?
-	                             std::clamp((0.25f + 0.55f * clampedWind + 0.65f * clampedStorm) * a_input.travellingGustStrength * 0.5f, 0.0f, 2.0f) :
-	                             0.0f;
-
-	const float dt = a_input.paused ? 0.0f : std::clamp(a_input.deltaTime, 0.0f, 0.25f);
+	const float dt = a_input.paused ? 0.0f : std::clamp(a_input.deltaTime, 0.0f, 0.1f);
 	prevSimTime = simTime;
 	simTime += static_cast<double>(dt);
 	// Wrap at a large period to preserve float32 shader precision without visible jumps
@@ -506,6 +596,112 @@ void WindFieldVolume::Update(const FrameInput& a_input)
 	const RE::NiPoint3 eyePosNI = Util::GetEyePosition();
 	const float3 cameraPos{ eyePosNI.x, eyePosNI.y, eyePosNI.z };
 
+	bool cameraTeleported = false;
+	if (hasPrevCameraPos) {
+		const float dx = cameraPos.x - prevCameraPos.x;
+		const float dy = cameraPos.y - prevCameraPos.y;
+		const float dz = cameraPos.z - prevCameraPos.z;
+		cameraTeleported = (dx * dx + dy * dy + dz * dz) > (kCameraTeleportThreshold * kCameraTeleportThreshold);
+	}
+
+	const float targetWind = std::isfinite(a_input.windSpeed) ? std::clamp(a_input.windSpeed, 0.0f, 1.0f) : 0.0f;
+	const float targetStorm = std::isfinite(a_input.storminess) ? std::clamp(a_input.storminess, 0.0f, 1.0f) : 0.0f;
+	const float safeWindAngle = std::isfinite(a_input.windAngle) ? a_input.windAngle : 0.0f;
+	const float2 targetWindDir{ std::cos(safeWindAngle), std::sin(safeWindAngle) };
+	const float targetCurl = std::max(a_input.curlTurbulence, 0.0f);
+	const float targetGust = std::max(a_input.travellingGustStrength, 0.0f);
+	const float targetGrassScale = std::max(a_input.grassWindScale, 0.0f);
+
+	const float2 prevSmoothedDir = smoothedWindDir;
+	const bool resetWeather = !hasSmoothedWeather || cameraTeleported || (a_input.inInterior != prevInInterior);
+	if (resetWeather) {
+		smoothedWindSpeed = targetWind;
+		smoothedStorminess = targetStorm;
+		smoothedWindDir = targetWindDir;
+		smoothedCurlScale = targetCurl;
+		smoothedGustStrength = targetGust;
+		smoothedGrassScale = targetGrassScale;
+		hasSmoothedWeather = true;
+	} else if (dt > 0.0f) {
+		const float alphaWind = ExpAlpha(dt, 1.5f);
+		const float alphaStorm = ExpAlpha(dt, 2.0f);
+		const float alphaDir = ExpAlpha(dt, 3.5f);
+		const float alphaSettings = ExpAlpha(dt, 0.35f);
+
+		smoothedWindSpeed = std::lerp(smoothedWindSpeed, targetWind, alphaWind);
+		smoothedStorminess = std::lerp(smoothedStorminess, targetStorm, alphaStorm);
+		smoothedWindDir = SmoothDirection(smoothedWindDir, targetWindDir, alphaDir);
+		smoothedCurlScale = std::lerp(smoothedCurlScale, targetCurl, alphaSettings);
+		smoothedGustStrength = std::lerp(smoothedGustStrength, targetGust, alphaSettings);
+		smoothedGrassScale = std::lerp(smoothedGrassScale, targetGrassScale, alphaSettings);
+	}
+
+	// Combined meteorological wind activity in [0, 1] so dead-calm clear weather stays peaceful and serene
+	// while breezy, cloudy, rainy, snowy, and stormy weathers ramp smoothly into rich rolling waves.
+	const float windActivity = std::clamp(0.62f * smoothedWindSpeed + 0.55f * smoothedStorminess, 0.0f, 1.0f);
+	const float smoothedWindAngle = std::atan2(smoothedWindDir.y, smoothedWindDir.x);
+
+	// Global meteorological wind vector (m/s): 0.25 m/s serene calm whisper up to ~18 m/s storm gale
+	const float windSpeedMPS = (a_input.enabled && !a_input.inMenu && !a_input.inInterior) ?
+	                               (0.25f + 9.25f * smoothedWindSpeed + 8.5f * smoothedStorminess) :
+	                               0.0f;
+	globalWindVelocity = {
+		smoothedWindDir.x * windSpeedMPS,
+		smoothedWindDir.y * windSpeedMPS,
+		0.0f
+	};
+	// Matches the spatial average (0.375) of the squared travelling wave envelopes in WindFieldUpdateCS
+	const float globalGust = (a_input.enabled && !a_input.inMenu && !a_input.inInterior) ?
+	                             std::clamp(0.375f * smoothedGustStrength * (0.04f + 0.55f * windActivity + 0.65f * smoothedStorminess), 0.0f, 2.0f) :
+	                             0.0f;
+
+	// Continuously integrate curl advection and wave phases in double precision so frequency NEVER drifts
+	// with session uptime, and cancel the world-origin lever arm when smoothedWindDir rotates smoothly.
+	if (dt > 0.0f && !a_input.inInterior) {
+		const double ddt = static_cast<double>(dt);
+		const double advectSpeed = 0.04 + 0.14 * static_cast<double>(windActivity) + 0.08 * static_cast<double>(smoothedStorminess);
+		curlAdvectX += static_cast<double>(smoothedWindDir.x) * advectSpeed * ddt;
+		curlAdvectY += static_cast<double>(smoothedWindDir.y) * advectSpeed * ddt;
+		curlAdvectZ += 0.02 * ddt;
+
+		const double dirX = static_cast<double>(smoothedWindDir.x);
+		const double dirY = static_cast<double>(smoothedWindDir.y);
+		const double perpX = -dirY;
+		const double perpY = dirX;
+
+		double dDirX = 0.0;
+		double dDirY = 0.0;
+		double dPerpX = 0.0;
+		double dPerpY = 0.0;
+		if (!resetWeather) {
+			const double prevDirX = static_cast<double>(prevSmoothedDir.x);
+			const double prevDirY = static_cast<double>(prevSmoothedDir.y);
+			dDirX = dirX - prevDirX;
+			dDirY = dirY - prevDirY;
+			dPerpX = perpX - (-prevDirY);
+			dPerpY = perpY - prevDirX;
+		}
+
+		const double camX = static_cast<double>(cameraPos.x);
+		const double camY = static_cast<double>(cameraPos.y);
+		const double leverDir = camX * dDirX + camY * dDirY;
+		const double leverPerp = camX * dPerpX + camY * dPerpY;
+		const double leverGustAngled = kGustAngledCos * leverDir + kGustAngledSin * leverPerp;
+		const double leverGrassCross = kGrassCrossCos * leverDir + kGrassCrossSin * leverPerp;
+
+		// Synoptic travelling gust fronts (world units/sec): gentle 140 u/s calm swell -> 560 u/s storm gusts
+		const double gustWaveSpeed = 140.0 + 260.0 * static_cast<double>(windActivity) + 160.0 * static_cast<double>(smoothedStorminess);
+		frontWarpPhase = WrapTwoPi(frontWarpPhase + 0.16 * ddt + kGustWarpWavenumber * leverPerp);
+		gustPhasePrimary = WrapTwoPi(gustPhasePrimary + gustWaveSpeed * kGustPrimaryWavenumber * ddt + kGustPrimaryWavenumber * leverDir);
+		gustPhaseSecondary = WrapTwoPi(gustPhaseSecondary + (gustWaveSpeed * 1.18) * kGustSecondaryWavenumber * ddt + kGustSecondaryWavenumber * leverGustAngled);
+
+		// Coherent meadow grass rolling waves: 0.14 Hz serene calm breathing -> 0.51 Hz storm waves
+		const double grassRatePrimary = 0.90 + 1.55 * static_cast<double>(windActivity) + 0.75 * static_cast<double>(smoothedStorminess);
+		const double grassRateSecondary = grassRatePrimary * 0.67;
+		grassWavePhasePrimary = WrapTwoPi(grassWavePhasePrimary + grassRatePrimary * ddt + kGrassMainWavenumber * leverDir);
+		grassWavePhaseSecondary = WrapTwoPi(grassWavePhaseSecondary + grassRateSecondary * ddt + kGrassCrossWavenumber * leverGrassCross);
+	}
+
 	// Snap volume center to integer voxel lattice coordinates so the field never swims as the camera moves
 	const float3 snappedCenter{
 		std::floor(cameraPos.x / voxelSizeWS.x + 0.5f) * voxelSizeWS.x,
@@ -518,27 +714,57 @@ void WindFieldVolume::Update(const FrameInput& a_input)
 		snappedCenter.z - 0.5f * extentWS.z
 	};
 
+	const WindFieldCBData prevFrameCB = cbData;
+	const uint32_t prevFrameVolumeIdx = currentVolumeIdx;
+	const bool resetHistory = !hasValidPrevVolume || cameraTeleported || (a_input.inInterior != prevInInterior);
+
 	cbData.OriginAndStrength = { originWS.x, originWS.y, originWS.z, 1.0f };
 	cbData.InvExtentAndEnabled = { 1.0f / extentWS.x, 1.0f / extentWS.y, 1.0f / extentWS.z, active ? 1.0f : 0.0f };
 	cbData.GlobalWind = { globalWindVelocity.x, globalWindVelocity.y, globalWindVelocity.z, globalGust };
 	cbData.ConsumerScales = {
-		std::max(a_input.grassWindScale, 0.0f),
+		smoothedGrassScale,
 		std::max(a_input.particleWindScale, 0.0f),
 		std::clamp(a_input.treeFieldWeight, 0.0f, 2.0f),
 		static_cast<float>(simTime)
 	};
 	cbData.PrevTimeAndParams = {
 		static_cast<float>(prevSimTime),
-		clampedStorm,
+		smoothedStorminess,
 		a_input.inInterior ? 1.0f : 0.0f,
 		std::max(a_input.impulseStrength, 0.0f)
 	};
-
-	if (windFieldCB)
-		windFieldCB->Update(cbData);
+	cbData.GrassWaveParams = {
+		static_cast<float>(grassWavePhasePrimary),
+		smoothedWindDir.x,
+		smoothedWindDir.y,
+		static_cast<float>(grassWavePhaseSecondary)
+	};
 
 	std::vector<ActiveImpulse> combinedImpulses;
 	if (active) {
+		auto* context = globals::d3d::context;
+		if (context && !resetHistory) {
+			currentVolumeIdx = 1u - currentVolumeIdx;
+		}
+		boundPrevVolumeIdx = resetHistory ? currentVolumeIdx : prevFrameVolumeIdx;
+
+		if (resetHistory) {
+			cbData.PrevOriginAndStrength = cbData.OriginAndStrength;
+			cbData.PrevInvExtentAndEnabled = cbData.InvExtentAndEnabled;
+			cbData.PrevGlobalWind = cbData.GlobalWind;
+			cbData.PrevGrassWaveParams = cbData.GrassWaveParams;
+			cbData.PrevConsumerParams = { cbData.ConsumerScales.x, cbData.PrevTimeAndParams.z, 0.0f, 0.0f };
+		} else {
+			cbData.PrevOriginAndStrength = prevFrameCB.OriginAndStrength;
+			cbData.PrevInvExtentAndEnabled = prevFrameCB.InvExtentAndEnabled;
+			cbData.PrevGlobalWind = prevFrameCB.GlobalWind;
+			cbData.PrevGrassWaveParams = prevFrameCB.GrassWaveParams;
+			cbData.PrevConsumerParams = { prevFrameCB.ConsumerScales.x, prevFrameCB.PrevTimeAndParams.z, 0.0f, 0.0f };
+		}
+
+		if (windFieldCB)
+			windFieldCB->Update(cbData);
+
 		DrainPendingImpulses();
 		if (dt > 0.0f)
 			AdvancePersistentImpulses(dt);
@@ -565,7 +791,6 @@ void WindFieldVolume::Update(const FrameInput& a_input)
 			}
 		}
 
-		auto* context = globals::d3d::context;
 		if (context) {
 			UploadImpulses(context, combinedImpulses);
 
@@ -573,12 +798,12 @@ void WindFieldVolume::Update(const FrameInput& a_input)
 			UpdateCB csData{};
 			csData.VolumeOriginAndTime = { originWS.x, originWS.y, originWS.z, static_cast<float>(simTime) };
 			csData.VoxelSizeAndStrength = { voxelSizeWS.x, voxelSizeWS.y, voxelSizeWS.z, 1.0f };
-			csData.BaseWindAndStorminess = { globalWindVelocity.x, globalWindVelocity.y, globalWindVelocity.z, clampedStorm };
+			csData.BaseWindAndStorminess = { globalWindVelocity.x, globalWindVelocity.y, globalWindVelocity.z, smoothedStorminess };
 			csData.NoiseParams = {
-				std::max(a_input.curlTurbulence, 0.0f),
-				std::max(a_input.travellingGustStrength, 0.0f),
-				clampedWind,
-				a_input.windAngle
+				smoothedCurlScale,
+				smoothedGustStrength,
+				windActivity,
+				smoothedWindAngle
 			};
 			csData.ImpulseAndFlags = {
 				std::max(a_input.impulseStrength, 0.0f),
@@ -590,12 +815,37 @@ void WindFieldVolume::Update(const FrameInput& a_input)
 			csData.VolumeDims[1] = kDimY;
 			csData.VolumeDims[2] = kDimZ;
 			csData.VolumeDims[3] = static_cast<uint32_t>(combinedImpulses.size());
+			csData.CurlAdvectAndWarp = {
+				static_cast<float>(curlAdvectX),
+				static_cast<float>(curlAdvectY),
+				static_cast<float>(curlAdvectZ),
+				static_cast<float>(frontWarpPhase)
+			};
+			csData.GustPhasesAndDir = {
+				static_cast<float>(gustPhasePrimary),
+				static_cast<float>(gustPhaseSecondary),
+				smoothedWindDir.x,
+				smoothedWindDir.y
+			};
 
 			DispatchUpdate(context, csData, writeSlice);
+			hasValidPrevVolume = true;
 		}
 	} else {
+		cbData.PrevOriginAndStrength = cbData.OriginAndStrength;
+		cbData.PrevInvExtentAndEnabled = { cbData.InvExtentAndEnabled.x, cbData.InvExtentAndEnabled.y, cbData.InvExtentAndEnabled.z, 0.0f };
+		cbData.PrevGlobalWind = cbData.GlobalWind;
+		cbData.PrevGrassWaveParams = cbData.GrassWaveParams;
+		cbData.PrevConsumerParams = { cbData.ConsumerScales.x, cbData.PrevTimeAndParams.z, 0.0f, 0.0f };
+		if (windFieldCB)
+			windFieldCB->Update(cbData);
+		hasValidPrevVolume = false;
 		debugSliceRequested = false;
 	}
+
+	prevInInterior = a_input.inInterior;
+	prevCameraPos = cameraPos;
+	hasPrevCameraPos = true;
 
 	debugStats.active = active;
 	debugStats.shaderReady = static_cast<bool>(updateCS) && !shaderCompileFailed;
@@ -604,7 +854,7 @@ void WindFieldVolume::Update(const FrameInput& a_input)
 	debugStats.extentWS = extentWS;
 	debugStats.globalWindMPS = globalWindVelocity;
 	debugStats.globalGust = globalGust;
-	debugStats.windAngleDeg = Util::Units::NormalizeDegrees0To360(Util::Units::RadiansToDegrees(a_input.windAngle));
+	debugStats.windAngleDeg = Util::Units::NormalizeDegrees0To360(Util::Units::RadiansToDegrees(smoothedWindAngle));
 	debugStats.activeImpulseCount = static_cast<uint32_t>(std::min<size_t>(combinedImpulses.size(), kMaxImpulses));
 	for (uint32_t i = 0; i < debugStats.activeImpulseCount; ++i)
 		debugStats.activeImpulses[i] = combinedImpulses[i];
@@ -618,13 +868,18 @@ void WindFieldVolume::BindVS(ID3D11DeviceContext* a_context) const
 	ID3D11Buffer* cb = windFieldCB->CB();
 	a_context->VSSetConstantBuffers(kVSConstantBufferSlot, 1, &cb);
 
-	if (cbData.InvExtentAndEnabled.w > 0.5f && volumeTex && volumeTex->srv && linearClampSampler) {
-		ID3D11ShaderResourceView* srv = volumeTex->srv.get();
+	auto* currTex = volumeTex[currentVolumeIdx].get();
+	auto* prevTex = volumeTex[boundPrevVolumeIdx].get();
+	if (cbData.InvExtentAndEnabled.w > 0.5f && currTex && currTex->srv && prevTex && prevTex->srv && linearClampSampler) {
+		ID3D11ShaderResourceView* currSRV = currTex->srv.get();
+		ID3D11ShaderResourceView* prevSRV = prevTex->srv.get();
 		ID3D11SamplerState* sampler = linearClampSampler.get();
-		a_context->VSSetShaderResources(kVSSRVSlot, 1, &srv);
+		a_context->VSSetShaderResources(kVSSRVSlot, 1, &currSRV);
+		a_context->VSSetShaderResources(kVSPrevSRVSlot, 1, &prevSRV);
 		a_context->VSSetSamplers(kVSSamplerSlot, 1, &sampler);
 	} else {
 		ID3D11ShaderResourceView* nullSRV = nullptr;
 		a_context->VSSetShaderResources(kVSSRVSlot, 1, &nullSRV);
+		a_context->VSSetShaderResources(kVSPrevSRVSlot, 1, &nullSRV);
 	}
 }

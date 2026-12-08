@@ -16,9 +16,11 @@ cbuffer WindFieldUpdateCB : register(b0)
 	float4 VolumeOriginAndTime;    // xyz: snapped world-space min corner, w: simulation time (sec)
 	float4 VoxelSizeAndStrength;   // xyz: voxel world size, w: overall strength multiplier
 	float4 BaseWindAndStorminess;  // xyz: base weather wind velocity (m/s), w: storminess [0, 1]
-	float4 NoiseParams;            // x: curlTurbulence, y: travellingGustStrength, z: windSpeedNorm [0, 1], w: windAngle (rad)
+	float4 NoiseParams;            // x: curlTurbulence, y: travellingGustStrength, z: windActivity [0, 1], w: smoothedWindAngle (rad)
 	float4 ImpulseAndFlags;        // x: impulseStrength, y: inInterior (0/1), z: activeImpulseCount (float/uint), w: debugSliceZ (-1=off)
 	uint4 VolumeDims;              // xyz: 64, 64, 32, w: activeImpulseCount (uint)
+	float4 CurlAdvectAndWarp;      // xyz: CPU-integrated curl advection offset (lattice units), w: CPU-integrated frontWarpPhase (rad)
+	float4 GustPhasesAndDir;       // x: gustPhasePrimary (rad), y: gustPhaseSecondary (rad), z: smoothedWindDir.x, w: smoothedWindDir.y
 };
 
 StructuredBuffer<WindImpulse> Impulses : register(t0);
@@ -171,7 +173,6 @@ void EvaluateImpulse(WindImpulse imp, float3 worldPos, float impulseScale, inout
 		return;
 
 	float3 originWS = VolumeOriginAndTime.xyz;
-	float time = VolumeOriginAndTime.w;
 	float3 voxelSize = VoxelSizeAndStrength.xyz;
 	float overallStrength = VoxelSizeAndStrength.w;
 
@@ -180,8 +181,7 @@ void EvaluateImpulse(WindImpulse imp, float3 worldPos, float impulseScale, inout
 	bool inInterior = ImpulseAndFlags.y > 0.5;
 	float curlScale = NoiseParams.x;
 	float gustStrength = NoiseParams.y;
-	float windNorm = saturate(NoiseParams.z);
-	float windAngle = NoiseParams.w;
+	float windActivity = saturate(NoiseParams.z);
 	float storminess = saturate(BaseWindAndStorminess.w);
 
 	float3 windVel = 0.0.xxx;
@@ -189,47 +189,52 @@ void EvaluateImpulse(WindImpulse imp, float3 worldPos, float impulseScale, inout
 
 	if (!inInterior) {
 		float3 baseWind = BaseWindAndStorminess.xyz;
-		float2 windDir = float2(cos(windAngle), sin(windAngle));
+		float2 windDir = GustPhasesAndDir.zw;
 		float2 windPerp = float2(-windDir.y, windDir.x);
 
-		// 1. Two-octave analytical divergence-free 3D curl noise advected downstream
-		float advectSpeed = 0.10 + 0.24 * windNorm + 0.14 * storminess;
-		float3 advectOffset = float3(windDir * (time * advectSpeed), time * 0.03);
-		float3 pMacro = worldPos * (1.0 / 1024.0) - advectOffset;
-		float3 pMeso = worldPos * (1.0 / 360.0) - advectOffset * 1.85;
+		// 1. Two-octave analytical divergence-free 3D curl noise advected smoothly via CPU-integrated offset.
+		// Wavelengths are clamped above the Nyquist limit of the 64x64x32 grid to eliminate voxel stepping.
+		float3 advectOffset = CurlAdvectAndWarp.xyz;
+		float macroScale = 1.0 / max(1152.0, voxelSize.x * 8.0);
+		float mesoScale = 1.0 / max(640.0, voxelSize.x * 4.5);
+		float3 pMacro = worldPos * macroScale - advectOffset;
+		float3 pMeso = worldPos * mesoScale - advectOffset * 1.65;
 
 		float3 curlMacro = CurlNoise3D(pMacro);
 		float3 curlMeso = CurlNoise3D(pMeso);
-		float3 curlTotal = curlMacro + 0.45 * curlMeso;
-		curlTotal.z *= 0.50;
+		float3 curlTotal = curlMacro + 0.35 * curlMeso;
+		curlTotal.z *= 0.45;
 
-		float curlAmp = curlScale * (1.1 + 3.2 * windNorm + 2.8 * storminess);
+		// Calm-attenuated turbulence: whisper-soft in dead calm, swirling eddies in wind/storms.
+		float curlAmp = curlScale * (0.10 + 1.85 * windActivity + 1.55 * storminess);
 
-		// 2. Travelling synoptic gust wave fronts moving along the weather wind direction
+		// 2. Travelling synoptic gust wave fronts moving along the smoothed weather wind direction.
+		// Uses CPU-integrated, lever-arm-compensated phases wrapped strictly modulo 2*pi (zero drift/pop).
 		float along = dot(worldPos.xy, windDir);
 		float across = dot(worldPos.xy, windPerp);
-		float frontWarp = sin(across * 0.0011 + time * 0.22) * 320.0 + curlMacro.x * 180.0;
-		float waveSpeed = 360.0 + 480.0 * windNorm + 320.0 * storminess;
+		float frontWarp = sin(across * 0.0011 - CurlAdvectAndWarp.w) * 260.0 + curlMacro.x * 140.0;
 
-		float phasePrimary = (along + frontWarp - time * waveSpeed) * 0.00285;
+		float phasePrimary = (along + frontWarp) * 0.0032 - GustPhasesAndDir.x;
 		float sPrimary = saturate(0.5 + 0.5 * sin(phasePrimary));
 		float wavePrimary = sPrimary * sPrimary;
 
-		float alongAngled = dot(worldPos.xy, normalize(windDir + 0.32 * windPerp));
-		float phaseSecondary = (alongAngled - time * (waveSpeed * 1.32)) * 0.0056;
+		// Angled secondary front (~19.3 deg off main wind, matching CPU lever-arm constants in WindFieldVolume.cpp)
+		float2 angledDir = windDir * 0.94385836 + windPerp * 0.33035042;
+		float alongAngled = dot(worldPos.xy, angledDir);
+		float phaseSecondary = alongAngled * 0.0046 - GustPhasesAndDir.y;
 		float sSecondary = saturate(0.5 + 0.5 * sin(phaseSecondary));
-		float waveSecondary = sSecondary * sSecondary * sSecondary;
+		float waveSecondary = sSecondary * sSecondary;
 
-		float gustEnv = (0.65 * wavePrimary + 0.45 * waveSecondary) * gustStrength * (0.35 + 0.55 * windNorm + 0.65 * storminess);
+		float gustEnv = (0.65 * wavePrimary + 0.35 * waveSecondary) * gustStrength * (0.04 + 0.55 * windActivity + 0.65 * storminess);
 
-		// Coherent forward surge + mild crosswind billow inside each travelling gust front
+		// Coherent forward surge + mild crosswind billow (strictly 2*pi-periodic in phasePrimary)
 		float3 gustVec = float3(
-			windDir * (gustEnv * (3.2 + 5.5 * storminess + 3.0 * windNorm)) +
-				windPerp * (sin(phasePrimary * 1.5 + 0.7) * gustEnv * 1.4),
-			sin(phasePrimary * 2.0) * gustEnv * 0.35);
+			windDir * (gustEnv * (2.6 + 5.2 * storminess + 3.2 * windActivity)) +
+				windPerp * (sin(phasePrimary + 0.8) * gustEnv * 0.95),
+			sin(phasePrimary) * gustEnv * 0.22);
 
 		windVel = (baseWind + curlTotal * curlAmp + gustVec) * overallStrength;
-		localGust = saturate(gustEnv + length(curlTotal) * 0.16 * curlScale) * overallStrength;
+		localGust = saturate(gustEnv + length(curlTotal) * 0.12 * curlScale * (0.10 + 0.90 * windActivity)) * overallStrength;
 	}
 
 	// 3. Dynamic impulse ring buffer (player wake, dragon wingbeats, shouts, explosions)

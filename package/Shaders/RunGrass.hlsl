@@ -209,21 +209,22 @@ VS_OUTPUT VanillaVertex(VS_INPUT input)
 #	endif  // GRASS_COLLISION
 
 	precise float3 vanillaWindDisp = CalculateWindDisplacement(input, WindTimer);
+#	ifdef TREE_WIND
+	if (WindField::IsActive() && WindField::PrevTimeAndParams.z < 0.5) {
+		precise float vanillaScale = saturate(1.0 - WindField::ConsumerScales.x);
+		vanillaWindDisp *= vanillaScale;
+	}
+#	endif  // TREE_WIND
 	msPosition.xyz += vanillaWindDisp;
 
 #	ifdef TREE_WIND
 	precise float3 windFieldDisp = 0.0.xxx;
-#		if !defined(RENDER_DEPTH)
-	float3 prevWindFieldDisp = 0.0.xxx;
-#		endif
 	[branch] if (WindField::IsActive() && input.Color.w > 0.0 && WindField::ConsumerScales.x > 0.0)
 	{
-		precise float3 grassWorldPos = mul(World, msPosition).xyz + FrameBuffer::CameraPosAdjust.xyz;
-		precise float4 windSample = WindField::Sample(grassWorldPos);
-		windFieldDisp = WindField::ComputeGrassDisplacement(windSample, grassWorldPos, input.Color.w, WindField::ConsumerScales.w, WindField::ConsumerScales.x);
-#		if !defined(RENDER_DEPTH)
-		prevWindFieldDisp = WindField::ComputeGrassDisplacement(windSample, grassWorldPos, input.Color.w, WindField::PrevTimeAndParams.x, WindField::ConsumerScales.x);
-#		endif
+		// Sample at the static clump root position so all vertices of a clump bend cohesively with zero tearing.
+		precise float3 clumpWorldPos = mul(World, float4(input.InstanceData1.xyz, 1.0)).xyz + FrameBuffer::CameraPosAdjust.xyz;
+		precise float4 windSample = WindField::Sample(clumpWorldPos);
+		windFieldDisp = WindField::ComputeGrassDisplacement(windSample, clumpWorldPos, input.Color.w, WindField::GrassWaveParams, WindField::ConsumerScales.x);
 	}
 	msPosition.xyz += windFieldDisp;
 #	endif  // TREE_WIND
@@ -252,8 +253,21 @@ VS_OUTPUT VanillaVertex(VS_INPUT input)
 #		ifdef GRASS_COLLISION
 	previousMsPosition.xyz += previousDisplacement;
 #		endif  // GRASS_COLLISION
-	previousMsPosition.xyz += CalculateWindDisplacement(input, PreviousWindTimer);
+	float3 prevVanillaWindDisp = CalculateWindDisplacement(input, PreviousWindTimer);
 #		ifdef TREE_WIND
+	if (WindField::WasPreviousActive() && WindField::PrevConsumerParams.y < 0.5) {
+		prevVanillaWindDisp *= saturate(1.0 - WindField::PrevConsumerParams.x);
+	}
+#		endif  // TREE_WIND
+	previousMsPosition.xyz += prevVanillaWindDisp;
+#		ifdef TREE_WIND
+	float3 prevWindFieldDisp = 0.0.xxx;
+	[branch] if (WindField::WasPreviousActive() && input.Color.w > 0.0 && WindField::PrevConsumerParams.x > 0.0)
+	{
+		float3 prevClumpWorldPos = mul(PreviousWorld, float4(input.InstanceData1.xyz, 1.0)).xyz + FrameBuffer::CameraPreviousPosAdjust.xyz;
+		float4 prevWindSample = WindField::SamplePrevious(prevClumpWorldPos);
+		prevWindFieldDisp = WindField::ComputeGrassDisplacement(prevWindSample, prevClumpWorldPos, input.Color.w, WindField::PrevGrassWaveParams, WindField::PrevConsumerParams.x);
+	}
 	previousMsPosition.xyz += prevWindFieldDisp;
 #		endif  // TREE_WIND
 	vsout.PreviousWorldPosition = mul(PreviousWorld, previousMsPosition).xyz;
@@ -326,7 +340,13 @@ VS_OUTPUT main(VS_INPUT input, uint instanceID : SV_InstanceID)
 #		endif
 
 	precise const float vertexTerm = WindVector.z * (0.5 * (input.Color.w * input.Color.w));
-	precise const float3 vanillaWindDisp = float3(WindVector.xy, 0) * (wind.x * vertexTerm);
+	precise float3 vanillaWindDisp = float3(WindVector.xy, 0) * (wind.x * vertexTerm);
+#		ifdef TREE_WIND
+	if (WindField::IsActive() && WindField::PrevTimeAndParams.z < 0.5) {
+		precise float vanillaScale = saturate(1.0 - WindField::ConsumerScales.x);
+		vanillaWindDisp *= vanillaScale;
+	}
+#		endif  // TREE_WIND
 	msPosition.xyz += vanillaWindDisp;
 	// Convert to camera-relative coordinates before applying 3D wind displacement so small
 	// displacements keep full float32 precision against large world coordinates, and mark the
@@ -334,17 +354,13 @@ VS_OUTPUT main(VS_INPUT input, uint instanceID : SV_InstanceID)
 	precise float3 eyeRel = msPosition.xyz - FrameBuffer::CameraPosAdjust.xyz;
 #		ifdef TREE_WIND
 	precise float3 windFieldDisp = 0.0.xxx;
-#			if !defined(RENDER_DEPTH)
-	float3 prevWindFieldDisp = 0.0.xxx;
-#			endif
+	// Sample at the static clump root position (input.InstanceData1.xyz + origin) so every vertex
+	// of a clump bends cohesively with zero intra-clump tearing or displacement feedback.
+	precise float3 clumpWorldPos = input.InstanceData1.xyz + origin;
 	[branch] if (WindField::IsActive() && input.Color.w > 0.0 && WindField::ConsumerScales.x > 0.0)
 	{
-		// msPosition.xyz already includes the group origin and is in absolute world space.
-		precise float4 windSample = WindField::Sample(msPosition.xyz);
-		windFieldDisp = WindField::ComputeGrassDisplacement(windSample, msPosition.xyz, input.Color.w, WindField::ConsumerScales.w, WindField::ConsumerScales.x);
-#			if !defined(RENDER_DEPTH)
-		prevWindFieldDisp = WindField::ComputeGrassDisplacement(windSample, msPosition.xyz, input.Color.w, WindField::PrevTimeAndParams.x, WindField::ConsumerScales.x);
-#			endif
+		precise float4 windSample = WindField::Sample(clumpWorldPos);
+		windFieldDisp = WindField::ComputeGrassDisplacement(windSample, clumpWorldPos, input.Color.w, WindField::GrassWaveParams, WindField::ConsumerScales.x);
 	}
 	eyeRel += windFieldDisp;
 #		endif  // TREE_WIND
@@ -354,9 +370,21 @@ VS_OUTPUT main(VS_INPUT input, uint instanceID : SV_InstanceID)
 #		if defined(RENDER_DEPTH)
 	vsout.Fade = fade;
 #		else
-	previousMsPosition.xyz += float3(WindVector.xy, 0) * (wind.y * vertexTerm);
+	float3 prevVanillaWindDisp = float3(WindVector.xy, 0) * (wind.y * vertexTerm);
+#			ifdef TREE_WIND
+	if (WindField::WasPreviousActive() && WindField::PrevConsumerParams.y < 0.5) {
+		prevVanillaWindDisp *= saturate(1.0 - WindField::PrevConsumerParams.x);
+	}
+#			endif  // TREE_WIND
+	previousMsPosition.xyz += prevVanillaWindDisp;
 	float3 prevEyeRel = previousMsPosition.xyz - FrameBuffer::CameraPreviousPosAdjust.xyz;
 #			ifdef TREE_WIND
+	float3 prevWindFieldDisp = 0.0.xxx;
+	[branch] if (WindField::WasPreviousActive() && input.Color.w > 0.0 && WindField::PrevConsumerParams.x > 0.0)
+	{
+		float4 prevWindSample = WindField::SamplePrevious(clumpWorldPos);
+		prevWindFieldDisp = WindField::ComputeGrassDisplacement(prevWindSample, clumpWorldPos, input.Color.w, WindField::PrevGrassWaveParams, WindField::PrevConsumerParams.x);
+	}
 	prevEyeRel += prevWindFieldDisp;
 #			endif  // TREE_WIND
 	vsout.Color = float4(input.InstanceData1.www * input.Color.xyz, fade);

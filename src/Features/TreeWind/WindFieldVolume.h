@@ -16,13 +16,19 @@
  */
 struct alignas(16) WindFieldCBData
 {
-	float4 OriginAndStrength{ 0.0f, 0.0f, 0.0f, 1.0f };    // xyz: snapped world-space min corner, w: overall field strength
-	float4 InvExtentAndEnabled{ 0.0f, 0.0f, 0.0f, 0.0f };  // xyz: 1.0 / volumeWorldExtent, w: 1.0 when active
-	float4 GlobalWind{ 0.0f, 0.0f, 0.0f, 0.0f };           // xyz: live global wind velocity (m/s), w: global gust intensity
-	float4 ConsumerScales{ 1.0f, 1.0f, 1.0f, 0.0f };       // x: grassWindScale, y: particleWindScale, z: treeFieldWeight, w: time (sec)
-	float4 PrevTimeAndParams{ 0.0f, 0.0f, 0.0f, 1.0f };    // x: prevTime (sec), y: storminess [0, 1], z: inInterior (0/1), w: impulseStrength
+	float4 OriginAndStrength{ 0.0f, 0.0f, 0.0f, 1.0f };        // xyz: snapped world-space min corner, w: overall field strength
+	float4 InvExtentAndEnabled{ 0.0f, 0.0f, 0.0f, 0.0f };      // xyz: 1.0 / volumeWorldExtent, w: 1.0 when active
+	float4 GlobalWind{ 0.0f, 0.0f, 0.0f, 0.0f };               // xyz: live global wind velocity (m/s), w: global gust intensity
+	float4 ConsumerScales{ 1.0f, 1.0f, 1.0f, 0.0f };           // x: grassWindScale, y: particleWindScale, z: treeFieldWeight, w: time (sec)
+	float4 PrevTimeAndParams{ 0.0f, 0.0f, 0.0f, 1.0f };        // x: prevTime (sec), y: storminess [0, 1], z: inInterior (0/1), w: impulseStrength
+	float4 GrassWaveParams{ 0.0f, 1.0f, 0.0f, 0.0f };          // x: primaryWavePhase (rad), y: waveDir.x, z: waveDir.y, w: secondaryWavePhase (rad)
+	float4 PrevOriginAndStrength{ 0.0f, 0.0f, 0.0f, 1.0f };    // xyz: prev frame snapped origin, w: prev overall field strength
+	float4 PrevInvExtentAndEnabled{ 0.0f, 0.0f, 0.0f, 0.0f };  // xyz: prev frame 1.0 / extent, w: prev active (0/1)
+	float4 PrevGlobalWind{ 0.0f, 0.0f, 0.0f, 0.0f };           // xyz: prev global wind velocity (m/s), w: prev global gust intensity
+	float4 PrevGrassWaveParams{ 0.0f, 1.0f, 0.0f, 0.0f };      // x: prev primaryWavePhase (rad), y: prev waveDir.x, z: prev waveDir.y, w: prev secondaryWavePhase (rad)
+	float4 PrevConsumerParams{ 1.0f, 0.0f, 0.0f, 0.0f };       // x: prev grassWindScale, y: prev inInterior (0/1), z: unused, w: unused
 };
-static_assert(sizeof(WindFieldCBData) == 80 && sizeof(WindFieldCBData) % 16 == 0);
+static_assert(sizeof(WindFieldCBData) == 176 && sizeof(WindFieldCBData) % 16 == 0);
 
 /**
  * @brief Manages the camera-snapped 64x64x32 3D curl-noise wind field volume and dynamic impulse ring buffer.
@@ -40,6 +46,7 @@ public:
 
 	static constexpr UINT kVSConstantBufferSlot = 11;
 	static constexpr UINT kVSSRVSlot = 121;
+	static constexpr UINT kVSPrevSRVSlot = 123;
 	static constexpr UINT kVSSamplerSlot = 15;
 
 	enum class ImpulseKind : uint32_t
@@ -68,8 +75,10 @@ public:
 		float4 NoiseParams{};
 		float4 ImpulseAndFlags{};
 		uint32_t VolumeDims[4]{ kDimX, kDimY, kDimZ, 0 };
+		float4 CurlAdvectAndWarp{};
+		float4 GustPhasesAndDir{};
 	};
-	static_assert(sizeof(UpdateCB) == 96 && sizeof(UpdateCB) % 16 == 0);
+	static_assert(sizeof(UpdateCB) == 128 && sizeof(UpdateCB) % 16 == 0);
 
 	/** @brief CPU-side active impulse entry used for lifetime updates and debug inspection. */
 	struct ActiveImpulse
@@ -132,7 +141,7 @@ public:
 	/** @brief Advances simulation time, gathers actor/event impulses, and dispatches WindFieldUpdateCS. */
 	void Update(const FrameInput& a_input);
 
-	/** @brief Binds the shared WindField CB (b11), 3D SRV (t121), and linear clamp sampler (s15) on VS. */
+	/** @brief Binds the shared WindField CB (b11), current/prev 3D SRVs (t121/t123), and linear clamp sampler (s15) on VS. */
 	void BindVS(ID3D11DeviceContext* a_context) const;
 
 	/** @brief Thread-safe queue of a directional shout or spell gust from game-thread event hooks. */
@@ -147,8 +156,8 @@ public:
 	/** @brief Requests that the next compute dispatch populate the 2D debug slice at the given Z index. */
 	void RequestDebugSlice(int a_sliceZ);
 
-	/** @brief Returns the 3D wind field ShaderResourceView, or nullptr if not allocated. */
-	[[nodiscard]] ID3D11ShaderResourceView* GetSRV() const { return volumeTex ? volumeTex->srv.get() : nullptr; }
+	/** @brief Returns the active 3D wind field ShaderResourceView, or nullptr if not allocated. */
+	[[nodiscard]] ID3D11ShaderResourceView* GetSRV() const { return volumeTex[currentVolumeIdx] ? volumeTex[currentVolumeIdx]->srv.get() : nullptr; }
 
 	/** @brief Returns the latest GPU WindFieldCBData snapshot for external consumers. */
 	[[nodiscard]] WindFieldCBData GetCBData() const { return cbData; }
@@ -171,7 +180,15 @@ private:
 	void UploadImpulses(ID3D11DeviceContext* a_context, const std::vector<ActiveImpulse>& a_combined);
 	void DispatchUpdate(ID3D11DeviceContext* a_context, const UpdateCB& a_updateCB, bool a_writeDebugSlice);
 
-	std::unique_ptr<Texture3D> volumeTex;
+	// Double-buffered 3D wind volumes: currentVolumeIdx is written this frame while boundPrevVolumeIdx holds last frame verbatim for exact motion vectors.
+	std::array<std::unique_ptr<Texture3D>, 2> volumeTex;
+	uint32_t currentVolumeIdx = 0;
+	uint32_t boundPrevVolumeIdx = 0;
+	bool hasValidPrevVolume = false;
+	bool prevInInterior = false;
+	bool hasPrevCameraPos = false;
+	float3 prevCameraPos{};
+
 	std::unique_ptr<Texture2D> debugSliceTex;
 	std::unique_ptr<Buffer> impulseBuffer;
 	std::unique_ptr<ConstantBuffer> updateCB;
@@ -188,6 +205,25 @@ private:
 	double simTime = 0.0;
 	double prevSimTime = 0.0;
 
+	// Exponentially smoothed weather & settings state (prevents pops on weather transitions / slider drags)
+	bool hasSmoothedWeather = false;
+	float smoothedWindSpeed = 0.0f;
+	float smoothedStorminess = 0.0f;
+	float2 smoothedWindDir{ 1.0f, 0.0f };
+	float smoothedCurlScale = 1.0f;
+	float smoothedGustStrength = 1.0f;
+	float smoothedGrassScale = 1.0f;
+
+	// Continuously integrated curl advection & wave phases (eliminates raw time * varFreq phase drift / jitter)
+	double curlAdvectX = 0.0;
+	double curlAdvectY = 0.0;
+	double curlAdvectZ = 0.0;
+	double frontWarpPhase = 0.0;
+	double gustPhasePrimary = 0.0;
+	double gustPhaseSecondary = 0.0;
+	double grassWavePhasePrimary = 0.0;
+	double grassWavePhaseSecondary = 0.0;
+
 	// Persistent event impulses (shouts, explosions, debug test gusts)
 	std::vector<ActiveImpulse> persistentImpulses;
 	std::mutex pendingMutex;
@@ -195,9 +231,11 @@ private:
 
 	// Lightweight per-actor velocity and dragon-race tracking (render thread only)
 	std::unordered_map<RE::FormID, float3> actorPrevPositions;
+	std::unordered_map<RE::FormID, float3> actorSmoothedVel;
 	std::unordered_map<RE::FormID, bool> dragonRaceCache;
 	bool hasPrevPlayerPos = false;
 	float3 prevPlayerPos{};
+	float3 smoothedPlayerVel{};
 	float prevPlayerVoiceTimer = 0.0f;
 	double lastShoutEventTime = -10.0;
 
