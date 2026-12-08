@@ -75,24 +75,25 @@ namespace TreeWind
 
 	float2 GetOffset(float3 positionMS, float3 worldPosAbs, float phase, uint vertexID, float nearScale)
 	{
-		float4 data = VertexData.Load(vertexID);
-		float bend = Shape.y > 0.5 ? pow(saturate(data.x), max(Shape.x, 0.05)) : 1.0;
-		float scale = bend * data.z * nearScale;
-		float2 offset = Sway(positionMS, phase + data.y * Shape.w) * scale;
+		precise float4 data = VertexData.Load(vertexID);
+		precise float bend = Shape.y > 0.5 ? pow(saturate(data.x), max(Shape.x, 0.05)) : 1.0;
+		precise float scale = bend * data.z * nearScale;
+		precise float2 offset = Sway(positionMS, phase + data.y * Shape.w) * scale;
 
 		// A rare, short, strong gust per tree
-		float gustPulse = pow(saturate(sin(phase * 0.23 + data.y * 37.0 + dot(positionMS.xy, float2(0.00031, 0.00027)))), max(Gusts.y, 1.0));
+		precise float gustPulse = pow(saturate(sin(phase * 0.23 + data.y * 37.0 + dot(positionMS.xy, float2(0.00031, 0.00027)))), max(Gusts.y, 1.0));
 		offset *= 1.0 + Gusts.x * gustPulse;
 
-		float gustMult, flutterMult;
-		float2 fieldPush;
+		precise float gustMult, flutterMult;
+		precise float2 fieldPush;
 		EvaluateWindFieldModulation(worldPosAbs, scale, gustMult, flutterMult, fieldPush);
 		offset = offset * gustMult + fieldPush;
 
 		// Branch-tip flutter on a share of the trees, with its own fast timing per vertex
-		float h = frac(vertexID * 0.61803399) * 6.2831853;
-		float flutter = (frac(data.y * 7.31) < Detail.x) ? sin(phase * Detail.y + h) * Params.x * Shape.z * saturate(data.w) * scale * flutterMult : 0.0;
-		return offset + float2(sin(h), cos(h)) * flutter;
+		precise float h = frac(vertexID * 0.61803399) * 6.2831853;
+		precise float flutter = (frac(data.y * 7.31) < Detail.x) ? sin(phase * Detail.y + h) * Params.x * Shape.z * saturate(data.w) * scale * flutterMult : 0.0;
+		precise float2 result = offset + float2(sin(h), cos(h)) * flutter;
+		return result;
 	}
 
 	// Standard tree LOD: one billboard per tree, so the instance gives the tree's foot and size directly.
@@ -112,8 +113,8 @@ namespace TreeWind
 		precise float gustPulse = pow(saturate(sin(phase * 0.23 + random * 37.0 + dot(a_footWS.xy, float2(0.00031, 0.00027)))), max(Gusts.y, 1.0));
 		precise float2 result = offset * (1.0 + Gusts.x * gustPulse);
 
-		float gustMult, flutterMult;
-		float2 fieldPush;
+		precise float gustMult, flutterMult;
+		precise float2 fieldPush;
 		EvaluateWindFieldModulation(a_footAbsWS, totalScale, gustMult, flutterMult, fieldPush);
 		result = result * gustMult + fieldPush;
 		return result;

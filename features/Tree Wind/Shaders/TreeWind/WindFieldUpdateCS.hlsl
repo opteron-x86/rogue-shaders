@@ -212,11 +212,13 @@ void EvaluateImpulse(WindImpulse imp, float3 worldPos, float impulseScale, inout
 		float waveSpeed = 360.0 + 480.0 * windNorm + 320.0 * storminess;
 
 		float phasePrimary = (along + frontWarp - time * waveSpeed) * 0.00285;
-		float wavePrimary = pow(0.5 + 0.5 * sin(phasePrimary), 2.0);
+		float sPrimary = saturate(0.5 + 0.5 * sin(phasePrimary));
+		float wavePrimary = sPrimary * sPrimary;
 
 		float alongAngled = dot(worldPos.xy, normalize(windDir + 0.32 * windPerp));
 		float phaseSecondary = (alongAngled - time * (waveSpeed * 1.32)) * 0.0056;
-		float waveSecondary = pow(0.5 + 0.5 * sin(phaseSecondary), 3.0);
+		float sSecondary = saturate(0.5 + 0.5 * sin(phaseSecondary));
+		float waveSecondary = sSecondary * sSecondary * sSecondary;
 
 		float gustEnv = (0.65 * wavePrimary + 0.45 * waveSecondary) * gustStrength * (0.35 + 0.55 * windNorm + 0.65 * storminess);
 
@@ -241,8 +243,8 @@ void EvaluateImpulse(WindImpulse imp, float3 worldPos, float impulseScale, inout
 	}
 
 	// Keep FP16 values strictly bounded and NaN-free
-	windVel = clamp(windVel, -80.0.xxx, 80.0.xxx);
-	localGust = clamp(localGust, 0.0, 4.0);
+	windVel = all(isfinite(windVel)) ? clamp(windVel, -80.0.xxx, 80.0.xxx) : 0.0.xxx;
+	localGust = isfinite(localGust) ? clamp(localGust, 0.0, 4.0) : 0.0;
 
 	WindFieldOut[dtid] = float4(windVel, localGust);
 

@@ -135,10 +135,12 @@ cbuffer cb8 : register(b8)
 
 float3 CalculateWindDisplacement(VS_INPUT input, float windTimer)
 {
-	float windPower = WindVector.z * (GrassInstance::WindScalar(input.InstanceData1.xy, windTimer) *
-										 (0.5 * (input.Color.w * input.Color.w)));
+	precise float windScalar = GrassInstance::WindScalar(input.InstanceData1.xy, windTimer);
+	precise float weightTerm = 0.5 * (input.Color.w * input.Color.w);
+	precise float windPower = WindVector.z * (windScalar * weightTerm);
+	precise float3 disp = float3(WindVector.xy, 0) * windPower;
 
-	return float3(WindVector.xy, 0) * windPower;
+	return disp;
 }
 
 #	ifdef GRASS_LIGHTING
@@ -159,20 +161,20 @@ float4 GetMSPosition(VS_INPUT input, float3x3 world3x3)
 float4 GetMSPosition(VS_INPUT input)
 #	endif
 {
-	float3 inputPosition = input.Position.xyz * (input.InstanceData4.yyy * ScaleMask.xyz + float3(1, 1, 1));
+	precise float3 inputPosition = input.Position.xyz * (input.InstanceData4.yyy * ScaleMask.xyz + float3(1, 1, 1));
 
 #	ifdef GRASS_LIGHTING
-	float3 transformedPosition = mul(world3x3, inputPosition);
-	float4 msPosition;
+	precise float3 transformedPosition = mul(world3x3, inputPosition);
+	precise float4 msPosition;
 	msPosition.xyz = input.InstanceData1.xyz + transformedPosition;
 #	else
-	float3 instancePosition;
+	precise float3 instancePosition;
 	instancePosition.z = dot(
 		float3(input.InstanceData4.x, input.InstanceData2.w, input.InstanceData3.w), inputPosition);
 	instancePosition.x = dot(input.InstanceData2.xyz, inputPosition);
 	instancePosition.y = dot(input.InstanceData3.xyz, inputPosition);
 
-	float4 msPosition;
+	precise float4 msPosition;
 	msPosition.xyz = input.InstanceData1.xyz + instancePosition;
 #	endif
 	msPosition.w = 1;
@@ -187,9 +189,9 @@ VS_OUTPUT VanillaVertex(VS_INPUT input)
 
 #	ifdef GRASS_LIGHTING
 	float3x3 world3x3 = float3x3(input.InstanceData2.xyz, input.InstanceData3.xyz, float3(input.InstanceData4.x, input.InstanceData2.w, input.InstanceData3.w));
-	float4 msPosition = GetMSPosition(input, world3x3);
+	precise float4 msPosition = GetMSPosition(input, world3x3);
 #	else
-	float4 msPosition = GetMSPosition(input);
+	precise float4 msPosition = GetMSPosition(input);
 #	endif
 
 #	if !defined(RENDER_DEPTH)
@@ -206,17 +208,18 @@ VS_OUTPUT VanillaVertex(VS_INPUT input)
 	msPosition.xyz += displacement;
 #	endif  // GRASS_COLLISION
 
-	msPosition.xyz += CalculateWindDisplacement(input, WindTimer);
+	precise float3 vanillaWindDisp = CalculateWindDisplacement(input, WindTimer);
+	msPosition.xyz += vanillaWindDisp;
 
 #	ifdef TREE_WIND
-	float3 windFieldDisp = 0.0.xxx;
+	precise float3 windFieldDisp = 0.0.xxx;
 #		if !defined(RENDER_DEPTH)
 	float3 prevWindFieldDisp = 0.0.xxx;
 #		endif
 	[branch] if (WindField::IsActive() && input.Color.w > 0.0 && WindField::ConsumerScales.x > 0.0)
 	{
-		float3 grassWorldPos = mul(World, msPosition).xyz + FrameBuffer::CameraPosAdjust.xyz;
-		float4 windSample = WindField::Sample(grassWorldPos);
+		precise float3 grassWorldPos = mul(World, msPosition).xyz + FrameBuffer::CameraPosAdjust.xyz;
+		precise float4 windSample = WindField::Sample(grassWorldPos);
 		windFieldDisp = WindField::ComputeGrassDisplacement(windSample, grassWorldPos, input.Color.w, WindField::ConsumerScales.w, WindField::ConsumerScales.x);
 #		if !defined(RENDER_DEPTH)
 		prevWindFieldDisp = WindField::ComputeGrassDisplacement(windSample, grassWorldPos, input.Color.w, WindField::PrevTimeAndParams.x, WindField::ConsumerScales.x);
@@ -225,7 +228,7 @@ VS_OUTPUT VanillaVertex(VS_INPUT input)
 	msPosition.xyz += windFieldDisp;
 #	endif  // TREE_WIND
 
-	float4 projSpacePosition = mul(WorldViewProj, msPosition);
+	precise float4 projSpacePosition = mul(WorldViewProj, msPosition);
 	vsout.HPosition = projSpacePosition;
 	vsout.TexCoord = input.TexCoord.xy;
 
@@ -297,9 +300,9 @@ VS_OUTPUT main(VS_INPUT input, uint instanceID : SV_InstanceID)
 
 #		ifdef GRASS_LIGHTING
 	float3x3 world3x3 = float3x3(input.InstanceData2.xyz, input.InstanceData3.xyz, float3(input.InstanceData4.x, input.InstanceData2.w, input.InstanceData3.w));
-	float4 msPosition = GetMSPosition(input, world3x3);
+	precise float4 msPosition = GetMSPosition(input, world3x3);
 #		else
-	float4 msPosition = GetMSPosition(input);
+	precise float4 msPosition = GetMSPosition(input);
 #		endif
 	msPosition.xyz += origin;
 
@@ -322,34 +325,39 @@ VS_OUTPUT main(VS_INPUT input, uint instanceID : SV_InstanceID)
 	}
 #		endif
 
-	const float vertexTerm = WindVector.z * (0.5 * (input.Color.w * input.Color.w));
-	msPosition.xyz += float3(WindVector.xy, 0) * (wind.x * vertexTerm);
+	precise const float vertexTerm = WindVector.z * (0.5 * (input.Color.w * input.Color.w));
+	precise const float3 vanillaWindDisp = float3(WindVector.xy, 0) * (wind.x * vertexTerm);
+	msPosition.xyz += vanillaWindDisp;
+	// Convert to camera-relative coordinates before applying 3D wind displacement so small
+	// displacements keep full float32 precision against large world coordinates, and mark the
+	// entire HPosition chain precise so RENDER_DEPTH and color passes stay bit-exact for Early-Z.
+	precise float3 eyeRel = msPosition.xyz - FrameBuffer::CameraPosAdjust.xyz;
 #		ifdef TREE_WIND
-	float3 windFieldDisp = 0.0.xxx;
+	precise float3 windFieldDisp = 0.0.xxx;
 #			if !defined(RENDER_DEPTH)
 	float3 prevWindFieldDisp = 0.0.xxx;
 #			endif
 	[branch] if (WindField::IsActive() && input.Color.w > 0.0 && WindField::ConsumerScales.x > 0.0)
 	{
 		// msPosition.xyz already includes the group origin and is in absolute world space.
-		float4 windSample = WindField::Sample(msPosition.xyz);
+		precise float4 windSample = WindField::Sample(msPosition.xyz);
 		windFieldDisp = WindField::ComputeGrassDisplacement(windSample, msPosition.xyz, input.Color.w, WindField::ConsumerScales.w, WindField::ConsumerScales.x);
 #			if !defined(RENDER_DEPTH)
 		prevWindFieldDisp = WindField::ComputeGrassDisplacement(windSample, msPosition.xyz, input.Color.w, WindField::PrevTimeAndParams.x, WindField::ConsumerScales.x);
 #			endif
 	}
-	msPosition.xyz += windFieldDisp;
+	eyeRel += windFieldDisp;
 #		endif  // TREE_WIND
-	const float3 eyeRel = msPosition.xyz - FrameBuffer::CameraPosAdjust.xyz;
-	const float4 projSpacePosition = mul(FrameBuffer::CameraViewProj, float4(eyeRel, 1.0));
+	precise const float4 projSpacePosition = mul(FrameBuffer::CameraViewProj, float4(eyeRel, 1.0));
 	vsout.HPosition = projSpacePosition;
 
 #		if defined(RENDER_DEPTH)
 	vsout.Fade = fade;
 #		else
 	previousMsPosition.xyz += float3(WindVector.xy, 0) * (wind.y * vertexTerm);
+	float3 prevEyeRel = previousMsPosition.xyz - FrameBuffer::CameraPreviousPosAdjust.xyz;
 #			ifdef TREE_WIND
-	previousMsPosition.xyz += prevWindFieldDisp;
+	prevEyeRel += prevWindFieldDisp;
 #			endif  // TREE_WIND
 	vsout.Color = float4(input.InstanceData1.www * input.Color.xyz, fade);
 #			ifndef GRASS_LIGHTING
@@ -357,7 +365,7 @@ VS_OUTPUT main(VS_INPUT input, uint instanceID : SV_InstanceID)
 	vsout.DirLightAngle = dot(DirLightDirection.xyz, instanceNormal);
 #			endif
 	vsout.WorldPosition = eyeRel;
-	vsout.PreviousWorldPosition = previousMsPosition.xyz - FrameBuffer::CameraPreviousPosAdjust.xyz;
+	vsout.PreviousWorldPosition = prevEyeRel;
 	vsout.IsFar = (flags & GrassInstance::FlagSimpleShading) ? 1.0 : 0.0;
 	vsout.LodTier = (float)(flags >> GrassInstance::FlagTierShift);
 #			ifdef GRASS_LIGHTING

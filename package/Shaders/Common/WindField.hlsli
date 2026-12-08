@@ -29,6 +29,7 @@ namespace WindField
 
 	// Samples the camera-snapped 3D wind volume at an absolute world-space position and blends smoothly
 	// to fallbackWind across a 12% border margin so distant geometry outside the volume has zero seam.
+	// Uses precise math throughout so RENDER_DEPTH and color passes sample bit-identically.
 	float4 SampleWindVolume(
 		Texture3D<float4> windTex,
 		SamplerState linearClamp,
@@ -37,34 +38,40 @@ namespace WindField
 		float3 invExtent,
 		float4 fallbackWind)
 	{
-		float3 uvw = (worldPos - originWS) * invExtent;
-		float3 edge = min(uvw, 1.0 - uvw);
-		float minEdge = min(edge.x, min(edge.y, edge.z));
-		[branch] if (minEdge <= 0.0)
+		precise float3 uvw = (worldPos - originWS) * invExtent;
+		precise float3 edge = min(uvw, 1.0 - uvw);
+		precise float minEdge = min(edge.x, min(edge.y, edge.z));
+		precise float4 result = fallbackWind;
+		[branch] if (minEdge > 0.0)
 		{
-			return fallbackWind;
+			precise float4 sampled = windTex.SampleLevel(linearClamp, uvw, 0.0);
+			sampled = all(isfinite(sampled)) ? sampled : fallbackWind;
+			precise float blend = smoothstep(0.0, 0.12, minEdge);
+			result = lerp(fallbackWind, sampled, blend);
 		}
-		float4 sampled = windTex.SampleLevel(linearClamp, uvw, 0.0);
-		float blend = smoothstep(0.0, 0.12, minEdge);
-		return lerp(fallbackWind, sampled, blend);
+		return result;
 	}
 
 #if defined(VSHADER)
 	float4 Sample(float3 worldPos)
 	{
-		return SampleWindVolume(
+		precise float4 result = SampleWindVolume(
 			WindFieldTex,
 			WindFieldSampler,
 			worldPos,
 			OriginAndStrength.xyz,
 			InvExtentAndEnabled.xyz,
 			GlobalWind);
+		return result;
 	}
 #endif
 
 	// Computes 3D grass blade displacement from a sampled wind vector (m/s) + gust scalar.
 	// Uses quadratic blade stiffness (roots anchored) and soft exponential saturation so
 	// travelling synoptic gusts and shout/dragon blasts bend blades naturally without tearing.
+	// All arithmetic is marked precise so RENDER_DEPTH (1 call) and color passes (2 calls:
+	// current + previous frame for motion vectors) produce bit-identical SV_POSITION for
+	// DepthFunc = EQUAL Early-Z without FXC CSE/reassociation or RADV/ACO FMA contraction drift.
 	float3 ComputeGrassDisplacement(
 		float4 windSample,
 		float3 worldPos,
@@ -72,40 +79,49 @@ namespace WindField
 		float time,
 		float grassScale)
 	{
-		float flex = saturate(bladeWeight);
+		precise float flex = saturate(bladeWeight);
 		flex *= flex;
-		if (flex <= 1e-4 || grassScale <= 1e-4)
+		if (flex <= 1e-4 || grassScale <= 1e-4 || !all(isfinite(windSample)))
 			return 0.0.xxx;
 
-		float2 velXY = windSample.xy;
-		float speed = length(velXY);
-		float2 windDir = speed > 1e-4 ? (velXY / speed) : float2(1.0, 0.0);
-		float2 windPerp = float2(-windDir.y, windDir.x);
+		precise float2 velXY = windSample.xy;
+		precise float speed = length(velXY);
+		precise float2 windDir = speed > 1e-4 ? (velXY / speed) : float2(1.0, 0.0);
+		precise float2 windPerp = float2(-windDir.y, windDir.x);
 
-		// Per-clump flutter excited by local speed and gust turbulence
-		float spatialSeed = dot(worldPos.xy, float2(0.053, 0.041));
-		float flutterFreq = 3.2 + min(speed, 24.0) * 0.28;
-		float flutterMain = sin(time * flutterFreq + spatialSeed);
-		float flutterCross = sin(time * (flutterFreq * 1.37) + spatialSeed * 1.73 + 1.1);
+		// Per-clump flutter excited by local speed and gust turbulence.
+		// Keep crossFreq and crossSeed explicitly pre-combined under precise so the compiler
+		// cannot reassociate (time * flutterFreq) * 1.37 vs time * (flutterFreq * 1.37).
+		precise float spatialSeed = dot(worldPos.xy, float2(0.053, 0.041));
+		precise float flutterFreq = 3.2 + min(speed, 24.0) * 0.28;
+		precise float crossFreq = flutterFreq * 1.37;
+		precise float crossSeed = spatialSeed * 1.73 + 1.1;
+		precise float mainPhase = time * flutterFreq + spatialSeed;
+		precise float crossPhase = time * crossFreq + crossSeed;
+		precise float flutterMain = sin(mainPhase);
+		precise float flutterCross = sin(crossPhase);
 
-		float gust = max(windSample.w, 0.0);
-		float2 rawHorizontal =
-			velXY * (0.95 + 0.35 * gust + 0.18 * flutterMain) +
-			windPerp * (flutterCross * (0.35 + 0.45 * gust) * min(speed * 0.35 + 0.5, 6.0));
-		rawHorizontal *= grassScale * flex;
+		precise float gust = max(windSample.w, 0.0);
+		precise float alongScale = 0.95 + 0.35 * gust + 0.18 * flutterMain;
+		precise float perpAmp = (0.35 + 0.45 * gust) * min(speed * 0.35 + 0.5, 6.0);
+		precise float perpScale = flutterCross * perpAmp;
+		precise float horizScale = grassScale * flex;
+		precise float2 rawHorizontal = (velXY * alongScale + windPerp * perpScale) * horizScale;
 
 		// Soft saturation prevents extreme shout/dragon impulses from over-stretching triangles
-		float maxBend = 34.0 * max(grassScale, 0.25) * flex;
-		float rawMag = length(rawHorizontal);
-		float clampedMag = rawMag > 1e-4 ? maxBend * (1.0 - exp(-rawMag / max(maxBend, 1e-3))) : 0.0;
-		float2 dispXY = rawMag > 1e-4 ? rawHorizontal * (clampedMag / rawMag) : 0.0.xx;
+		precise float maxBend = 34.0 * max(grassScale, 0.25) * flex;
+		precise float rawMag = length(rawHorizontal);
+		precise float safeMaxBend = max(maxBend, 1e-3);
+		precise float clampedMag = rawMag > 1e-4 ? maxBend * (1.0 - exp(-rawMag / safeMaxBend)) : 0.0;
+		precise float2 dispXY = rawMag > 1e-4 ? rawHorizontal * (clampedMag / rawMag) : 0.0.xx;
 
 		// Preserve approximate blade arc length by dipping downward as the blade bends,
 		// plus respond directly to vertical downwash (e.g., dragon wingbeats).
-		float droopZ = -min(clampedMag * 0.28, 12.0 * flex);
-		float verticalWindZ = clamp(windSample.z * 0.45 * grassScale, -10.0, 4.0) * flex;
+		precise float droopZ = -min(clampedMag * 0.28, 12.0 * flex);
+		precise float verticalWindZ = clamp(windSample.z * 0.45 * grassScale, -10.0, 4.0) * flex;
 
-		return float3(dispXY, droopZ + verticalWindZ);
+		precise float3 disp = float3(dispXY, droopZ + verticalWindZ);
+		return all(isfinite(disp)) ? disp : 0.0.xxx;
 	}
 
 	// Computes bounded 3D particle advection offset from local wind velocity + curl turbulence.

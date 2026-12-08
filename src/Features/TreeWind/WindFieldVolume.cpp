@@ -128,6 +128,15 @@ void WindFieldVolume::SetupResources()
 	                 debugSliceTex && debugSliceTex->srv && debugSliceTex->uav &&
 	                 impulseBuffer && impulseBuffer->srv &&
 	                 updateCB && windFieldCB && linearClampSampler;
+
+	if (windFieldCB)
+		windFieldCB->Update(cbData);
+
+	if (auto* context = globals::d3d::context; context && resourcesReady) {
+		constexpr float kZero[4]{ 0.0f, 0.0f, 0.0f, 0.0f };
+		context->ClearUnorderedAccessViewFloat(volumeTex->uav.get(), kZero);
+		context->ClearUnorderedAccessViewFloat(debugSliceTex->uav.get(), kZero);
+	}
 }
 
 void WindFieldVolume::CompileShaders()
@@ -614,5 +623,8 @@ void WindFieldVolume::BindVS(ID3D11DeviceContext* a_context) const
 		ID3D11SamplerState* sampler = linearClampSampler.get();
 		a_context->VSSetShaderResources(kVSSRVSlot, 1, &srv);
 		a_context->VSSetSamplers(kVSSamplerSlot, 1, &sampler);
+	} else {
+		ID3D11ShaderResourceView* nullSRV = nullptr;
+		a_context->VSSetShaderResources(kVSSRVSlot, 1, &nullSRV);
 	}
 }
