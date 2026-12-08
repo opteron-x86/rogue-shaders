@@ -74,7 +74,7 @@ cbuffer RadianceCascadesCB : register(b1)
 
 	float2 TerrainHeightMinMax;
 	float DepthFadeScaleConst;
-	float Pad0;
+	uint EnableBilateralFilter;
 };
 
 SamplerState SamplerPointClamp : register(s0);
@@ -183,24 +183,99 @@ namespace RadianceCascades
 		return SharedData::GetScreenDepth(FrameBuffer::ToNativeDepth(stdDepth));
 	}
 
-	// Reconstructs camera-relative world position from viewport UV in [0, 1] and Standard-Z depth in [0, 1].
-	float3 ReconstructWorldPos(float2 viewportUV, float stdDepth)
+	// Deterministic integer-aligned probe center texel inside each probe cell.
+	int2 ComputeProbePixel(uint2 probeCoord, uint probeSpacing, int2 maxFull)
+	{
+		int2 center = int2(probeCoord * probeSpacing + (probeSpacing >> 1u));
+		return clamp(center, int2(0, 0), maxFull);
+	}
+
+	// Reads the probe's surface depth and view-space normal, recovering from 1-pixel sky pinholes
+	// inside thin foliage canopies (pine needles / grass) without shifting solid or background probes.
+	void SampleStableProbeSurface(
+		Texture2D<float> depthTex,
+		Texture2D<unorm float3> normalRoughnessTex,
+		int2 probePixel,
+		int2 maxFull,
+		out int2 outSamplePixel,
+		out float outStdDepth,
+		out float3 outNormalVS)
+	{
+		outSamplePixel = probePixel;
+		outStdDepth = FrameBuffer::ToStandardDepth(depthTex.Load(int3(probePixel, 0)).x);
+
+		if (outStdDepth >= 1.0 - kSkyDepthEpsilon) {
+			const int2 kCrossOffsets[4] = {
+				int2(-1, 0),
+				int2(1, 0),
+				int2(0, -1),
+				int2(0, 1)
+			};
+
+			float bestDepth = 1.0;
+			int2 bestPixel = probePixel;
+			[unroll] for (uint k = 0u; k < 4u; ++k)
+			{
+				int2 np = clamp(probePixel + kCrossOffsets[k], int2(0, 0), maxFull);
+				float nd = FrameBuffer::ToStandardDepth(depthTex.Load(int3(np, 0)).x);
+				if (nd < bestDepth) {
+					bestDepth = nd;
+					bestPixel = np;
+				}
+			}
+
+			if (bestDepth < 1.0 - kSkyDepthEpsilon) {
+				outSamplePixel = bestPixel;
+				outStdDepth = bestDepth;
+			}
+		}
+
+		if (outStdDepth < 1.0 - kSkyDepthEpsilon) {
+			outNormalVS = SafeNormalize(GBuffer::DecodeNormal(normalRoughnessTex.Load(int3(outSamplePixel, 0)).xy), float3(0.0, 0.0, -1.0));
+		} else {
+			outNormalVS = float3(0.0, 0.0, -1.0);
+		}
+	}
+
+	// Reconstructs view-space position using unjittered projection so TAA sub-pixel jitter
+	// never shifts cascade ray starts across swaying foliage edges.
+	float3 ReconstructViewPosUnjittered(float2 viewportUV, float stdDepth)
 	{
 		float nativeDepth = FrameBuffer::ToNativeDepth(stdDepth);
 		float4 clipPos = float4(2.0 * float2(viewportUV.x, 1.0 - viewportUV.y) - 1.0, nativeDepth, 1.0);
-		float4 worldPos = mul(FrameBuffer::CameraViewProjInverse, clipPos);
-		return worldPos.xyz * rcp(max(abs(worldPos.w), 1e-6)) * (worldPos.w >= 0.0 ? 1.0 : -1.0);
+		float4 viewPos = mul(FrameBuffer::CameraProjUnjitteredInverse, clipPos);
+		return viewPos.xyz * rcp(max(abs(viewPos.w), 1e-6)) * (viewPos.w >= 0.0 ? 1.0 : -1.0);
 	}
 
-	// Projects a view-space position (positive Z forward) into viewport UV [0, 1]^2 and Standard-Z [0, 1].
-	float3 ProjectViewToScreen(float3 posVS)
+	// Reconstructs camera-relative world position from unjittered projection.
+	float3 ReconstructWorldPosUnjittered(float2 viewportUV, float stdDepth)
 	{
-		float4 clipPos = mul(FrameBuffer::CameraProj, float4(posVS, 1.0));
+		float3 viewPos = ReconstructViewPosUnjittered(viewportUV, stdDepth);
+		return mul(FrameBuffer::CameraViewInverse, float4(viewPos, 1.0)).xyz;
+	}
+
+	// Projects a view-space position (positive Z forward) into viewport UV [0, 1]^2 and Standard-Z [0, 1]
+	// using unjittered projection so screen-space cascade marches stay temporally anchored.
+	float3 ProjectViewToScreenUnjittered(float3 posVS)
+	{
+		float4 clipPos = mul(FrameBuffer::CameraProjUnjittered, float4(posVS, 1.0));
 		float invW = rcp(max(abs(clipPos.w), 1e-6));
 		float2 ndc = clipPos.xy * invW;
 		float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
 		float stdZ = FrameBuffer::ToStandardDepth(clipPos.z * invW);
 		return float3(uv, stdZ);
+	}
+
+	// Reconstructs camera-relative world position from viewport UV in [0, 1] and Standard-Z depth in [0, 1].
+	float3 ReconstructWorldPos(float2 viewportUV, float stdDepth)
+	{
+		return ReconstructWorldPosUnjittered(viewportUV, stdDepth);
+	}
+
+	// Projects a view-space position (positive Z forward) into viewport UV [0, 1]^2 and Standard-Z [0, 1].
+	float3 ProjectViewToScreen(float3 posVS)
+	{
+		return ProjectViewToScreenUnjittered(posVS);
 	}
 
 	// Returns closest Standard-Z depth [0..1] at the given mip level.
@@ -254,6 +329,25 @@ namespace RadianceCascades
 	float ApplyAOPower(float rawOcclusion)
 	{
 		return 1.0 - pow(max(1.0 - saturate(rawOcclusion), 1e-6), AOPower);
+	}
+
+	// Enforces physical L1 SH realizability (|L1| <= sqrt(3) * L0) and prevents normalize(0) NaNs in ZH3 hallucination.
+	void EnforceL1SHRealizability(inout float4 shY, inout float2 coCg, float3 normalWS)
+	{
+		shY.x = max(SanitizeFloat(shY.x), 0.0);
+		if (shY.x <= 1e-6) {
+			shY = 0.0;
+			coCg = 0.0;
+			return;
+		}
+		shY.yzw = SanitizeFloat3(shY.yzw);
+		float l1Norm = length(shY.yzw);
+		float maxL1 = shY.x * 1.7320508;
+		if (l1Norm > maxL1 && l1Norm > 1e-6) {
+			shY.yzw *= (maxL1 / l1Norm);
+		} else if (l1Norm <= 1e-5) {
+			shY.yzw = SphericalHarmonics::Evaluate(normalWS).yzw * (1e-4 * shY.x);
+		}
 	}
 
 	// Ray-sphere closest positive intersection in [tMin, tMax]; returns -1.0 on miss.

@@ -538,43 +538,46 @@ void RadianceCascadesGI::DrawSettings()
 			ImGui::TableNextColumn();
 			if (Util::Button(T(TKEY("preset_performance"), "Performance"), { -1, 0 })) {
 				settings.CascadeCount = 4u;
-				settings.BaseProbeSpacing = 12u;
+				settings.BaseProbeSpacing = 6u;
 				settings.NearFieldCascades = 2u;
 				settings.RaySteps = 8u;
 				settings.EnableSpecularGI = false;
 				settings.EnableBilateralFilter = true;
+				settings.TemporalBlend = 0.55f;
 				queuedResetHistory = true;
 			}
 			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("%s", T(TKEY("preset_performance_tooltip"), "4 cascades, 12 px probe spacing, 8 steps per cascade. Lowest GPU cost."));
+				ImGui::Text("%s", T(TKEY("preset_performance_tooltip"), "4 cascades, 6 px probe spacing, 8 steps per cascade. Lowest GPU cost."));
 			}
 
 			ImGui::TableNextColumn();
 			if (Util::Button(T(TKEY("preset_balanced"), "Balanced"), { -1, 0 })) {
 				settings.CascadeCount = 5u;
-				settings.BaseProbeSpacing = 8u;
+				settings.BaseProbeSpacing = 4u;
 				settings.NearFieldCascades = 3u;
 				settings.RaySteps = 12u;
 				settings.EnableSpecularGI = true;
 				settings.EnableBilateralFilter = true;
+				settings.TemporalBlend = 0.55f;
 				queuedResetHistory = true;
 			}
 			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("%s", T(TKEY("preset_balanced_tooltip"), "5 cascades, 8 px probe spacing, 12 steps per cascade with glossy specular GI."));
+				ImGui::Text("%s", T(TKEY("preset_balanced_tooltip"), "5 cascades, 4 px probe spacing, 12 steps per cascade with glossy specular GI."));
 			}
 
 			ImGui::TableNextColumn();
 			if (Util::Button(T(TKEY("preset_high"), "High"), { -1, 0 })) {
 				settings.CascadeCount = 5u;
-				settings.BaseProbeSpacing = 6u;
+				settings.BaseProbeSpacing = 4u;
 				settings.NearFieldCascades = 3u;
 				settings.RaySteps = 16u;
 				settings.EnableSpecularGI = true;
 				settings.EnableBilateralFilter = true;
+				settings.TemporalBlend = 0.55f;
 				queuedResetHistory = true;
 			}
 			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("%s", T(TKEY("preset_high_tooltip"), "5 cascades, 6 px probe spacing, 16 steps per cascade for crisp local bounce."));
+				ImGui::Text("%s", T(TKEY("preset_high_tooltip"), "5 cascades, 4 px probe spacing, 16 steps per cascade for crisp local bounce."));
 			}
 
 			ImGui::TableNextColumn();
@@ -585,6 +588,7 @@ void RadianceCascadesGI::DrawSettings()
 				settings.RaySteps = 20u;
 				settings.EnableSpecularGI = true;
 				settings.EnableBilateralFilter = true;
+				settings.TemporalBlend = 0.55f;
 				queuedResetHistory = true;
 			}
 			if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -655,9 +659,9 @@ void RadianceCascadesGI::DrawSettings()
 			ImGui::SliderFloat(T(TKEY("skylighting_weight"), "Skylighting Occlusion Weight"), &settings.SkylightingWeight, 0.0f, 1.5f, "%.2f");
 		}
 
-		ImGui::Checkbox(T(TKEY("use_world_proxy"), "Use StreamLOD World Scene Proxy"), &settings.UseWorldSceneProxy);
+		ImGui::Checkbox(T(TKEY("use_world_proxy"), "Use Dynamic LOD World Scene Proxy"), &settings.UseWorldSceneProxy);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("use_world_proxy_tooltip"), "Trace distant terrain heightfield and coarse mountain/building/tree proxies from StreamLOD when available."));
+			ImGui::Text("%s", T(TKEY("use_world_proxy_tooltip"), "Trace distant terrain heightfield and coarse mountain/building/tree proxies from Dynamic LOD when available."));
 		}
 
 		{
@@ -712,12 +716,12 @@ void RadianceCascadesGI::DrawSettings()
 
 		ImGui::Checkbox(T(TKEY("bilateral_filter"), "Light-Touch Bilateral Filter"), &settings.EnableBilateralFilter);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("bilateral_filter_tooltip"), "Edge-preserving 3x3 depth and normal bilateral pass that softens probe grid transitions without temporal lag."));
+			ImGui::Text("%s", T(TKEY("bilateral_filter_tooltip"), "Edge-preserving 3x3 depth and normal bilateral pass that softens probe grid transitions across flat surfaces."));
 		}
 
-		ImGui::SliderFloat(T(TKEY("temporal_blend"), "Temporal Stabilization"), &settings.TemporalBlend, 0.0f, 0.65f, "%.2f");
+		ImGui::SliderFloat(T(TKEY("temporal_blend"), "Temporal Stabilization"), &settings.TemporalBlend, 0.0f, 0.85f, "%.2f");
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("temporal_blend_tooltip"), "Optional lightweight temporal smoothing (0 = completely lag-free single-frame Radiance Cascades)."));
+			ImGui::Text("%s", T(TKEY("temporal_blend_tooltip"), "Motion-reprojected, variance-clamped temporal stabilization that eliminates foliage shimmer without ghosting (0 = single-frame only)."));
 		}
 
 		if (showAdvanced) {
@@ -745,7 +749,7 @@ void RadianceCascadesGI::DrawDebugSection()
 	ImGui::Text(T(TKEY("debug_compute_backend"), "Compute Path: %s"), backendLabel);
 	ImGui::Text(T(TKEY("debug_atlas_dims"), "Cascade Atlas: %ux%u | C0 Probes: %ux%u | Cascades: %u"),
 		allocatedAtlasWidth, allocatedAtlasHeight, allocatedProbeWidth, allocatedProbeHeight, settings.CascadeCount);
-	ImGui::Text(T(TKEY("debug_world_proxy"), "StreamLOD World Proxy: %s (%u primitives)"),
+	ImGui::Text(T(TKEY("debug_world_proxy"), "Dynamic LOD World Proxy: %s (%u primitives)"),
 		worldProxyActiveThisFrame ? T(TKEY("active"), "Active") : T(TKEY("inactive"), "Inactive"),
 		worldProxyCountThisFrame);
 
@@ -761,19 +765,11 @@ void RadianceCascadesGI::DrawDebugSection()
 	BUFFER_VIEWER_NODE(texCascadeMerged[finalMergedIdx], debugRescale)
 	BUFFER_VIEWER_NODE(texDebugCascade, debugRescale)
 	BUFFER_VIEWER_NODE(texProbeDepth[finalMergedIdx], debugRescale)
-	if (settings.EnableBilateralFilter && texAoFiltered) {
-		BUFFER_VIEWER_NODE(texAoFiltered, debugRescale)
-		BUFFER_VIEWER_NODE(texIlYFiltered, debugRescale)
-		BUFFER_VIEWER_NODE(texIlCoCgFiltered, debugRescale)
-		if (settings.EnableSpecularGI)
-			BUFFER_VIEWER_NODE(texSpecularFiltered, debugRescale)
-	} else {
-		BUFFER_VIEWER_NODE(texAo[historyIdx], debugRescale)
-		BUFFER_VIEWER_NODE(texIlY[historyIdx], debugRescale)
-		BUFFER_VIEWER_NODE(texIlCoCg[historyIdx], debugRescale)
-		if (settings.EnableSpecularGI)
-			BUFFER_VIEWER_NODE(texSpecular[historyIdx], debugRescale)
-	}
+	BUFFER_VIEWER_NODE(texAo[historyIdx], debugRescale)
+	BUFFER_VIEWER_NODE(texIlY[historyIdx], debugRescale)
+	BUFFER_VIEWER_NODE(texIlCoCg[historyIdx], debugRescale)
+	if (settings.EnableSpecularGI)
+		BUFFER_VIEWER_NODE(texSpecular[historyIdx], debugRescale)
 }
 
 void RadianceCascadesGI::LoadSettings(json& o_json)
@@ -801,7 +797,7 @@ void RadianceCascadesGI::LoadSettings(json& o_json)
 	ClampFloatSetting(settings.SpecularStrength, 0.0f, 2.0f, defaults.SpecularStrength);
 	ClampFloatSetting(settings.BilateralDepthSigma, 1.0f, 40.0f, defaults.BilateralDepthSigma);
 	ClampFloatSetting(settings.BilateralNormalPower, 1.0f, 64.0f, defaults.BilateralNormalPower);
-	ClampFloatSetting(settings.TemporalBlend, 0.0f, 0.65f, defaults.TemporalBlend);
+	ClampFloatSetting(settings.TemporalBlend, 0.0f, 0.85f, defaults.TemporalBlend);
 
 	queuedResetHistory = true;
 }
@@ -914,7 +910,7 @@ bool RadianceCascadesGI::EnsureCascadeAtlases(uint32_t a_fullW, uint32_t a_fullH
 		D3D11_TEXTURE2D_DESC probeDesc = atlasDesc;
 		probeDesc.Width = c0Dims.probeW;
 		probeDesc.Height = c0Dims.probeH;
-		probeDesc.Format = DXGI_FORMAT_R32_FLOAT;
+		probeDesc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
 		D3D11_SHADER_RESOURCE_VIEW_DESC probeSrvDesc = atlasSrvDesc;
 		probeSrvDesc.Format = probeDesc.Format;
 		D3D11_UNORDERED_ACCESS_VIEW_DESC probeUavDesc = atlasUavDesc;
@@ -1385,16 +1381,6 @@ GIOutputs RadianceCascadesGI::GetGIOutputs() const
 	if (!outputReady || !IsGIActive() || GetActiveGIBackend() != this || globals::state->IsFlatWorldMapOpen())
 		return outputs;
 
-	const bool useFiltered = settings.EnableBilateralFilter && texAoFiltered && texIlYFiltered && texIlCoCgFiltered;
-	if (useFiltered) {
-		outputs.ao = texAoFiltered->srv.get();
-		outputs.ilYSh = texIlYFiltered->srv.get();
-		outputs.ilCoCg = texIlCoCgFiltered->srv.get();
-		outputs.specular = (settings.EnableSpecularGI && texSpecularFiltered) ? texSpecularFiltered->srv.get() : nullptr;
-		outputs.valid = true;
-		return outputs;
-	}
-
 	if (!texAo[historyIdx] || !texIlY[historyIdx] || !texIlCoCg[historyIdx])
 		return outputs;
 
@@ -1531,10 +1517,12 @@ void RadianceCascadesGI::DrawRadianceCascades()
 	cbData.TerrainOriginAndScale = worldProxy.terrainOriginAndScale;
 	cbData.TerrainHeightMinMax = worldProxy.terrainHeightMinMax;
 	cbData.DepthFadeScaleConst = 1.0f / (cbData.DepthFadeEnd - cbData.DepthFadeStart);
-	cbData.Pad0 = 0.0f;
+	cbData.EnableBilateralFilter = settings.EnableBilateralFilter ? 1u : 0u;
 
 	auto normalRoughness = rts[NORMALROUGHNESS];
 	auto motionVectors = rts[RE::RENDER_TARGET::kMOTION_VECTOR];
+	if (!motionVectors.SRV)
+		cbData.ResetHistory = 1u;
 
 	auto* cbPtr = cascadeCB->CB();
 	ID3D11Buffer* sharedBuffers[2] = {
@@ -1554,9 +1542,9 @@ void RadianceCascadesGI::DrawRadianceCascades()
 	context->CSSetSamplers(0, static_cast<UINT>(samplers.size()), samplers.data());
 
 	auto resetViews = [&]() {
-		ID3D11ShaderResourceView* nullSRVs[10] = {};
+		ID3D11ShaderResourceView* nullSRVs[12] = {};
 		ID3D11UnorderedAccessView* nullUAVs[6] = {};
-		context->CSSetShaderResources(0, 10, nullSRVs);
+		context->CSSetShaderResources(0, 12, nullSRVs);
 		context->CSSetShaderResources(16, 3, nullSRVs);
 		context->CSSetShaderResources(21, 2, nullSRVs);
 		context->CSSetShaderResources(25, 3, nullSRVs);
@@ -1710,9 +1698,10 @@ void RadianceCascadesGI::DrawRadianceCascades()
 		globals::profiler->EndPass();
 	}
 
-	// Pass 4: Integrate Cascade 0 probes into L1 SH Y, CoCg, Directional AO, and Glossy Specular.
+	// Pass 4: Integrate Cascade 0 probes into single-frame L1 SH Y, CoCg, Directional AO, and Glossy Specular.
 	const uint32_t prevHistIdx = historyIdx;
 	const uint32_t currHistIdx = historyIdx ^ 1u;
+	const bool runPostPass = settings.EnableBilateralFilter || (settings.TemporalBlend > 1e-3f);
 	{
 		TracyD3D11Zone(globals::state->tracyCtx, "RadianceCascadesGI - ResolveGI");
 		globals::profiler->BeginPass("RadianceCascadesGI::ResolveGI");
@@ -1725,23 +1714,17 @@ void RadianceCascadesGI::DrawRadianceCascades()
 		cascadeCB->Update(cbData);
 
 		resetViews();
-		std::array<ID3D11ShaderResourceView*, 10> resolveSRVs = {
+		std::array<ID3D11ShaderResourceView*, 4> resolveSRVs = {
 			texCascadeMerged[finalMergedIdx]->srv.get(),  // t0 Cascade0Merged
-			texProbeDepth[depthReadIdx]->srv.get(),       // t1 Cascade0ProbeDepth
+			texProbeDepth[depthReadIdx]->srv.get(),       // t1 Cascade0ProbeDepth (depth + normalVS)
 			depthSRV,                                     // t2 DepthTexture
-			normalRoughness.SRV,                          // t3 NormalRoughnessTexture
-			motionVectors.SRV,                            // t4 MotionVectorTexture
-			texAo[prevHistIdx]->srv.get(),                // t5 PrevAo
-			texIlY[prevHistIdx]->srv.get(),               // t6 PrevIlY
-			texIlCoCg[prevHistIdx]->srv.get(),            // t7 PrevIlCoCg
-			texSpecular[prevHistIdx]->srv.get(),          // t8 PrevSpecular
-			texPrevDepth[prevHistIdx]->srv.get()          // t9 PrevDepth
+			normalRoughness.SRV                           // t3 NormalRoughnessTexture
 		};
 		std::array<ID3D11UnorderedAccessView*, 5> resolveUAVs = {
-			texAo[currHistIdx]->uav.get(),
-			texIlY[currHistIdx]->uav.get(),
-			texIlCoCg[currHistIdx]->uav.get(),
-			texSpecular[currHistIdx]->uav.get(),
+			runPostPass ? texAoFiltered->uav.get() : texAo[currHistIdx]->uav.get(),
+			runPostPass ? texIlYFiltered->uav.get() : texIlY[currHistIdx]->uav.get(),
+			runPostPass ? texIlCoCgFiltered->uav.get() : texIlCoCg[currHistIdx]->uav.get(),
+			runPostPass ? texSpecularFiltered->uav.get() : texSpecular[currHistIdx]->uav.get(),
 			texPrevDepth[currHistIdx]->uav.get()
 		};
 
@@ -1751,30 +1734,35 @@ void RadianceCascadesGI::DrawRadianceCascades()
 
 		context->Dispatch((activeW + 7u) / 8u, (activeH + 7u) / 8u, 1u);
 		resetViews();
-		historyIdx = currHistIdx;
 
 		globals::profiler->EndPass();
 	}
 
-	// Pass 5: Light-touch edge-preserving joint bilateral filter (zero temporal lag).
-	if (settings.EnableBilateralFilter) {
+	// Pass 5: Edge-preserving 3x3 joint bilateral filter + motion-reprojected variance-clamped temporal stabilization.
+	if (runPostPass) {
 		TracyD3D11Zone(globals::state->tracyCtx, "RadianceCascadesGI - BilateralFilter");
 		globals::profiler->BeginPass("RadianceCascadesGI::BilateralFilter");
 
 		resetViews();
-		std::array<ID3D11ShaderResourceView*, 6> filterSRVs = {
-			depthSRV,
-			normalRoughness.SRV,
-			texAo[historyIdx]->srv.get(),
-			texIlY[historyIdx]->srv.get(),
-			texIlCoCg[historyIdx]->srv.get(),
-			texSpecular[historyIdx]->srv.get()
+		std::array<ID3D11ShaderResourceView*, 12> filterSRVs = {
+			depthSRV,                             // t0 DepthTexture
+			normalRoughness.SRV,                  // t1 NormalRoughnessTexture
+			texAoFiltered->srv.get(),             // t2 SrcAoTexture
+			texIlYFiltered->srv.get(),            // t3 SrcIlYTexture
+			texIlCoCgFiltered->srv.get(),         // t4 SrcIlCoCgTexture
+			texSpecularFiltered->srv.get(),       // t5 SrcSpecularTexture
+			motionVectors.SRV,                    // t6 MotionVectorTexture
+			texAo[prevHistIdx]->srv.get(),        // t7 PrevAoTexture
+			texIlY[prevHistIdx]->srv.get(),       // t8 PrevIlYTexture
+			texIlCoCg[prevHistIdx]->srv.get(),    // t9 PrevIlCoCgTexture
+			texSpecular[prevHistIdx]->srv.get(),  // t10 PrevSpecularTexture
+			texPrevDepth[prevHistIdx]->srv.get()  // t11 PrevDepthTexture
 		};
 		std::array<ID3D11UnorderedAccessView*, 4> filterUAVs = {
-			texAoFiltered->uav.get(),
-			texIlYFiltered->uav.get(),
-			texIlCoCgFiltered->uav.get(),
-			texSpecularFiltered->uav.get()
+			texAo[currHistIdx]->uav.get(),
+			texIlY[currHistIdx]->uav.get(),
+			texIlCoCg[currHistIdx]->uav.get(),
+			texSpecular[currHistIdx]->uav.get()
 		};
 
 		context->CSSetShaderResources(0, static_cast<UINT>(filterSRVs.size()), filterSRVs.data());
@@ -1786,6 +1774,8 @@ void RadianceCascadesGI::DrawRadianceCascades()
 
 		globals::profiler->EndPass();
 	}
+
+	historyIdx = currHistIdx;
 
 	// Cleanup compute pipeline state
 	resetViews();

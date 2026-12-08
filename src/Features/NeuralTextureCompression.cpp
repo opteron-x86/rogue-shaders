@@ -108,10 +108,10 @@ void NeuralTextureCompression::DrawSettings()
 										 "Checks for sibling .rntc or .ntc neural material archives on TruePBR texture sets and decodes them on-load, seamlessly falling back to standard DDS maps when absent."));
 		}
 
-		ImGui::Checkbox(T(TKEY("enable_streamlod_hook"), "Enable StreamLOD DDC NTC Hook"), &settings.EnableStreamLODHook);
+		ImGui::Checkbox(T(TKEY("enable_streamlod_hook"), "Enable Dynamic LOD DDC NTC Hook"), &settings.EnableStreamLODHook);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::TextWrapped("%s", T(TKEY("enable_streamlod_hook_tooltip"),
-										 "Allows StreamLOD's Derived Data Cache loader to decode neural-compressed terrain and proxy atlases via NTCCodec."));
+										 "Allows Dynamic LOD's Derived Data Cache loader to decode neural-compressed terrain and proxy atlases via NTCCodec."));
 		}
 
 		int cacheMB = static_cast<int>(settings.MaxCacheVramMB);

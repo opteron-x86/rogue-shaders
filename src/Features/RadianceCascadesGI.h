@@ -37,11 +37,11 @@ public:
 	/** @brief Returns a localized description and list of key features for the UI summary panel. */
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
 	{
-		return { T("feature.radiance_cascades_gi.description", "Direction-first 3D Hybrid Radiance Cascades provide noise-free, zero-lag indirect lighting and multi-scale ambient occlusion by seamlessly merging near-field screen-space Hi-Z traces with world-space Skylighting, StreamLOD proxies, and sky radiance."),
+		return { T("feature.radiance_cascades_gi.description", "Direction-first 3D Hybrid Radiance Cascades provide noise-free, stable indirect lighting and multi-scale ambient occlusion by seamlessly merging near-field screen-space Hi-Z traces with world-space Skylighting, Dynamic LOD proxies, and sky radiance."),
 			{ T("feature.radiance_cascades_gi.key_feature_1", "Direction-first cascade probe atlases with interval-preserving far-to-near merging"),
 				T("feature.radiance_cascades_gi.key_feature_2", "Near-field Hi-Z ray marching with Reverse-Z and disocclusion handling"),
-				T("feature.radiance_cascades_gi.key_feature_3", "Seamless world-space handoff to Skylighting, StreamLOD proxies, and Physical Sky"),
-				T("feature.radiance_cascades_gi.key_feature_4", "Zero temporal ghosting by default with depth-aware bilateral resolve"),
+				T("feature.radiance_cascades_gi.key_feature_3", "Seamless world-space handoff to Skylighting, Dynamic LOD proxies, and Physical Sky"),
+				T("feature.radiance_cascades_gi.key_feature_4", "Depth- and normal-aware bilateral probe resolve with variance-clamped temporal stabilization"),
 				T("feature.radiance_cascades_gi.key_feature_5", "Live runtime switching and A/B comparison against Screen Space GI") } };
 	}
 
@@ -151,7 +151,7 @@ public:
 
 		// Cascade hierarchy
 		uint CascadeCount = 5u;            // 4..6 cascades
-		uint BaseProbeSpacing = 8u;        // 4..16 px at Cascade 0
+		uint BaseProbeSpacing = 4u;        // 4..16 px at Cascade 0
 		uint NearFieldCascades = 3u;       // 1..3 near-field screen-space cascades
 		uint RaySteps = 12u;               // 4..32 march steps per cascade interval
 		float BaseIntervalLength = 48.0f;  // Game units (~0.7 m) for Cascade 0
@@ -179,7 +179,7 @@ public:
 		bool EnableBilateralFilter = true;
 		float BilateralDepthSigma = 12.0f;
 		float BilateralNormalPower = 16.0f;
-		float TemporalBlend = 0.0f;  // Default 0.0 for zero-lag responsiveness
+		float TemporalBlend = 0.55f;  // Variance-clamped temporal stabilization default for rock-solid foliage AO
 	} settings;
 
 	/** @brief GPU constant buffer layout mirrored in RadianceCascadesGI/Common.hlsli (register b1). */
@@ -247,7 +247,7 @@ public:
 
 		float2 TerrainHeightMinMax;  // 16B (row 18)
 		float DepthFadeScaleConst;
-		float Pad0;
+		uint EnableBilateralFilter;
 	};
 	STATIC_ASSERT_ALIGNAS_16(RadianceCascadesCB);
 	static_assert(sizeof(RadianceCascadesCB) == 304);

@@ -1431,7 +1431,7 @@ void StreamLOD::DrawGeneralTab()
 			ImGui::Text("%s", T(TKEY("enable_bos_tooltip"),
 								  "Applies Base Object Swapper [References], [Forms], and [Transforms] rules directly to Dynamic LOD placements."));
 		}
-		if (ImGui::Checkbox(T(TKEY("enable_rules"), "Enable Custom JSON Rules (StreamLOD/rules/*.json)"), &settings.EnableRulesEngine)) {
+		if (ImGui::Checkbox(T(TKEY("enable_rules"), "Enable Dynamic LOD JSON Rules (StreamLOD/rules/*.json)"), &settings.EnableRulesEngine)) {
 			staticConfigDirty_ = true;
 		}
 		if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -2018,13 +2018,13 @@ void StreamLOD::DrawWorldAndEffectsTab()
 		ImGui::SliderFloat(T(TKEY("distant_vfx_dist"), "Distant Effects Max Distance"), &settings.DistantVfxMaxDistance, 16384.0f, 320000.0f, "%.0f units");
 		ImGui::EndDisabled();
 
-		if (ImGui::Checkbox(T(TKEY("enable_rules_world"), "Enable External JSON Rules (StreamLOD/rules/*.json)"), &settings.EnableRulesEngine)) {
+		if (ImGui::Checkbox(T(TKEY("enable_rules_world"), "Enable Dynamic LOD External JSON Rules (StreamLOD/rules/*.json)"), &settings.EnableRulesEngine)) {
 			staticConfigDirty_ = true;
 		}
 		ImGui::Checkbox(T(TKEY("enable_world_scene_proxy"), "Enable Shared World Scene Proxy (GI / DXR)"), &settings.EnableWorldSceneProxy);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", T(TKEY("enable_world_scene_proxy_tooltip"),
-								  "Exposes StreamLOD's resident terrain heightfield, RVT macro albedo, coarse mountain/architecture/canopy proxies, and Mega-VB/IB descriptors to Radiance Cascades GI and DXR."));
+								  "Exposes Dynamic LOD's resident terrain heightfield, RVT macro albedo, coarse mountain/architecture/canopy proxies, and Mega-VB/IB descriptors to Radiance Cascades GI and DXR."));
 		}
 		ImGui::BeginDisabled(!settings.EnableWorldSceneProxy);
 		ImGui::SliderFloat(T(TKEY("world_scene_proxy_radius"), "World Scene Proxy Radius"), &settings.WorldSceneProxyRadius, 16384.0f, 160000.0f, "%.0f units");

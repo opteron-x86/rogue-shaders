@@ -34,7 +34,7 @@ Texture2D<float4> WorldTerrainAlbedo : register(t26);
 StructuredBuffer<WorldProxyPrimitive> WorldProxyPrimitives : register(t27);
 
 RWTexture2D<float4> OutCascadeAtlas : register(u0);
-RWTexture2D<float> OutProbeDepth : register(u1);
+RWTexture2D<float4> OutProbeDepth : register(u1);
 
 float3 EvaluateFarEnvironmentRadianceSM66(float3 rayDirWS)
 {
@@ -107,8 +107,8 @@ void TraceNearFieldWaveCoherent(
 	if (WaveActiveAllTrue(!rayValid))
 		return;
 
-	const float3 s0 = rayValid ? RadianceCascades::ProjectViewToScreen(p0VS) : 0.0;
-	const float3 s1 = rayValid ? RadianceCascades::ProjectViewToScreen(p1VS) : 0.0;
+	const float3 s0 = rayValid ? RadianceCascades::ProjectViewToScreenUnjittered(p0VS) : 0.0;
+	const float3 s1 = rayValid ? RadianceCascades::ProjectViewToScreenUnjittered(p1VS) : 0.0;
 
 	const float2 frameScale = FrameDim * RcpTexDim;
 	const uint steps = max(RaySteps, 4u);
@@ -163,22 +163,29 @@ void TraceNearFieldWaveCoherent(
 		float surfLinZ = RadianceCascades::StandardDepthToLinear(surfStdZ);
 		float depthDiff = rayLinZ - surfLinZ;
 		float maxThick = effectiveThickness * (1.0 + surfLinZ * 0.0025);
+		float minDepthDiff = min(max(0.75, surfLinZ * 0.0015), maxThick * 0.25);
 
-		if (depthDiff > 0.5 && depthDiff < maxThick) {
+		if (depthDiff > minDepthDiff && depthDiff < maxThick) {
 			int2 fullPx = clamp(int2(sampleScreen.xy * FrameDim), int2(0, 0), max(int2(FrameDim) - 1, int2(0, 0)));
 			float3 hitNormalVS = GBuffer::DecodeNormal(NormalRoughnessTexture.Load(int3(fullPx, 0)).xy);
 			float frontFacing = saturate(-dot(hitNormalVS, dirVS) * 0.75 + 0.25);
 
-			float thickConfidence = 1.0 - smoothstep(maxThick * 0.65, maxThick, depthDiff);
+			float entryRamp = max(0.25, min(max(2.5, surfLinZ * 0.005), maxThick * 0.30));
+			float entryConfidence = smoothstep(minDepthDiff, minDepthDiff + entryRamp, depthDiff);
+			float thickConfidence = 1.0 - smoothstep(maxThick * 0.55, maxThick, depthDiff);
 			float2 edgeDist = min(sampleScreen.xy, 1.0 - sampleScreen.xy);
 			float edgeFade = saturate(min(edgeDist.x, edgeDist.y) * 20.0);
-			float hitWeight = saturate(thickConfidence * edgeFade);
+			float hitWeight = saturate(entryConfidence * thickConfidence * edgeFade);
 
 			if (hitWeight > 1e-3) {
 				float3 hitRad = RadiancePyramidTexture.SampleLevel(SamplerLinearClamp, sampleScreen.xy * frameScale, radianceMip);
-				outRadiance = RadianceCascades::CompressRadiance(hitRad * frontFacing * GIStrength) * hitWeight;
-				outTransmittance = 1.0 - hitWeight;
-				laneStillTracing = false;
+				float contrib = outTransmittance * hitWeight;
+				outRadiance += RadianceCascades::CompressRadiance(hitRad * frontFacing * GIStrength) * contrib;
+				outTransmittance *= (1.0 - hitWeight);
+				if (outTransmittance <= 0.02) {
+					outTransmittance = 0.0;
+					laneStillTracing = false;
+				}
 			}
 		}
 	}
@@ -297,12 +304,17 @@ void TraceWorldFieldSM66(
 
 	const uint probeSpacing = max(BaseProbeSpacing, 1u) << CascadeIndex;
 	const int2 maxFull = max(int2(FrameDim) - 1, int2(0, 0));
-	const int2 probePixel = min(int2((float2(probeCoord) + 0.5) * float(probeSpacing)), maxFull);
+	const int2 probePixel = RadianceCascades::ComputeProbePixel(probeCoord, probeSpacing, maxFull);
 
-	const float probeStdDepth = inBounds ? FrameBuffer::ToStandardDepth(DepthTexture.Load(int3(probePixel, 0)).x) : 1.0;
+	int2 samplePixel = probePixel;
+	float probeStdDepth = 1.0;
+	float3 normalVS = float3(0.0, 0.0, -1.0);
+	if (inBounds) {
+		RadianceCascades::SampleStableProbeSurface(DepthTexture, NormalRoughnessTexture, probePixel, maxFull, samplePixel, probeStdDepth, normalVS);
+	}
 
 	if (inBounds && dirCoord.x == 0u && dirCoord.y == 0u) {
-		OutProbeDepth[probeCoord] = probeStdDepth;
+		OutProbeDepth[probeCoord] = float4(probeStdDepth, normalVS);
 	}
 
 	const float probeLinZ = (probeStdDepth < 1.0 - RadianceCascades::kSkyDepthEpsilon) ? RadianceCascades::StandardDepthToLinear(probeStdDepth) : 0.0;
@@ -321,10 +333,9 @@ void TraceWorldFieldSM66(
 	float3 originWS = 0.0;
 	float3 dirWS = float3(0.0, 0.0, 1.0);
 	if (laneActive) {
-		const float2 probeUV = (float2(probePixel) + 0.5) * RcpFrameDim;
-		const float3 normalVS = GBuffer::DecodeNormal(NormalRoughnessTexture.Load(int3(probePixel, 0)).xy);
+		const float2 probeUV = (float2(samplePixel) + 0.5) * RcpFrameDim;
 		const float3 normalWS = RadianceCascades::SafeNormalize(mul(FrameBuffer::CameraViewInverse, float4(normalVS, 0.0)).xyz, float3(0.0, 0.0, 1.0));
-		const float3 surfaceWS = RadianceCascades::ReconstructWorldPos(probeUV, probeStdDepth);
+		const float3 surfaceWS = RadianceCascades::ReconstructWorldPosUnjittered(probeUV, probeStdDepth);
 		originWS = surfaceWS + normalWS * (NormalBias * (1.0 + probeLinZ * 0.002));
 
 		const float2 octUV = (float2(dirCoord) + 0.5) / float(AngularRes);
