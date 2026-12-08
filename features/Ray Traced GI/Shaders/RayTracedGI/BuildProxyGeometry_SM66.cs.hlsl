@@ -116,12 +116,12 @@ void StoreVertex(RWByteAddressBuffer dst, uint vertexIndex, float3 p)
 
 		const uint baseVert = (dtid.y * quadDim + dtid.x) * 6u;
 
-		// Triangle 0: (00, 10, 11) — collapse across sharp silhouette depth jumps
+		// Triangle 0: (00, 10, 11) — collapse across sharp silhouette depth jumps (curbs, rocks, road seams)
 		bool tri0Valid = v00 && v10 && v11;
 		if (tri0Valid) {
 			const float zMin = min(z00, min(z10, z11));
 			const float zMax = max(z00, max(z10, z11));
-			tri0Valid = (zMax <= zMin * 1.28 + 32.0);
+			tri0Valid = (zMax <= zMin * 1.18 + 16.0);
 		}
 		if (tri0Valid) {
 			StoreVertex(OutNearFieldVB, baseVert + 0u, p00);
@@ -138,7 +138,7 @@ void StoreVertex(RWByteAddressBuffer dst, uint vertexIndex, float3 p)
 		if (tri1Valid) {
 			const float zMin = min(z00, min(z11, z01));
 			const float zMax = max(z00, max(z11, z01));
-			tri1Valid = (zMax <= zMin * 1.28 + 32.0);
+			tri1Valid = (zMax <= zMin * 1.18 + 16.0);
 		}
 		if (tri1Valid) {
 			StoreVertex(OutNearFieldVB, baseVert + 3u, p00);

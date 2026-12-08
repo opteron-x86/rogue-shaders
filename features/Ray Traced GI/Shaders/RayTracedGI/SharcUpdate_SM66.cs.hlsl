@@ -26,6 +26,7 @@
 	const float2 viewportUV = (float2(tracePx) + 0.5) * RcpTraceDim;
 	const int2 maxFull = max(int2(FrameDim) - 1, int2(0, 0));
 	const int2 fullPx = clamp(int2(viewportUV * FrameDim), int2(0, 0), maxFull);
+	const float2 fullUV = (float2(fullPx) + 0.5) * RcpFrameDim;
 
 	const float stdDepth = inBounds ? ToStandardDepth(DepthTexture.Load(int3(fullPx, 0)).x) : 1.0;
 	const float linZ = (stdDepth < 1.0 - kSkyDepthEpsilon) ? StandardDepthToLinear(stdDepth) : 0.0;
@@ -37,16 +38,19 @@
 
 	const float3 normalVS = DecodeGBufferNormalVS(NormalRoughnessTexture.Load(int3(fullPx, 0)).xy);
 	const float3 normalWS = SafeNormalize(mul(CameraViewInverse, float4(normalVS, 0.0)).xyz, float3(0.0, 0.0, 1.0));
-	const float3 posCamRel = ReconstructWorldPosCamRel(viewportUV, stdDepth);
+	const float3 posCamRel = ReconstructWorldPosCamRel(fullUV, stdDepth);
 	const float3 posAbs = posCamRel + CameraPosAbsAndTime.xyz;
 	const float distCamRel = length(posCamRel);
-	const float3 rayOrigin = posCamRel + normalWS * (NormalBias * (1.0 + linZ * 0.002));
+	const float3 viewDirWS = SafeNormalize(-posCamRel, float3(0.0, 0.0, 1.0));
+	const float3 geoNormalWS = ReconstructGeometricNormalWS(fullPx, linZ, posCamRel, viewDirWS, normalWS);
+	const float3 rayOrigin = ComputeSafeRayOrigin(posCamRel, geoNormalWS, viewDirWS, linZ);
+	const bool useDxr = ((Flags & kFlagUseDXR) != 0u && InstanceCount > 0u);
 
 	uint rng = InitRng(tracePx, FrameIndex, 101u);
 
 	// 1. Seed the primary surface voxel directly with its own visible lit HDR radiance
 	const float2 frameScale = FrameDim * RcpTexDim;
-	const float3 primaryLitRad = RadianceTexture.SampleLevel(SamplerLinearClamp, viewportUV * frameScale, 0.0);
+	const float3 primaryLitRad = RadianceTexture.SampleLevel(SamplerLinearClamp, fullUV * frameScale, 0.0);
 	SharcAccumulateSample(posAbs, normalWS, distCamRel, primaryLitRad, NextRand(rng));
 
 	// 2. Trace 2 cosine-weighted secondary bounce rays to populate distant / off-screen SHaRC voxels
@@ -56,21 +60,22 @@
 	[loop] for (uint r = 0u; r < kUpdateRays; ++r)
 	{
 		float2 u = float2(NextRand(rng), NextRand(rng));
-		float3 rayDir = SampleCosineHemisphere(normalWS, u);
+		float3 rayDir = ClampRayToGeoHemisphere(SampleCosineHemisphere(normalWS, u), geoNormalWS, 0.08);
+		float dxrTMin = ComputeDXRRayTMin(linZ, rayDir, geoNormalWS);
 
 		bool hit = false;
 		float hitT = MaxRayDistance;
 		uint hitInstId = 0xFFFFFFFFu;
 		bool hitFrontFace = true;
 
-		if ((Flags & kFlagUseDXR) != 0u && InstanceCount > 0u) {
+		if (useDxr && MaxRayDistance > dxrTMin) {
 			RayDesc ray;
 			ray.Origin = rayOrigin;
 			ray.Direction = rayDir;
-			ray.TMin = max(NormalBias * 0.5, 0.5);
+			ray.TMin = dxrTMin;
 			ray.TMax = MaxRayDistance;
 
-			RayQuery<RAY_FLAG_CULL_NON_OPAQUE> q;
+			RayQuery<RAY_FLAG_CULL_NON_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES> q;
 			q.TraceRayInline(SceneTLAS, RAY_FLAG_NONE, 0xFFu, ray);
 			q.Proceed();
 
@@ -82,20 +87,23 @@
 			}
 		}
 
-		// Near-field Hi-Z refinement / non-DXR fallback
+		// Near-field Hi-Z refinement / non-DXR fallback (strictly >= dxrTMin so self-hits never poison SHaRC)
 		float hizT;
 		float2 hizUV;
-		if (TraceHiZNearField(rayOrigin, rayDir, max(NormalBias, 1.0), min(hitT, 768.0), min(MaxRaySteps, 10u), hizT, hizUV)) {
-			if (!hit || hizT < hitT) {
-				hit = true;
-				hitT = hizT;
-				hitInstId = 0u;
-				hitFrontFace = true;
+		float hizMaxT = min(hitT, 768.0);
+		if (hizMaxT > dxrTMin + 2.0) {
+			if (TraceHiZNearField(rayOrigin, rayDir, fullPx, dxrTMin, hizMaxT, min(MaxRaySteps, 10u), NextRand(rng), hizT, hizUV)) {
+				if (!hit || hizT < hitT) {
+					hit = true;
+					hitT = hizT;
+					hitInstId = 0u;
+					hitFrontFace = true;
+				}
 			}
 		}
 
 		float3 sampleRad = 0.0;
-		if (hit) {
+		if (hit && hitT >= dxrTMin) {
 			float3 hitPosCamRel = rayOrigin + rayDir * hitT;
 			sampleRad = ShadeHitPoint(hitPosCamRel, rayDir, hitInstId, hitFrontFace, NextRand(rng), true);
 

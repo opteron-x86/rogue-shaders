@@ -300,6 +300,113 @@ float3 ReconstructWorldPosCamRel(float2 viewportUV, float stdDepth)
 	return worldPos.xyz * invW;
 }
 
+// Reconstructs an edge-preserving geometric surface normal from 4-neighbor depth samples,
+// choosing the smaller linear-depth difference side along X and Y to avoid silhouette spikes
+// and orienting the result strictly toward viewDirWS. Prevents steep normal maps (e.g. Blended
+// Roads cobblestones) from biasing ray origins or firing hemisphere rays below the true face plane.
+float3 ReconstructGeometricNormalWS(int2 fullPx, float centerLinZ, float3 posCenter, float3 viewDirWS, float3 fallbackNormalWS)
+{
+	const int2 maxFull = max(int2(FrameDim) - 1, int2(0, 0));
+	const int2 pxL = int2(max(fullPx.x - 1, 0), fullPx.y);
+	const int2 pxR = int2(min(fullPx.x + 1, maxFull.x), fullPx.y);
+	const int2 pxU = int2(fullPx.x, max(fullPx.y - 1, 0));
+	const int2 pxD = int2(fullPx.x, min(fullPx.y + 1, maxFull.y));
+
+	const float dL = ToStandardDepth(DepthTexture.Load(int3(pxL, 0)).x);
+	const float dR = ToStandardDepth(DepthTexture.Load(int3(pxR, 0)).x);
+	const float dU = ToStandardDepth(DepthTexture.Load(int3(pxU, 0)).x);
+	const float dD = ToStandardDepth(DepthTexture.Load(int3(pxD, 0)).x);
+
+	const bool validL = (pxL.x != fullPx.x) && (dL < 1.0 - kSkyDepthEpsilon);
+	const bool validR = (pxR.x != fullPx.x) && (dR < 1.0 - kSkyDepthEpsilon);
+	const bool validU = (pxU.y != fullPx.y) && (dU < 1.0 - kSkyDepthEpsilon);
+	const bool validD = (pxD.y != fullPx.y) && (dD < 1.0 - kSkyDepthEpsilon);
+
+	const float diffL = validL ? abs(StandardDepthToLinear(dL) - centerLinZ) : 1e30;
+	const float diffR = validR ? abs(StandardDepthToLinear(dR) - centerLinZ) : 1e30;
+	const float diffU = validU ? abs(StandardDepthToLinear(dU) - centerLinZ) : 1e30;
+	const float diffD = validD ? abs(StandardDepthToLinear(dD) - centerLinZ) : 1e30;
+
+	float3 safeFallback = fallbackNormalWS;
+	float fbNdotV = dot(safeFallback, viewDirWS);
+	if (fbNdotV < 0.0) {
+		safeFallback = SafeNormalize(safeFallback - viewDirWS * fbNdotV + viewDirWS * 0.1, viewDirWS);
+	}
+
+	// Reject thin silhouette-straddling pixels (e.g. 1px grass/foliage) where both sides jump depth
+	const float maxStep = centerLinZ * 0.12 + 12.0;
+	if (min(diffL, diffR) > maxStep || min(diffU, diffD) > maxStep)
+		return safeFallback;
+
+	float3 dPdx;
+	if (diffL < diffR) {
+		float3 posL = ReconstructWorldPosCamRel((float2(pxL) + 0.5) * RcpFrameDim, dL);
+		dPdx = posCenter - posL;
+	} else {
+		float3 posR = ReconstructWorldPosCamRel((float2(pxR) + 0.5) * RcpFrameDim, dR);
+		dPdx = posR - posCenter;
+	}
+
+	float3 dPdy;
+	if (diffU < diffD) {
+		float3 posU = ReconstructWorldPosCamRel((float2(pxU) + 0.5) * RcpFrameDim, dU);
+		dPdy = posCenter - posU;
+	} else {
+		float3 posD = ReconstructWorldPosCamRel((float2(pxD) + 0.5) * RcpFrameDim, dD);
+		dPdy = posD - posCenter;
+	}
+
+	float3 crossN = cross(dPdy, dPdx);
+	float lenSq = dot(crossN, crossN);
+	if (lenSq <= 1e-12 || !IsFiniteFloat(lenSq))
+		return safeFallback;
+
+	float3 geoN = crossN * rsqrt(lenSq);
+	if (dot(geoN, viewDirWS) < 0.0)
+		geoN = -geoN;
+	return geoN;
+}
+
+// Applies NormalBias strictly along the geometric face normal plus a small camera-facing push,
+// scaled proportionally with linear depth so distant sloped roads/terrain never self-hit coarse BLASes.
+float3 ComputeSafeRayOrigin(float3 posCamRel, float3 geoNormalWS, float3 viewDirWS, float linZ)
+{
+	float normalOffset = min(max(NormalBias * (1.0 + linZ * 0.002), linZ * 0.0025), 96.0);
+	float viewOffset = min(max(NormalBias * 0.35, linZ * 0.0015), 48.0);
+	return posCamRel + geoNormalWS * normalOffset + viewDirWS * viewOffset;
+}
+
+// Reflects/lifts any ray dipping below the geometric surface plane cleanly back into the upper
+// geometric hemisphere (avoiding grazing horizon pile-up while staying aligned with shading normals).
+float3 ClampRayToGeoHemisphere(float3 rayDir, float3 geoNormalWS, float minCos)
+{
+	float ndg = dot(rayDir, geoNormalWS);
+	if (ndg < 0.0) {
+		rayDir -= (2.0 * ndg) * geoNormalWS;
+		ndg = -ndg;
+	}
+	if (ndg < minCos) {
+		float lift = (minCos - ndg) * 1.05;
+		rayDir = SafeNormalize(rayDir + geoNormalWS * lift, geoNormalWS);
+	}
+	return SafeNormalize(rayDir, geoNormalWS);
+}
+
+// Self-intersection TMin guard for DXR RayQuery against coarse 63x63 depth proxy & 512u terrain BLASes.
+// Short-range screen-space Hi-Z contact marching covers micro-contact below this threshold.
+float ComputeDXRRayTMin(float linZ, float3 rayDir, float3 geoNormalWS)
+{
+	float baseTMin = max(12.0, linZ * 0.015);
+	float ndg = max(dot(rayDir, geoNormalWS), 0.05);
+	float grazingScale = lerp(2.0, 1.0, saturate((ndg - 0.05) / 0.45));
+	return min(baseTMin * grazingScale, max(MaxRayDistance * 0.25, 64.0));
+}
+
+float ComputeHiZContactTMin(float linZ)
+{
+	return max(NormalBias * 1.25, linZ * 0.004);
+}
+
 float3 ProjectWorldCamRelToScreen(float3 posCamRel)
 {
 	float3 posVS = mul(CameraView, float4(posCamRel, 1.0)).xyz;
@@ -617,18 +724,22 @@ float3 EvaluateSkyMissRadiance(float3 rayDirWS)
 	return CompressRadiance((skyGrad + sunGlow) * SkyRadianceWeight);
 }
 
-// Fast near-field Hi-Z contact ray march (used both for crisp contact shadows and non-DXR fallback).
+// Fast near-field Hi-Z contact ray march (used both for crisp micro-contact and non-DXR fallback).
 bool TraceHiZNearField(
 	float3 originCamRel,
 	float3 dirWS,
+	int2 originPx,
 	float tMin,
 	float tMax,
 	uint stepCount,
+	float jitter01,
 	out float outHitT,
 	out float2 outHitUV)
 {
 	outHitT = tMax;
 	outHitUV = 0.0;
+	if (tMax <= tMin)
+		return false;
 
 	float3 originVS = mul(CameraView, float4(originCamRel, 1.0)).xyz;
 	float3 dirVS = mul((float3x3)CameraView, dirWS);
@@ -655,27 +766,38 @@ bool TraceHiZNearField(
 
 	uint steps = max(stepCount, 4u);
 	float invSteps = rcp(float(steps));
+	float stepBias = lerp(0.15, 0.95, saturate(jitter01));
 	int2 maxFull = max(int2(FrameDim) - 1, int2(0, 0));
 
 	[loop] for (uint i = 0u; i < steps; ++i)
 	{
-		float fracT = (float(i) + 0.5) * invSteps;
+		float fracT = (float(i) + stepBias) * invSteps;
 		float3 sampleS = lerp(s0, s1, fracT);
 		if (any(sampleS.xy < 0.0) || any(sampleS.xy >= 1.0) || sampleS.z <= 0.0 || sampleS.z >= 1.0 - kSkyDepthEpsilon)
 			break;
 
 		int2 px = clamp(int2(sampleS.xy * FrameDim), int2(0, 0), maxFull);
+		if (all(abs(px - originPx) <= 1))
+			continue;
+
 		float surfStdZ = ToStandardDepth(DepthTexture.Load(int3(px, 0)).x);
 		if (surfStdZ < 1.0 - kSkyDepthEpsilon) {
 			float rayLinZ = StandardDepthToLinear(sampleS.z);
 			float surfLinZ = StandardDepthToLinear(surfStdZ);
 			float diff = rayLinZ - surfLinZ;
 			float maxThick = Thickness * (1.0 + surfLinZ * 0.0025);
-			float minDiff = max(0.5, surfLinZ * 0.0003);
+			float minDiff = min(max(1.5, surfLinZ * 0.0025), maxThick * 0.5);
 			if (diff > minDiff && diff < maxThick) {
-				outHitT = lerp(tMin, tMax, fracT);
-				outHitUV = sampleS.xy;
-				return true;
+				float2 hitUV = (float2(px) + 0.5) * RcpFrameDim;
+				float3 hitPosWS = ReconstructWorldPosCamRel(hitUV, surfStdZ);
+				float3 toHit = hitPosWS - originCamRel;
+				float projAlong = dot(toHit, dirWS);
+				float actualT = length(toHit);
+				if (projAlong > 0.0 && actualT >= tMin && actualT <= tMax) {
+					outHitT = actualT;
+					outHitUV = hitUV;
+					return true;
+				}
 			}
 		}
 	}
@@ -683,19 +805,20 @@ bool TraceHiZNearField(
 }
 
 // Inline DXR 1.1 RayQuery visibility check (accept first opaque hit & end search).
-bool TraceVisibilityRay(float3 originCamRel, float3 dirWS, float tMin, float tMax)
+bool TraceVisibilityRay(float3 originCamRel, float3 dirWS, int2 originPx, float dxrTMin, float hizTMin, float tMax, float jitter01)
 {
-	if (tMax <= tMin)
+	if (tMax <= hizTMin)
 		return true;
 
-	if ((Flags & kFlagUseDXR) != 0u && InstanceCount > 0u) {
+	bool useDxr = ((Flags & kFlagUseDXR) != 0u && InstanceCount > 0u);
+	if (useDxr && tMax > dxrTMin) {
 		RayDesc ray;
 		ray.Origin = originCamRel;
 		ray.Direction = dirWS;
-		ray.TMin = tMin;
+		ray.TMin = dxrTMin;
 		ray.TMax = tMax;
 
-		RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_NON_OPAQUE> q;
+		RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_NON_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES> q;
 		q.TraceRayInline(SceneTLAS, RAY_FLAG_NONE, 0xFFu, ray);
 		q.Proceed();
 		if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
@@ -705,9 +828,9 @@ bool TraceVisibilityRay(float3 originCamRel, float3 dirWS, float tMin, float tMa
 	// Short-range screen-space contact shadow check for fine geometry not present in proxy BLASes
 	float hitT;
 	float2 hitUV;
-	float contactMax = min(tMax, 192.0);
-	if (contactMax > tMin + 2.0) {
-		if (TraceHiZNearField(originCamRel, dirWS, tMin, contactMax, min(MaxRaySteps, 8u), hitT, hitUV))
+	float contactMax = min(tMax, useDxr ? max(dxrTMin * 3.0, 96.0) : 192.0);
+	if (contactMax > hizTMin + 2.0) {
+		if (TraceHiZNearField(originCamRel, dirWS, originPx, hizTMin, contactMax, min(MaxRaySteps, 8u), jitter01, hitT, hitUV))
 			return false;
 	}
 	return true;
@@ -768,7 +891,8 @@ float3 ShadeHitPoint(
 		if (hitKind == 1u) {
 			hitNormalEst = float3(0.0, 0.0, 1.0);
 		} else {
-			hitNormalEst = SafeNormalize(frontFace ? -rayDirWS : rayDirWS, float3(0.0, 0.0, 1.0));
+			// Double-sided near-field/static hits face the incoming ray regardless of winding
+			hitNormalEst = SafeNormalize((hitKind == 3u && !frontFace) ? rayDirWS : -rayDirWS, float3(0.0, 0.0, 1.0));
 		}
 
 		// Direct sun/moon illumination + emissive on off-screen Dynamic LOD / world proxy hits

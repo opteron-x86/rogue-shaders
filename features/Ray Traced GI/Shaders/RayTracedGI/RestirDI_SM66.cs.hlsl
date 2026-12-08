@@ -87,6 +87,7 @@ float3 SampleLightEmitterPoint(RTLight light, float3 surfacePosCamRel, float2 u)
 	const float2 viewportUV = (float2(dtid) + 0.5) * RcpTraceDim;
 	const int2 maxFull = max(int2(FrameDim) - 1, int2(0, 0));
 	const int2 fullPx = clamp(int2(viewportUV * FrameDim), int2(0, 0), maxFull);
+	const float2 fullUV = (float2(fullPx) + 0.5) * RcpFrameDim;
 
 	const float stdDepth = ToStandardDepth(DepthTexture.Load(int3(fullPx, 0)).x);
 	if (stdDepth >= 1.0 - kSkyDepthEpsilon) {
@@ -106,8 +107,11 @@ float3 SampleLightEmitterPoint(RTLight light, float3 surfacePosCamRel, float2 u)
 	const float3 normalVS = DecodeGBufferNormalVS(normalGloss.xy);
 	const float3 normalWS = SafeNormalize(mul(CameraViewInverse, float4(normalVS, 0.0)).xyz, float3(0.0, 0.0, 1.0));
 	const float3 albedo = AlbedoTexture.Load(int3(fullPx, 0)).rgb;
-	const float3 posCamRel = ReconstructWorldPosCamRel(viewportUV, stdDepth);
-	const float3 rayOrigin = posCamRel + normalWS * (NormalBias * (1.0 + linZ * 0.002));
+	const float3 posCamRel = ReconstructWorldPosCamRel(fullUV, stdDepth);
+	const float3 viewDirWS = SafeNormalize(-posCamRel, float3(0.0, 0.0, 1.0));
+	const float3 geoNormalWS = ReconstructGeometricNormalWS(fullPx, linZ, posCamRel, viewDirWS, normalWS);
+	const float3 rayOrigin = ComputeSafeRayOrigin(posCamRel, geoNormalWS, viewDirWS, linZ);
+	const float hizMinT = ComputeHiZContactTMin(linZ);
 
 	uint rng = InitRng(dtid, FrameIndex, 313u);
 	const uint lightCount = ActiveLightCount;
@@ -233,7 +237,8 @@ float3 SampleLightEmitterPoint(RTLight light, float3 surfacePosCamRel, float2 u)
 			visMaxT = max(d - max(chosen.emitterRadius * 0.5, 2.0), 0.0);
 		}
 
-		const bool visible = TraceVisibilityRay(rayOrigin, visDir, max(NormalBias * 0.5, 0.5), visMaxT);
+		const float visDxrTMin = ComputeDXRRayTMin(linZ, visDir, geoNormalWS);
+		const bool visible = (dot(visDir, geoNormalWS) > -0.05) && TraceVisibilityRay(rayOrigin, visDir, fullPx, visDxrTMin, hizMinT, visMaxT, NextRand(rng));
 		if (!visible) {
 			curr.wSum = 0.0;
 			curr.weightW = 0.0;

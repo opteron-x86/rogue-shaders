@@ -238,6 +238,95 @@ float3 ReconstructWorldPosCamRel(float2 uv, float stdDepth)
 	return wp.xyz * rcp(max(abs(wp.w), 1e-6)) * (wp.w >= 0.0 ? 1.0 : -1.0);
 }
 
+// Edge-preserving geometric normal reconstruction from 4-neighbor depth samples.
+float3 ReconstructGeometricNormalWS(int2 fullPx, float centerLinZ, float3 posCenter, float3 viewDirWS, float3 fallbackNormalWS)
+{
+	const int2 maxFull = max(int2(FrameDim) - 1, int2(0, 0));
+	const int2 pxL = int2(max(fullPx.x - 1, 0), fullPx.y);
+	const int2 pxR = int2(min(fullPx.x + 1, maxFull.x), fullPx.y);
+	const int2 pxU = int2(fullPx.x, max(fullPx.y - 1, 0));
+	const int2 pxD = int2(fullPx.x, min(fullPx.y + 1, maxFull.y));
+
+	const float dL = FrameBuffer::ToStandardDepth(DepthTexture.Load(int3(pxL, 0)).x);
+	const float dR = FrameBuffer::ToStandardDepth(DepthTexture.Load(int3(pxR, 0)).x);
+	const float dU = FrameBuffer::ToStandardDepth(DepthTexture.Load(int3(pxU, 0)).x);
+	const float dD = FrameBuffer::ToStandardDepth(DepthTexture.Load(int3(pxD, 0)).x);
+
+	const bool validL = (pxL.x != fullPx.x) && (dL < 1.0 - kSkyDepthEpsilon);
+	const bool validR = (pxR.x != fullPx.x) && (dR < 1.0 - kSkyDepthEpsilon);
+	const bool validU = (pxU.y != fullPx.y) && (dU < 1.0 - kSkyDepthEpsilon);
+	const bool validD = (pxD.y != fullPx.y) && (dD < 1.0 - kSkyDepthEpsilon);
+
+	const float diffL = validL ? abs(SharedData::GetScreenDepth(FrameBuffer::ToNativeDepth(dL)) - centerLinZ) : 1e30;
+	const float diffR = validR ? abs(SharedData::GetScreenDepth(FrameBuffer::ToNativeDepth(dR)) - centerLinZ) : 1e30;
+	const float diffU = validU ? abs(SharedData::GetScreenDepth(FrameBuffer::ToNativeDepth(dU)) - centerLinZ) : 1e30;
+	const float diffD = validD ? abs(SharedData::GetScreenDepth(FrameBuffer::ToNativeDepth(dD)) - centerLinZ) : 1e30;
+
+	float3 safeFallback = fallbackNormalWS;
+	float fbNdotV = dot(safeFallback, viewDirWS);
+	if (fbNdotV < 0.0) {
+		safeFallback = SafeNorm(safeFallback - viewDirWS * fbNdotV + viewDirWS * 0.1, viewDirWS);
+	}
+
+	const float maxStep = centerLinZ * 0.12 + 12.0;
+	if (min(diffL, diffR) > maxStep || min(diffU, diffD) > maxStep)
+		return safeFallback;
+
+	float3 dPdx;
+	if (diffL < diffR) {
+		float3 posL = ReconstructWorldPosCamRel((float2(pxL) + 0.5) * RcpFrameDim, dL);
+		dPdx = posCenter - posL;
+	} else {
+		float3 posR = ReconstructWorldPosCamRel((float2(pxR) + 0.5) * RcpFrameDim, dR);
+		dPdx = posR - posCenter;
+	}
+
+	float3 dPdy;
+	if (diffU < diffD) {
+		float3 posU = ReconstructWorldPosCamRel((float2(pxU) + 0.5) * RcpFrameDim, dU);
+		dPdy = posCenter - posU;
+	} else {
+		float3 posD = ReconstructWorldPosCamRel((float2(pxD) + 0.5) * RcpFrameDim, dD);
+		dPdy = posD - posCenter;
+	}
+
+	float3 crossN = cross(dPdy, dPdx);
+	float lenSq = dot(crossN, crossN);
+	if (lenSq <= 1e-12 || !IsFiniteF(lenSq))
+		return safeFallback;
+
+	float3 geoN = crossN * rsqrt(lenSq);
+	if (dot(geoN, viewDirWS) < 0.0)
+		geoN = -geoN;
+	return geoN;
+}
+
+float3 ComputeSafeRayOrigin(float3 posCamRel, float3 geoNormalWS, float3 viewDirWS, float linZ)
+{
+	float normalOffset = min(max(NormalBias * (1.0 + linZ * 0.002), linZ * 0.0025), 96.0);
+	float viewOffset = min(max(NormalBias * 0.35, linZ * 0.0015), 48.0);
+	return posCamRel + geoNormalWS * normalOffset + viewDirWS * viewOffset;
+}
+
+float3 ClampRayToGeoHemisphere(float3 rayDir, float3 geoNormalWS, float minCos)
+{
+	float ndg = dot(rayDir, geoNormalWS);
+	if (ndg < 0.0) {
+		rayDir -= (2.0 * ndg) * geoNormalWS;
+		ndg = -ndg;
+	}
+	if (ndg < minCos) {
+		float lift = (minCos - ndg) * 1.05;
+		rayDir = SafeNorm(rayDir + geoNormalWS * lift, geoNormalWS);
+	}
+	return SafeNorm(rayDir, geoNormalWS);
+}
+
+float ComputeHiZContactTMin(float linZ)
+{
+	return max(NormalBias * 1.25, linZ * 0.004);
+}
+
 float3 EvaluateEnvironmentMiss(float3 posCamRel, float3 dirWS)
 {
 	float skyVis = 1.0;
@@ -287,10 +376,12 @@ float3 EvaluateEnvironmentMiss(float3 posCamRel, float3 dirWS)
 	return result;
 }
 
-bool TraceScreenSpaceHiZ(float3 originCamRel, float3 dirWS, float tMin, float tMax, uint steps, out float outT, out float2 outUV)
+bool TraceScreenSpaceHiZ(float3 originCamRel, float3 dirWS, int2 originPx, float tMin, float tMax, uint steps, float jitter01, out float outT, out float2 outUV)
 {
 	outT = tMax;
 	outUV = 0.0;
+	if (tMax <= tMin)
+		return false;
 
 	float3 originVS = mul(FrameBuffer::CameraView, float4(originCamRel, 1.0)).xyz;
 	float3 dirVS = mul((float3x3)FrameBuffer::CameraView, dirWS);
@@ -315,13 +406,14 @@ bool TraceScreenSpaceHiZ(float3 originCamRel, float3 dirWS, float tMin, float tM
 
 	uint nSteps = max(steps, 4u);
 	float invSteps = rcp(float(nSteps));
+	float stepBias = lerp(0.15, 0.95, saturate(jitter01));
 	int2 maxFull = max(int2(FrameDim) - 1, int2(0, 0));
 	int2 hizMax = max(int2(HiZTexDim) - 1, int2(0, 0));
 	bool useHiZ = (HiZMipCount > 2u && HiZTexDim.x > 0u && HiZTexDim.y > 0u);
 
 	[loop] for (uint i = 0u; i < nSteps; ++i)
 	{
-		float fracT = (float(i) + 0.5) * invSteps;
+		float fracT = (float(i) + stepBias) * invSteps;
 		float3 sampleS = lerp(s0, s1, fracT);
 		if (any(sampleS.xy < 0.0) || any(sampleS.xy >= 1.0) || sampleS.z <= 0.0 || sampleS.z >= 1.0 - kSkyDepthEpsilon)
 			break;
@@ -334,17 +426,27 @@ bool TraceScreenSpaceHiZ(float3 originCamRel, float3 dirWS, float tMin, float tM
 		}
 
 		int2 px = clamp(int2(sampleS.xy * FrameDim), int2(0, 0), maxFull);
+		if (all(abs(px - originPx) <= 1))
+			continue;
+
 		float surfStdZ = FrameBuffer::ToStandardDepth(DepthTexture.Load(int3(px, 0)).x);
 		if (surfStdZ < 1.0 - kSkyDepthEpsilon) {
 			float rayLinZ = SharedData::GetScreenDepth(FrameBuffer::ToNativeDepth(sampleS.z));
 			float surfLinZ = SharedData::GetScreenDepth(FrameBuffer::ToNativeDepth(surfStdZ));
 			float diff = rayLinZ - surfLinZ;
 			float maxThick = Thickness * (1.0 + surfLinZ * 0.0025);
-			float minDiff = max(0.5, surfLinZ * 0.0003);
+			float minDiff = min(max(1.5, surfLinZ * 0.0025), maxThick * 0.5);
 			if (diff > minDiff && diff < maxThick) {
-				outT = lerp(tMin, tMax, fracT);
-				outUV = sampleS.xy;
-				return true;
+				float2 hitUV = (float2(px) + 0.5) * RcpFrameDim;
+				float3 hitPosWS = ReconstructWorldPosCamRel(hitUV, surfStdZ);
+				float3 toHit = hitPosWS - originCamRel;
+				float projAlong = dot(toHit, dirWS);
+				float actualT = length(toHit);
+				if (projAlong > 0.0 && actualT >= tMin && actualT <= tMax) {
+					outT = actualT;
+					outUV = hitUV;
+					return true;
+				}
 			}
 		}
 	}
@@ -373,7 +475,8 @@ bool TraceWorldProxyTerrain(float3 originAbs, float3 dirWS, float tMin, float tM
 			if (any(uv < 0.0) || any(uv > 1.0))
 				continue;
 			float h = lerp(TerrainHeightMinMax.x, TerrainHeightMinMax.y, WorldTerrainHeight.SampleLevel(SamplerLinearClamp, uv, 0.0).x);
-			if (p.z <= h + 16.0) {
+			// Sink coarse heightmap test by -8.0 units so coarse terrain never pops above Blended Roads
+			if (p.z <= h - 8.0) {
 				float3 alb = max(WorldTerrainAlbedo.SampleLevel(SamplerLinearClamp, uv, 0.0).rgb, float3(0.08, 0.08, 0.08));
 				bestRad = CompressRad(alb * (DirLightColorAndInterior.rgb * (DirLightDirAndScale.w * saturate(sunDir.z) * Math::INV_PI) + 0.15));
 				bestT = t;
@@ -437,6 +540,7 @@ void EnforceL1SH(inout float4 shY, inout float2 coCg, float3 normalWS)
 	const float2 viewportUV = (float2(dtid) + 0.5) * RcpTraceDim;
 	const int2 maxFull = max(int2(FrameDim) - 1, int2(0, 0));
 	const int2 fullPx = clamp(int2(viewportUV * FrameDim), int2(0, 0), maxFull);
+	const float2 fullUV = (float2(fullPx) + 0.5) * RcpFrameDim;
 
 	const float stdDepth = FrameBuffer::ToStandardDepth(DepthTexture.Load(int3(fullPx, 0)).x);
 	if (stdDepth >= 1.0 - kSkyDepthEpsilon) {
@@ -464,10 +568,12 @@ void EnforceL1SH(inout float4 shY, inout float2 coCg, float3 normalWS)
 	const float roughness = clamp(1.0 - normalGloss.z, 0.04, 1.0);
 	const float3 albedo = AlbedoTexture.Load(int3(fullPx, 0)).rgb;
 
-	const float3 posCamRel = ReconstructWorldPosCamRel(viewportUV, stdDepth);
-	const float3 posAbs = posCamRel + CameraPosAbsAndTime.xyz;
+	const float3 posCamRel = ReconstructWorldPosCamRel(fullUV, stdDepth);
 	const float3 viewDirWS = SafeNorm(-posCamRel, float3(0.0, 0.0, 1.0));
-	const float3 rayOrigin = posCamRel + normalWS * (NormalBias * (1.0 + linZ * 0.002));
+	const float3 geoNormalWS = ReconstructGeometricNormalWS(fullPx, linZ, posCamRel, viewDirWS, normalWS);
+	const float3 rayOrigin = ComputeSafeRayOrigin(posCamRel, geoNormalWS, viewDirWS, linZ);
+	const float3 rayOriginAbs = rayOrigin + CameraPosAbsAndTime.xyz;
+	const float hizMinT = ComputeHiZContactTMin(linZ);
 	const float2 frameScale = FrameDim * RcpTexDim;
 
 	uint rng = PcgHash(dtid.x * 1973u + dtid.y * 9277u + (FrameIndex & 0xFFFFu) * 26699u);
@@ -481,13 +587,13 @@ void EnforceL1SH(inout float4 shY, inout float2 coCg, float3 normalWS)
 
 	[loop] for (uint r = 0u; r < rayCount; ++r)
 	{
-		float3 rayDir = SampleCosineHemi(normalWS, float2(NextRand(rng), NextRand(rng)));
+		float3 rayDir = ClampRayToGeoHemisphere(SampleCosineHemi(normalWS, float2(NextRand(rng), NextRand(rng))), geoNormalWS, 0.08);
 
 		float hitT = MaxRayDistance;
 		float2 hitUV = 0.0;
 		float3 sampleRad = 0.0;
 		float sampleOcc = 0.0;
-		bool hit = TraceScreenSpaceHiZ(rayOrigin, rayDir, max(NormalBias, 1.0), min(MaxRayDistance, 768.0), min(MaxRaySteps, 12u), hitT, hitUV);
+		bool hit = TraceScreenSpaceHiZ(rayOrigin, rayDir, fullPx, hizMinT, min(MaxRayDistance, 768.0), min(MaxRaySteps, 12u), NextRand(rng), hitT, hitUV);
 
 		if (hit) {
 			int2 hitPx = clamp(int2(hitUV * FrameDim), int2(0, 0), maxFull);
@@ -515,7 +621,7 @@ void EnforceL1SH(inout float4 shY, inout float2 coCg, float3 normalWS)
 		} else {
 			float terrT;
 			float3 terrRad;
-			if (TraceWorldProxyTerrain(posAbs + normalWS * NormalBias, rayDir, 256.0, MaxRayDistance, terrT, terrRad)) {
+			if (TraceWorldProxyTerrain(rayOriginAbs, rayDir, max(256.0, linZ * 0.05), MaxRayDistance, terrT, terrRad)) {
 				sampleRad = terrRad;
 				sampleOcc = saturate(1.0 - terrT / clamp(MaxRayDistance * 0.25, 256.0, 1024.0)) * 0.5;
 			} else {
@@ -573,7 +679,7 @@ void EnforceL1SH(inout float4 shY, inout float2 coCg, float3 normalWS)
 			float weight = clamp(wSum / max(float(candCount) * bestW, 1e-6), 0.0, 16.0);
 			float visT;
 			float2 visUV;
-			if (!TraceScreenSpaceHiZ(rayOrigin, bestDir, max(NormalBias, 1.0), 192.0, 6u, visT, visUV)) {
+			if (dot(bestDir, geoNormalWS) > -0.05 && !TraceScreenSpaceHiZ(rayOrigin, bestDir, fullPx, hizMinT, 192.0, 6u, NextRand(rng), visT, visUV)) {
 				restirVisRad = CompressRad(bestRad * (weight * Math::INV_PI));
 				if (RestirDirectWeight > 1e-4) {
 					float3 rYCoCg = Color::RGBToYCoCg(restirVisRad * RestirDirectWeight);
@@ -596,12 +702,12 @@ void EnforceL1SH(inout float4 shY, inout float2 coCg, float3 normalWS)
 	float4 resolvedSpec = 0.0;
 	if ((Flags & kFlagEnableSpecularGI) != 0u && roughness < 0.75) {
 		float glossyFactor = smoothstep(0.75, 0.15, roughness);
-		float3 reflDir = reflect(-viewDirWS, normalWS);
+		float3 reflDir = ClampRayToGeoHemisphere(reflect(-viewDirWS, normalWS), geoNormalWS, 0.05);
 		float specT;
 		float2 specUV;
 		float3 specRad = 0.0;
 		float specOcc = 0.0;
-		if (TraceScreenSpaceHiZ(rayOrigin, reflDir, max(NormalBias, 1.0), 512.0, min(MaxRaySteps, 10u), specT, specUV)) {
+		if (TraceScreenSpaceHiZ(rayOrigin, reflDir, fullPx, hizMinT, 512.0, min(MaxRaySteps, 10u), NextRand(rng), specT, specUV)) {
 			specRad = RadianceTexture.SampleLevel(SamplerLinearClamp, specUV * frameScale, 0.0);
 			specOcc = saturate(1.0 - specT / 512.0);
 		} else {

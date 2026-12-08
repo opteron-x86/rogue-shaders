@@ -189,7 +189,7 @@ float3 SafeNorm(float3 v, float3 fallback)
 			float wDepth = exp(-relDiff * depthSigma);
 
 			float3 tapN = SafeNorm(GBuffer::DecodeNormal(NormalRoughnessTexture.Load(int3(tapFull, 0)).xy), centerN);
-			float wNorm = pow(saturate(dot(centerN, tapN)), 12.0);
+			float wNorm = pow(saturate(dot(centerN, tapN)), 6.0);
 			float wSpatial = (ox == 0 && oy == 0) ? 1.0 : ((ox == 0 || oy == 0) ? 0.55 : 0.3);
 			float w = wDepth * wNorm * wSpatial;
 

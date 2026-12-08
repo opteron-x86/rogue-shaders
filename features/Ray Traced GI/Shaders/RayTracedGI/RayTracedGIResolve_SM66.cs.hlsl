@@ -23,6 +23,7 @@
 	const float2 viewportUV = (float2(dtid) + 0.5) * RcpTraceDim;
 	const int2 maxFull = max(int2(FrameDim) - 1, int2(0, 0));
 	const int2 fullPx = clamp(int2(viewportUV * FrameDim), int2(0, 0), maxFull);
+	const float2 fullUV = (float2(fullPx) + 0.5) * RcpFrameDim;
 
 	const float stdDepth = ToStandardDepth(DepthTexture.Load(int3(fullPx, 0)).x);
 	const float linZ = (stdDepth < 1.0 - kSkyDepthEpsilon) ? StandardDepthToLinear(stdDepth) : 0.0;
@@ -47,9 +48,12 @@
 	const float3 normalVS = DecodeGBufferNormalVS(normalGloss.xy);
 	const float3 normalWS = SafeNormalize(mul(CameraViewInverse, float4(normalVS, 0.0)).xyz, float3(0.0, 0.0, 1.0));
 	const float roughness = clamp(1.0 - normalGloss.z, 0.04, 1.0);
-	const float3 posCamRel = ReconstructWorldPosCamRel(viewportUV, stdDepth);
+	const float3 posCamRel = ReconstructWorldPosCamRel(fullUV, stdDepth);
 	const float3 viewDirWS = SafeNormalize(-posCamRel, float3(0.0, 0.0, 1.0));
-	const float3 rayOrigin = posCamRel + normalWS * (NormalBias * (1.0 + linZ * 0.002));
+	const float3 geoNormalWS = ReconstructGeometricNormalWS(fullPx, linZ, posCamRel, viewDirWS, normalWS);
+	const float3 rayOrigin = ComputeSafeRayOrigin(posCamRel, geoNormalWS, viewDirWS, linZ);
+	const float hizMinT = ComputeHiZContactTMin(linZ);
+	const bool useDxr = ((Flags & kFlagUseDXR) != 0u && InstanceCount > 0u);
 
 	uint rng = InitRng(dtid, FrameIndex, 709u);
 	const uint rayCount = clamp(RaysPerPixel, 1u, 4u);
@@ -65,21 +69,22 @@
 	{
 		float2 r2 = R2Sequence((FrameIndex & 0xFFFFu) * rayCount + r);
 		float2 u = frac(r2 + float2(NextRand(rng), NextRand(rng)));
-		float3 rayDir = SampleCosineHemisphere(normalWS, u);
+		float3 rayDir = ClampRayToGeoHemisphere(SampleCosineHemisphere(normalWS, u), geoNormalWS, 0.08);
+		float dxrTMin = ComputeDXRRayTMin(linZ, rayDir, geoNormalWS);
 
 		bool hit = false;
 		float hitT = MaxRayDistance;
 		uint hitInstId = 0xFFFFFFFFu;
 		bool hitFrontFace = true;
 
-		if ((Flags & kFlagUseDXR) != 0u && InstanceCount > 0u) {
+		if (useDxr && MaxRayDistance > dxrTMin) {
 			RayDesc ray;
 			ray.Origin = rayOrigin;
 			ray.Direction = rayDir;
-			ray.TMin = max(NormalBias * 0.5, 0.5);
+			ray.TMin = dxrTMin;
 			ray.TMax = MaxRayDistance;
 
-			RayQuery<RAY_FLAG_CULL_NON_OPAQUE> q;
+			RayQuery<RAY_FLAG_CULL_NON_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES> q;
 			q.TraceRayInline(SceneTLAS, RAY_FLAG_NONE, 0xFFu, ray);
 			q.Proceed();
 
@@ -94,12 +99,15 @@
 		// Near-field screen-space Hi-Z contact refinement preserves crisp grass/foliage/prop AO & local color bleed
 		float hizT;
 		float2 hizUV;
-		if (TraceHiZNearField(rayOrigin, rayDir, max(NormalBias, 0.8), min(hitT, 384.0), min(MaxRaySteps, 12u), hizT, hizUV)) {
-			if (!hit || hizT < hitT) {
-				hit = true;
-				hitT = hizT;
-				hitInstId = 0u;
-				hitFrontFace = true;
+		float hizMaxT = min(hitT, useDxr ? max(dxrTMin * 3.0, 96.0) : 384.0);
+		if (hizMaxT > hizMinT + 2.0) {
+			if (TraceHiZNearField(rayOrigin, rayDir, fullPx, hizMinT, hizMaxT, min(MaxRaySteps, 12u), NextRand(rng), hizT, hizUV)) {
+				if (!hit || hizT < hitT) {
+					hit = true;
+					hitT = hizT;
+					hitInstId = 0u;
+					hitFrontFace = true;
+				}
 			}
 		}
 
@@ -193,7 +201,8 @@
 				visMaxT = max(d - max(chosen.emitterRadius * 0.5, 2.0), 0.0);
 			}
 
-			if (TraceVisibilityRay(rayOrigin, visDir, max(NormalBias * 0.5, 0.5), visMaxT)) {
+			float visDxrTMin = ComputeDXRRayTMin(linZ, visDir, geoNormalWS);
+			if (dot(visDir, geoNormalWS) > -0.05 && TraceVisibilityRay(rayOrigin, visDir, fullPx, visDxrTMin, hizMinT, visMaxT, NextRand(rng))) {
 				float3 lDir;
 				float lDist;
 				float3 lRad = EvaluateLightRadiance(chosen, posCamRel, normalWS, lDir, lDist);
@@ -225,19 +234,22 @@
 			float3 hWS = SampleGGXHalfVector(normalWS, roughness, uSpec);
 			float3 specDir = reflect(-viewDirWS, hWS);
 			if (dot(specDir, normalWS) > 0.02) {
+				specDir = ClampRayToGeoHemisphere(specDir, geoNormalWS, 0.05);
+				float specDxrTMin = ComputeDXRRayTMin(linZ, specDir, geoNormalWS);
+
 				bool specHit = false;
 				float specT = MaxRayDistance;
 				uint specInstId = 0xFFFFFFFFu;
 				bool specFront = true;
 
-				if ((Flags & kFlagUseDXR) != 0u && InstanceCount > 0u) {
+				if (useDxr && MaxRayDistance > specDxrTMin) {
 					RayDesc sRay;
 					sRay.Origin = rayOrigin;
 					sRay.Direction = specDir;
-					sRay.TMin = max(NormalBias * 0.5, 0.5);
+					sRay.TMin = specDxrTMin;
 					sRay.TMax = MaxRayDistance;
 
-					RayQuery<RAY_FLAG_CULL_NON_OPAQUE> sq;
+					RayQuery<RAY_FLAG_CULL_NON_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES> sq;
 					sq.TraceRayInline(SceneTLAS, RAY_FLAG_NONE, 0xFFu, sRay);
 					sq.Proceed();
 
@@ -251,12 +263,15 @@
 
 				float shizT;
 				float2 shizUV;
-				if (TraceHiZNearField(rayOrigin, specDir, max(NormalBias, 0.8), min(specT, 512.0), min(MaxRaySteps, 12u), shizT, shizUV)) {
-					if (!specHit || shizT < specT) {
-						specHit = true;
-						specT = shizT;
-						specInstId = 0u;
-						specFront = true;
+				float specHizMaxT = min(specT, useDxr ? max(specDxrTMin * 3.0, 128.0) : 512.0);
+				if (specHizMaxT > hizMinT + 2.0) {
+					if (TraceHiZNearField(rayOrigin, specDir, fullPx, hizMinT, specHizMaxT, min(MaxRaySteps, 12u), NextRand(rng), shizT, shizUV)) {
+						if (!specHit || shizT < specT) {
+							specHit = true;
+							specT = shizT;
+							specInstId = 0u;
+							specFront = true;
+						}
 					}
 				}
 

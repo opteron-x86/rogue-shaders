@@ -1479,7 +1479,7 @@ bool DX12RayTracing::RecordBuildAccelerationStructures(ID3D12GraphicsCommandList
 		return true;
 	};
 
-	// Instance 0: Near-field depth-surface proxy (always camera-relative identity)
+	// Instance 0: Near-field depth-surface proxy (always camera-relative identity; double-sided)
 	if (nearFieldBlasBuilt && nearFieldBlas) {
 		float xform[3][4];
 		FillIdentityTransform(xform);
@@ -1492,25 +1492,29 @@ bool DX12RayTracing::RecordBuildAccelerationStructures(ID3D12GraphicsCommandList
 		info.flags = kFlagDoubleSided;
 		info.roughness = 0.85f;
 		info.boundingRadius = 24000.0f;
-		if (pushInstance(nearFieldBlas->GetGPUVirtualAddress(), xform, D3D12_RAYTRACING_INSTANCE_FLAG_NONE, info))
+		if (pushInstance(nearFieldBlas->GetGPUVirtualAddress(), xform, D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE, info))
 			++nearFieldInstCount;
 	}
 
 	// Instance 1: Dynamic LOD terrain heightfield patch
+	// Sink coarse 512-unit terrain BLAS by -8.0 units and keep single-sided upward winding
+	// (no TRIANGLE_CULL_DISABLE) so coarse terrain chords never pop above Blended Roads or
+	// self-occlude upward rays originating beneath a concave terrain triangle.
 	if (includeExteriorWorld && terrainBlasBuilt && terrainBlas && hasLastTerrainSnap) {
+		constexpr float kTerrainSelfIntersectionSink = 8.0f;
 		float xform[3][4];
 		FillIdentityTransform(
 			xform,
 			lastTerrainSnapOriginXY.x - a_input.cameraPosAbs.x,
 			lastTerrainSnapOriginXY.y - a_input.cameraPosAbs.y,
-			-a_input.cameraPosAbs.z);
+			-a_input.cameraPosAbs.z - kTerrainSelfIntersectionSink);
 		RTInstanceInfo info{};
 		info.albedoR = 0.22f;
 		info.albedoG = 0.23f;
 		info.albedoB = 0.19f;
 		info.emissive = 0.0f;
 		info.kind = kKindTerrain;
-		info.flags = kFlagDoubleSided;
+		info.flags = kFlagNone;
 		info.roughness = 0.92f;
 		info.boundingRadius = kTerrainHalfExtent;
 		if (pushInstance(terrainBlas->GetGPUVirtualAddress(), xform, D3D12_RAYTRACING_INSTANCE_FLAG_NONE, info))
@@ -1562,7 +1566,7 @@ bool DX12RayTracing::RecordBuildAccelerationStructures(ID3D12GraphicsCommandList
 			info.flags = kFlagDoubleSided | ((entry.albedoEmissive.w > 1e-3f) ? kFlagEmissive : 0u);
 			info.roughness = 0.8f;
 			info.boundingRadius = entry.boundingRadius;
-			if (pushInstance(entry.blasBuffer->GetGPUVirtualAddress(), item.xform, D3D12_RAYTRACING_INSTANCE_FLAG_NONE, info)) {
+			if (pushInstance(entry.blasBuffer->GetGPUVirtualAddress(), item.xform, D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE, info)) {
 				entry.lastTlasFrame = a_input.frameIndex;
 				++staticInstCount;
 			}
