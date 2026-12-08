@@ -3,6 +3,7 @@
 #include "CSEditor/SceneManager/SceneManager.h"
 #include "FeatureIssues.h"
 #include "FeatureVersions.h"
+#include "Features/AdaptiveVRS.h"
 #include "Features/CSEditor.h"
 #include "Features/CapsuleShadows.h"
 #include "Features/CloudShadows.h"
@@ -43,6 +44,7 @@
 #include "Features/ScreenSpaceReflections.h"
 #include "Features/ScreenSpaceShadows.h"
 #include "Features/ScreenshotFeature.h"
+#include "Features/ShadowOptimizations.h"
 #include "Features/Skin.h"
 #include "Features/SkySync.h"
 #include "Features/Skylighting.h"
@@ -55,6 +57,7 @@
 #include "Features/TerrainHelper.h"
 #include "Features/TerrainShadows.h"
 #include "Features/TerrainVariation.h"
+#include "Features/TextureStreaming.h"
 #include "Features/TreeWind.h"
 #include "Features/UnifiedWater.h"
 #include "Features/Upscaling.h"
@@ -322,7 +325,10 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::neuralTextureCompression,
 		&globals::features::rayTracedGI,
 		&globals::features::neuralRadianceCache,
-		&globals::features::sparseVolumetrics
+		&globals::features::sparseVolumetrics,
+		&globals::features::adaptiveVRS,
+		&globals::features::shadowOptimizations,
+		&globals::features::textureStreaming
 	};
 
 	return features;

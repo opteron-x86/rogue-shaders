@@ -64,6 +64,9 @@ struct ProceduralLightning;
 struct NeuralRadianceCache;
 struct RayTracedGI;
 struct SparseVolumetrics;
+struct AdaptiveVRS;
+struct ShadowOptimizations;
+struct TextureStreaming;
 
 class State;
 class Deferred;
@@ -183,6 +186,9 @@ namespace globals
 		extern NeuralRadianceCache neuralRadianceCache;
 		extern RayTracedGI rayTracedGI;
 		extern SparseVolumetrics sparseVolumetrics;
+		extern AdaptiveVRS adaptiveVRS;
+		extern ShadowOptimizations shadowOptimizations;
+		extern TextureStreaming textureStreaming;
 
 	}
 

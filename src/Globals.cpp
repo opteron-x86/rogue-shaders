@@ -3,6 +3,7 @@
 #include "CSEditor/SceneManager/SceneManager.h"
 #include "CSEditor/SceneManager/SceneSettingsManager.h"
 #include "Deferred.h"
+#include "Features/AdaptiveVRS.h"
 #include "Features/CSEditor.h"
 #include "Features/CapsuleShadows.h"
 #include "Features/CloudShadows.h"
@@ -45,6 +46,7 @@
 #include "Features/ScreenSpaceReflections.h"
 #include "Features/ScreenSpaceShadows.h"
 #include "Features/ScreenshotFeature.h"
+#include "Features/ShadowOptimizations.h"
 #include "Features/Skin.h"
 #include "Features/SkySync.h"
 #include "Features/Skylighting.h"
@@ -57,6 +59,7 @@
 #include "Features/TerrainHelper.h"
 #include "Features/TerrainShadows.h"
 #include "Features/TerrainVariation.h"
+#include "Features/TextureStreaming.h"
 #include "Features/TreeWind.h"
 #include "Features/UnifiedWater.h"
 #include "Features/Upscaling.h"
@@ -149,6 +152,9 @@ namespace globals
 		NeuralRadianceCache neuralRadianceCache{};
 		RayTracedGI rayTracedGI{};
 		SparseVolumetrics sparseVolumetrics{};
+		AdaptiveVRS adaptiveVRS{};
+		ShadowOptimizations shadowOptimizations{};
+		TextureStreaming textureStreaming{};
 
 		namespace llf
 		{
@@ -300,6 +306,8 @@ namespace globals
 	void OnGameWindowClose()
 	{
 		game::quitGame = true;
+		if (features::textureStreaming.loaded)
+			features::textureStreaming.Shutdown(true);
 		if (shaderCache)
 			shaderCache->StopCompilation();
 	}
