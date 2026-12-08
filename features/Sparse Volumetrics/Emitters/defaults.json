@@ -1,0 +1,484 @@
+{
+	"version": 1,
+	"emitters": [
+		{
+			"id": "campfire",
+			"kind": "fire_smoke",
+			"match_editor_ids": [
+				"campfire",
+				"fxfirewith",
+				"fxfirewood",
+				"firelogs",
+				"bonfire"
+			],
+			"match_models": [
+				"campfire01",
+				"campfire02",
+				"campfireland",
+				"fxfirewith",
+				"fxfirelog",
+				"bonfire"
+			],
+			"exclude_editor_ids": [
+				"off",
+				"unlit",
+				"burnt",
+				"ash",
+				"empty",
+				"embers_only",
+				"noembers"
+			],
+			"exclude_models": [
+				"off",
+				"unlit",
+				"burnt",
+				"ash",
+				"empty"
+			],
+			"local_offset": [0.0, 0.0, 22.0],
+			"jet_direction": [0.0, 0.0, 1.0],
+			"radius": 38.0,
+			"height": 42.0,
+			"velocity": 135.0,
+			"fuel_rate": 2.6,
+			"temperature": 2.4,
+			"smoke_rate": 1.15,
+			"medium_tint": 0.0,
+			"turbulence": 0.85,
+			"max_distance": 2600.0,
+			"plume_height_bricks": 3
+		},
+		{
+			"id": "hearth_firepit",
+			"kind": "fire_smoke",
+			"match_editor_ids": [
+				"firepit",
+				"hearthfire",
+				"hearth",
+				"fireplace"
+			],
+			"match_models": [
+				"firepit",
+				"hearthfire",
+				"nordicfirepit",
+				"whfirepit",
+				"wrfirepit",
+				"impfirepit",
+				"farmfirepit",
+				"fireplace"
+			],
+			"exclude_editor_ids": [
+				"off",
+				"unlit",
+				"burnt",
+				"ash",
+				"empty",
+				"noburn"
+			],
+			"exclude_models": [
+				"off",
+				"unlit",
+				"burnt",
+				"ash",
+				"empty"
+			],
+			"local_offset": [0.0, 0.0, 26.0],
+			"jet_direction": [0.0, 0.0, 1.0],
+			"radius": 48.0,
+			"height": 48.0,
+			"velocity": 150.0,
+			"fuel_rate": 2.8,
+			"temperature": 2.6,
+			"smoke_rate": 1.0,
+			"medium_tint": 0.0,
+			"turbulence": 0.9,
+			"max_distance": 2400.0,
+			"plume_height_bricks": 3
+		},
+		{
+			"id": "brazier",
+			"kind": "fire_smoke",
+			"match_editor_ids": [
+				"brazier",
+				"firebowl",
+				"firebasin"
+			],
+			"match_models": [
+				"brazier",
+				"firebowl",
+				"coalbrazier",
+				"dwebrazier",
+				"norbrazier",
+				"impbrazier",
+				"whbrazier",
+				"solbrazier",
+				"windbrazier"
+			],
+			"exclude_editor_ids": [
+				"off",
+				"unlit",
+				"empty",
+				"noembers",
+				"broken"
+			],
+			"exclude_models": [
+				"off",
+				"unlit",
+				"empty",
+				"broken"
+			],
+			"local_offset": [0.0, 0.0, 34.0],
+			"jet_direction": [0.0, 0.0, 1.0],
+			"radius": 28.0,
+			"height": 34.0,
+			"velocity": 120.0,
+			"fuel_rate": 2.2,
+			"temperature": 2.2,
+			"smoke_rate": 0.85,
+			"medium_tint": 0.0,
+			"turbulence": 0.75,
+			"max_distance": 2200.0,
+			"plume_height_bricks": 2
+		},
+		{
+			"id": "standing_torch_sconce",
+			"kind": "fire_smoke",
+			"match_editor_ids": [
+				"sconce",
+				"torchsconce",
+				"walltorch",
+				"standingtorch",
+				"oillamp"
+			],
+			"match_models": [
+				"sconce",
+				"torchsconce",
+				"walltorch",
+				"standingtorch",
+				"norsconce",
+				"impsconce"
+			],
+			"exclude_editor_ids": [
+				"off",
+				"unlit",
+				"empty",
+				"candle",
+				"dwemer"
+			],
+			"exclude_models": [
+				"off",
+				"unlit",
+				"empty",
+				"candle"
+			],
+			"local_offset": [0.0, 0.0, 20.0],
+			"jet_direction": [0.0, 0.0, 1.0],
+			"radius": 14.0,
+			"height": 22.0,
+			"velocity": 95.0,
+			"fuel_rate": 1.6,
+			"temperature": 1.9,
+			"smoke_rate": 0.45,
+			"medium_tint": 0.0,
+			"turbulence": 0.65,
+			"max_distance": 1600.0,
+			"plume_height_bricks": 2
+		},
+		{
+			"id": "forge_chimney",
+			"kind": "fire_smoke",
+			"match_editor_ids": [
+				"blacksmithforge",
+				"skyforge",
+				"smelter",
+				"chimneysmoke",
+				"fxsmokechimney",
+				"forgefire"
+			],
+			"match_models": [
+				"blacksmithforge",
+				"skyforge",
+				"smelter",
+				"fxsmokechimney",
+				"chimneysmoke",
+				"forge01"
+			],
+			"exclude_editor_ids": [
+				"off",
+				"unlit",
+				"ruined",
+				"cold"
+			],
+			"exclude_models": [
+				"off",
+				"unlit",
+				"ruined"
+			],
+			"local_offset": [0.0, 0.0, 44.0],
+			"jet_direction": [0.0, 0.0, 1.0],
+			"radius": 44.0,
+			"height": 54.0,
+			"velocity": 165.0,
+			"fuel_rate": 2.4,
+			"temperature": 2.3,
+			"smoke_rate": 1.65,
+			"medium_tint": 0.0,
+			"turbulence": 1.0,
+			"max_distance": 3000.0,
+			"plume_height_bricks": 3
+		},
+		{
+			"id": "burning_rubble",
+			"kind": "fire_smoke",
+			"match_editor_ids": [
+				"burningrubble",
+				"fxfirebig",
+				"fxfirehuge",
+				"pyre",
+				"burningcart",
+				"burningdebris"
+			],
+			"match_models": [
+				"fxfirebig",
+				"fxfirehuge",
+				"burningrubble",
+				"burningdebris",
+				"funeralpyre"
+			],
+			"exclude_editor_ids": [
+				"off",
+				"unlit"
+			],
+			"exclude_models": [
+				"off",
+				"unlit"
+			],
+			"local_offset": [0.0, 0.0, 32.0],
+			"jet_direction": [0.0, 0.0, 1.0],
+			"radius": 62.0,
+			"height": 64.0,
+			"velocity": 185.0,
+			"fuel_rate": 3.4,
+			"temperature": 3.0,
+			"smoke_rate": 1.9,
+			"medium_tint": 0.0,
+			"turbulence": 1.15,
+			"max_distance": 3200.0,
+			"plume_height_bricks": 3
+		},
+		{
+			"id": "dwemer_steam_vent",
+			"kind": "steam_jet",
+			"match_editor_ids": [
+				"fxsteamjet",
+				"fxsteam",
+				"dwestem",
+				"dwesteam",
+				"steamvent",
+				"steampipe",
+				"dweboiler"
+			],
+			"match_models": [
+				"fxsteamjet",
+				"fxsteam",
+				"dwesteam",
+				"steamvent",
+				"steampipe",
+				"dweboiler",
+				"dwevalve"
+			],
+			"exclude_editor_ids": [
+				"off",
+				"disabled",
+				"broken"
+			],
+			"exclude_models": [
+				"off",
+				"broken"
+			],
+			"local_offset": [0.0, 0.0, 16.0],
+			"jet_direction": [0.0, 0.0, 1.0],
+			"radius": 26.0,
+			"height": 58.0,
+			"velocity": 220.0,
+			"fuel_rate": 0.0,
+			"temperature": 0.28,
+			"smoke_rate": 1.6,
+			"medium_tint": 1.0,
+			"turbulence": 0.75,
+			"max_distance": 2400.0,
+			"plume_height_bricks": 2
+		},
+		{
+			"id": "hotspring_geyser",
+			"kind": "steam_jet",
+			"match_editor_ids": [
+				"hotspring",
+				"fxsteamground",
+				"geyser",
+				"volcanicsteam",
+				"sulfurvent",
+				"eastmarchsteam"
+			],
+			"match_models": [
+				"fxsteamground",
+				"fxsteambillow",
+				"hotspring",
+				"geyser",
+				"volcanicvent",
+				"sulfurpool"
+			],
+			"exclude_editor_ids": [
+				"off",
+				"dry"
+			],
+			"exclude_models": [
+				"off",
+				"dry"
+			],
+			"local_offset": [0.0, 0.0, 12.0],
+			"jet_direction": [0.0, 0.0, 1.0],
+			"radius": 68.0,
+			"height": 48.0,
+			"velocity": 95.0,
+			"fuel_rate": 0.0,
+			"temperature": 0.24,
+			"smoke_rate": 1.25,
+			"medium_tint": 1.0,
+			"turbulence": 0.55,
+			"max_distance": 3000.0,
+			"plume_height_bricks": 3
+		},
+		{
+			"id": "waterfall_mist",
+			"kind": "waterfall_mist",
+			"match_editor_ids": [
+				"waterfallmist",
+				"fxwaterfallmist",
+				"fxrapidsmist",
+				"fxmistlow",
+				"cascademist"
+			],
+			"match_models": [
+				"fxwaterfallmist",
+				"waterfallmist",
+				"fxrapidsmist",
+				"waterfallbase",
+				"fxwaterfallsplash"
+			],
+			"exclude_editor_ids": [
+				"off",
+				"dry",
+				"frozen"
+			],
+			"exclude_models": [
+				"off",
+				"frozen"
+			],
+			"local_offset": [0.0, 0.0, 24.0],
+			"jet_direction": [0.0, 0.0, 1.0],
+			"radius": 84.0,
+			"height": 54.0,
+			"velocity": 68.0,
+			"fuel_rate": 0.0,
+			"temperature": 0.12,
+			"smoke_rate": 0.95,
+			"medium_tint": 0.92,
+			"turbulence": 0.6,
+			"max_distance": 3200.0,
+			"plume_height_bricks": 2
+		},
+		{
+			"id": "cauldron_steam",
+			"kind": "steam_jet",
+			"match_editor_ids": [
+				"cookingpot",
+				"cauldron",
+				"stewpot"
+			],
+			"match_models": [
+				"cookingpot",
+				"cauldron",
+				"stewpot"
+			],
+			"exclude_editor_ids": [
+				"empty",
+				"cold",
+				"unlit",
+				"off"
+			],
+			"exclude_models": [
+				"empty",
+				"cold",
+				"unlit"
+			],
+			"local_offset": [0.0, 0.0, 26.0],
+			"jet_direction": [0.0, 0.0, 1.0],
+			"radius": 20.0,
+			"height": 26.0,
+			"velocity": 62.0,
+			"fuel_rate": 0.0,
+			"temperature": 0.22,
+			"smoke_rate": 0.75,
+			"medium_tint": 0.95,
+			"turbulence": 0.45,
+			"max_distance": 1400.0,
+			"plume_height_bricks": 2
+		}
+	],
+	"sprite_suppression": {
+		"smoke_mist_textures": [
+			"fxsmoke",
+			"smokeloop",
+			"smoketile",
+			"smokewisps",
+			"smoke01",
+			"smoke02",
+			"fxsteam",
+			"steamjet",
+			"steambillow",
+			"waterfallmist",
+			"fxmist",
+			"mistbillow"
+		],
+		"fire_textures": [
+			"fxfire",
+			"fireloop",
+			"fireball",
+			"flame01",
+			"flame02",
+			"flameloop",
+			"campfireflame",
+			"candleflame"
+		],
+		"protected_textures": [
+			"ward",
+			"quest",
+			"marker",
+			"hud",
+			"menu",
+			"ui_",
+			"cloak",
+			"absorb",
+			"enchant",
+			"rune",
+			"portal",
+			"elderscroll",
+			"blood",
+			"water",
+			"ripple",
+			"rain",
+			"snow",
+			"dust",
+			"ash",
+			"summon",
+			"telekinesis",
+			"detect",
+			"barrier",
+			"aura",
+			"shock",
+			"lightning",
+			"spark"
+		]
+	}
+}

@@ -1,0 +1,619 @@
+#include "SparseVolumetrics.h"
+
+#include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
+#include "DX12/DX12Bridge.h"
+#include "Deferred.h"
+#include "Globals.h"
+#include "I18n/I18n.h"
+#include "Profiler.h"
+#include "State.h"
+#include "TreeWind.h"
+#include "Util.h"
+#include "Utils/D3D.h"
+#include "Utils/DebugSection.h"
+#include "Utils/UI.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+
+#define I18N_KEY_PREFIX "feature.sparse_volumetrics."
+
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
+	SparseVolumetrics::Settings,
+	Enabled,
+	PreferDX12AsyncCompute,
+	BrickBudget,
+	VoxelSize,
+	FireIntensity,
+	SmokeDensity,
+	SelfShadowStrength,
+	WindCoupling,
+	SpriteReplacementMode,
+	EnableDynamicSpells,
+	EmitterScanRange,
+	Buoyancy,
+	Vorticity,
+	DissipationRate,
+	CoolingRate,
+	JacobiIterations,
+	CompositeDepthSigma)
+
+namespace
+{
+	void ClampFloatSetting(float& a_value, float a_min, float a_max, float a_default)
+	{
+		a_value = std::isfinite(a_value) ? std::clamp(a_value, a_min, a_max) : a_default;
+	}
+
+	float3 ExtractAmbientL0Color(const SharedDataCB& a_shared)
+	{
+		// Evaluate spherical harmonic L0 band (Y00 = 0.282095 -> * pi ≈ 0.886227, scale gently for volumetric fill)
+		constexpr float kL0Scale = 0.55f;
+		const float r = std::clamp(std::isfinite(a_shared.AmbientSHR.w) ? a_shared.AmbientSHR.w : 0.15f, 0.02f, 4.0f);
+		const float g = std::clamp(std::isfinite(a_shared.AmbientSHG.w) ? a_shared.AmbientSHG.w : 0.15f, 0.02f, 4.0f);
+		const float b = std::clamp(std::isfinite(a_shared.AmbientSHB.w) ? a_shared.AmbientSHB.w : 0.18f, 0.02f, 4.0f);
+		return { r * kL0Scale, g * kL0Scale, b * kL0Scale };
+	}
+}
+
+void SparseVolumetrics::RestoreDefaultSettings()
+{
+	settings = {};
+	fluidGrid.ResetGrid();
+}
+
+void SparseVolumetrics::LoadSettings(json& o_json)
+{
+	const Settings defaults{};
+	settings = o_json;
+
+	settings.BrickBudget = SparseFluidGrid::QuantizeBrickBudget(settings.BrickBudget);
+	settings.SpriteReplacementMode = std::min(settings.SpriteReplacementMode, 2u);
+	settings.JacobiIterations = std::clamp(settings.JacobiIterations, 4u, 8u);
+
+	ClampFloatSetting(settings.VoxelSize, 6.0f, 20.0f, defaults.VoxelSize);
+	ClampFloatSetting(settings.FireIntensity, 0.0f, 3.5f, defaults.FireIntensity);
+	ClampFloatSetting(settings.SmokeDensity, 0.0f, 3.5f, defaults.SmokeDensity);
+	ClampFloatSetting(settings.SelfShadowStrength, 0.0f, 2.0f, defaults.SelfShadowStrength);
+	ClampFloatSetting(settings.WindCoupling, 0.0f, 2.5f, defaults.WindCoupling);
+	ClampFloatSetting(settings.EmitterScanRange, 512.0f, 5120.0f, defaults.EmitterScanRange);
+	ClampFloatSetting(settings.Buoyancy, 20.0f, 360.0f, defaults.Buoyancy);
+	ClampFloatSetting(settings.Vorticity, 0.0f, 6.0f, defaults.Vorticity);
+	ClampFloatSetting(settings.DissipationRate, 0.1f, 2.5f, defaults.DissipationRate);
+	ClampFloatSetting(settings.CoolingRate, 0.4f, 5.0f, defaults.CoolingRate);
+	ClampFloatSetting(settings.CompositeDepthSigma, 4.0f, 64.0f, defaults.CompositeDepthSigma);
+
+	fluidGrid.ResetGrid();
+}
+
+void SparseVolumetrics::SaveSettings(json& o_json)
+{
+	o_json = settings;
+}
+
+void SparseVolumetrics::SetupResources()
+{
+	auto* device = globals::d3d::device;
+	if (!device)
+		return;
+
+	compositeCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<FluidCompositeCB>(), "SparseVolumetrics::FluidCompositeCB");
+
+	D3D11_SAMPLER_DESC sDesc{};
+	sDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+	sDesc.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+	sDesc.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+	sDesc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+	sDesc.MaxAnisotropy = 1u;
+	sDesc.MaxLOD = D3D11_FLOAT32_MAX;
+	DX::ThrowIfFailed(device->CreateSamplerState(&sDesc, pointClampSampler.put()));
+	Util::SetResourceName(pointClampSampler.get(), "SparseVolumetrics::CompositePointSampler");
+
+	sDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+	DX::ThrowIfFailed(device->CreateSamplerState(&sDesc, linearClampSampler.put()));
+	Util::SetResourceName(linearClampSampler.get(), "SparseVolumetrics::CompositeLinearSampler");
+
+	fluidGrid.SetupResources();
+	CompileCompositeShader();
+	emitterCatalog.LoadCatalog();
+}
+
+void SparseVolumetrics::CompileCompositeShader()
+{
+	compositeCS = nullptr;
+	if (auto* raw = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\SparseVolumetrics\\FluidCompositeCS.hlsl", {}, "cs_5_0"))) {
+		compositeCS.attach(raw);
+		Util::SetResourceName(compositeCS.get(), "SparseVolumetrics::FluidCompositeCS");
+	} else {
+		logger::error("[SparseVolumetrics] Failed to compile FluidCompositeCS.hlsl");
+	}
+}
+
+void SparseVolumetrics::DataLoaded()
+{
+	emitterCatalog.LoadCatalog();
+	emitterCatalog.RegisterEventSinks();
+}
+
+void SparseVolumetrics::GameReset()
+{
+	emitterCatalog.GameReset();
+	fluidGrid.ResetGrid();
+	hasPrevTimer = false;
+	lastRenderedFrame = UINT32_MAX;
+}
+
+void SparseVolumetrics::ClearShaderCache()
+{
+	fluidGrid.ClearShaderCache();
+	CompileCompositeShader();
+}
+
+bool SparseVolumetrics::ShadersOK() const
+{
+	return fluidGrid.ShadersOK() && compositeCS != nullptr;
+}
+
+void SparseVolumetrics::SetExternalWindField(ID3D11ShaderResourceView* a_windSRV, const WindFieldParams& a_params)
+{
+	fluidGrid.SetExternalWindField(a_windSRV, a_params);
+	externalWindProvidedThisFrame = true;
+}
+
+void SparseVolumetrics::RefreshWindBindingFromTreeWindIfUnset()
+{
+	if (externalWindProvidedThisFrame) {
+		externalWindProvidedThisFrame = false;
+		return;
+	}
+
+	auto& treeWind = globals::features::treeWind;
+	if (treeWind.loaded && treeWind.settings.EnableWindField) {
+		const auto windCB = treeWind.GetWindFieldCBData();
+		WindFieldParams params{};
+		params.originAndStrength = windCB.OriginAndStrength;
+		params.invExtentAndEnabled = windCB.InvExtentAndEnabled;
+		params.globalWind = windCB.GlobalWind;
+		fluidGrid.SetExternalWindField(treeWind.GetWindFieldSRV(), params);
+	} else {
+		fluidGrid.SetExternalWindField(nullptr, {});
+	}
+}
+
+void SparseVolumetrics::UpdateGpuTimingTelemetry()
+{
+	if (!globals::profiler)
+		return;
+
+	float totalMs = 0.0f;
+	for (const auto& res : globals::profiler->GetResults()) {
+		if (res.valid && res.name.starts_with("SparseVolumetrics::"))
+			totalMs += res.gpuTimeMs;
+	}
+	lastGpuMs = totalMs;
+}
+
+void SparseVolumetrics::ReloadEmitterCatalog()
+{
+	emitterCatalog.ReloadCatalog();
+}
+
+void SparseVolumetrics::InjectTestBonfire()
+{
+	emitterCatalog.InjectTestBonfire();
+}
+
+void SparseVolumetrics::ResetFluidGrid()
+{
+	emitterCatalog.ClearTestBonfire();
+	fluidGrid.ResetGrid();
+}
+
+bool SparseVolumetrics::ShouldSuppressEffectPass(RE::BSRenderPass* a_pass) const
+{
+	if (!loaded || !settings.Enabled || settings.SpriteReplacementMode == 0u || !ShadersOK())
+		return false;
+
+	return emitterCatalog.ShouldSuppressEffectPass(a_pass, static_cast<SpriteReplacementMode>(settings.SpriteReplacementMode));
+}
+
+void SparseVolumetrics::Render()
+{
+	if (!loaded || !settings.Enabled) {
+		if (!settings.Enabled && fluidGrid.GetTelemetry().brickCapacity > 0u)
+			fluidGrid.ReleaseGPUResources();
+		return;
+	}
+
+	if (!ShadersOK() || !globals::state || !globals::d3d::context || !globals::game::renderer || !compositeCB)
+		return;
+
+	if (globals::state->isLoadingMenuOpen || globals::state->IsFlatWorldMapOpen())
+		return;
+
+	const uint32_t frame = globals::state->frameCount;
+	if (frame == lastRenderedFrame)
+		return;
+	lastRenderedFrame = frame;
+
+	auto* context = globals::d3d::context;
+	auto* renderer = globals::game::renderer;
+	auto& rts = renderer->GetRuntimeData().renderTargets;
+	auto& mainTarget = rts[RE::RENDER_TARGETS::kMAIN];
+	if (!mainTarget.texture || !mainTarget.UAV)
+		return;
+
+	ID3D11ShaderResourceView* depthSRV = Util::GetCurrentSceneDepthSRV(false);
+	if (!depthSRV)
+		return;
+
+	D3D11_TEXTURE2D_DESC mainDesc{};
+	mainTarget.texture->GetDesc(&mainDesc);
+	const float2 texDim{ static_cast<float>(mainDesc.Width), static_cast<float>(mainDesc.Height) };
+	float2 dynDim = Util::ConvertToDynamic(texDim);
+	const uint32_t activeW = static_cast<uint32_t>(std::clamp(std::floor(dynDim.x), 1.0f, texDim.x));
+	const uint32_t activeH = static_cast<uint32_t>(std::clamp(std::floor(dynDim.y), 1.0f, texDim.y));
+
+	const float timerNow = globals::state->timer;
+	float dt = 1.0f / 60.0f;
+	if (hasPrevTimer) {
+		const float rawDt = timerNow - prevTimerSec;
+		dt = (std::isfinite(rawDt) && rawDt >= 0.0f) ? std::clamp(rawDt, 0.0f, 0.05f) : (1.0f / 60.0f);
+	}
+	prevTimerSec = timerNow;
+	hasPrevTimer = true;
+
+	auto* ui = globals::game::ui;
+	const bool paused = (ui && ui->GameIsPaused()) || (dt <= 1e-6f);
+
+	const RE::NiPoint3 eyePos = Util::GetEyePosition();
+	RE::NiPoint3 anchorPos = eyePos;
+	if (auto* player = RE::PlayerCharacter::GetSingleton(); player && player->Is3DLoaded())
+		anchorPos = player->GetPosition();
+
+	ZoneScoped;
+	TracyD3D11Zone(globals::state->tracyCtx, "SparseVolumetrics");
+	if (globals::state->frameAnnotations)
+		globals::state->BeginPerfEvent("SparseVolumetrics");
+
+	RefreshWindBindingFromTreeWindIfUnset();
+
+	// 1. Scan active Skyrim emitters, actors, torches, spells, and projectiles
+	emitterCatalog.UpdateFrame(anchorPos, paused ? 0.0f : dt, settings.EmitterScanRange, settings.EnableDynamicSpells, frame);
+
+	// 2. Step sparse 3D combustion/fluid solver and raymarch half-res volumetrics
+	const SharedDataCB& sharedData = globals::state->GetSharedData();
+
+	SparseFluidGrid::SimParams simParams{};
+	simParams.brickBudget = SparseFluidGrid::QuantizeBrickBudget(settings.BrickBudget);
+	simParams.voxelSize = settings.VoxelSize;
+	simParams.fireIntensity = settings.FireIntensity;
+	simParams.smokeDensity = settings.SmokeDensity;
+	simParams.selfShadowStrength = settings.SelfShadowStrength;
+	simParams.windCoupling = settings.WindCoupling;
+	simParams.buoyancy = settings.Buoyancy;
+	simParams.vorticity = settings.Vorticity;
+	simParams.dissipationRate = settings.DissipationRate;
+	simParams.coolingRate = settings.CoolingRate;
+	simParams.jacobiIterations = settings.JacobiIterations;
+	simParams.preferDX12AsyncCompute = settings.PreferDX12AsyncCompute;
+
+	SparseFluidGrid::RenderFrameInputs frameInputs{};
+	frameInputs.depthSRV = depthSRV;
+	frameInputs.fullWidth = mainDesc.Width;
+	frameInputs.fullHeight = mainDesc.Height;
+	frameInputs.activeWidth = activeW;
+	frameInputs.activeHeight = activeH;
+	frameInputs.eyePosWS = { eyePos.x, eyePos.y, eyePos.z };
+	frameInputs.cameraViewProjInverse = globals::game::frameBufferCached.GetCameraViewProjInverse();
+	frameInputs.cameraData = sharedData.CameraData;
+	frameInputs.dirLightDirWS = { sharedData.DirLightDirection.x, sharedData.DirLightDirection.y, sharedData.DirLightDirection.z };
+	frameInputs.dirLightColor = { sharedData.DirLightColor.x, sharedData.DirLightColor.y, sharedData.DirLightColor.z };
+	frameInputs.ambientColor = ExtractAmbientL0Color(sharedData);
+	frameInputs.preExposure = sharedData.PreExposure;
+	frameInputs.deltaTime = dt;
+	frameInputs.frameIndex = frame;
+	frameInputs.inInterior = (sharedData.InInterior != 0u);
+	frameInputs.paused = paused;
+
+	const bool hasVolumetricOutput = fluidGrid.StepAndRaymarch(
+		simParams,
+		frameInputs,
+		emitterCatalog.GetActiveEmitters(),
+		emitterCatalog.GetActiveColliders());
+
+	// 3. Depth-aware bilateral upsample and energy-conserving composite onto kMAIN
+	if (hasVolumetricOutput && fluidGrid.GetVolumetricOutputSRV() && fluidGrid.GetHalfDepthSRV()) {
+		globals::profiler->BeginPass("SparseVolumetrics::Composite");
+
+		const uint32_t halfW = std::max(1u, (activeW + 1u) / 2u);
+		const uint32_t halfH = std::max(1u, (activeH + 1u) / 2u);
+
+		FluidCompositeCB compCB{};
+		compCB.halfDimAndFullDim = {
+			static_cast<float>(halfW),
+			static_cast<float>(halfH),
+			static_cast<float>(activeW),
+			static_cast<float>(activeH)
+		};
+		compCB.invHalfDimAndInvFullDim = {
+			1.0f / static_cast<float>(halfW),
+			1.0f / static_cast<float>(halfH),
+			1.0f / static_cast<float>(activeW),
+			1.0f / static_cast<float>(activeH)
+		};
+		compCB.cameraData = sharedData.CameraData;
+		compCB.compositeParams = { settings.CompositeDepthSigma, 1.0f, (sharedData.InMapMenu != 0u) ? 0.0f : 1.0f, 0.0f };
+		compositeCB->Update(compCB);
+
+		ID3D11Buffer* cb0 = compositeCB->CB();
+		context->CSSetConstantBuffers(0u, 1u, &cb0);
+
+		std::array<ID3D11ShaderResourceView*, 3> srvs = {
+			fluidGrid.GetVolumetricOutputSRV(),
+			fluidGrid.GetHalfDepthSRV(),
+			depthSRV
+		};
+		std::array<ID3D11SamplerState*, 2> samplers = {
+			pointClampSampler.get(),
+			linearClampSampler.get()
+		};
+		ID3D11UnorderedAccessView* mainUav = mainTarget.UAV;
+
+		context->CSSetShaderResources(0u, static_cast<UINT>(srvs.size()), srvs.data());
+		context->CSSetSamplers(0u, static_cast<UINT>(samplers.size()), samplers.data());
+		context->CSSetUnorderedAccessViews(0u, 1u, &mainUav, nullptr);
+		context->CSSetShader(compositeCS.get(), nullptr, 0u);
+
+		context->Dispatch((activeW + 7u) / 8u, (activeH + 7u) / 8u, 1u);
+
+		// Restore compute state cleanly
+		ID3D11UnorderedAccessView* nullUav = nullptr;
+		std::array<ID3D11ShaderResourceView*, 3> nullSrvs{};
+		std::array<ID3D11SamplerState*, 2> nullSamplers{};
+		ID3D11Buffer* nullCb = nullptr;
+
+		context->CSSetUnorderedAccessViews(0u, 1u, &nullUav, nullptr);
+		context->CSSetShaderResources(0u, static_cast<UINT>(nullSrvs.size()), nullSrvs.data());
+		context->CSSetSamplers(0u, static_cast<UINT>(nullSamplers.size()), nullSamplers.data());
+		context->CSSetConstantBuffers(0u, 1u, &nullCb);
+		context->CSSetShader(nullptr, nullptr, 0u);
+
+		globals::profiler->EndPass();
+	}
+
+	UpdateGpuTimingTelemetry();
+
+	if (globals::state->frameAnnotations)
+		globals::state->EndPerfEvent();
+}
+
+void SparseVolumetrics::DrawSettings()
+{
+	static bool showAdvanced = false;
+
+	if (!ShadersOK()) {
+		Util::Text::Error("%s", T(TKEY("shader_compile_error"), "Sparse Volumetrics compute shaders failed to compile!"));
+	}
+
+	const auto gridTelemetry = fluidGrid.GetTelemetry();
+	const auto catStats = emitterCatalog.GetStats();
+
+	ImGui::SeparatorText(T(TKEY("general"), "General"));
+
+	if (ImGui::BeginTable("##SparseVolumetricsToggles", 3)) {
+		ImGui::TableNextColumn();
+		if (ImGui::Checkbox(T(TKEY("enabled"), "Enable Sparse Volumetrics"), &settings.Enabled)) {
+			fluidGrid.ResetGrid();
+		}
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("enabled_tooltip"), "Enables real-time sparse active-brick 3D smoke, fire, steam, and waterfall-mist simulation."));
+		}
+
+		ImGui::TableNextColumn();
+		{
+			auto dx12Guard = Util::DisableGuard(!settings.Enabled || REL::Module::IsVR());
+			if (ImGui::Checkbox(T(TKEY("prefer_dx12_async"), "Prefer DX12 Async Compute (SM 6.6)"), &settings.PreferDX12AsyncCompute)) {
+				fluidGrid.ResetGrid();
+			}
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("%s", T(TKEY("prefer_dx12_async_tooltip"), "Runs the sparse 3D fluid solver and DDA raymarcher on DX12Bridge's Async Compute Queue (SM 6.6) when available, falling back automatically to DX11 SM 5.0."));
+			}
+		}
+
+		ImGui::TableNextColumn();
+		{
+			auto dynGuard = Util::DisableGuard(!settings.Enabled);
+			ImGui::Checkbox(T(TKEY("enable_dynamic_spells"), "Dynamic Spells & Torches"), &settings.EnableDynamicSpells);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("%s", T(TKEY("enable_dynamic_spells_tooltip"), "Tracks handheld torches, active fire and frost spells, dragon breath, shouts, and flying magic projectiles."));
+			}
+		}
+
+		ImGui::EndTable();
+	}
+
+	// Live status telemetry
+	if (settings.Enabled) {
+		const char* backendLabel = gridTelemetry.dx12AsyncActive ?
+		                               (gridTelemetry.dx12ComputeQueueUsed ?
+											   T(TKEY("backend_dx12_async"), "DX12 SM 6.6 (Async Compute)") :
+											   T(TKEY("backend_dx12_direct"), "DX12 SM 6.6 (Direct Compute)")) :
+		                               T(TKEY("backend_dx11"), "DX11 SM 5.0 (Compute)");
+
+		ImGui::Text(T(TKEY("telemetry_line"), "Backend: %s | Active Bricks: %u / %u | Emitters: %u | GPU: %.2f ms"),
+			backendLabel,
+			gridTelemetry.activeBrickCount,
+			gridTelemetry.brickCapacity > 0u ? gridTelemetry.brickCapacity : settings.BrickBudget,
+			catStats.activeEmitterCount,
+			lastGpuMs);
+	}
+
+	ImGui::SeparatorText(T(TKEY("simulation_quality"), "Simulation & Visuals"));
+
+	{
+		auto simGuard = Util::DisableGuard(!settings.Enabled);
+
+		int brickBudget = static_cast<int>(SparseFluidGrid::QuantizeBrickBudget(settings.BrickBudget));
+		if (ImGui::SliderInt(T(TKEY("brick_budget"), "Active Brick Budget"), &brickBudget,
+				static_cast<int>(SparseFluidGrid::kMinBrickBudget),
+				static_cast<int>(SparseFluidGrid::kMaxBrickBudget),
+				"%d", ImGuiSliderFlags_AlwaysClamp)) {
+			settings.BrickBudget = SparseFluidGrid::QuantizeBrickBudget(static_cast<uint32_t>(brickBudget));
+		}
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("brick_budget_tooltip"), "Maximum simultaneous active 16x16x16 voxel bricks (quantized in steps of 64). Empty air uses zero bricks."));
+		}
+
+		ImGui::SliderFloat(T(TKEY("voxel_size"), "Voxel Size"), &settings.VoxelSize, 6.0f, 20.0f, "%.1f units", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("voxel_size_tooltip"), "World-space size of each fluid voxel. Smaller values sharpen campfire curls; larger values extend total plume reach."));
+		}
+
+		ImGui::SliderFloat(T(TKEY("fire_intensity"), "Fire / Combustion Intensity"), &settings.FireIntensity, 0.0f, 3.5f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("fire_intensity_tooltip"), "Controls blackbody flame emission brightness and warm firelight scatter inside rising smoke."));
+		}
+
+		ImGui::SliderFloat(T(TKEY("smoke_density"), "Smoke & Mist Density"), &settings.SmokeDensity, 0.0f, 3.5f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("smoke_density_tooltip"), "Optical thickness of simulated wood smoke, Dwemer steam jets, hot springs, and waterfall mist."));
+		}
+
+		ImGui::SliderFloat(T(TKEY("self_shadow_strength"), "Self-Shadowing Strength"), &settings.SelfShadowStrength, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("self_shadow_strength_tooltip"), "Directional volumetric self-shadowing through thick smoke and steam plumes."));
+		}
+
+		ImGui::SliderFloat(T(TKEY("wind_coupling"), "3D Wind Coupling Strength"), &settings.WindCoupling, 0.0f, 2.5f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("wind_coupling_tooltip"), "Couples fluid smoke and flames to the unified 3D Wind Field so weather gusts and shouts bend plumes dynamically."));
+		}
+	}
+
+	ImGui::SeparatorText(T(TKEY("emitters_and_sprites"), "Vanilla Sprite Replacement & Catalog"));
+
+	{
+		auto catGuard = Util::DisableGuard(!settings.Enabled);
+
+		const std::array<const char*, 3> modeLabels = {
+			T(TKEY("sprite_mode_augment"), "Augment Vanilla (Default)"),
+			T(TKEY("sprite_mode_replace_smoke"), "Replace Smoke & Mist Sprites"),
+			T(TKEY("sprite_mode_replace_all"), "Replace Fire, Smoke & Mist Sprites")
+		};
+		const uint32_t currentMode = std::min(settings.SpriteReplacementMode, 2u);
+		if (ImGui::BeginCombo(T(TKEY("sprite_replacement_mode"), "Sprite Replacement Mode"), modeLabels[currentMode])) {
+			for (uint32_t i = 0u; i < modeLabels.size(); ++i) {
+				const bool selected = (i == currentMode);
+				if (ImGui::Selectable(modeLabels[i], selected))
+					settings.SpriteReplacementMode = i;
+				if (selected)
+					ImGui::SetItemDefaultFocus();
+			}
+			ImGui::EndCombo();
+		}
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("sprite_replacement_mode_tooltip"), "Choose whether volumetric plumes augment vanilla billboards or replace matched smoke, mist, and fire sprites near active emitters. Quest, UI, ward, and water effects are never suppressed."));
+		}
+
+		if (Util::Button(T(TKEY("reload_catalog"), "Reload Emitter Catalog"))) {
+			ReloadEmitterCatalog();
+		}
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("reload_catalog_tooltip"), "Reloads JSON emitter definitions from Data/SKSE/Plugins/CommunityShaders/VolumetricEmitters/*.json."));
+		}
+		ImGui::SameLine();
+		ImGui::Text(T(TKEY("catalog_rules_count"), "Catalog Rules: %u"), catStats.catalogRuleCount);
+	}
+
+	ImGui::Checkbox(T(TKEY("show_advanced"), "Show Advanced Fluid Tuning"), &showAdvanced);
+	if (showAdvanced) {
+		auto advGuard = Util::DisableGuard(!settings.Enabled);
+		ImGui::SliderFloat(T(TKEY("scan_range"), "Emitter Scan Range"), &settings.EmitterScanRange, 512.0f, 5120.0f, "%.0f units", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::SliderFloat(T(TKEY("buoyancy"), "Thermal Buoyancy"), &settings.Buoyancy, 20.0f, 360.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::SliderFloat(T(TKEY("vorticity"), "Vorticity Confinement"), &settings.Vorticity, 0.0f, 6.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::SliderFloat(T(TKEY("dissipation"), "Smoke Dissipation Rate"), &settings.DissipationRate, 0.1f, 2.5f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::SliderFloat(T(TKEY("cooling"), "Combustion Cooling Rate"), &settings.CoolingRate, 0.4f, 5.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		int jacobiIters = static_cast<int>(settings.JacobiIterations);
+		if (ImGui::SliderInt(T(TKEY("jacobi_iters"), "Jacobi Pressure Iterations"), &jacobiIters, 4, 8, "%d", ImGuiSliderFlags_AlwaysClamp))
+			settings.JacobiIterations = static_cast<uint32_t>(jacobiIters);
+		ImGui::SliderFloat(T(TKEY("composite_depth_sigma"), "Composite Depth Edge Sigma"), &settings.CompositeDepthSigma, 4.0f, 64.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+	}
+}
+
+void SparseVolumetrics::DrawDebugSection()
+{
+	if (SceneWidgetInterceptor::IsArmed())
+		return;
+
+	Util::DebugSection section;
+	if (!section)
+		return;
+
+	section.Hint(T(TKEY("debug_hint"), "Spawn an interactive test bonfire ahead of the player, reset the sparse 3D brick pool, and inspect live volumetric raymarch buffers."));
+
+	const auto gridTelemetry = fluidGrid.GetTelemetry();
+	const auto catStats = emitterCatalog.GetStats();
+
+	if (Util::Button(T(TKEY("debug_inject_bonfire"), "Inject Test Bonfire"))) {
+		InjectTestBonfire();
+	}
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("%s", T(TKEY("debug_inject_bonfire_tooltip"), "Spawns a roaring interactive campfire and swirling smoke plume right in front of the player so you can walk through it and test immediately."));
+	}
+
+	ImGui::SameLine();
+	if (Util::Button(T(TKEY("debug_reset_grid"), "Reset Fluid Grid"))) {
+		ResetFluidGrid();
+	}
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("%s", T(TKEY("debug_reset_grid_tooltip"), "Clears all active 3D fluid bricks, velocities, and any active test bonfire."));
+	}
+
+	if (catStats.testBonfireActive) {
+		ImGui::SameLine();
+		ImGui::Text("%s", T(TKEY("debug_bonfire_active"), "Test Bonfire Active"));
+	}
+
+	const char* backendLabel = gridTelemetry.dx12AsyncActive ?
+	                               (gridTelemetry.dx12ComputeQueueUsed ?
+										   T(TKEY("backend_dx12_async"), "DX12 SM 6.6 (Async Compute)") :
+										   T(TKEY("backend_dx12_direct"), "DX12 SM 6.6 (Direct Compute)")) :
+	                               T(TKEY("backend_dx11"), "DX11 SM 5.0 (Compute)");
+
+	ImGui::Text(T(TKEY("debug_backend_info"), "Active Backend: %s | External 3D Wind: %s | GPU: %.2f ms"),
+		backendLabel,
+		gridTelemetry.externalWindBound ? T(TKEY("state_connected"), "Connected") : T(TKEY("state_disconnected"), "Disconnected"),
+		lastGpuMs);
+
+	ImGui::Text(T(TKEY("debug_brick_stats"), "Bricks: %u active / %u pool (cleared: %u, LRU evicted: %u) | Brick Size: %.0f units"),
+		gridTelemetry.activeBrickCount,
+		gridTelemetry.brickCapacity,
+		gridTelemetry.newlyClearedCount,
+		gridTelemetry.evictedCount,
+		gridTelemetry.brickWorldSize);
+
+	ImGui::Text(T(TKEY("debug_emitter_stats"), "Emitters: %u active (%u dynamic, %u tracked static) | Colliders: %u | Suppressed Sprites: %u"),
+		catStats.activeEmitterCount,
+		catStats.activeDynamicCount,
+		catStats.trackedStaticCount,
+		catStats.activeColliderCount,
+		catStats.suppressedPassCount);
+
+	ImGui::Text(T(TKEY("debug_grid_origin"), "Grid Origin WS: (%.0f, %.0f, %.0f) | Raymarch Target: %ux%u"),
+		gridTelemetry.gridOriginWS.x,
+		gridTelemetry.gridOriginWS.y,
+		gridTelemetry.gridOriginWS.z,
+		gridTelemetry.halfWidth,
+		gridTelemetry.halfHeight);
+
+	static float previewScale = 0.45f;
+	ImGui::SliderFloat(T(TKEY("debug_preview_scale"), "Preview Scale"), &previewScale, 0.1f, 1.0f, "%.2f");
+
+	if (auto* previewTex = fluidGrid.GetPreviewTexture()) {
+		BUFFER_VIEWER_NODE_TITLE(previewTex, T(TKEY("debug_volumetric_output"), "Sparse Volumetrics Half-Res Raymarch Output"), previewScale);
+	}
+}
+
+#undef I18N_KEY_PREFIX
