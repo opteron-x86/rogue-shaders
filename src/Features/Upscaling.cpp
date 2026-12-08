@@ -5,6 +5,8 @@
 #include "Deferred.h"
 #include "HDRDisplay.h"
 #include "Hooks.h"
+#include "Menu.h"
+#include "Menu/ThemeManager.h"
 #include "RenderDoc.h"
 #include "ScreenshotFeature.h"
 #include "State.h"
@@ -36,6 +38,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	frameGenerationForceEnable,
 	frameGenerationAllowInMenus,
 	streamlineLogLevel,
+	fsrBackendMode,
 	sharpnessFSR,
 	sharpnessEnabledDLSS,
 	sharpnessDLSS,
@@ -203,7 +206,7 @@ void Upscaling::DrawSettings()
 		T(TKEY("method_taa"), "TAA")
 	};
 
-	std::string fsrLabel = "AMD FSR 3.1";
+	std::string fsrLabel = "AMD FSR 4 / 3.1";
 	upscaleModes.push_back(fsrLabel);
 
 	std::string dlssLabel = "NVIDIA DLSS";
@@ -288,6 +291,58 @@ void Upscaling::DrawSettings()
 
 		if (upscaleMethod == UpscaleMethod::kFSR) {
 			ImGui::SliderFloat(T(TKEY("sharpness"), "Sharpness"), &settings.sharpnessFSR, 0.0f, 1.0f, "%.1f");
+
+			const char* fsrBackends[] = {
+				T(TKEY("fsr_backend_auto"), "Auto (Highest Supported)"),
+				T(TKEY("fsr_backend_fsr4_dx12"), "FSR 4.x (DX12 ML)"),
+				T(TKEY("fsr_backend_fsr31_dx12"), "FSR 3.1 (DX12)"),
+				T(TKEY("fsr_backend_fsr31_dx11"), "FSR 3.1 (DX11 Legacy)")
+			};
+			int fsrBackendIdx = static_cast<int>(std::min(settings.fsrBackendMode, 3u));
+			if (ImGui::Combo(T(TKEY("fsr_backend"), "FSR Backend"), &fsrBackendIdx, fsrBackends, IM_ARRAYSIZE(fsrBackends))) {
+				settings.fsrBackendMode = static_cast<uint>(fsrBackendIdx);
+				fidelityFX.NotifyBackendModeChanged();
+			}
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::TextUnformatted(T(TKEY("fsr_backend_tooltip_1"), "Selects which AMD FidelityFX Super Resolution upscaling backend to run."));
+				ImGui::TextUnformatted(T(TKEY("fsr_backend_tooltip_2"), "Auto prefers native DX12 FSR 4.x ML via DX12Bridge when supported (including RDNA 3 INT8 & RDNA 4 FP8), falling back automatically to DX12 FSR 3.1 or DX11 FSR 3.1."));
+				ImGui::TextUnformatted(T(TKEY("fsr_backend_tooltip_3"), "Changes apply live without restarting."));
+			}
+
+			const auto& palette = Menu::GetSingleton()->GetTheme().StatusPalette;
+			const auto activePath = fidelityFX.GetActiveFSRPath();
+			const char* activePathLabel = T(TKEY("fsr_path_inactive"), "Inactive");
+			ImVec4 statusColor = palette.Disable;
+			switch (activePath) {
+			case FidelityFX::ActiveFSRPath::kDX12FSR4:
+				activePathLabel = T(TKEY("fsr_path_dx12_fsr4"), "DX12 FSR 4.x");
+				statusColor = palette.SuccessColor;
+				break;
+			case FidelityFX::ActiveFSRPath::kDX12FSR31:
+				activePathLabel = T(TKEY("fsr_path_dx12_fsr31"), "DX12 FSR 3.1");
+				statusColor = palette.InfoColor;
+				break;
+			case FidelityFX::ActiveFSRPath::kDX11FSR31:
+				activePathLabel = T(TKEY("fsr_path_dx11_fsr31"), "DX11 FSR 3.1");
+				statusColor = (settings.fsrBackendMode == static_cast<uint>(FidelityFX::BackendMode::kFSR31DX11)) ? palette.InfoColor : palette.Warning;
+				break;
+			default:
+				break;
+			}
+
+			const auto& activeVer = fidelityFX.GetActiveVersionString();
+			if (!activeVer.empty()) {
+				ImGui::TextColored(statusColor, T(TKEY("fsr_active_path_with_version"), "Active FSR Path: %s (%s)"), activePathLabel, activeVer.c_str());
+			} else {
+				ImGui::TextColored(statusColor, T(TKEY("fsr_active_path"), "Active FSR Path: %s"), activePathLabel);
+			}
+
+			if (!fidelityFX.featureDX12Upscaler && settings.fsrBackendMode != static_cast<uint>(FidelityFX::BackendMode::kFSR31DX11)) {
+				ImGui::TextWrapped("%s", T(TKEY("fsr_dx12_dll_missing_hint"),
+											 "amd_fidelityfx_upscaler_dx12.dll is not installed in Data\\Shaders\\Upscaling\\FidelityFX\\. Running DX11 FSR 3.1 fallback; run tools/fetch_fsr_sdk.py to install AMD FidelityFX SDK 2.x DLLs."));
+			} else if (!fidelityFX.GetDX12FallbackReason().empty() && settings.fsrBackendMode != static_cast<uint>(FidelityFX::BackendMode::kFSR31DX11)) {
+				ImGui::TextColored(palette.Warning, T(TKEY("fsr_fallback_notice"), "Fallback: %s"), fidelityFX.GetDX12FallbackReason().c_str());
+			}
 		} else if (upscaleMethod == UpscaleMethod::kDLSS) {
 			ImGui::Checkbox(T(TKEY("enable_sharpening"), "Enable Sharpening"), &settings.sharpnessEnabledDLSS);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -482,6 +537,118 @@ void Upscaling::DrawDebugSection()
 	}
 
 	ImGui::Separator();
+	fidelityFX.QueryDX12UpscaleVersions();
+
+	ImGui::SeparatorText(T(TKEY("fsr_dx12_debug_heading"), "AMD FSR DX12 Upscaler"));
+	{
+		const auto& palette = Menu::GetSingleton()->GetTheme().StatusPalette;
+		const auto activePath = fidelityFX.GetActiveFSRPath();
+		const char* pathLabel = T(TKEY("fsr_path_inactive"), "Inactive");
+		ImVec4 pathColor = palette.Disable;
+		switch (activePath) {
+		case FidelityFX::ActiveFSRPath::kDX12FSR4:
+			pathLabel = T(TKEY("fsr_path_dx12_fsr4"), "DX12 FSR 4.x");
+			pathColor = palette.SuccessColor;
+			break;
+		case FidelityFX::ActiveFSRPath::kDX12FSR31:
+			pathLabel = T(TKEY("fsr_path_dx12_fsr31"), "DX12 FSR 3.1");
+			pathColor = palette.InfoColor;
+			break;
+		case FidelityFX::ActiveFSRPath::kDX11FSR31:
+			pathLabel = T(TKEY("fsr_path_dx11_fsr31"), "DX11 FSR 3.1");
+			pathColor = palette.Warning;
+			break;
+		default:
+			break;
+		}
+
+		const auto* bridge = DX12Bridge::GetSingleton();
+		const bool bridgeReady = bridge && bridge->IsReady();
+
+		std::string enumeratedList;
+		const auto& versions = fidelityFX.GetAvailableDX12Versions();
+		for (size_t i = 0; i < versions.size(); ++i) {
+			if (i > 0)
+				enumeratedList += ", ";
+			enumeratedList += versions[i].name;
+		}
+
+		if (ImGui::BeginTable("##FSRDX12DebugTable", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH)) {
+			ImGui::TableSetupColumn(T(TKEY("fsr_debug_col_property"), "Property"), ImGuiTableColumnFlags_WidthFixed);
+			ImGui::TableSetupColumn(T(TKEY("fsr_debug_col_value"), "Value"), ImGuiTableColumnFlags_WidthStretch);
+
+			ImGui::TableNextRow();
+			ImGui::TableNextColumn();
+			ImGui::TextUnformatted(T(TKEY("fsr_debug_active_path"), "Active FSR Path"));
+			ImGui::TableNextColumn();
+			Util::Badge(pathLabel, pathColor);
+
+			ImGui::TableNextRow();
+			ImGui::TableNextColumn();
+			ImGui::TextUnformatted(T(TKEY("fsr_debug_active_version"), "Active Version"));
+			ImGui::TableNextColumn();
+			const auto& activeVerStr = fidelityFX.GetActiveVersionString();
+			if (!activeVerStr.empty()) {
+				if (fidelityFX.GetActiveVersionId() != 0) {
+					ImGui::Text(T(TKEY("fsr_debug_version_with_id"), "%s (0x%016llX)"), activeVerStr.c_str(), static_cast<unsigned long long>(fidelityFX.GetActiveVersionId()));
+				} else {
+					ImGui::TextUnformatted(activeVerStr.c_str());
+				}
+			} else {
+				ImGui::TextDisabled("%s", T(TKEY("fsr_debug_none"), "None"));
+			}
+
+			ImGui::TableNextRow();
+			ImGui::TableNextColumn();
+			ImGui::TextUnformatted(T(TKEY("fsr_debug_dx12_interop"), "DX12 Interop Status"));
+			ImGui::TableNextColumn();
+			if (fidelityFX.IsDX12UpscalingActive()) {
+				ImGui::TextColored(palette.SuccessColor, "%s", T(TKEY("fsr_debug_interop_active"), "Active (DX12Bridge Shared Fence & Textures)"));
+			} else if (!fidelityFX.GetDX12FallbackReason().empty()) {
+				ImGui::TextColored(palette.Warning, "%s", fidelityFX.GetDX12FallbackReason().c_str());
+			} else if (!bridgeReady) {
+				ImGui::TextColored(palette.Warning, "%s", T(TKEY("fsr_debug_interop_unavailable"), "DX12Bridge Unavailable"));
+			} else {
+				ImGui::TextDisabled("%s", T(TKEY("fsr_debug_interop_standby"), "Standby (FSR Inactive)"));
+			}
+
+			ImGui::TableNextRow();
+			ImGui::TableNextColumn();
+			ImGui::TextUnformatted(T(TKEY("fsr_debug_upscaler_dll"), "Upscaler DLL"));
+			ImGui::TableNextColumn();
+			Util::Badge(
+				fidelityFX.featureDX12Upscaler ? T(TKEY("fsr_debug_loaded"), "Loaded") : T(TKEY("fsr_debug_missing"), "Missing"),
+				fidelityFX.featureDX12Upscaler ? palette.SuccessColor : palette.Warning);
+
+			ImGui::TableNextRow();
+			ImGui::TableNextColumn();
+			ImGui::TextUnformatted(T(TKEY("fsr_debug_resolution"), "Shared Interop Resolution"));
+			ImGui::TableNextColumn();
+			if (fidelityFX.GetActiveDisplayWidth() > 0 && fidelityFX.GetActiveDisplayHeight() > 0) {
+				ImGui::Text(T(TKEY("fsr_debug_resolution_fmt"), "%ux%u -> %ux%u (R32_FLOAT Depth)"),
+					fidelityFX.GetActiveRenderWidth(),
+					fidelityFX.GetActiveRenderHeight(),
+					fidelityFX.GetActiveDisplayWidth(),
+					fidelityFX.GetActiveDisplayHeight());
+			} else {
+				ImGui::TextDisabled("%s", T(TKEY("fsr_debug_none"), "None"));
+			}
+
+			ImGui::TableNextRow();
+			ImGui::TableNextColumn();
+			ImGui::TextUnformatted(T(TKEY("fsr_debug_enumerated_versions"), "Enumerated DX12 Versions"));
+			ImGui::TableNextColumn();
+			if (!enumeratedList.empty()) {
+				ImGui::TextWrapped("%s", enumeratedList.c_str());
+			} else {
+				ImGui::TextDisabled("%s", T(TKEY("fsr_debug_no_versions"), "None (upscaler DLL missing or DX12Bridge inactive)"));
+			}
+
+			ImGui::EndTable();
+		}
+	}
+
+	ImGui::Separator();
 	Util::DrawDllVersionTable(T(TKEY("amd_dlls_title"), "AMD FidelityFX DLLs (click to open folder)"), FidelityFX::PluginDir, FidelityFX::dllVersions, "ffx_dll_versions");
 	Util::DrawDllVersionTable(T(TKEY("nvidia_dlls_title"), "NVIDIA Streamline DLLs (click to open folder)"), Streamline::PluginDir, Streamline::dllVersions, "sl_dll_versions");
 
@@ -522,6 +689,10 @@ void Upscaling::LoadSettings(json& o_json)
 	if (settings.presetDLSS > 4) {
 		logger::warn("[Upscaling] Loaded presetDLSS {} out of range, resetting to 0 (Default)", settings.presetDLSS);
 		settings.presetDLSS = 0;
+	}
+	if (settings.fsrBackendMode > 3) {
+		logger::warn("[Upscaling] Loaded fsrBackendMode {} out of range, resetting to 0 (Auto)", settings.fsrBackendMode);
+		settings.fsrBackendMode = 0;
 	}
 	if (settings.qualityMode > 4) {
 		logger::warn("[Upscaling] Loaded qualityMode {} out of range, clamping to 4 (Ultra Performance)", settings.qualityMode);
@@ -795,14 +966,16 @@ void Upscaling::CheckResources(UpscaleMethod a_upscalemethod)
 {
 	static auto previousUpscaleMode = UpscaleMethod::kTAA;
 	static bool previousFrameGenMode = false;
+	static uint previousFsrBackendMode = settings.fsrBackendMode;
 
 	bool frameGenModeCurrent = (settings.frameGenerationMode && d3d12SwapChainActive);
 	bool frameGenModeChanged = frameGenModeCurrent != previousFrameGenMode;
 	bool upscaleModeChanged = (previousUpscaleMode != a_upscalemethod);
+	bool fsrBackendModeChanged = (a_upscalemethod == UpscaleMethod::kFSR) && (previousFsrBackendMode != settings.fsrBackendMode);
 
-	if (upscaleModeChanged || frameGenModeChanged) {
-		logger::debug("[Upscaling] Resource change detected - Upscale: {} ({}) -> {} ({}), FrameGen: {} -> {} (d3d12Active={})",
-			static_cast<int>(previousUpscaleMode), magic_enum::enum_name(previousUpscaleMode), static_cast<int>(a_upscalemethod), magic_enum::enum_name(a_upscalemethod), previousFrameGenMode, frameGenModeCurrent, d3d12SwapChainActive);
+	if (upscaleModeChanged || frameGenModeChanged || fsrBackendModeChanged) {
+		logger::debug("[Upscaling] Resource change detected - Upscale: {} ({}) -> {} ({}), FrameGen: {} -> {} (d3d12Active={}), FSRBackend: {} -> {}",
+			static_cast<int>(previousUpscaleMode), magic_enum::enum_name(previousUpscaleMode), static_cast<int>(a_upscalemethod), magic_enum::enum_name(a_upscalemethod), previousFrameGenMode, frameGenModeCurrent, d3d12SwapChainActive, previousFsrBackendMode, settings.fsrBackendMode);
 
 		// Destroy previous upscaling method resources (only if they were actually active)
 		if (upscaleModeChanged) {
@@ -817,6 +990,9 @@ void Upscaling::CheckResources(UpscaleMethod a_upscalemethod)
 			}
 			if (a_upscalemethod == UpscaleMethod::kFSR)
 				fidelityFX.CreateFSRResources();
+		} else if (fsrBackendModeChanged) {
+			fidelityFX.NotifyBackendModeChanged();
+			fidelityFX.CreateFSRResources();
 		}
 
 		// Create new upscaling method resources
@@ -827,14 +1003,30 @@ void Upscaling::CheckResources(UpscaleMethod a_upscalemethod)
 		// Update tracking for next call
 		previousUpscaleMode = a_upscalemethod;
 		previousFrameGenMode = (settings.frameGenerationMode && d3d12SwapChainActive);
+		previousFsrBackendMode = settings.fsrBackendMode;
 		previousUpscalingWasActive = a_upscalemethod == UpscaleMethod::kDLSS || a_upscalemethod == UpscaleMethod::kFSR;
 	}
 }
 
-ID3D11ComputeShader* Upscaling::GetEncodeTexturesCS()
+ID3D11ComputeShader* Upscaling::GetEncodeTexturesCS(bool a_writeFSRDepth)
 {
 	auto upscaleMethod = GetUpscaleMethod();
 	uint methodIndex = (uint)upscaleMethod;
+
+	if (upscaleMethod == UpscaleMethod::kFSR && a_writeFSRDepth) {
+		if (!encodeTexturesFSRDepthCS) {
+			logger::debug("Compiling EncodeTexturesCS.hlsl for FSR with DEPTH_OUTPUT");
+			std::vector<std::pair<const char*, const char*>> defines = {
+				{ "FSR", "" },
+				{ "DEPTH_OUTPUT", "" }
+			};
+			encodeTexturesFSRDepthCS.attach((ID3D11ComputeShader*)Util::CompileShader(L"Data/Shaders/Upscaling/EncodeTexturesCS.hlsl", defines, "cs_5_0"));
+			if (encodeTexturesFSRDepthCS)
+				Util::SetResourceName(encodeTexturesFSRDepthCS.get(), "Upscaling::EncodeTexturesFSRDepthCS");
+		}
+		if (encodeTexturesFSRDepthCS)
+			return encodeTexturesFSRDepthCS.get();
+	}
 
 	if (!encodeTexturesCS[methodIndex]) {
 		logger::debug("Compiling EncodeTexturesCS.hlsl for upscale method {}", methodIndex);
@@ -996,9 +1188,16 @@ void Upscaling::ConfigureUpscaling(RE::BSGraphics::State* a_viewport)
 		resolutionScale.x = static_cast<float>(renderWidth) / static_cast<float>(screenWidth);
 		resolutionScale.y = static_cast<float>(renderHeight) / static_cast<float>(screenHeight);
 
-		auto phaseCount = GetJitterPhaseCount(renderWidth, screenWidth);
+		int32_t phaseCount = 0;
+		if (upscaleMethod != UpscaleMethod::kFSR ||
+			!fidelityFX.QueryJitterPhaseCount(static_cast<uint32_t>(renderWidth), static_cast<uint32_t>(screenWidth), phaseCount)) {
+			phaseCount = GetJitterPhaseCount(renderWidth, screenWidth);
+		}
 
-		GetJitterOffset(&jitter.x, &jitter.y, state->frameCount, phaseCount);
+		if (upscaleMethod != UpscaleMethod::kFSR ||
+			!fidelityFX.QueryJitterOffset(static_cast<int32_t>(state->frameCount), phaseCount, jitter.x, jitter.y)) {
+			GetJitterOffset(&jitter.x, &jitter.y, state->frameCount, phaseCount);
+		}
 
 		a_viewport->projectionPosScaleX = -2.0f * jitter.x / renderWidth;
 
@@ -1086,17 +1285,21 @@ void Upscaling::SetupResources()
 	DX::ThrowIfFailed(globals::d3d::device->CreateRasterizerState(&rasterizerDesc, upscaleRasterizerState.put()));
 	Util::SetResourceName(upscaleRasterizerState.get(), "Upscaling::DepthUpscaleRasterizerState");
 
-	CheckResources(GetUpscaleMethod());
-
-	rcas.Initialize();
-
 	if (d3d12SwapChainActive) {
 		dx12SwapChain.CreateSharedResources();
 	} else if (!DX12Bridge::GetSingleton()->IsReady() && globals::d3d::device && globals::d3d::context) {
 		DX12Bridge::GetSingleton()->InitializeFromD3D11(globals::d3d::device, globals::d3d::context);
 	}
 
+	fidelityFX.QueryDX12UpscaleVersions();
+
+	CheckResources(GetUpscaleMethod());
+
+	rcas.Initialize();
+
 	copyDepthToSharedBufferPS.attach((ID3D11PixelShader*)Util::CompileShader(L"Data\\Shaders\\Upscaling\\CopyDepthToSharedBufferPS.hlsl", { { "PSHADER", "" } }, "ps_5_0"));
+	if (copyDepthToSharedBufferPS)
+		Util::SetResourceName(copyDepthToSharedBufferPS.get(), "Upscaling::CopyDepthToSharedBufferPS");
 }
 
 void Upscaling::ClearShaderCache()
@@ -1104,6 +1307,7 @@ void Upscaling::ClearShaderCache()
 	for (int i = 0; i < 4; ++i) {
 		encodeTexturesCS[i] = nullptr;  // com_ptr automatically releases
 	}
+	encodeTexturesFSRDepthCS = nullptr;
 
 	depthRefractionUpscalePS = nullptr;  // com_ptr automatically releases
 	underwaterMaskUpscalePS = nullptr;   // com_ptr automatically releases
@@ -1377,7 +1581,7 @@ void Upscaling::LoadUpscalingSDKs()
 	// Initialize upscaling SDK components during plugin startup
 	// This ensures all SDKs are available before any D3D device creation
 	streamline.LoadInterposer();
-	fidelityFX.LoadFFX();  // Only for frame generation now
+	fidelityFX.LoadFFX();  // Loader, DX12 FSR 4.x/3.1 upscaler, and frame generation DLLs
 }
 
 HANDLE Upscaling::GetFrameLatencyWaitableObject() const
@@ -1465,6 +1669,10 @@ void Upscaling::Upscale()
 	auto& main = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN];
 	auto& motionVector = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMOTION_VECTOR];
 
+	if (upscaleMethod == UpscaleMethod::kFSR) {
+		fidelityFX.PrepareForEncode(main.texture, motionVector.texture);
+	}
+
 	{
 		globals::profiler->BeginPass("Upscaling::EncodeTextures");
 		state->BeginPerfEvent("Encode Upscaling Textures");
@@ -1478,9 +1686,13 @@ void Upscaling::Upscale()
 		uint32_t renderWidth = (uint32_t)renderSize.x;
 		uint32_t renderHeight = (uint32_t)renderSize.y;
 
+		ID3D11UnorderedAccessView* sharedDepthUAV = (upscaleMethod == UpscaleMethod::kFSR) ? fidelityFX.GetSharedDepthUAV() : nullptr;
+		auto* encodeCS = GetEncodeTexturesCS(sharedDepthUAV != nullptr);
+		const bool wroteFSRDepth = (upscaleMethod == UpscaleMethod::kFSR) && (sharedDepthUAV != nullptr) && (encodeCS == encodeTexturesFSRDepthCS.get());
+
 		ID3D11ShaderResourceView* views[4] = { temporalAAMask.SRV, normals.SRV, motionVector.SRV, depth.depthSRV };
 		context->CSSetShaderResources(0, ARRAYSIZE(views), views);
-		context->CSSetShader(GetEncodeTexturesCS(), nullptr, 0);
+		context->CSSetShader(encodeCS, nullptr, 0);
 
 		UpscalingDataCB upscalingData;
 		upscalingData.trueSamplingDim = float2((float)renderWidth, (float)renderHeight);
@@ -1489,15 +1701,19 @@ void Upscaling::Upscale()
 		context->CSSetConstantBuffers(0, 1, &upscalingBuffer);
 
 		// u2 (MotionVectorOutput): DLSS only — 5x5 dilated MVec for ghosting reduction.
+		// u3 (DepthOutput): DX12 FSR only — plain single-plane R32_FLOAT shared depth copy.
 		ID3D11UnorderedAccessView* uavs[4] = {
 			reactiveMaskTexture->uav.get(),
 			transparencyCompositionMaskTexture->uav.get(),
 			(upscaleMethod == UpscaleMethod::kDLSS) ? motionVectorCopyTexture->uav.get() : nullptr,
-			nullptr
+			wroteFSRDepth ? sharedDepthUAV : nullptr
 		};
 		context->CSSetUnorderedAccessViews(0, ARRAYSIZE(uavs), uavs, nullptr);
 
 		context->Dispatch((renderWidth + 7) / 8, (renderHeight + 7) / 8, 1);
+
+		if (upscaleMethod == UpscaleMethod::kFSR)
+			fidelityFX.MarkDepthCopiedInEncode(wroteFSRDepth);
 
 		ID3D11ShaderResourceView* nullViews[4] = { nullptr, nullptr, nullptr, nullptr };
 		context->CSSetShaderResources(0, ARRAYSIZE(nullViews), nullViews);

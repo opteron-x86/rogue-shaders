@@ -58,6 +58,7 @@ public:
 		uint frameGenerationForceEnable = 0;
 		bool frameGenerationAllowInMenus = false;
 		uint streamlineLogLevel = 0;  // 0=Off, 1=Default, 2=Verbose
+		uint fsrBackendMode = 0;      // 0=Auto (Highest Supported), 1=FSR 4.x (DX12 ML), 2=FSR 3.1 (DX12), 3=FSR 3.1 (DX11 Legacy)
 		float sharpnessFSR = 0.0f;
 		bool sharpnessEnabledDLSS = false;
 		float sharpnessDLSS = 0.0f;
@@ -133,8 +134,9 @@ public:
 	void CreateUpscalingTextureResources(UpscaleMethod a_upscalemethod);
 	void DestroyUpscalingTextureResources(UpscaleMethod a_upscalemethod);
 
-	winrt::com_ptr<ID3D11ComputeShader> encodeTexturesCS[4];  // One for each UpscaleMethod (kNONE, kTAA, kFSR, kDLSS)
-	ID3D11ComputeShader* GetEncodeTexturesCS();
+	winrt::com_ptr<ID3D11ComputeShader> encodeTexturesCS[4];       // One for each UpscaleMethod (kNONE, kTAA, kFSR, kDLSS)
+	winrt::com_ptr<ID3D11ComputeShader> encodeTexturesFSRDepthCS;  // FSR variant with DEPTH_OUTPUT writing shared R32_FLOAT depth
+	ID3D11ComputeShader* GetEncodeTexturesCS(bool a_writeFSRDepth = false);
 
 	winrt::com_ptr<ID3D11PixelShader> depthRefractionUpscalePS;
 	ID3D11PixelShader* GetDepthRefractionUpscalePS();
@@ -167,7 +169,7 @@ public:
 
 	// Static instances instead of singletons
 	static inline Streamline streamline;
-	static inline FidelityFX fidelityFX;  ///< Only for frame generation
+	static inline FidelityFX fidelityFX;  ///< Native DX12 FSR 4.x/3.1 upscaling, DX11 fallback, and frame generation
 	static inline DX12SwapChain dx12SwapChain;
 	static inline RCAS rcas;  ///< Standalone RCAS sharpening for DLSS
 
