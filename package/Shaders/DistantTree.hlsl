@@ -81,8 +81,9 @@ VS_OUTPUT main(VS_INPUT input)
 #	if defined(TREE_WIND)
 	if (TreeWind::IsEnabled()) {
 		precise float cameraDistance = length(mul(World, finalModelPosition).xyz);
-		finalModelPosition.xy += TreeWind::GetBillboardOffset(input.InstanceData1.xyz, input.Position.z, input.InstanceData1.w, cameraDistance, TreeWind::Wind.x);
-		previousModelPosition.xy += TreeWind::GetBillboardOffset(input.InstanceData1.xyz, input.Position.z, input.InstanceData1.w, cameraDistance, TreeWind::Wind.y);
+		precise float3 treeFootAbsWS = mul(World, float4(input.InstanceData1.xyz, 1.0)).xyz + FrameBuffer::CameraPosAdjust.xyz;
+		finalModelPosition.xy += TreeWind::GetBillboardOffset(input.InstanceData1.xyz, treeFootAbsWS, input.Position.z, input.InstanceData1.w, cameraDistance, TreeWind::Wind.x);
+		previousModelPosition.xy += TreeWind::GetBillboardOffset(input.InstanceData1.xyz, treeFootAbsWS, input.Position.z, input.InstanceData1.w, cameraDistance, TreeWind::Wind.y);
 	}
 #	endif
 

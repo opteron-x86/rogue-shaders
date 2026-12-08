@@ -1,9 +1,11 @@
 #ifndef __TREE_WIND_HLSLI__
 #define __TREE_WIND_HLSLI__
 
-// Wind sway for tree LOD. The Tree Wind feature binds the wind buffer for every Lighting and Utility
-// draw, with Params.z set only while it draws a DynDOLOD tree LOD shape, and for every standard tree LOD
-// (DistantTree) draw.
+#include "Common/WindField.hlsli"
+
+// Wind sway for tree LOD. The Tree Wind feature binds the wind buffer (b3) for Lighting, Utility,
+// and DistantTree draws, with Params.z set while drawing swaying tree LOD, plus the shared 3D wind
+// field (b11, t121, s15) for local travelling gusts, curl eddies, and dynamic impulses.
 namespace TreeWind
 {
 	cbuffer TreeWindCB : register(b3)
@@ -45,7 +47,33 @@ namespace TreeWind
 		return lerp(Detail.z, 1.0, saturate((dist - Params.y) / max(Detail.w - Params.y, 1.0)));
 	}
 
-	float2 GetOffset(float3 positionMS, float phase, uint vertexID, float nearScale)
+	// Computes smooth 3D wind-field modulation (zero seam outside the camera-snapped volume because
+	// SampleWindVolume blends to GlobalWind, making localDelta and localGust identically zero outside).
+	void EvaluateWindFieldModulation(float3 worldPosAbs, float scale, out float gustMult, out float flutterMult, out float2 fieldPush)
+	{
+		gustMult = 1.0;
+		flutterMult = 1.0;
+		fieldPush = 0.0.xx;
+
+		[branch] if (WindField::IsActive())
+		{
+			precise float4 windSample = WindField::Sample(worldPosAbs);
+			precise float fieldWeight = WindField::ConsumerScales.z;
+			precise float2 localDelta = windSample.xy - WindField::GlobalWind.xy;
+			precise float localGust = max(windSample.w - WindField::GlobalWind.w, 0.0);
+
+			gustMult = 1.0 + localGust * 0.45 * fieldWeight;
+			flutterMult = 1.0 + localGust * 0.65 * fieldWeight;
+
+			precise float2 rawPush = localDelta * (Params.x * 0.045 * fieldWeight * scale);
+			precise float maxPush = max(Params.x * 1.5 * scale, 1e-3);
+			precise float pushMag = length(rawPush);
+			precise float clampedMag = pushMag > 1e-4 ? maxPush * (1.0 - exp(-pushMag / maxPush)) : 0.0;
+			fieldPush = pushMag > 1e-4 ? rawPush * (clampedMag / pushMag) : 0.0.xx;
+		}
+	}
+
+	float2 GetOffset(float3 positionMS, float3 worldPosAbs, float phase, uint vertexID, float nearScale)
 	{
 		float4 data = VertexData.Load(vertexID);
 		float bend = Shape.y > 0.5 ? pow(saturate(data.x), max(Shape.x, 0.05)) : 1.0;
@@ -56,15 +84,20 @@ namespace TreeWind
 		float gustPulse = pow(saturate(sin(phase * 0.23 + data.y * 37.0 + dot(positionMS.xy, float2(0.00031, 0.00027)))), max(Gusts.y, 1.0));
 		offset *= 1.0 + Gusts.x * gustPulse;
 
+		float gustMult, flutterMult;
+		float2 fieldPush;
+		EvaluateWindFieldModulation(worldPosAbs, scale, gustMult, flutterMult, fieldPush);
+		offset = offset * gustMult + fieldPush;
+
 		// Branch-tip flutter on a share of the trees, with its own fast timing per vertex
 		float h = frac(vertexID * 0.61803399) * 6.2831853;
-		float flutter = (frac(data.y * 7.31) < Detail.x) ? sin(phase * Detail.y + h) * Params.x * Shape.z * saturate(data.w) * scale : 0.0;
+		float flutter = (frac(data.y * 7.31) < Detail.x) ? sin(phase * Detail.y + h) * Params.x * Shape.z * saturate(data.w) * scale * flutterMult : 0.0;
 		return offset + float2(sin(h), cos(h)) * flutter;
 	}
 
 	// Standard tree LOD: one billboard per tree, so the instance gives the tree's foot and size directly.
 	// a_heightMS is the vertex height above the foot and a_cameraDistance its distance from the camera.
-	float2 GetBillboardOffset(float3 a_footWS, float a_heightMS, float a_instanceScale, float a_cameraDistance, float phase)
+	float2 GetBillboardOffset(float3 a_footWS, float3 a_footAbsWS, float a_heightMS, float a_instanceScale, float a_cameraDistance, float phase)
 	{
 		// precise throughout: the depth and colour shaders must compute the same offset to the bit
 		// The quad's top vertices bend, its foot stays put
@@ -73,10 +106,16 @@ namespace TreeWind
 		// Same world-space sway as the DynDOLOD shapes: height-scaled, as at LOD4
 		precise float scale = clamp(a_heightMS * a_instanceScale / 1600.0, 0.25, 1.25) * (0.8 + 0.4 * random) * 4.0;
 		precise float nearScale = lerp(Detail.z, 1.0, saturate((a_cameraDistance - Params.y) / max(Detail.w - Params.y, 1.0)));
-		precise float2 offset = Sway(a_footWS, phase + random * Shape.w) * scale * bend * nearScale;
+		precise float totalScale = scale * bend * nearScale;
+		precise float2 offset = Sway(a_footWS, phase + random * Shape.w) * totalScale;
 
 		precise float gustPulse = pow(saturate(sin(phase * 0.23 + random * 37.0 + dot(a_footWS.xy, float2(0.00031, 0.00027)))), max(Gusts.y, 1.0));
 		precise float2 result = offset * (1.0 + Gusts.x * gustPulse);
+
+		float gustMult, flutterMult;
+		float2 fieldPush;
+		EvaluateWindFieldModulation(a_footAbsWS, totalScale, gustMult, flutterMult, fieldPush);
+		result = result * gustMult + fieldPush;
 		return result;
 	}
 }

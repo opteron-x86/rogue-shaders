@@ -142,8 +142,10 @@ VS_OUTPUT main(VS_INPUT input)
 #		if defined(TREE_WIND_VS)
 	// Same offset as Lighting.hlsl, so depth and shadow passes match the swaying trees
 	if (TreeWind::IsEnabled()) {
-		float nearScale = TreeWind::GetNearScale(float3x4(World[0], World[1], World[2]), input.PositionMS.xyz);
-		positionMS.xy += TreeWind::GetOffset(input.PositionMS.xyz, TreeWind::Wind.x, vertexID, nearScale);
+		precise float3x4 world3x4 = float3x4(World[0], World[1], World[2]);
+		precise float3 treeWorldPos = mul(world3x4, float4(input.PositionMS.xyz, 1.0)) + FrameBuffer::CameraPosAdjust.xyz;
+		float nearScale = TreeWind::GetNearScale(world3x4, input.PositionMS.xyz);
+		positionMS.xy += TreeWind::GetOffset(input.PositionMS.xyz, treeWorldPos, TreeWind::Wind.x, vertexID, nearScale);
 	}
 #		endif
 

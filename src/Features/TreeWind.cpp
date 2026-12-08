@@ -5,6 +5,11 @@
 #include "../I18n/I18n.h"
 #include "Globals.h"
 #include "State.h"
+#include "Util.h"
+#include "Utils/DebugSection.h"
+
+#include <algorithm>
+#include <cmath>
 
 #define I18N_KEY_PREFIX "feature.tree_wind."
 
@@ -31,7 +36,14 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	GustRainy,
 	GustSnow,
 	GustCloudy,
-	TreeModSupport)
+	TreeModSupport,
+	EnableWindField,
+	VolumeExtent,
+	CurlTurbulence,
+	TravellingGustStrength,
+	GrassWindScale,
+	ParticleWindScale,
+	ImpulseStrength)
 
 namespace
 {
@@ -40,6 +52,27 @@ namespace
 		ImGui::SliderFloat(a_label, a_value, a_min, a_max, a_format, ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", a_tooltip);
+		}
+	}
+
+	float SanitizeFloat(float a_val, float a_min, float a_max, float a_fallback)
+	{
+		return std::isfinite(a_val) ? std::clamp(a_val, a_min, a_max) : a_fallback;
+	}
+
+	const char* ImpulseKindLabel(WindFieldVolume::ImpulseKind a_kind)
+	{
+		switch (a_kind) {
+		case WindFieldVolume::ImpulseKind::RadialBlast:
+			return T(TKEY("debug_impulse_radial"), "Explosion");
+		case WindFieldVolume::ImpulseKind::DirectionalShout:
+			return T(TKEY("debug_impulse_shout"), "Shout / Gust");
+		case WindFieldVolume::ImpulseKind::ActorWake:
+			return T(TKEY("debug_impulse_wake"), "Actor Wake");
+		case WindFieldVolume::ImpulseKind::WingbeatDownwash:
+			return T(TKEY("debug_impulse_wingbeat"), "Wingbeat");
+		default:
+			return T(TKEY("debug_impulse_other"), "Impulse");
 		}
 	}
 }
@@ -99,6 +132,28 @@ void TreeWind::DrawSettings()
 	SliderWithTooltip(T(TKEY("gust_rarity_storm"), "Gust Rarity, Storms"), &settings.GustRarityStorm, 2.0f, 60.0f, "%.0f",
 		T(TKEY("gust_rarity_storm_tooltip"), "Higher = rarer, shorter gusts in storms."));
 
+	ImGui::SeparatorText(T(TKEY("wind_field"), "Unified 3D Wind Field"));
+	ImGui::Checkbox(T(TKEY("enable_wind_field"), "Enable 3D Wind Field"), &settings.EnableWindField);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("%s", T(TKEY("enable_wind_field_tooltip"),
+							  "Simulates a camera-snapped 64x64x32 3D curl-noise wind field with travelling gusts and shout/wingbeat impulses shared by trees, grass, and particles."));
+	}
+	{
+		Util::DisableGuard disable(!settings.EnableWindField);
+		SliderWithTooltip(T(TKEY("volume_extent"), "Volume Extent"), &settings.VolumeExtent, 2048.0f, 16384.0f, "%.0f",
+			T(TKEY("volume_extent_tooltip"), "World-space width and depth of the 3D wind volume around the player. Larger covers farther trees; smaller gives finer grass and gust resolution."));
+		SliderWithTooltip(T(TKEY("curl_turbulence"), "Curl Turbulence"), &settings.CurlTurbulence, 0.0f, 3.0f, "%.2f",
+			T(TKEY("curl_turbulence_tooltip"), "Strength of analytical 3D divergence-free curl eddies that swirl grass, canopies, and falling snow."));
+		SliderWithTooltip(T(TKEY("travelling_gust_strength"), "Travelling Gust Strength"), &settings.TravellingGustStrength, 0.0f, 3.0f, "%.2f",
+			T(TKEY("travelling_gust_strength_tooltip"), "Intensity of coherent wind wave fronts sweeping across the landscape along the live weather wind direction."));
+		SliderWithTooltip(T(TKEY("grass_wind_scale"), "Grass Wind Scale"), &settings.GrassWindScale, 0.0f, 3.0f, "%.2f",
+			T(TKEY("grass_wind_scale_tooltip"), "How strongly grass blades bend in response to travelling 3D wind waves, curl eddies, and dynamic impulses."));
+		SliderWithTooltip(T(TKEY("particle_wind_scale"), "Particle Wind Scale"), &settings.ParticleWindScale, 0.0f, 3.0f, "%.2f",
+			T(TKEY("particle_wind_scale_tooltip"), "How strongly snow, rain, ash, and falling-leaf particles advect through the local 3D wind field."));
+		SliderWithTooltip(T(TKEY("impulse_strength"), "Shout & Actor Impulse Strength"), &settings.ImpulseStrength, 0.0f, 3.0f, "%.2f",
+			T(TKEY("impulse_strength_tooltip"), "Force of dynamic wind impulses from Dragon Shouts, spell explosions, dragon wingbeats, and player movement wakes."));
+	}
+
 	ImGui::SeparatorText(T(TKEY("tree_mods"), "Tree Mods"));
 	ImGui::Checkbox(T(TKEY("tree_mod_support"), "Tree Mod Support"), &settings.TreeModSupport);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -126,9 +181,85 @@ void TreeWind::DrawSettings()
 	}
 }
 
+void TreeWind::DrawDebugSection()
+{
+	Util::DebugSection section;
+	if (!section)
+		return;
+
+	section.Hint(T(TKEY("debug_hint"), "Inspects the live 64x64x32 3D wind field volume, weather velocity, active impulse ring buffer, and Z-slice preview."));
+
+	windField.RequestDebugSlice(debugSliceZ);
+	const auto& stats = windField.GetDebugStats();
+
+	const float speedMPS = std::sqrt(stats.globalWindMPS.x * stats.globalWindMPS.x + stats.globalWindMPS.y * stats.globalWindMPS.y + stats.globalWindMPS.z * stats.globalWindMPS.z);
+	const char* stateLabel = stats.active ? T(TKEY("debug_state_active"), "Active") : T(TKEY("debug_state_inactive"), "Inactive");
+	const char* envLabel = stats.inInterior ? T(TKEY("debug_env_interior"), "Interior") : T(TKEY("debug_env_exterior"), "Exterior");
+
+	ImGui::Text("%s", std::vformat(T(TKEY("debug_status"), "Volume: {} ({})   Shader ready: {}"),
+						  std::make_format_args(stateLabel, envLabel, stats.shaderReady))
+						  .c_str());
+	ImGui::Text("%s", std::vformat(T(TKEY("debug_wind_vec"), "Global wind: ({:.2f}, {:.2f}, {:.2f}) m/s   Speed: {:.2f} m/s   Heading: {:.1f} deg   Gust: {:.2f}"),
+						  std::make_format_args(stats.globalWindMPS.x, stats.globalWindMPS.y, stats.globalWindMPS.z, speedMPS, stats.windAngleDeg, stats.globalGust))
+						  .c_str());
+	ImGui::Text("%s", std::vformat(T(TKEY("debug_bounds"), "Snapped origin: ({:.0f}, {:.0f}, {:.0f})   Extent: {:.0f} x {:.0f} x {:.0f}"),
+						  std::make_format_args(stats.snappedOriginWS.x, stats.snappedOriginWS.y, stats.snappedOriginWS.z, stats.extentWS.x, stats.extentWS.y, stats.extentWS.z))
+						  .c_str());
+	const uint32_t maxImpulses = WindFieldVolume::kMaxImpulses;
+	ImGui::Text("%s", std::vformat(T(TKEY("debug_impulses"), "Active impulses: {} / {}"),
+						  std::make_format_args(stats.activeImpulseCount, maxImpulses))
+						  .c_str());
+
+	if (Util::Button(T(TKEY("debug_inject_gust"), "Inject Test Gust"))) {
+		windField.InjectTestGust();
+	}
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("%s", T(TKEY("debug_inject_gust_tooltip"), "Fires a directional shout-strength gust ahead of the camera to verify grass, tree, and particle response."));
+	}
+
+	if (stats.activeImpulseCount > 0) {
+		if (ImGui::BeginTable("##WindFieldImpulses", 5, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+			ImGui::TableSetupColumn(T(TKEY("debug_col_type"), "Type"));
+			ImGui::TableSetupColumn(T(TKEY("debug_col_pos"), "World Pos"));
+			ImGui::TableSetupColumn(T(TKEY("debug_col_radius"), "Radius"));
+			ImGui::TableSetupColumn(T(TKEY("debug_col_strength"), "m/s"));
+			ImGui::TableSetupColumn(T(TKEY("debug_col_age"), "Age"));
+			ImGui::TableHeadersRow();
+
+			for (uint32_t i = 0; i < stats.activeImpulseCount; ++i) {
+				const auto& imp = stats.activeImpulses[i];
+				ImGui::TableNextRow();
+				ImGui::TableNextColumn();
+				ImGui::TextUnformatted(ImpulseKindLabel(imp.kind));
+				ImGui::TableNextColumn();
+				ImGui::Text("%.0f, %.0f, %.0f", imp.position.x, imp.position.y, imp.position.z);
+				ImGui::TableNextColumn();
+				ImGui::Text("%.0f", imp.radius);
+				ImGui::TableNextColumn();
+				ImGui::Text("%.1f", imp.strength);
+				ImGui::TableNextColumn();
+				ImGui::Text("%.2f / %.2f", imp.age, imp.lifetime);
+			}
+			ImGui::EndTable();
+		}
+	}
+
+	ImGui::SliderInt(T(TKEY("debug_slice_z"), "Debug Z-Slice"), &debugSliceZ, 0, static_cast<int>(WindFieldVolume::kDimZ) - 1);
+	if (auto* sliceTex = windField.GetDebugSliceTexture()) {
+		BUFFER_VIEWER_NODE_TITLE(sliceTex, T(TKEY("debug_wind_slice"), "3D Wind Field Z-Slice (RG=XY Vel, B=Gust)"), 4.0f);
+	}
+}
+
 void TreeWind::LoadSettings(json& o_json)
 {
 	settings = o_json;
+	const Settings defaults{};
+	settings.VolumeExtent = SanitizeFloat(settings.VolumeExtent, 2048.0f, 16384.0f, defaults.VolumeExtent);
+	settings.CurlTurbulence = SanitizeFloat(settings.CurlTurbulence, 0.0f, 3.0f, defaults.CurlTurbulence);
+	settings.TravellingGustStrength = SanitizeFloat(settings.TravellingGustStrength, 0.0f, 3.0f, defaults.TravellingGustStrength);
+	settings.GrassWindScale = SanitizeFloat(settings.GrassWindScale, 0.0f, 3.0f, defaults.GrassWindScale);
+	settings.ParticleWindScale = SanitizeFloat(settings.ParticleWindScale, 0.0f, 3.0f, defaults.ParticleWindScale);
+	settings.ImpulseStrength = SanitizeFloat(settings.ImpulseStrength, 0.0f, 3.0f, defaults.ImpulseStrength);
 }
 
 void TreeWind::SaveSettings(json& o_json)
@@ -156,6 +287,8 @@ void TreeWind::ApplyPreset(Preset a_preset)
 	settings.GustRarityCalm = defaults.GustRarityCalm;
 	settings.GustStrengthStorm = defaults.GustStrengthStorm;
 	settings.GustRarityStorm = defaults.GustRarityStorm;
+	settings.CurlTurbulence = defaults.CurlTurbulence;
+	settings.TravellingGustStrength = defaults.TravellingGustStrength;
 
 	switch (a_preset) {
 	case Preset::Gentle:
@@ -166,6 +299,8 @@ void TreeWind::ApplyPreset(Preset a_preset)
 		settings.GustStrengthCalm = 0.25f;
 		settings.GustStrengthStorm = 1.0f;
 		settings.GustRarityStorm = 10.0f;
+		settings.CurlTurbulence = 0.65f;
+		settings.TravellingGustStrength = 0.65f;
 		break;
 	case Preset::Windy:
 		settings.Amplitude = 55.0f;
@@ -175,10 +310,49 @@ void TreeWind::ApplyPreset(Preset a_preset)
 		settings.GustStrengthCalm = 1.0f;
 		settings.GustRarityCalm = 20.0f;
 		settings.GustStrengthStorm = 2.5f;
+		settings.CurlTurbulence = 1.45f;
+		settings.TravellingGustStrength = 1.55f;
 		break;
 	case Preset::Default:
 		break;
 	}
+}
+
+RE::BSEventNotifyControl TreeWind::SpellCastSink::ProcessEvent(const RE::TESSpellCastEvent* a_event, RE::BSTEventSource<RE::TESSpellCastEvent>*)
+{
+	auto& self = globals::features::treeWind;
+	if (!a_event || !a_event->object || !self.loaded || !self.settings.EnableWindField || self.settings.ImpulseStrength <= 0.0f)
+		return RE::BSEventNotifyControl::kContinue;
+
+	auto* spell = RE::TESForm::LookupByID<RE::SpellItem>(a_event->spell);
+	if (!spell)
+		return RE::BSEventNotifyControl::kContinue;
+
+	const auto spellType = spell->GetSpellType();
+	const bool isVoice = spellType == RE::MagicSystem::SpellType::kVoicePower;
+	const bool isAimedBurst = spellType == RE::MagicSystem::SpellType::kSpell &&
+	                          spell->GetCastingType() == RE::MagicSystem::CastingType::kFireAndForget &&
+	                          (spell->GetDelivery() == RE::MagicSystem::Delivery::kAimed ||
+								  spell->GetDelivery() == RE::MagicSystem::Delivery::kTargetLocation);
+	if (!isVoice && !isAimedBurst)
+		return RE::BSEventNotifyControl::kContinue;
+
+	auto* ref = a_event->object.get();
+	if (!ref)
+		return RE::BSEventNotifyControl::kContinue;
+
+	const RE::NiPoint3 posNI = ref->GetPosition();
+	const float yaw = ref->GetAngleZ();
+	const float pitch = ref->GetAngleX();
+	const float3 dir{ std::sin(yaw) * std::cos(pitch), std::cos(yaw) * std::cos(pitch), -std::sin(pitch) };
+	const float3 origin{ posNI.x + dir.x * 40.0f, posNI.y + dir.y * 40.0f, posNI.z + 96.0f };
+
+	if (isVoice) {
+		self.windField.QueueShoutImpulse(origin, dir, 46.0f, 1400.0f, 1.3f);
+	} else {
+		self.windField.QueueShoutImpulse(origin, dir, 18.0f, 650.0f, 0.7f);
+	}
+	return RE::BSEventNotifyControl::kContinue;
 }
 
 struct TreeWind::Hooks
@@ -223,13 +397,42 @@ struct TreeWind::Hooks
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
+	struct Explosion_Initialize
+	{
+		static void thunk(RE::Explosion* a_explosion)
+		{
+			func(a_explosion);
+			auto& self = globals::features::treeWind;
+			if (!a_explosion || !self.loaded || !self.settings.EnableWindField || self.settings.ImpulseStrength <= 0.0f)
+				return;
+
+			auto* baseObj = a_explosion->GetBaseObject();
+			auto* base = baseObj ? baseObj->As<RE::BGSExplosion>() : nullptr;
+			const auto& data = a_explosion->GetExplosionRuntimeData();
+			const float baseRadius = data.radius > 0.0f ? data.radius : (base ? base->data.radius : 256.0f);
+			const float force = base ? std::max(base->data.force, base->data.damage * 0.5f) : 40.0f;
+			if (baseRadius <= 1.0f && force <= 0.0f)
+				return;
+
+			const RE::NiPoint3 posNI = a_explosion->GetPosition();
+			const float radius = std::clamp(baseRadius * 2.2f, 240.0f, 1600.0f);
+			const float strength = std::clamp(14.0f + force * 0.25f, 14.0f, 58.0f);
+			self.windField.QueueExplosionImpulse({ posNI.x, posNI.y, posNI.z }, radius, strength);
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
 	static void Install()
 	{
 		stl::write_vfunc<0x6, BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
 		stl::write_vfunc<0x7, BSLightingShader_RestoreGeometry>(RE::VTABLE_BSLightingShader[0]);
 		stl::write_vfunc<0x6, BSUtilityShader_SetupGeometry>(RE::VTABLE_BSUtilityShader[0]);
 		stl::write_vfunc<0x7, BSUtilityShader_RestoreGeometry>(RE::VTABLE_BSUtilityShader[0]);
-		logger::info("[Tree Wind] Installed hooks - BSLightingShader and BSUtilityShader Setup/RestoreGeometry");
+		if (REL::Module::IsVR())
+			stl::write_vfunc<0xA3, Explosion_Initialize>(RE::VTABLE_Explosion[0]);
+		else
+			stl::write_vfunc<0xA2, Explosion_Initialize>(RE::VTABLE_Explosion[0]);
+		logger::info("[Tree Wind] Installed hooks - BSLightingShader, BSUtilityShader, and Explosion wind impulses");
 	}
 };
 
@@ -243,6 +446,18 @@ void TreeWind::PostPostLoad()
 		return;
 	}
 	Hooks::Install();
+}
+
+void TreeWind::DataLoaded()
+{
+	if (auto* source = RE::ScriptEventSourceHolder::GetSingleton()) {
+		source->AddEventSink<RE::TESSpellCastEvent>(&spellCastSink);
+	}
+}
+
+void TreeWind::GameReset()
+{
+	windField.GameReset();
 }
 
 void TreeWind::BeginDraw(RE::BSRenderPass* a_pass)
@@ -263,6 +478,12 @@ void TreeWind::SetupResources()
 {
 	windOnCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<WindCB>(), "TreeWind::WindOn");
 	windOffCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<WindCB>(), "TreeWind::WindOff");
+	windField.SetupResources();
+}
+
+void TreeWind::ClearShaderCache()
+{
+	windField.ClearShaderCache();
 }
 
 float TreeWind::GetStorminess(const RE::TESWeather* a_weather) const
@@ -341,17 +562,49 @@ void TreeWind::Reset()
 	} else if (globals::state->frameCount % 300 == 0) {
 		bendWeights.Evict();
 	}
+
+	bool inInterior = false;
+	if (auto* tes = RE::TES::GetSingleton(); tes && tes->interiorCell) {
+		inInterior = !tes->interiorCell->cellFlags.any(RE::TESObjectCELL::Flag::kShowSky);
+	}
+	const bool inMenu = globals::state->isMapMenuOpen || globals::state->isMainMenuOpen ||
+	                    globals::state->isLoadingMenuOpen || globals::state->isStatsMenuOpen;
+
+	WindFieldVolume::FrameInput fieldInput{};
+	fieldInput.enabled = settings.EnableWindField;
+	fieldInput.paused = paused;
+	fieldInput.inMenu = inMenu;
+	fieldInput.inInterior = inInterior;
+	fieldInput.deltaTime = static_cast<float>(deltaTime);
+	fieldInput.windSpeed = windSpeed;
+	fieldInput.windAngle = windAngle;
+	fieldInput.storminess = storminess;
+	fieldInput.volumeExtentXY = settings.VolumeExtent;
+	fieldInput.curlTurbulence = settings.CurlTurbulence;
+	fieldInput.travellingGustStrength = settings.TravellingGustStrength;
+	fieldInput.grassWindScale = settings.GrassWindScale;
+	fieldInput.particleWindScale = settings.ParticleWindScale;
+	fieldInput.impulseStrength = settings.ImpulseStrength;
+	fieldInput.treeFieldWeight = 1.0f;
+	windField.Update(fieldInput);
 }
 
 void TreeWind::SetShaderResources(ID3D11DeviceContext* a_context)
 {
-	if (!swayActive)
-		return;
 	const auto shader = globals::state->currentShader;
 	if (!shader)
 		return;
 
 	const auto type = shader->shaderType.get();
+	if (type == RE::BSShader::Type::Grass || type == RE::BSShader::Type::Particle ||
+		type == RE::BSShader::Type::DistantTree || type == RE::BSShader::Type::Lighting ||
+		type == RE::BSShader::Type::Utility) {
+		windField.BindVS(a_context);
+	}
+
+	if (!swayActive)
+		return;
+
 	// Standard tree LOD draws only trees, and sways from its instance data without bend data
 	if (type == RE::BSShader::Type::DistantTree) {
 		ID3D11Buffer* buffer = windOnCB->CB();

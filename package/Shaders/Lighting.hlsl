@@ -159,6 +159,8 @@ cbuffer VS_PerFrame : register(b12)
 #	if defined(SKINNED)
 	float3 BonesPivot : packoffset(c40);
 	float3 PreviousBonesPivot : packoffset(c41);
+#	elif defined(TREE_WIND)
+	float3 CameraPosAdjust : packoffset(c40);
 #	endif  // SKINNED
 };
 
@@ -221,9 +223,10 @@ VS_OUTPUT main(VS_INPUT input)
 
 #	if defined(TREE_WIND_VS)
 	if (TreeWind::IsEnabled()) {
+		precise float3 treeWorldPos = mul(World, float4(input.Position.xyz, 1.0)) + CameraPosAdjust;
 		float nearScale = TreeWind::GetNearScale(World, input.Position.xyz);
-		inputPosition.xy += TreeWind::GetOffset(input.Position.xyz, TreeWind::Wind.x, vertexID, nearScale);
-		previousInputPosition.xy += TreeWind::GetOffset(input.Position.xyz, TreeWind::Wind.y, vertexID, nearScale);
+		inputPosition.xy += TreeWind::GetOffset(input.Position.xyz, treeWorldPos, TreeWind::Wind.x, vertexID, nearScale);
+		previousInputPosition.xy += TreeWind::GetOffset(input.Position.xyz, treeWorldPos, TreeWind::Wind.y, vertexID, nearScale);
 	}
 #	endif
 

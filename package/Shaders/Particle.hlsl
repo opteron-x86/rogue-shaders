@@ -77,6 +77,10 @@ cbuffer PerGeometry : register(b2)
 	float4 Wind;          // 18, 26 ENVCUBE 22, 30
 }
 
+#	if defined(TREE_WIND)
+#		include "Common/WindField.hlsli"
+#	endif
+
 float2x2 GetRotationMatrix(float angle)
 {
 	float sine, cosine;
@@ -105,13 +109,31 @@ VS_OUTPUT main(VS_INPUT input)
 	msPosition.xyz = normalizedPosition * fVars2.xxx + (-(fVars2.x * 0.5).xxx + fVars1.xyz);
 	msPosition.w = 1;
 
+#		if defined(RAIN)
+	float3 rainVelocity = Velocity.xyz;
+#		endif
+#		if defined(TREE_WIND)
+	[branch] if (WindField::IsActive() && WindField::ConsumerScales.y > 0.0)
+	{
+		float3 absWorldPos = msPosition.xyz + FrameBuffer::CameraPosAdjust.xyz;
+		float4 windSample = WindField::Sample(absWorldPos);
+#			if defined(RAIN)
+		msPosition.xyz += WindField::ComputeParticleAdvection(windSample, absWorldPos, msPosition.xyz, 0.45, WindField::ConsumerScales.w, WindField::ConsumerScales.y, 32.0);
+		float rainDistWeight = smoothstep(32.0, 140.0, length(msPosition.xyz));
+		rainVelocity += windSample.xyz * (WindField::ConsumerScales.y * 1.25 * rainDistWeight);
+#			else
+		msPosition.xyz += WindField::ComputeParticleAdvection(windSample, absWorldPos, msPosition.xyz, 1.0, WindField::ConsumerScales.w, WindField::ConsumerScales.y, 88.0);
+#			endif
+	}
+#		endif
+
 #		if defined(RAIN) && defined(RAIN_REFRACTION)
 	vsout.RaindropData.z = 1.0;
 	if (SharedData::rainRefractionSettings.Enable) {
 		// Physically sized drop, centered on the vanilla streak and stretched along its motion
 		float2 corner = sign(input.TexCoord1.xy);
-		float3 motion = Velocity.xyz * abs(input.TexCoord1.y) * SharedData::rainRefractionSettings.MotionStretch;
-		float4 center = msPosition - float4(Velocity.xyz * 0.5, 0);
+		float3 motion = rainVelocity * abs(input.TexCoord1.y) * SharedData::rainRefractionSettings.MotionStretch;
+		float4 center = msPosition - float4(rainVelocity * 0.5, 0);
 		float4 leading = mul(WorldViewProj, center + float4(motion * 0.5, 0));
 		float4 trailing = mul(WorldViewProj, center - float4(motion * 0.5, 0));
 		float4 dropPosition = lerp(trailing, leading, corner.y * 0.5 + 0.5);
@@ -137,7 +159,7 @@ VS_OUTPUT main(VS_INPUT input)
 	{
 		float4 viewPosition = mul(WorldViewProj, msPosition);
 #		if defined(RAIN)
-		float4 adjustedMsPosition = msPosition - float4(Velocity.xyz, 0);
+		float4 adjustedMsPosition = msPosition - float4(rainVelocity, 0);
 		float positionBlendParam = 0.5 * (1 + input.TexCoord1.y);
 		float4 adjustedViewPosition = mul(WorldViewProj, adjustedMsPosition);
 		float4 finalViewPosition = lerp(adjustedViewPosition, viewPosition, positionBlendParam);
@@ -196,6 +218,20 @@ VS_OUTPUT main(VS_INPUT input)
 	msPosition.w = 1;
 
 	float4 viewPosition = mul(WorldViewProj, msPosition);
+#		if defined(TREE_WIND)
+	[branch] if (WindField::IsActive() && WindField::ConsumerScales.y > 0.0)
+	{
+		// Skip orthographic / UI particle passes where projection W row has zero XYZ components
+		if (dot(WorldViewProj[3].xyz, WorldViewProj[3].xyz) > 1e-4) {
+			float3 posView = mul(WorldView, msPosition).xyz;
+			float3 posEyeRel = mul(FrameBuffer::CameraViewInverse, float4(posView, 1.0)).xyz;
+			float3 absWorldPos = posEyeRel + FrameBuffer::CameraPosAdjust.xyz;
+			float4 windSample = WindField::Sample(absWorldPos);
+			float3 advectWS = WindField::ComputeParticleAdvection(windSample, absWorldPos, posEyeRel, saturate(tmp1), WindField::ConsumerScales.w, WindField::ConsumerScales.y, 44.0);
+			viewPosition += mul(FrameBuffer::CameraViewProj, float4(advectWS, 0.0));
+		}
+	}
+#		endif
 	vsout.Position.xy = positionOffset * ScaleAdjust + viewPosition.xy;
 	vsout.Position.zw = viewPosition.zw;
 

@@ -98,6 +98,10 @@ cbuffer PerGeometry : register(b2)
 #		include "GrassCollision\\GrassCollision.hlsli"
 #	endif  // GRASS_COLLISION
 
+#	ifdef TREE_WIND
+#		include "Common/WindField.hlsli"
+#	endif  // TREE_WIND
+
 #	ifdef GRASS_OPTIMIZATIONS
 // Culling writes source indices, fade, flags and wind values for each visible instance.
 ByteAddressBuffer InstanceRecords : register(t2);
@@ -204,6 +208,23 @@ VS_OUTPUT VanillaVertex(VS_INPUT input)
 
 	msPosition.xyz += CalculateWindDisplacement(input, WindTimer);
 
+#	ifdef TREE_WIND
+	float3 windFieldDisp = 0.0.xxx;
+#		if !defined(RENDER_DEPTH)
+	float3 prevWindFieldDisp = 0.0.xxx;
+#		endif
+	[branch] if (WindField::IsActive() && input.Color.w > 0.0 && WindField::ConsumerScales.x > 0.0)
+	{
+		float3 grassWorldPos = mul(World, msPosition).xyz + FrameBuffer::CameraPosAdjust.xyz;
+		float4 windSample = WindField::Sample(grassWorldPos);
+		windFieldDisp = WindField::ComputeGrassDisplacement(windSample, grassWorldPos, input.Color.w, WindField::ConsumerScales.w, WindField::ConsumerScales.x);
+#		if !defined(RENDER_DEPTH)
+		prevWindFieldDisp = WindField::ComputeGrassDisplacement(windSample, grassWorldPos, input.Color.w, WindField::PrevTimeAndParams.x, WindField::ConsumerScales.x);
+#		endif
+	}
+	msPosition.xyz += windFieldDisp;
+#	endif  // TREE_WIND
+
 	float4 projSpacePosition = mul(WorldViewProj, msPosition);
 	vsout.HPosition = projSpacePosition;
 	vsout.TexCoord = input.TexCoord.xy;
@@ -229,6 +250,9 @@ VS_OUTPUT VanillaVertex(VS_INPUT input)
 	previousMsPosition.xyz += previousDisplacement;
 #		endif  // GRASS_COLLISION
 	previousMsPosition.xyz += CalculateWindDisplacement(input, PreviousWindTimer);
+#		ifdef TREE_WIND
+	previousMsPosition.xyz += prevWindFieldDisp;
+#		endif  // TREE_WIND
 	vsout.PreviousWorldPosition = mul(PreviousWorld, previousMsPosition).xyz;
 
 #		ifdef GRASS_LIGHTING
@@ -300,6 +324,22 @@ VS_OUTPUT main(VS_INPUT input, uint instanceID : SV_InstanceID)
 
 	const float vertexTerm = WindVector.z * (0.5 * (input.Color.w * input.Color.w));
 	msPosition.xyz += float3(WindVector.xy, 0) * (wind.x * vertexTerm);
+#		ifdef TREE_WIND
+	float3 windFieldDisp = 0.0.xxx;
+#			if !defined(RENDER_DEPTH)
+	float3 prevWindFieldDisp = 0.0.xxx;
+#			endif
+	[branch] if (WindField::IsActive() && input.Color.w > 0.0 && WindField::ConsumerScales.x > 0.0)
+	{
+		// msPosition.xyz already includes the group origin and is in absolute world space.
+		float4 windSample = WindField::Sample(msPosition.xyz);
+		windFieldDisp = WindField::ComputeGrassDisplacement(windSample, msPosition.xyz, input.Color.w, WindField::ConsumerScales.w, WindField::ConsumerScales.x);
+#			if !defined(RENDER_DEPTH)
+		prevWindFieldDisp = WindField::ComputeGrassDisplacement(windSample, msPosition.xyz, input.Color.w, WindField::PrevTimeAndParams.x, WindField::ConsumerScales.x);
+#			endif
+	}
+	msPosition.xyz += windFieldDisp;
+#		endif  // TREE_WIND
 	const float3 eyeRel = msPosition.xyz - FrameBuffer::CameraPosAdjust.xyz;
 	const float4 projSpacePosition = mul(FrameBuffer::CameraViewProj, float4(eyeRel, 1.0));
 	vsout.HPosition = projSpacePosition;
@@ -308,6 +348,9 @@ VS_OUTPUT main(VS_INPUT input, uint instanceID : SV_InstanceID)
 	vsout.Fade = fade;
 #		else
 	previousMsPosition.xyz += float3(WindVector.xy, 0) * (wind.y * vertexTerm);
+#			ifdef TREE_WIND
+	previousMsPosition.xyz += prevWindFieldDisp;
+#			endif  // TREE_WIND
 	vsout.Color = float4(input.InstanceData1.www * input.Color.xyz, fade);
 #			ifndef GRASS_LIGHTING
 	float3 instanceNormal = float3(input.InstanceData2.z, input.InstanceData3.zw);

@@ -3,14 +3,15 @@
 #include "Buffer.h"
 #include "Feature.h"
 #include "TreeWind/TreeShapes.h"
+#include "TreeWind/WindFieldVolume.h"
 
 /**
- * @brief Wind sway for DynDOLOD tree LOD.
+ * @brief Unified 3D curl-noise wind field and wind sway for trees, grass, and particles.
  *
- * Keeps a wind clock that follows the weather and binds it to the vertex shader (b3) for Lighting and
- * Utility draws. The TREE_WIND define adds the matching vertex offset to Lighting.hlsl and Utility.hlsl,
- * so the colour, depth and shadow passes move together. The object LOD vertex shaders cannot tell tree
- * LOD apart at compile time, so each draw gets either the swaying (on) or the still (off) buffer.
+ * Maintains a camera-snapped 64x64x32 3D wind vector volume updated via compute shader each frame
+ * (weather wind, analytical divergence-free curl noise, travelling synoptic gust fronts, and a 16-slot
+ * dynamic impulse ring buffer for player wakes, dragon wingbeats, shouts, and explosions), alongside
+ * the tree LOD sway clock bound on VS (b3) for Lighting, Utility, and DistantTree draws.
  */
 struct TreeWind : Feature
 {
@@ -42,6 +43,15 @@ public:
 		float GustSnow = 0.85f;
 		float GustCloudy = 0.35f;
 		bool TreeModSupport = true;
+
+		// Unified 3D Wind Field settings
+		bool EnableWindField = true;
+		float VolumeExtent = 8192.0f;
+		float CurlTurbulence = 1.0f;
+		float TravellingGustStrength = 1.0f;
+		float GrassWindScale = 1.0f;
+		float ParticleWindScale = 1.0f;
+		float ImpulseStrength = 1.0f;
 	};
 
 	/** @brief Mirrors TreeWindCB in TreeWind.hlsli. */
@@ -70,32 +80,48 @@ public:
 	virtual inline std::string_view GetShaderDefineName() override { return "TREE_WIND"; }
 	virtual inline bool HasShaderDefine(RE::BSShader::Type t) override
 	{
-		return t == RE::BSShader::Type::Lighting || t == RE::BSShader::Type::Utility || t == RE::BSShader::Type::DistantTree;
+		return t == RE::BSShader::Type::Lighting || t == RE::BSShader::Type::Utility ||
+		       t == RE::BSShader::Type::DistantTree || t == RE::BSShader::Type::Grass ||
+		       t == RE::BSShader::Type::Particle;
 	}
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kLandscapeAndTextures; }
 	virtual inline std::string GetFeatureModLink() override { return MakeNexusModURL(MOD_ID); }
 
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
 	{
-		return { T("feature.tree_wind.description", "Lets the distant tree LOD sway in the wind."),
-			{ T("feature.tree_wind.key_feature_1", "Sway follows the weather: gentle in clear skies, strong gusts in storms."),
-				T("feature.tree_wind.key_feature_2", "Each tree bends from its base and keeps its own timing.") } };
+		return { T("feature.tree_wind.description", "Unified 3D curl-noise wind field driving distant tree LOD, grass waves, and weather particles."),
+			{ T("feature.tree_wind.key_feature_1", "Sway and gusts follow live weather across trees, grass, and falling snow or ash."),
+				T("feature.tree_wind.key_feature_2", "Dynamic 3D impulses react to shouts, spell blasts, player wakes, and dragon wingbeats.") } };
 	}
 
 	virtual void DrawSettings() override;
+	virtual bool HasDebugSection() const override { return true; }
+	virtual void DrawDebugSection() override;
 	virtual void LoadSettings(json& o_json) override;
 	virtual void SaveSettings(json& o_json) override;
 	virtual void RestoreDefaultSettings() override;
 
 	/** @brief Stands down when the old Windswept Tree LOD plugin is installed, which sways the same trees. */
 	virtual void PostPostLoad() override;
+	virtual void DataLoaded() override;
+	virtual void GameReset() override;
 	virtual void SetupResources() override;
+	virtual void ClearShaderCache() override;
 
-	/** @brief Advances the wind clock and uploads the on and off buffers, once per frame. */
+	/** @brief Advances the wind clock, updates the 3D wind volume, and uploads buffers once per frame. */
 	virtual void Reset() override;
 
-	/** @brief Binds the wind buffer, and the bend data for a tree LOD draw, for the current Lighting or Utility draw. Called from State::Draw. */
+	/** @brief Binds the wind buffers and 3D wind field SRV/sampler for wind-consuming vertex shaders. Called from State::Draw. */
 	void SetShaderResources(ID3D11DeviceContext* a_context);
+
+	/** @brief Returns the shared 64x64x32 3D wind field SRV (R16G16B16A16_FLOAT: xyz=velocity m/s, w=gust), or nullptr. */
+	[[nodiscard]] ID3D11ShaderResourceView* GetWindFieldSRV() const { return windField.GetSRV(); }
+
+	/** @brief Returns the latest 3D wind field constant buffer payload (snapped origin, inv extent, global wind, enabled). */
+	[[nodiscard]] WindFieldCBData GetWindFieldCBData() const { return windField.GetCBData(); }
+
+	/** @brief Returns the live global wind velocity vector in m/s for lightweight CPU/GPU consumers (e.g. SWE water, volumetrics). */
+	[[nodiscard]] float3 SampleGlobalWindVelocity() const { return windField.SampleGlobalWindVelocity(); }
 
 	void ApplyPreset(Preset a_preset);
 
@@ -106,11 +132,19 @@ public:
 	struct Hooks;
 
 private:
+	struct SpellCastSink : RE::BSTEventSink<RE::TESSpellCastEvent>
+	{
+		RE::BSEventNotifyControl ProcessEvent(const RE::TESSpellCastEvent* a_event, RE::BSTEventSource<RE::TESSpellCastEvent>*) override;
+	};
+
 	/** @brief How stormy a weather is, 0 calm to 1 storm: the larger of its type and its own wind speed. */
 	float GetStorminess(const RE::TESWeather* a_weather) const;
 
 	std::unique_ptr<ConstantBuffer> windOnCB;
 	std::unique_ptr<ConstantBuffer> windOffCB;
+
+	WindFieldVolume windField;
+	SpellCastSink spellCastSink;
 
 	TreeShapes::BendWeights bendWeights;
 	// Bend data of the tree LOD shape being drawn, nullptr for every other draw
@@ -124,6 +158,7 @@ private:
 	float statusWind = 0.0f;
 	float statusStorminess = 0.0f;
 	float statusGust = 0.0f;
+	int debugSliceZ = static_cast<int>(WindFieldVolume::kDimZ / 2);
 
 	// Bend data built with the other tree-mod setting is freed
 	bool bendWeightsTreeModSupport = true;
