@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
+#include "Features/Skylighting.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
 #include "Menu.h"
@@ -76,6 +77,21 @@ namespace
 		return nullptr;
 	}
 
+	bool IsInReflectionPass() noexcept
+	{
+		// Do NOT gate on globals::state->activeReflections: Deferred::ReflectionsPrepasses()
+		// leaves activeReflections sticky true until State::Reset() after Present().
+		// ExtraShaderDescriptors::IsReflections is scoped strictly to BSCubeMapCamera_RenderCubemap.
+		return globals::state &&
+		       (globals::state->permutationData.ExtraShaderDescriptor &
+				   static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections)) != 0u;
+	}
+
+	bool IsInSkylightingOcclusionPass() noexcept
+	{
+		return globals::features::skylighting.loaded && globals::features::skylighting.inOcclusion;
+	}
+
 	bool IsProtectedFormType(RE::FormType a_type) noexcept
 	{
 		switch (a_type) {
@@ -93,6 +109,9 @@ namespace
 }
 
 thread_local ShadowOptimizations::ActiveCascadeRenderContext ShadowOptimizations::s_activeRender{};
+thread_local ShadowOptimizations::ActiveCascadeCallContext ShadowOptimizations::s_currentCascade{};
+thread_local RE::BSShadowDirectionalLight* ShadowOptimizations::s_updatingDirLight = nullptr;
+thread_local RE::BSShadowDirectionalLight* ShadowOptimizations::s_renderingDirLight = nullptr;
 
 ShadowOptimizations::ShadowOptimizations()
 {
@@ -197,15 +216,25 @@ void ShadowOptimizations::SetupResources()
 	ForceRefreshCascades(InvalidationReason::ShadowTargetChanged);
 }
 
-void ShadowOptimizations::Reset()
+void ShadowOptimizations::ResetRenderedSliceTracking() noexcept
 {
-	const uint32_t microCulled = currentFrameMicroCulledDraws_.exchange(0u, std::memory_order_relaxed);
-	const uint32_t cachedSkipped = currentFrameCachedSkippedDraws_.exchange(0u, std::memory_order_relaxed);
+	for (auto& rec : renderedSlicesThisFrame_)
+		rec = {};
+}
 
-	totalMicroCulledDraws_ += microCulled;
-	totalCachedSkippedDraws_ += cachedSkipped;
-	smoothMicroCulledDraws_ = smoothMicroCulledDraws_ * (1.0f - kTelemetryEmaAlpha) + static_cast<float>(microCulled) * kTelemetryEmaAlpha;
-	smoothCachedSkippedDraws_ = smoothCachedSkippedDraws_ * (1.0f - kTelemetryEmaAlpha) + static_cast<float>(cachedSkipped) * kTelemetryEmaAlpha;
+void ShadowOptimizations::PublishTelemetrySnapshot(bool a_advanceFrameCounters) noexcept
+{
+	uint32_t microCulled = 0u;
+	uint32_t cachedSkipped = 0u;
+	if (a_advanceFrameCounters) {
+		microCulled = currentFrameMicroCulledDraws_.exchange(0u, std::memory_order_relaxed);
+		cachedSkipped = currentFrameCachedSkippedDraws_.exchange(0u, std::memory_order_relaxed);
+
+		totalMicroCulledDraws_ += microCulled;
+		totalCachedSkippedDraws_ += cachedSkipped;
+		smoothMicroCulledDraws_ = smoothMicroCulledDraws_ * (1.0f - kTelemetryEmaAlpha) + static_cast<float>(microCulled) * kTelemetryEmaAlpha;
+		smoothCachedSkippedDraws_ = smoothCachedSkippedDraws_ * (1.0f - kTelemetryEmaAlpha) + static_cast<float>(cachedSkipped) * kTelemetryEmaAlpha;
+	}
 
 	for (uint32_t c = 0; c < kMaxCascades; ++c) {
 		auto& ct = liveTelemetry_[c];
@@ -215,15 +244,23 @@ void ShadowOptimizations::Reset()
 
 	std::scoped_lock lock(telemetryMutex_);
 	publishedTelemetry_.activeCascades = activeCascadesCount_;
-	publishedTelemetry_.lastFrameMicroCulledDraws = microCulled;
-	publishedTelemetry_.lastFrameCachedSkippedDraws = cachedSkipped;
-	publishedTelemetry_.smoothMicroCulledDraws = smoothMicroCulledDraws_;
-	publishedTelemetry_.smoothCachedSkippedDraws = smoothCachedSkippedDraws_;
+	if (a_advanceFrameCounters) {
+		publishedTelemetry_.lastFrameMicroCulledDraws = microCulled;
+		publishedTelemetry_.lastFrameCachedSkippedDraws = cachedSkipped;
+		publishedTelemetry_.smoothMicroCulledDraws = smoothMicroCulledDraws_;
+		publishedTelemetry_.smoothCachedSkippedDraws = smoothCachedSkippedDraws_;
+		publishedTelemetry_.totalMicroCulledDraws = totalMicroCulledDraws_;
+		publishedTelemetry_.totalCachedSkippedDraws = totalCachedSkippedDraws_;
+	}
 	publishedTelemetry_.totalSkippedCascadeRenders = totalSkippedCascadeRenders_;
-	publishedTelemetry_.totalMicroCulledDraws = totalMicroCulledDraws_;
-	publishedTelemetry_.totalCachedSkippedDraws = totalCachedSkippedDraws_;
 	publishedTelemetry_.lastGlobalInvalidation = lastGlobalInvalidation_;
 	publishedTelemetry_.cascades = liveTelemetry_;
+}
+
+void ShadowOptimizations::Reset()
+{
+	framePlanConsumedByRender_ = true;
+	PublishTelemetrySnapshot(true);
 }
 
 void ShadowOptimizations::PostPostLoad()
@@ -233,20 +270,49 @@ void ShadowOptimizations::PostPostLoad()
 		return;
 	hooksInstalled_ = true;
 
-	stl::write_vfunc<0x10, BSShadowDirectionalLight_UpdateCamera>(RE::VTABLE_BSShadowDirectionalLight[0]);
-	stl::write_vfunc<0x0A, BSShadowDirectionalLight_Render>(RE::VTABLE_BSShadowDirectionalLight[0]);
+	const auto vtblAddr = REL::Relocation<std::uintptr_t>{ RE::VTABLE_BSShadowDirectionalLight[0] }.address();
+	const auto* vtblSlots = reinterpret_cast<const std::uintptr_t*>(vtblAddr);
+	const std::uintptr_t setFrameCameraAddr = REL::RelocationID(101499, 108496).address();
+	const std::uintptr_t renderShadowmapsAddr = REL::RelocationID(101495, 108489).address();
+
+	// Prefer detouring SetFrameCamera / RenderShadowmaps directly when the vtable slot matches
+	// the RelocationID so both virtual and direct non-virtual AE calls are intercepted safely.
+	bool hookedUpdateCameraViaDetour = false;
+	if (vtblSlots && setFrameCameraAddr && vtblSlots[0x10] == setFrameCameraAddr) {
+		stl::detour_thunk<BSShadowDirectionalLight_UpdateCamera>(setFrameCameraAddr);
+		hookedUpdateCameraViaDetour = BSShadowDirectionalLight_UpdateCamera::func.address() != 0;
+	}
+	if (!hookedUpdateCameraViaDetour) {
+		stl::write_vfunc<0x10, BSShadowDirectionalLight_UpdateCamera>(RE::VTABLE_BSShadowDirectionalLight[0]);
+	}
+
+	bool hookedRenderViaDetour = false;
+	if (vtblSlots && renderShadowmapsAddr && vtblSlots[0x0A] == renderShadowmapsAddr) {
+		stl::detour_thunk<BSShadowDirectionalLight_Render>(renderShadowmapsAddr);
+		hookedRenderViaDetour = BSShadowDirectionalLight_Render::func.address() != 0;
+	}
+	if (!hookedRenderViaDetour) {
+		stl::write_vfunc<0x0A, BSShadowDirectionalLight_Render>(RE::VTABLE_BSShadowDirectionalLight[0]);
+	}
 
 	stl::detour_thunk<BSBatchRenderer_RenderPassImmediately>(REL::RelocationID(100854, 107644));
 	if (BSBatchRenderer_RenderPassImmediately::func.address() == 0) {
-		stl::write_thunk_call<BSBatchRenderer_RenderPassImmediately_CallSite>(
-			REL::RelocationID(100852, 107642).address() + REL::Relocate(0x29E, 0x28F));
-		logger::info("[Shadow Optimizations] Installed call-site fallback hook on BSBatchRenderer::RenderPassImmediately");
+		if (SKSE::GetTrampoline().free_size() >= 14) {
+			stl::write_thunk_call<BSBatchRenderer_RenderPassImmediately_CallSite>(
+				REL::RelocationID(100852, 107642).address() + REL::Relocate(0x29E, 0x28F));
+			logger::info("[Shadow Optimizations] Installed call-site fallback hook on BSBatchRenderer::RenderPassImmediately");
+		} else {
+			logger::warn("[Shadow Optimizations] Insufficient trampoline space for RenderPassImmediately fallback hook");
+		}
 	}
 
 	ShadowmapRasterizerFix::SetCascadeCallbacks(&OnPreRenderCascadeStatic, &OnPostRenderCascadeStatic);
 	ShadowmapCascadeCullingFix::SetPostBuildCascadeCullingCallback(&OnPostBuildCascadeCullingStatic);
 
-	logger::info("[Shadow Optimizations] Installed directional cascade caching and micro-culling hooks");
+	logger::info("[Shadow Optimizations] Installed directional cascade caching and micro-culling hooks (SetFrameCamera={}, RenderShadowmaps={}, RenderPass={})",
+		hookedUpdateCameraViaDetour ? "detour" : "vfunc",
+		hookedRenderViaDetour ? "detour" : "vfunc",
+		BSBatchRenderer_RenderPassImmediately::func.address() != 0 ? "detour" : "call-site");
 }
 
 void ShadowOptimizations::DataLoaded()
@@ -319,23 +385,54 @@ RE::BSEventNotifyControl ShadowOptimizations::InvalidationEventHandler::ProcessE
 	return RE::BSEventNotifyControl::kContinue;
 }
 
+RE::BSShadowDirectionalLight* ShadowOptimizations::GetSunDirectionalLight() noexcept
+{
+	auto* smState = globals::game::smState ? globals::game::smState : &RE::BSShaderManager::State::GetSingleton();
+	if (!smState)
+		return nullptr;
+	auto* shadowSceneNode = smState->shadowSceneNode[0];
+	return shadowSceneNode ? shadowSceneNode->GetRuntimeData().sunShadowDirLight : nullptr;
+}
+
 bool ShadowOptimizations::IsSunDirectionalLight(const RE::BSShadowDirectionalLight* a_light) const noexcept
 {
-	if (!a_light || !globals::game::smState)
+	if (!a_light)
 		return false;
-	const auto* shadowSceneNode = globals::game::smState->shadowSceneNode[0];
-	return shadowSceneNode && shadowSceneNode->GetRuntimeData().sunShadowDirLight == a_light;
+	if (const auto* sunLight = GetSunDirectionalLight())
+		return sunLight == a_light;
+	if (IsInReflectionPass() || IsInSkylightingOcclusionPass())
+		return false;
+	return const_cast<RE::BSShadowDirectionalLight*>(a_light)->GetIsDirectionalLight() && a_light->light != nullptr;
+}
+
+RE::BSShadowDirectionalLight* ShadowOptimizations::ResolveCascadeDirLight(RE::BSShadowDirectionalLight* a_rawArg0) const noexcept
+{
+	if (s_renderingDirLight)
+		return IsSunDirectionalLight(s_renderingDirLight) ? s_renderingDirLight : nullptr;
+
+	if (auto* sunLight = GetSunDirectionalLight()) {
+		if (a_rawArg0 == sunLight)
+			return sunLight;
+		// ShadowmapRasterizerFix hooks inside BSShadowDirectionalLight::RenderShadowmaps (+0xC6);
+		// outside reflection/skylighting passes this always services the main world's sunShadowDirLight
+		// even if arg0 is a per-cascade helper object rather than BSShadowDirectionalLight*.
+		if (!IsInReflectionPass() && !IsInSkylightingOcclusionPass())
+			return sunLight;
+		return nullptr;
+	}
+
+	return nullptr;
 }
 
 bool ShadowOptimizations::BSShadowDirectionalLight_UpdateCamera::thunk(RE::BSShadowDirectionalLight* a_this, const RE::NiCamera* a_viewCamera)
 {
 	auto* self = s_instance;
 	const bool track = self && self->loaded && !REL::Module::IsVR() &&
-	                   (!globals::state || !globals::state->activeReflections) &&
+	                   !IsInReflectionPass() && !IsInSkylightingOcclusionPass() &&
 	                   self->IsSunDirectionalLight(a_this);
 
 	if (track) {
-		self->updatingDirLight_ = a_this;
+		s_updatingDirLight = a_this;
 		self->cullingCascadeCounter_ = 0;
 		for (auto& obs : self->cullingObserved_)
 			obs = {};
@@ -345,8 +442,8 @@ bool ShadowOptimizations::BSShadowDirectionalLight_UpdateCamera::thunk(RE::BSSha
 
 	if (track) {
 		if (result)
-			self->OnPostUpdateCamera(a_this, a_viewCamera);
-		self->updatingDirLight_ = nullptr;
+			self->OnPostUpdateCamera(a_this, a_viewCamera, "UpdateCamera");
+		s_updatingDirLight = nullptr;
 	}
 
 	return result;
@@ -356,17 +453,27 @@ void ShadowOptimizations::BSShadowDirectionalLight_Render::thunk(RE::BSShadowDir
 {
 	auto* self = s_instance;
 	const bool track = self && self->loaded && !REL::Module::IsVR() &&
-	                   (!globals::state || !globals::state->activeReflections) &&
+	                   !IsInReflectionPass() && !IsInSkylightingOcclusionPass() &&
 	                   self->IsSunDirectionalLight(a_this);
 
-	if (track)
-		self->renderingDirLight_ = a_this;
+	const uint32_t descriptorCount = a_this ? std::min(a_this->GetRuntimeData().shadowmapDescriptors.size(), kMaxCascades) : 0u;
+	ShadowmapRasterizerFix::BeginRenderShadowmaps(descriptorCount);
+
+	if (track) {
+		s_renderingDirLight = a_this;
+		self->ResetRenderedSliceTracking();
+	}
 
 	func(a_this, a_index);
 
+	ShadowmapRasterizerFix::EndRenderShadowmaps();
+
 	if (track) {
 		s_activeRender = {};
-		self->renderingDirLight_ = nullptr;
+		s_currentCascade = {};
+		s_renderingDirLight = nullptr;
+		self->framePlanConsumedByRender_ = true;
+		self->PublishTelemetrySnapshot(false);
 	}
 }
 
@@ -384,9 +491,9 @@ void ShadowOptimizations::BSBatchRenderer_RenderPassImmediately_CallSite::thunk(
 	func(a_pass, a_technique, a_alphaTest, a_renderFlags);
 }
 
-bool ShadowOptimizations::OnPreRenderCascadeStatic(RE::BSShadowDirectionalLight* a_light, uint32_t a_cascade, void*, void*, uint32_t)
+bool ShadowOptimizations::OnPreRenderCascadeStatic(RE::BSShadowDirectionalLight* a_light, uint32_t a_cascade, void* a_arg1, void* a_arg2, uint32_t)
 {
-	return s_instance ? s_instance->OnPreRenderCascade(a_light, a_cascade) : true;
+	return s_instance ? s_instance->OnPreRenderCascade(a_light, a_cascade, a_arg1, a_arg2) : true;
 }
 
 void ShadowOptimizations::OnPostRenderCascadeStatic(RE::BSShadowDirectionalLight* a_light, uint32_t a_cascade, bool a_rendered, void*, void*, uint32_t)
@@ -403,8 +510,12 @@ void ShadowOptimizations::OnPostBuildCascadeCullingStatic(ShadowmapCascadeCullin
 
 void ShadowOptimizations::OnPostBuildCascadeCulling(ShadowmapCascadeCullingFix::CascadeCullingCallbackContext& a_ctx)
 {
-	if (!updatingDirLight_ || a_ctx.dirLight != updatingDirLight_)
+	if (s_updatingDirLight) {
+		if (a_ctx.dirLight != s_updatingDirLight)
+			return;
+	} else if (!loaded || !settings.Enabled || IsInReflectionPass() || IsInSkylightingOcclusionPass() || !IsSunDirectionalLight(a_ctx.dirLight)) {
 		return;
+	}
 	if (cullingCascadeCounter_ >= kMaxCascades)
 		return;
 
@@ -428,17 +539,24 @@ void ShadowOptimizations::OnPostBuildCascadeCulling(ShadowmapCascadeCullingFix::
 	obs.splitWorldSpan = (maxPt - minPt).Length();
 }
 
-ID3D11Texture2D* ShadowOptimizations::ResolveDescriptorTexture(const RE::BSShadowLight::ShadowmapDescriptor& a_desc, D3D11_TEXTURE2D_DESC& a_outDesc) const noexcept
+ID3D11Texture2D* ShadowOptimizations::ResolveDescriptorTexture(
+	const RE::BSShadowLight::ShadowmapDescriptor& a_desc,
+	D3D11_TEXTURE2D_DESC& a_outDesc,
+	bool a_allowDefaultShadowmapsFallback) const noexcept
 {
 	auto* renderer = globals::game::renderer;
 	if (!renderer)
 		return nullptr;
 
-	const auto targetIndex = static_cast<int32_t>(a_desc.renderTarget);
-	if (targetIndex < 0 || targetIndex >= static_cast<int32_t>(RE::RENDER_TARGETS_DEPTHSTENCIL::kTOTAL))
-		return nullptr;
+	const auto& depthStencils = renderer->GetDepthStencilData().depthStencils;
+	int32_t targetIndex = static_cast<int32_t>(a_desc.renderTarget);
+	if (targetIndex < 0 || targetIndex >= static_cast<int32_t>(RE::RENDER_TARGETS_DEPTHSTENCIL::kTOTAL) || !depthStencils[targetIndex].texture) {
+		if (!a_allowDefaultShadowmapsFallback)
+			return nullptr;
+		targetIndex = static_cast<int32_t>(RE::RENDER_TARGETS_DEPTHSTENCIL::kSHADOWMAPS);
+	}
 
-	const auto& depthStencil = renderer->GetDepthStencilData().depthStencils[targetIndex];
+	const auto& depthStencil = depthStencils[targetIndex];
 	if (!depthStencil.texture)
 		return nullptr;
 
@@ -529,10 +647,49 @@ bool ShadowOptimizations::ApplyTexelSnapping(RE::BSShadowLight::ShadowmapDescrip
 	return true;
 }
 
+void ShadowOptimizations::CaptureDescriptorBackup(const RE::BSShadowLight::ShadowmapDescriptor& a_desc, DescriptorBackup& a_out) noexcept
+{
+	a_out = {};
+	a_out.valid = true;
+	std::memcpy(&a_out.lightTransform, &a_desc.lightTransform, sizeof(a_out.lightTransform));
+	a_out.clipPlanes = a_desc.clipPlanes;
+	a_out.unitsPerTexel = a_desc.unitsPerTexel;
+	a_out.port = a_desc.port;
+
+	if (const auto* camera = a_desc.camera.get()) {
+		a_out.hasCamera = true;
+		a_out.cameraWorld = camera->world;
+		a_out.cameraLocal = camera->local;
+		std::memcpy(a_out.cameraWorldToCam, camera->GetRuntimeData().worldToCam, sizeof(a_out.cameraWorldToCam));
+		a_out.cameraFrustum = camera->GetRuntimeData2().viewFrustum;
+	}
+}
+
+void ShadowOptimizations::RestoreDescriptorBackup(RE::BSShadowLight::ShadowmapDescriptor& a_desc, const DescriptorBackup& a_backup) noexcept
+{
+	if (!a_backup.valid)
+		return;
+	std::memcpy(&a_desc.lightTransform, &a_backup.lightTransform, sizeof(a_desc.lightTransform));
+	a_desc.clipPlanes = a_backup.clipPlanes;
+	a_desc.unitsPerTexel = a_backup.unitsPerTexel;
+	a_desc.port = a_backup.port;
+
+	if (a_backup.hasCamera) {
+		if (auto* camera = a_desc.camera.get()) {
+			camera->world = a_backup.cameraWorld;
+			if (!camera->parent)
+				camera->local = a_backup.cameraLocal;
+			std::memcpy(camera->GetRuntimeData().worldToCam, a_backup.cameraWorldToCam, sizeof(a_backup.cameraWorldToCam));
+			camera->GetRuntimeData2().viewFrustum = a_backup.cameraFrustum;
+		}
+	}
+}
+
 void ShadowOptimizations::RestoreCachedDescriptor(RE::BSShadowLight::ShadowmapDescriptor& a_desc, const CascadeCacheEntry& a_cache) const noexcept
 {
 	std::memcpy(&a_desc.lightTransform, &a_cache.lightTransform, sizeof(a_desc.lightTransform));
 	a_desc.clipPlanes = a_cache.clipPlanes;
+	a_desc.unitsPerTexel = a_cache.unitsPerTexel;
 	a_desc.port = a_cache.port;
 
 	if (auto* camera = a_desc.camera.get()) {
@@ -552,6 +709,7 @@ void ShadowOptimizations::CaptureDescriptorMetadata(uint32_t a_cascade, const RE
 	auto& cache = cascadeCaches_[a_cascade];
 	std::memcpy(&cache.lightTransform, &a_desc.lightTransform, sizeof(cache.lightTransform));
 	cache.clipPlanes = a_desc.clipPlanes;
+	cache.unitsPerTexel = a_desc.unitsPerTexel;
 	cache.port = a_desc.port;
 
 	if (auto* camera = a_desc.camera.get()) {
@@ -584,18 +742,19 @@ void ShadowOptimizations::CaptureDescriptorMetadata(uint32_t a_cascade, const RE
 	cache.hasValidSnapshot = true;
 }
 
-void ShadowOptimizations::OnPostUpdateCamera(RE::BSShadowDirectionalLight* a_dirLight, const RE::NiCamera* a_viewCamera)
+void ShadowOptimizations::OnPostUpdateCamera(RE::BSShadowDirectionalLight* a_dirLight, const RE::NiCamera* a_viewCamera, const char* a_triggerSource)
 {
 	for (auto& plan : framePlans_)
 		plan = {};
+	framePlanConsumedByRender_ = false;
+	ResetRenderedSliceTracking();
 
-	if (!loaded || !settings.Enabled) {
+	if (!loaded || !settings.Enabled || !a_dirLight) {
 		ClearCascadeCacheMetadata(InvalidationReason::SettingsChanged);
 		return;
 	}
 
-	// Ignore auxiliary cameras (e.g. map or reflection cameras) when the world root camera is active.
-	if (auto* worldCam = RE::Main::WorldRootCamera(); worldCam && a_viewCamera && a_viewCamera != worldCam)
+	if (IsInReflectionPass() || IsInSkylightingOcclusionPass())
 		return;
 
 	auto& lightData = a_dirLight->GetRuntimeData();
@@ -608,11 +767,14 @@ void ShadowOptimizations::OnPostUpdateCamera(RE::BSShadowDirectionalLight* a_dir
 	const uint32_t descriptorCount = std::min(lightData.shadowmapDescriptors.size(), kMaxCascades);
 	frameActiveCascadeCount_ = descriptorCount;
 	activeCascadesCount_ = descriptorCount;
-	if (descriptorCount == 0)
+	if (descriptorCount == 0) {
+		PublishTelemetrySnapshot(false);
 		return;
+	}
 
 	const auto* state = globals::state;
-	const uint32_t currentFrame = state ? state->frameCount : 0u;
+	const uint32_t currentFrame = state ? state->frameCount : ++fallbackFrameCounter_;
+	lastPlannedFrame_ = currentFrame;
 	const bool inMenuOrLoading = !state || state->IsMainOrLoadingMenuOpen() || state->isMapMenuOpen;
 
 	const auto* tes = globals::game::tes ? globals::game::tes : RE::TES::GetSingleton();
@@ -636,7 +798,15 @@ void ShadowOptimizations::OnPostUpdateCamera(RE::BSShadowDirectionalLight* a_dir
 	else
 		frameSunDir_ = { 0.0f, 0.0f, 1.0f };
 
-	frameCameraPos_ = a_viewCamera ? a_viewCamera->world.translate : Util::GetEyePosition();
+	if (a_viewCamera && IsFiniteVec3(a_viewCamera->world.translate)) {
+		frameCameraPos_ = a_viewCamera->world.translate;
+	} else if (const auto* worldCam = RE::Main::WorldRootCamera(); worldCam && IsFiniteVec3(worldCam->world.translate)) {
+		frameCameraPos_ = worldCam->world.translate;
+	} else if (globals::game::shadowState) {
+		frameCameraPos_ = Util::GetEyePosition();
+	} else {
+		frameCameraPos_ = {};
+	}
 
 	ConsumePendingInvalidation();
 
@@ -649,9 +819,10 @@ void ShadowOptimizations::OnPostUpdateCamera(RE::BSShadowDirectionalLight* a_dir
 	std::array<D3D11_TEXTURE2D_DESC, kMaxCascades> resolvedDescs{};
 	uint32_t hardDirtyFarCount = 0;
 
-	// Resolve every cascade's backing texture up front so we can detect aliased (texture, slice) pairs before caching.
+	// Resolve each cascade's backing texture up front (falling back to kSHADOWMAPS if the engine
+	// defers assigning desc.renderTarget / desc.shadowmapIndex until Accumulate or Render).
 	for (uint32_t c = 0; c < descriptorCount; ++c) {
-		resolvedTextures[c] = ResolveDescriptorTexture(lightData.shadowmapDescriptors[c], resolvedDescs[c]);
+		resolvedTextures[c] = ResolveDescriptorTexture(lightData.shadowmapDescriptors[c], resolvedDescs[c], true);
 	}
 
 	// Evaluate per-cascade geometry metrics and dirty criteria. Cascade 0 is always 100% live.
@@ -662,20 +833,6 @@ void ShadowOptimizations::OnPostUpdateCamera(RE::BSShadowDirectionalLight* a_dir
 
 		ID3D11Texture2D* engineTex = resolvedTextures[c];
 		const D3D11_TEXTURE2D_DESC& engineDesc = resolvedDescs[c];
-
-		bool sliceAliased = false;
-		if (c >= 1 && engineTex) {
-			for (uint32_t other = 0; other < descriptorCount; ++other) {
-				if (other == c)
-					continue;
-				if (resolvedTextures[other] == engineTex &&
-					lightData.shadowmapDescriptors[other].shadowmapIndex == desc.shadowmapIndex) {
-					sliceAliased = true;
-					break;
-				}
-			}
-		}
-		plan.sliceAliased = sliceAliased;
 
 		const int32_t portW = desc.port.GetWidth();
 		const int32_t portH = desc.port.GetHeight();
@@ -719,14 +876,13 @@ void ShadowOptimizations::OnPostUpdateCamera(RE::BSShadowDirectionalLight* a_dir
 		const auto& cache = cascadeCaches_[c];
 		InvalidationReason reason = InvalidationReason::None;
 
+		// Note: per-frame shadowmapIndex / slice-aliasing validation runs in OnPreRenderCascade
+		// after RenderShadowmaps assigns each cascade's live slice. Our private per-cascade cache
+		// textures can restore into any allocated slice of the same engine texture format/size.
 		if (inMenuOrLoading) {
 			reason = InvalidationReason::LoadingOrMainMenu;
-		} else if (!engineTex || desc.shadowmapIndex >= engineDesc.ArraySize || sliceAliased) {
+		} else if (!engineTex || engineDesc.ArraySize == 0) {
 			reason = InvalidationReason::ShadowTargetChanged;
-			if (sliceAliased) {
-				cascadeCaches_[c].hasValidGpuSlice = false;
-				cascadeCaches_[c].hasValidSnapshot = false;
-			}
 		} else if (!cache.hasValidSnapshot || !cache.hasValidGpuSlice || !cache.cachedTexture) {
 			reason = InvalidationReason::Uninitialized;
 		} else if (cache.isInterior != frameIsInterior_) {
@@ -738,8 +894,6 @@ void ShadowOptimizations::OnPostUpdateCamera(RE::BSShadowDirectionalLight* a_dir
 		} else if (cache.celestialGeneration != frameCelestialGeneration_) {
 			reason = InvalidationReason::FastTravelOrTimeJump;
 		} else if (cache.sourceTexturePtr != engineTex ||
-				   cache.renderTarget != desc.renderTarget ||
-				   cache.shadowmapSlice != desc.shadowmapIndex ||
 				   cache.texWidth != engineDesc.Width ||
 				   cache.texHeight != engineDesc.Height ||
 				   cache.texFormat != engineDesc.Format ||
@@ -821,6 +975,7 @@ void ShadowOptimizations::OnPostUpdateCamera(RE::BSShadowDirectionalLight* a_dir
 				if (settings.EnableTexelSnapping)
 					ApplyTexelSnapping(desc, plan.width, plan.height);
 			} else {
+				CaptureDescriptorBackup(desc, plan.liveBackup);
 				RestoreCachedDescriptor(desc, cascadeCaches_[c]);
 				plan.restoredFromCache = true;
 			}
@@ -842,6 +997,15 @@ void ShadowOptimizations::OnPostUpdateCamera(RE::BSShadowDirectionalLight* a_dir
 
 		if (extensionHooks_.onCascadeEvaluated)
 			extensionHooks_.onCascadeEvaluated(snap, extensionHooks_.userData);
+	}
+
+	if (!loggedFirstActiveFrame_) {
+		loggedFirstActiveFrame_ = true;
+		logger::info("[Shadow Optimizations] Active sun shadow tracking started (cascades={}, res={}x{}, via={})",
+			descriptorCount,
+			framePlans_[0].width,
+			framePlans_[0].height,
+			a_triggerSource ? a_triggerSource : "unknown");
 	}
 }
 
@@ -960,32 +1124,100 @@ bool ShadowOptimizations::CopyCascadeDepthSlice(uint32_t a_cascade, ID3D11Textur
 	return true;
 }
 
-bool ShadowOptimizations::OnPreRenderCascade(RE::BSShadowDirectionalLight* a_light, uint32_t a_cascade)
+bool ShadowOptimizations::OnPreRenderCascade(RE::BSShadowDirectionalLight* a_light, uint32_t a_cascade, void* a_arg1, void*)
 {
 	s_activeRender = {};
+	s_currentCascade = {};
 
-	if (!loaded || !settings.Enabled || REL::Module::IsVR() || !renderingDirLight_ || a_light != renderingDirLight_ || a_cascade >= kMaxCascades)
+	if (!loaded || !settings.Enabled || REL::Module::IsVR() || IsInReflectionPass() || IsInSkylightingOcclusionPass())
 		return true;
 
-	auto& descriptors = renderingDirLight_->GetRuntimeData().shadowmapDescriptors;
-	if (a_cascade >= descriptors.size())
+	auto* dirLight = ResolveCascadeDirLight(a_light);
+	if (!dirLight)
 		return true;
+
+	auto& descriptors = dirLight->GetRuntimeData().shadowmapDescriptors;
+	const uint32_t descriptorCount = std::min(descriptors.size(), kMaxCascades);
+	if (descriptorCount == 0)
+		return true;
+
+	uint32_t cascadeIndex = a_cascade;
+	const void* const raw0 = static_cast<const void*>(a_light);
+	if (raw0 != static_cast<const void*>(dirLight)) {
+		for (uint32_t i = 0; i < descriptorCount; ++i) {
+			if (raw0 == static_cast<const void*>(&descriptors[i]) ||
+				(descriptors[i].shaderAccumulator && raw0 == static_cast<const void*>(descriptors[i].shaderAccumulator.get()))) {
+				cascadeIndex = i;
+				break;
+			}
+		}
+	} else if (a_arg1) {
+		for (uint32_t i = 0; i < descriptorCount; ++i) {
+			if (a_arg1 == static_cast<const void*>(&descriptors[i]) ||
+				(descriptors[i].shaderAccumulator && a_arg1 == static_cast<const void*>(descriptors[i].shaderAccumulator.get()))) {
+				cascadeIndex = i;
+				break;
+			}
+		}
+	}
+
+	if (cascadeIndex >= descriptorCount || cascadeIndex >= kMaxCascades)
+		return true;
+
+	// Failsafe: if SetFrameCamera/UpdateCamera did not plan this frame (e.g., alternate engine call path),
+	// run the frame cascade planner right before Cascade 0 renders.
+	const uint32_t currentFrame = globals::state ? globals::state->frameCount : fallbackFrameCounter_;
+	if (cascadeIndex == 0 && (lastPlannedFrame_ != currentFrame || framePlanConsumedByRender_ || !framePlans_[0].valid)) {
+		OnPostUpdateCamera(dirLight, nullptr, "OnPreRenderCascade");
+	}
+
+	s_currentCascade.valid = true;
+	s_currentCascade.dirLight = dirLight;
+	s_currentCascade.cascadeIndex = cascadeIndex;
+
+	auto& desc = descriptors[cascadeIndex];
+	D3D11_TEXTURE2D_DESC liveEngineDesc{};
+	ID3D11Texture2D* liveEngineTex = ResolveDescriptorTexture(desc, liveEngineDesc, false);
+	const bool validLiveSlice = liveEngineTex != nullptr && desc.shadowmapIndex < liveEngineDesc.ArraySize;
+	bool sliceAliased = !validLiveSlice;
+	if (validLiveSlice) {
+		for (uint32_t prev = 0; prev < kMaxCascades; ++prev) {
+			if (prev == cascadeIndex || !renderedSlicesThisFrame_[prev].valid)
+				continue;
+			if (renderedSlicesThisFrame_[prev].texture == liveEngineTex &&
+				renderedSlicesThisFrame_[prev].slice == desc.shadowmapIndex) {
+				sliceAliased = true;
+				break;
+			}
+		}
+		renderedSlicesThisFrame_[cascadeIndex] = { true, liveEngineTex, desc.shadowmapIndex };
+	}
 
 	// Cascade 0 stays 100% live with zero caching and zero micro-culling.
-	if (a_cascade == 0) {
+	if (cascadeIndex == 0) {
 		++liveTelemetry_[0].liveRenders;
 		liveTelemetry_[0].lastFrameLive = true;
 		liveTelemetry_[0].lastInvalidation = InvalidationReason::None;
 		return true;
 	}
 
-	auto& plan = framePlans_[a_cascade];
+	auto& plan = framePlans_[cascadeIndex];
 	if (!plan.valid)
 		return true;
 
-	auto& desc = descriptors[a_cascade];
+	plan.sliceAliased = sliceAliased;
+	if (sliceAliased && !plan.renderLive && plan.restoredFromCache) {
+		// Live slice collided with an earlier cascade or target is invalid; revert and render live.
+		RestoreDescriptorBackup(desc, plan.liveBackup);
+		plan.renderLive = true;
+		plan.restoredFromCache = false;
+		plan.reason = InvalidationReason::ShadowTargetChanged;
+		cascadeCaches_[cascadeIndex].hasValidGpuSlice = false;
+		cascadeCaches_[cascadeIndex].hasValidSnapshot = false;
+	}
 
-	if (!plan.renderLive && !plan.sliceAliased && plan.restoredFromCache && cascadeCaches_[a_cascade].hasValidGpuSlice && cascadeCaches_[a_cascade].cachedTexture) {
+	if (!plan.renderLive && !plan.sliceAliased && plan.restoredFromCache &&
+		cascadeCaches_[cascadeIndex].hasValidGpuSlice && cascadeCaches_[cascadeIndex].cachedTexture) {
 		// Suppress all draws in RenderPassImmediately while letting BSBatchRenderer natively recycle accumulated BSRenderPasses.
 		plan.savedClearRenderTarget = desc.clearRenderTarget;
 		plan.modifiedClearRenderTarget = true;
@@ -994,7 +1226,7 @@ bool ShadowOptimizations::OnPreRenderCascade(RE::BSShadowDirectionalLight* a_lig
 		s_activeRender.inDirectionalCascade = true;
 		s_activeRender.suppressAllDraws = true;
 		s_activeRender.allowMicroCulling = false;
-		s_activeRender.cascadeIndex = a_cascade;
+		s_activeRender.cascadeIndex = cascadeIndex;
 		s_activeRender.maxRadiusToCull = 0.0f;
 		return true;
 	}
@@ -1002,84 +1234,94 @@ bool ShadowOptimizations::OnPreRenderCascade(RE::BSShadowDirectionalLight* a_lig
 	s_activeRender.inDirectionalCascade = true;
 	s_activeRender.suppressAllDraws = false;
 	s_activeRender.allowMicroCulling = settings.EnableCasterMicroCulling && plan.maxRadiusToCull > 0.0f;
-	s_activeRender.cascadeIndex = a_cascade;
+	s_activeRender.cascadeIndex = cascadeIndex;
 	s_activeRender.maxRadiusToCull = plan.maxRadiusToCull;
 	return true;
 }
 
-void ShadowOptimizations::OnPostRenderCascade(RE::BSShadowDirectionalLight* a_light, uint32_t a_cascade, bool a_rendered)
+void ShadowOptimizations::OnPostRenderCascade(RE::BSShadowDirectionalLight*, uint32_t, bool a_rendered)
 {
 	s_activeRender = {};
+	const ActiveCascadeCallContext active = s_currentCascade;
+	s_currentCascade = {};
 
-	if (!loaded || !settings.Enabled || REL::Module::IsVR() || !renderingDirLight_ || a_light != renderingDirLight_ || a_cascade >= kMaxCascades)
+	if (!loaded || !settings.Enabled || REL::Module::IsVR() || !active.valid || !active.dirLight || active.cascadeIndex >= kMaxCascades)
 		return;
 
-	auto& descriptors = renderingDirLight_->GetRuntimeData().shadowmapDescriptors;
-	if (a_cascade >= descriptors.size())
+	auto& descriptors = active.dirLight->GetRuntimeData().shadowmapDescriptors;
+	const uint32_t descriptorCount = std::min(descriptors.size(), kMaxCascades);
+	const uint32_t cascadeIndex = active.cascadeIndex;
+	if (cascadeIndex >= descriptorCount)
 		return;
 
-	if (a_cascade == 0) {
+	if (cascadeIndex == 0) {
 		if (extensionHooks_.onPostCascadeDepth && globals::d3d::context)
 			extensionHooks_.onPostCascadeDepth(cascadeSnapshots_[0], globals::d3d::context, extensionHooks_.userData);
+		if (descriptorCount <= 1u)
+			PublishTelemetrySnapshot(false);
 		return;
 	}
 
-	auto& plan = framePlans_[a_cascade];
+	auto& plan = framePlans_[cascadeIndex];
 	if (!plan.valid)
 		return;
 
-	auto& desc = descriptors[a_cascade];
+	auto& desc = descriptors[cascadeIndex];
 	if (plan.modifiedClearRenderTarget) {
 		desc.clearRenderTarget = plan.savedClearRenderTarget;
 		plan.modifiedClearRenderTarget = false;
 	}
 
 	D3D11_TEXTURE2D_DESC engineDesc{};
-	ID3D11Texture2D* engineTex = ResolveDescriptorTexture(desc, engineDesc);
-	const uint32_t currentFrame = globals::state ? globals::state->frameCount : 0u;
+	ID3D11Texture2D* engineTex = ResolveDescriptorTexture(desc, engineDesc, false);
+	const uint32_t currentFrame = globals::state ? globals::state->frameCount : fallbackFrameCounter_;
 
 	if (!plan.renderLive && !plan.sliceAliased && plan.restoredFromCache) {
 		// Always restore cached depth slice in case Skyrim cleared the shadowmap atlas outside clearRenderTarget.
-		const bool restored = engineTex && CopyCascadeDepthSlice(a_cascade, engineTex, engineDesc, desc.shadowmapIndex, false);
-		std::memcpy(&desc.lightTransform, &cascadeCaches_[a_cascade].lightTransform, sizeof(desc.lightTransform));
+		const bool restored = engineTex && CopyCascadeDepthSlice(cascadeIndex, engineTex, engineDesc, desc.shadowmapIndex, false);
+		std::memcpy(&desc.lightTransform, &cascadeCaches_[cascadeIndex].lightTransform, sizeof(desc.lightTransform));
+		desc.unitsPerTexel = cascadeCaches_[cascadeIndex].unitsPerTexel;
 
 		if (restored) {
-			++liveTelemetry_[a_cascade].cachedSkips;
+			++liveTelemetry_[cascadeIndex].cachedSkips;
 			++totalSkippedCascadeRenders_;
-			liveTelemetry_[a_cascade].lastFrameLive = false;
-			liveTelemetry_[a_cascade].hasGpuCache = true;
+			liveTelemetry_[cascadeIndex].lastFrameLive = false;
+			liveTelemetry_[cascadeIndex].hasGpuCache = true;
 		} else {
-			cascadeCaches_[a_cascade].hasValidGpuSlice = false;
-			liveTelemetry_[a_cascade].hasGpuCache = false;
-			liveTelemetry_[a_cascade].lastInvalidation = InvalidationReason::ShadowTargetChanged;
+			cascadeCaches_[cascadeIndex].hasValidGpuSlice = false;
+			liveTelemetry_[cascadeIndex].hasGpuCache = false;
+			liveTelemetry_[cascadeIndex].lastInvalidation = InvalidationReason::ShadowTargetChanged;
 		}
 	} else {
-		++liveTelemetry_[a_cascade].liveRenders;
-		liveTelemetry_[a_cascade].lastFrameLive = true;
+		++liveTelemetry_[cascadeIndex].liveRenders;
+		liveTelemetry_[cascadeIndex].lastFrameLive = true;
 		if (plan.reason != InvalidationReason::None)
-			liveTelemetry_[a_cascade].lastInvalidation = plan.reason;
+			liveTelemetry_[cascadeIndex].lastInvalidation = plan.reason;
 
 		if (a_rendered && !plan.sliceAliased && settings.EnableCascadeCaching && engineTex && desc.shadowmapIndex < engineDesc.ArraySize) {
-			if (CopyCascadeDepthSlice(a_cascade, engineTex, engineDesc, desc.shadowmapIndex, true)) {
-				CaptureDescriptorMetadata(a_cascade, desc, frameSunDir_, frameCameraPos_,
+			if (CopyCascadeDepthSlice(cascadeIndex, engineTex, engineDesc, desc.shadowmapIndex, true)) {
+				CaptureDescriptorMetadata(cascadeIndex, desc, frameSunDir_, frameCameraPos_,
 					frameCellFormId_, frameWorldspaceFormId_, frameIsInterior_, frameCelestialGeneration_,
 					engineTex, engineDesc, currentFrame);
-				cascadeCaches_[a_cascade].hasValidGpuSlice = true;
-				liveTelemetry_[a_cascade].hasGpuCache = true;
-				cascadeSnapshots_[a_cascade].hasValidCache = true;
-				cascadeSnapshots_[a_cascade].cachedDepthTexture = cascadeCaches_[a_cascade].cachedTexture.get();
+				cascadeCaches_[cascadeIndex].hasValidGpuSlice = true;
+				liveTelemetry_[cascadeIndex].hasGpuCache = true;
+				cascadeSnapshots_[cascadeIndex].hasValidCache = true;
+				cascadeSnapshots_[cascadeIndex].cachedDepthTexture = cascadeCaches_[cascadeIndex].cachedTexture.get();
 			} else {
-				cascadeCaches_[a_cascade].hasValidGpuSlice = false;
-				liveTelemetry_[a_cascade].hasGpuCache = false;
+				cascadeCaches_[cascadeIndex].hasValidGpuSlice = false;
+				liveTelemetry_[cascadeIndex].hasGpuCache = false;
 			}
 		} else if (plan.sliceAliased) {
-			cascadeCaches_[a_cascade].hasValidGpuSlice = false;
-			liveTelemetry_[a_cascade].hasGpuCache = false;
+			cascadeCaches_[cascadeIndex].hasValidGpuSlice = false;
+			liveTelemetry_[cascadeIndex].hasGpuCache = false;
 		}
 	}
 
 	if (extensionHooks_.onPostCascadeDepth && globals::d3d::context)
-		extensionHooks_.onPostCascadeDepth(cascadeSnapshots_[a_cascade], globals::d3d::context, extensionHooks_.userData);
+		extensionHooks_.onPostCascadeDepth(cascadeSnapshots_[cascadeIndex], globals::d3d::context, extensionHooks_.userData);
+
+	if (cascadeIndex + 1u >= descriptorCount)
+		PublishTelemetrySnapshot(false);
 }
 
 bool ShadowOptimizations::IsCasterProtectedFromMicroCulling(const RE::BSRenderPass* a_pass, uint32_t a_utilFlags) noexcept
@@ -1146,7 +1388,10 @@ bool ShadowOptimizations::ShouldSkipRenderPass(RE::BSRenderPass* a_pass, uint32_
 		return false;
 
 	const uint32_t utilFlags = a_technique - kUtilityTechniqueBase;
-	if ((utilFlags & static_cast<uint32_t>(SIE::ShaderCache::UtilityShaderFlags::RenderShadowmap)) == 0u)
+	const bool isOpaqueEffect = (utilFlags & static_cast<uint32_t>(SIE::ShaderCache::UtilityShaderFlags::OpaqueEffect)) != 0u;
+	const bool isShadowDepth = (utilFlags & static_cast<uint32_t>(SIE::ShaderCache::UtilityShaderFlags::RenderShadowmap)) != 0u ||
+	                           (!isOpaqueEffect && (utilFlags & static_cast<uint32_t>(SIE::ShaderCache::UtilityShaderFlags::RenderShadowmapClamped)) != 0u);
+	if (!isShadowDepth)
 		return false;
 
 	const float radius = a_pass->geometry->worldBound.radius;

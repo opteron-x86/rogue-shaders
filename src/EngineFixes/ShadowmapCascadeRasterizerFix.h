@@ -105,8 +105,22 @@ struct ShadowmapRasterizerFix : EngineFix
 	/** @brief Returns the configured directional shadow cascade count (clamped to maxCascades after init). */
 	static uint32_t GetNumCascades() noexcept { return numCascades; }
 
+	/**
+	 * @brief Synchronizes cascade indexing at the start of a BSShadowDirectionalLight::RenderShadowmaps call.
+	 * @param a_descriptorCount Active cascade descriptor count for this render pass (0 falls back to iNumSplits:Display).
+	 */
+	static void BeginRenderShadowmaps(uint32_t a_descriptorCount = 0) noexcept;
+
+	/** @brief Restores vanilla rasterizer states if a RenderShadowmaps pass exited early and resets cascade tracking. */
+	static void EndRenderShadowmaps() noexcept;
+
 	static inline PreRenderCascadeCallback preRenderCascadeCallback = nullptr;
 	static inline PostRenderCascadeCallback postRenderCascadeCallback = nullptr;
+
+	static inline uint activeCascadeIndex = 0;
+	static inline uint activeCascadeCount = 0;
+	static inline bool rasterStatesInitialized = false;
+	static inline bool rasterStatesEmplaced = false;
 
 	std::map<std::string, Util::GameSetting> Settings{
 		{ "iNumSplits:Display", { "Number of Shadow Map Cascades (INI) ",

@@ -1,5 +1,7 @@
 #include "ShadowmapCascadeRasterizerFix.h"
 
+#include <algorithm>
+
 void ShadowmapRasterizerFix::Install()
 {
 	// This function is called once per cascade to begin the updating and rendering process
@@ -7,45 +9,72 @@ void ShadowmapRasterizerFix::Install()
 
 	gRasterStates = reinterpret_cast<RasterStateArray*>(REL::RelocationID(524748, 411363).address());
 
-	numCascades = static_cast<uint>(Util::GetGameSettingValue<std::int32_t>("iNumSplits:Display", Settings.at("iNumSplits:Display")));
+	numCascades = std::clamp(
+		static_cast<uint>(Util::GetGameSettingValue<std::int32_t>("iNumSplits:Display", Settings.at("iNumSplits:Display"))),
+		1u,
+		maxCascades);
+	activeCascadeCount = numCascades;
+	activeCascadeIndex = 0;
+}
+
+void ShadowmapRasterizerFix::BeginRenderShadowmaps(uint32_t a_descriptorCount) noexcept
+{
+	const uint clampedIni = std::clamp(numCascades, 1u, maxCascades);
+	activeCascadeIndex = 0;
+	activeCascadeCount = (a_descriptorCount > 0u) ? std::min(a_descriptorCount, maxCascades) : clampedIni;
+}
+
+void ShadowmapRasterizerFix::EndRenderShadowmaps() noexcept
+{
+	if (rasterStatesInitialized && rasterStatesEmplaced && gRasterStates) {
+		std::memcpy(*gRasterStates, backupGameRasterStates, sizeof(RasterStateArray));
+		rasterStatesEmplaced = false;
+	}
+	activeCascadeIndex = 0;
+	activeCascadeCount = std::clamp(numCascades, 1u, maxCascades);
 }
 
 void ShadowmapRasterizerFix::BSShadowDirectionalLight_RenderShadowmaps_RenderCascade::thunk(RE::BSShadowDirectionalLight* light, void* arg1, void* arg2, uint32_t flags)
 {
-	static uint cascade = 0;
+	numCascades = std::clamp(numCascades, 1u, maxCascades);
+	const uint cascadeCount = std::clamp(activeCascadeCount > 0u ? activeCascadeCount : numCascades, 1u, maxCascades);
+	if (activeCascadeIndex >= cascadeCount)
+		activeCascadeIndex = 0;
+	const uint cascade = activeCascadeIndex;
 
-	static bool initialized = false;
-	const bool wasInitialized = initialized;
-	if (!initialized) {
-		//Backup
-		if (cascade == 0) {
-			std::memcpy(backupGameRasterStates, *gRasterStates, sizeof(RasterStateArray));
-			numCascades = std::min(numCascades, maxCascades);
+	if (!rasterStatesInitialized) {
+		// Backup original engine rasterizer states and clone all cascade slots up front
+		// so dynamic split counts (1-3) always have initialized states.
+		std::memcpy(backupGameRasterStates, *gRasterStates, sizeof(RasterStateArray));
+		for (uint c = 0; c < maxCascades; ++c) {
+			CloneRasterStates(&backupGameRasterStates, static_cast<int>(c));
 		}
-
-		//Clone
-		CloneRasterStates(gRasterStates, cascade);
-
-		initialized = cascade == numCascades - 1;
+		rasterStatesInitialized = true;
 	}
 
-	const bool shouldRender = !wasInitialized || !preRenderCascadeCallback || preRenderCascadeCallback(light, cascade, arg1, arg2, flags);
+	const bool shouldRender = !preRenderCascadeCallback || preRenderCascadeCallback(light, cascade, arg1, arg2, flags);
 
 	if (shouldRender) {
-		//Emplace
+		// Emplace
 		std::memcpy(*gRasterStates, shadowmapRasterStates[cascade], sizeof(RasterStateArray));
+		rasterStatesEmplaced = true;
 
 		func(light, arg1, arg2, flags);
 	}
 
-	if (wasInitialized && postRenderCascadeCallback)
+	if (postRenderCascadeCallback)
 		postRenderCascadeCallback(light, cascade, shouldRender, arg1, arg2, flags);
 
-	//Restore
-	if (cascade == numCascades - 1)
-		std::memcpy(*gRasterStates, backupGameRasterStates, sizeof(RasterStateArray));
-
-	cascade = ++cascade < numCascades ? cascade : 0;
+	// Restore vanilla rasterizer states after the final cascade (EndRenderShadowmaps also guards early exits).
+	if (cascade + 1u >= cascadeCount) {
+		if (rasterStatesEmplaced) {
+			std::memcpy(*gRasterStates, backupGameRasterStates, sizeof(RasterStateArray));
+			rasterStatesEmplaced = false;
+		}
+		activeCascadeIndex = 0;
+	} else {
+		activeCascadeIndex = cascade + 1u;
+	}
 }
 
 void ShadowmapRasterizerFix::GetUpdatedRasterDesc(D3D11_RASTERIZER_DESC& outputDesc, ShadowMapRasterizerDescriptor shadowmapDesc)

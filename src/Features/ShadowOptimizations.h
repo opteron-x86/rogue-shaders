@@ -171,6 +171,7 @@ private:
 		float cameraWorldToCam[4][4]{};
 		RE::NiFrustum cameraFrustum{};
 		RE::NiFrustumPlanes clipPlanes{};
+		std::uint32_t unitsPerTexel = 0;
 		RE::NiRect<int32_t> port{};
 
 		RE::NiPoint3 sunDir{};
@@ -197,6 +198,20 @@ private:
 		winrt::com_ptr<ID3D11Texture2D> cachedTexture;
 	};
 
+	struct DescriptorBackup
+	{
+		bool valid = false;
+		bool hasCamera = false;
+		DirectX::XMFLOAT4X4 lightTransform{};
+		RE::NiFrustumPlanes clipPlanes{};
+		std::uint32_t unitsPerTexel = 0;
+		RE::NiRect<int32_t> port{};
+		RE::NiTransform cameraWorld{};
+		RE::NiTransform cameraLocal{};
+		float cameraWorldToCam[4][4]{};
+		RE::NiFrustum cameraFrustum{};
+	};
+
 	struct CascadeFramePlan
 	{
 		bool valid = false;
@@ -212,6 +227,21 @@ private:
 		float worldWidth = 0.0f;
 		float worldHeight = 0.0f;
 		InvalidationReason reason = InvalidationReason::None;
+		DescriptorBackup liveBackup{};
+	};
+
+	struct RenderedSliceRecord
+	{
+		bool valid = false;
+		ID3D11Texture2D* texture = nullptr;
+		uint32_t slice = 0;
+	};
+
+	struct ActiveCascadeCallContext
+	{
+		bool valid = false;
+		RE::BSShadowDirectionalLight* dirLight = nullptr;
+		uint32_t cascadeIndex = 0;
 	};
 
 	struct CullingObservedData
@@ -300,8 +330,8 @@ private:
 	static void OnPostBuildCascadeCullingStatic(ShadowmapCascadeCullingFix::CascadeCullingCallbackContext& a_ctx);
 
 	void OnPostBuildCascadeCulling(ShadowmapCascadeCullingFix::CascadeCullingCallbackContext& a_ctx);
-	void OnPostUpdateCamera(RE::BSShadowDirectionalLight* a_dirLight, const RE::NiCamera* a_viewCamera);
-	bool OnPreRenderCascade(RE::BSShadowDirectionalLight* a_light, uint32_t a_cascade);
+	void OnPostUpdateCamera(RE::BSShadowDirectionalLight* a_dirLight, const RE::NiCamera* a_viewCamera, const char* a_triggerSource);
+	bool OnPreRenderCascade(RE::BSShadowDirectionalLight* a_light, uint32_t a_cascade, void* a_arg1, void* a_arg2);
 	void OnPostRenderCascade(RE::BSShadowDirectionalLight* a_light, uint32_t a_cascade, bool a_rendered);
 	bool ShouldSkipRenderPass(RE::BSRenderPass* a_pass, uint32_t a_technique);
 
@@ -309,8 +339,12 @@ private:
 	void ReleaseGpuCaches() noexcept;
 	void ClearCascadeCacheMetadata(InvalidationReason a_reason) noexcept;
 	void ConsumePendingInvalidation() noexcept;
+	void ResetRenderedSliceTracking() noexcept;
+	void PublishTelemetrySnapshot(bool a_advanceFrameCounters) noexcept;
 
 	bool ApplyTexelSnapping(RE::BSShadowLight::ShadowmapDescriptor& a_desc, uint32_t a_texW, uint32_t a_texH) const noexcept;
+	static void CaptureDescriptorBackup(const RE::BSShadowLight::ShadowmapDescriptor& a_desc, DescriptorBackup& a_out) noexcept;
+	static void RestoreDescriptorBackup(RE::BSShadowLight::ShadowmapDescriptor& a_desc, const DescriptorBackup& a_backup) noexcept;
 	void RestoreCachedDescriptor(RE::BSShadowLight::ShadowmapDescriptor& a_desc, const CascadeCacheEntry& a_cache) const noexcept;
 	void CaptureDescriptorMetadata(uint32_t a_cascade, const RE::BSShadowLight::ShadowmapDescriptor& a_desc,
 		const RE::NiPoint3& a_sunDir, const RE::NiPoint3& a_cameraPos, RE::FormID a_cellFormId,
@@ -320,26 +354,31 @@ private:
 	bool EnsureCacheTexture(uint32_t a_cascade, const D3D11_TEXTURE2D_DESC& a_engineDesc) noexcept;
 	bool CopyCascadeDepthSlice(uint32_t a_cascade, ID3D11Texture2D* a_engineTex, const D3D11_TEXTURE2D_DESC& a_engineDesc,
 		uint32_t a_slice, bool a_copyToCache) noexcept;
-	ID3D11Texture2D* ResolveDescriptorTexture(const RE::BSShadowLight::ShadowmapDescriptor& a_desc, D3D11_TEXTURE2D_DESC& a_outDesc) const noexcept;
+	ID3D11Texture2D* ResolveDescriptorTexture(const RE::BSShadowLight::ShadowmapDescriptor& a_desc, D3D11_TEXTURE2D_DESC& a_outDesc,
+		bool a_allowDefaultShadowmapsFallback = false) const noexcept;
 
+	static RE::BSShadowDirectionalLight* GetSunDirectionalLight() noexcept;
 	bool IsSunDirectionalLight(const RE::BSShadowDirectionalLight* a_light) const noexcept;
+	RE::BSShadowDirectionalLight* ResolveCascadeDirLight(RE::BSShadowDirectionalLight* a_rawArg0) const noexcept;
 	static bool IsCasterProtectedFromMicroCulling(const RE::BSRenderPass* a_pass, uint32_t a_utilFlags) noexcept;
 
 	static inline ShadowOptimizations* s_instance = nullptr;
 	static thread_local ActiveCascadeRenderContext s_activeRender;
+	static thread_local ActiveCascadeCallContext s_currentCascade;
+	static thread_local RE::BSShadowDirectionalLight* s_updatingDirLight;
+	static thread_local RE::BSShadowDirectionalLight* s_renderingDirLight;
 
 	bool hooksInstalled_ = false;
 	bool eventSinksRegistered_ = false;
 	InvalidationEventHandler eventHandler_{};
 
-	RE::BSShadowDirectionalLight* updatingDirLight_ = nullptr;
-	RE::BSShadowDirectionalLight* renderingDirLight_ = nullptr;
 	uint32_t cullingCascadeCounter_ = 0;
 
 	std::array<CullingObservedData, kMaxCascades> cullingObserved_{};
 	std::array<CascadeCacheEntry, kMaxCascades> cascadeCaches_{};
 	std::array<CascadeFramePlan, kMaxCascades> framePlans_{};
 	std::array<CascadeSnapshot, kMaxCascades> cascadeSnapshots_{};
+	std::array<RenderedSliceRecord, kMaxCascades> renderedSlicesThisFrame_{};
 
 	RE::NiPoint3 frameSunDir_{};
 	RE::NiPoint3 frameCameraPos_{};
@@ -348,6 +387,10 @@ private:
 	bool frameIsInterior_ = false;
 	uint32_t frameCelestialGeneration_ = 0;
 	uint32_t frameActiveCascadeCount_ = 0;
+	uint32_t lastPlannedFrame_ = UINT32_MAX;
+	uint32_t fallbackFrameCounter_ = 0;
+	bool framePlanConsumedByRender_ = false;
+	bool loggedFirstActiveFrame_ = false;
 
 	std::atomic<uint8_t> pendingInvalidation_{ static_cast<uint8_t>(InvalidationReason::Uninitialized) };
 	std::atomic<uint32_t> currentFrameMicroCulledDraws_{ 0 };
