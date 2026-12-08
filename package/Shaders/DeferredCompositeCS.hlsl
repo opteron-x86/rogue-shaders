@@ -89,7 +89,7 @@ float2 UpsampleCapsuleOcclusion(uint2 pixel)
 #	include "Skylighting/Skylighting.hlsli"
 #endif
 
-#if defined(SSGI)
+#if defined(SSGI) || defined(RADIANCE_CASCADES_GI)
 Texture2D<float4> SsgiAoTexture : register(t10);
 Texture2D<float4> SsgiYTexture : register(t11);
 Texture2D<float4> SsgiCoCgTexture : register(t12);
@@ -99,9 +99,13 @@ void SampleSSGI(uint2 pixCoord, float3 normalWS, out float ao, out float3 il)
 {
 	ao = 1 - SsgiAoTexture[pixCoord];
 	float4 ssgiIlYSh = SsgiYTexture[pixCoord];
-	// without ZH hallucination
-	// float ssgiIlY = SphericalHarmonics::FuncProductIntegral(ssgiIlYSh, SphericalHarmonics::EvaluateCosineLobe(normalWS));
-	float ssgiIlY = SphericalHarmonics::SHHallucinateZH3Irradiance(ssgiIlYSh, normalWS);
+	// Guard ZH3 hallucination against zero SH (unbound t11, sky, or far-fade pixels) to prevent normalize(0)/div-by-0 NaNs on DXVK/Proton.
+	float ssgiIlY = 0.0;
+	if (ssgiIlYSh.x > 1e-6) {
+		ssgiIlY = (dot(ssgiIlYSh.yzw, ssgiIlYSh.yzw) > 1e-12) ?
+		              SphericalHarmonics::SHHallucinateZH3Irradiance(ssgiIlYSh, normalWS) :
+		              max(0.0, SphericalHarmonics::FuncProductIntegral(ssgiIlYSh, SphericalHarmonics::EvaluateCosineLobe(normalWS)));
+	}
 	float2 ssgiIlCoCg = SsgiCoCgTexture[pixCoord];
 	il = max(0, Color::YCoCgToRGB(float3(ssgiIlY, ssgiIlCoCg)));
 }
@@ -193,7 +197,7 @@ Texture2D<float4> SsrTexture : register(t23);
 	sh2 skylightingSH = Skylighting::Sample(positionMS, normalWS);
 #endif
 
-#if defined(SSGI)
+#if defined(SSGI) || defined(RADIANCE_CASCADES_GI)
 
 	float ssgiAo;
 	float3 ssgiIl;
@@ -415,7 +419,7 @@ Texture2D<float4> SsrTexture : register(t23);
 		}
 #	endif
 
-#	if defined(SSGI)
+#	if defined(SSGI) || defined(RADIANCE_CASCADES_GI)
 		float3 ssgiIlSpecular;
 		SampleSSGISpecular(dispatchID.xy, specularLobe, ssgiAo, ssgiIlSpecular, normalWS, V, roughness);
 

@@ -3,6 +3,7 @@
 #include <DirectXMath.h>
 
 #include "Buffer.h"
+#include "GIBackend.h"
 #include "RE/B/BSShadowDirectionalLight.h"
 #include "Utils/VersionedRelocation.h"
 
@@ -49,6 +50,9 @@ public:
 
 	/** @brief Restores original forward blend states after deferred pass completes. */
 	void ResetBlendStates();
+
+	/** @brief Dispatches the active mutually exclusive GI backend and returns its t10-t13 SRV contract. */
+	GIOutputs DispatchActiveGI();
 
 	/** @brief Dispatches the deferred composite compute shader and post-deferred feature passes. */
 	void DeferredPasses();

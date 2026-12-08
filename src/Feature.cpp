@@ -33,6 +33,7 @@
 #include "Features/ProceduralAurora.h"
 #include "Features/ProceduralLightning.h"
 #include "Features/ProceduralSun.h"
+#include "Features/RadianceCascadesGI.h"
 #include "Features/RainRefraction.h"
 #include "Features/ReverseZ.h"
 #include "Features/ScreenSpaceGI.h"
@@ -271,6 +272,7 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::subsurfaceScattering,
 		&globals::features::terrainShadows,
 		&globals::features::screenSpaceGI,
+		&globals::features::radianceCascadesGI,
 		&globals::features::skylighting,
 		&globals::features::skySync,
 		&globals::features::terrainBlending,

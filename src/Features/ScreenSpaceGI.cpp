@@ -52,6 +52,10 @@ void ScreenSpaceGI::DrawSettings()
 	if (!ShadersOK())
 		Util::Text::Error("%s", T(TKEY("shader_compile_error"), "Compute shaders failed to compile!"));
 
+	if (const auto* activeGI = GetActiveGIBackend(); activeGI && activeGI != this) {
+		Util::Text::WrappedInfo("%s", T(TKEY("overridden_by_radiance_cascades"), "Radiance Cascades GI is currently active and overriding Screen Space GI. Disable Radiance Cascades GI to switch back live."));
+	}
+
 	///////////////////////////////
 	ImGui::SeparatorText(T(TKEY("toggles"), "Toggles"));
 
@@ -697,9 +701,28 @@ void ScreenSpaceGI::CompileComputeShaders()
 	recompileFlag = false;
 }
 
-bool ScreenSpaceGI::ShadersOK()
+bool ScreenSpaceGI::ShadersOK() const
 {
 	return texNoise && prefilterDepthsCompute && prefilterRadianceCompute && prefilterNormalCompute && radianceDisoccCompute && giCompute && blurCompute && upsampleCompute;
+}
+
+GIOutputs ScreenSpaceGI::GetGIOutputs() const
+{
+	GIOutputs outputs{};
+	if (!IsGIActive() || GetActiveGIBackend() != this || globals::state->IsFlatWorldMapOpen())
+		return outputs;
+	if (!texAoOutput || !texIlY[outputIlIdx] || !texIlCoCg[outputIlIdx] || !texGiSpecular[outputAoIdx])
+		return outputs;
+
+	outputs.ao = texAoOutput->srv.get();
+	if (settings.EnableExperimentalSpecularGI) {
+		outputs.specular = texGiSpecular[outputAoIdx]->srv.get();
+	} else {
+		outputs.ilYSh = texIlY[outputIlIdx]->srv.get();
+		outputs.ilCoCg = texIlCoCg[outputIlIdx]->srv.get();
+	}
+	outputs.valid = true;
+	return outputs;
 }
 
 void ScreenSpaceGI::UpdateSB()
@@ -757,6 +780,11 @@ void ScreenSpaceGI::UpdateSB()
 
 void ScreenSpaceGI::DrawSSGI()
 {
+	if (const auto* activeGI = GetActiveGIBackend(); activeGI && activeGI != this) {
+		queuedResetHistory = true;
+		return;
+	}
+
 	auto context = globals::d3d::context;
 
 	auto imageSpaceManager = globals::game::imageSpaceManager;

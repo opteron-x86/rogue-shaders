@@ -19,6 +19,7 @@ struct LODBlending;
 struct InteriorSun;
 struct PhysicalSky;
 struct ProceduralSun;
+struct RadianceCascadesGI;
 struct RainRefraction;
 struct ReverseZ;
 struct ScreenSpaceGI;
@@ -129,6 +130,7 @@ namespace globals
 		extern InteriorSun interiorSun;
 		extern PhysicalSky physicalSky;
 		extern ProceduralSun proceduralSun;
+		extern RadianceCascadesGI radianceCascadesGI;
 		extern RainRefraction rainRefraction;
 		extern ReverseZ reverseZ;
 		extern ScreenSpaceGI screenSpaceGI;

@@ -17,6 +17,7 @@
 #include "Features/IBL.h"
 #include "Features/LightLimitFix.h"
 #include "Features/PhysicalSky.h"
+#include "Features/RadianceCascadesGI.h"
 #include "Features/ScreenSpaceGI.h"
 #include "Features/ScreenSpaceReflections.h"
 #include "Features/Skylighting.h"
@@ -318,6 +319,40 @@ void Deferred::StartDeferred()
 	OverrideBlendStates();
 }
 
+IGIBackend* GetActiveGIBackend()
+{
+	if (globals::features::radianceCascadesGI.IsGIActive())
+		return &globals::features::radianceCascadesGI;
+	if (globals::features::screenSpaceGI.IsGIActive())
+		return &globals::features::screenSpaceGI;
+	return nullptr;
+}
+
+GIOutputs Deferred::DispatchActiveGI()
+{
+	GIOutputs outputs{};
+	auto* activeGI = GetActiveGIBackend();
+	auto& ssgi = globals::features::screenSpaceGI;
+	auto& rcgi = globals::features::radianceCascadesGI;
+
+	if (activeGI) {
+		if (ssgi.loaded && activeGI != &ssgi)
+			ssgi.queuedResetHistory = true;
+		if (rcgi.loaded && activeGI != &rcgi)
+			rcgi.ClearInactiveOutputs();
+
+		activeGI->RenderGI();
+		outputs = activeGI->GetGIOutputs();
+	} else {
+		if (rcgi.loaded)
+			rcgi.ClearInactiveOutputs();
+		if (ssgi.loaded)
+			ssgi.DrawSSGI();
+	}
+
+	return outputs;
+}
+
 void Deferred::DeferredPasses()
 {
 	ZoneScoped;
@@ -355,11 +390,7 @@ void Deferred::DeferredPasses()
 
 	auto& skylighting = globals::features::skylighting;
 
-	auto& ssgi = globals::features::screenSpaceGI;
-	if (ssgi.loaded)
-		ssgi.DrawSSGI();
-	auto [ssgi_ao, ssgi_y, ssgi_cocg, ssgi_gi_spec] = ssgi.GetOutputTextures();
-	bool ssgi_hq_spec = ssgi.settings.EnableExperimentalSpecularGI;
+	const GIOutputs giOutputs = DispatchActiveGI();
 
 	auto dispatchCount = Util::GetScreenDispatchCount(true);
 
@@ -414,10 +445,10 @@ void Deferred::DeferredPasses()
 			dynamicCubemaps.loaded ? dynamicCubemaps.envReflectionsTexture->srv.get() : nullptr,  // t7  EnvReflectionsTexture
 			dynamicCubemaps.loaded ? skylightingProbes : nullptr,                                 // t8  SkylightingProbeArray
 			masks2.SRV,                                                                           // t9  Masks2Texture (vertexAO in .x)
-			ssgi_ao,                                                                              // t10 SsgiAoTexture
-			ssgi_hq_spec ? nullptr : ssgi_y,                                                      // t11 SsgiYTexture
-			ssgi_hq_spec ? nullptr : ssgi_cocg,                                                   // t12 SsgiCoCgTexture
-			ssgi_hq_spec ? ssgi_gi_spec : nullptr,                                                // t13 SsgiSpecularTexture
+			giOutputs.valid ? giOutputs.ao : nullptr,                                             // t10 SsgiAoTexture (unified GI AO)
+			giOutputs.valid ? giOutputs.ilYSh : nullptr,                                          // t11 SsgiYTexture (unified GI L1 SH Y)
+			giOutputs.valid ? giOutputs.ilCoCg : nullptr,                                         // t12 SsgiCoCgTexture (unified GI CoCg)
+			giOutputs.valid ? giOutputs.specular : nullptr,                                       // t13 SsgiSpecularTexture (unified GI Specular)
 			ibl.loaded ? ibl.envIBLTexture->srv.get() : nullptr,                                  // t14 EnvIBLTexture
 			ibl.loaded ? ibl.skyIBLTexture->srv.get() : nullptr,                                  // t15 SkyIBLTexture
 			physSky.loaded ? physSky.texApLut->srv.get() : nullptr,
@@ -762,6 +793,9 @@ ID3D11ComputeShader* Deferred::GetComputeMainComposite()
 		if (globals::features::screenSpaceGI.loaded)
 			defines.push_back({ "SSGI", nullptr });
 
+		if (globals::features::radianceCascadesGI.loaded)
+			defines.push_back({ "RADIANCE_CASCADES_GI", nullptr });
+
 		if (globals::features::capsuleShadows.loaded)
 			defines.push_back({ "CAPSULE_SHADOWS", nullptr });
 
@@ -800,6 +834,9 @@ ID3D11ComputeShader* Deferred::GetComputeMainCompositeInterior()
 
 		if (globals::features::screenSpaceGI.loaded)
 			defines.push_back({ "SSGI", nullptr });
+
+		if (globals::features::radianceCascadesGI.loaded)
+			defines.push_back({ "RADIANCE_CASCADES_GI", nullptr });
 
 		if (globals::features::capsuleShadows.loaded)
 			defines.push_back({ "CAPSULE_SHADOWS", nullptr });

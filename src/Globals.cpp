@@ -33,6 +33,7 @@
 #include "Features/ProceduralAurora.h"
 #include "Features/ProceduralLightning.h"
 #include "Features/ProceduralSun.h"
+#include "Features/RadianceCascadesGI.h"
 #include "Features/RainRefraction.h"
 #include "Features/RemoteControl.h"
 #include "Features/RenderDoc.h"
@@ -96,6 +97,7 @@ namespace globals
 		InteriorSun interiorSun{};
 		PhysicalSky physicalSky{};
 		ProceduralSun proceduralSun{};
+		RadianceCascadesGI radianceCascadesGI{};
 		RainRefraction rainRefraction{};
 		ReverseZ reverseZ{};
 		ScreenSpaceGI screenSpaceGI{};

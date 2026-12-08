@@ -1,8 +1,9 @@
 #pragma once
 
 #include "Buffer.h"
+#include "GIBackend.h"
 
-struct ScreenSpaceGI : Feature
+struct ScreenSpaceGI : Feature, IGIBackend
 {
 private:
 	static constexpr std::string_view MOD_ID = "130375";
@@ -45,12 +46,22 @@ public:
 	/** @brief Compiles all SSGI compute shaders with current resolution and feature defines. */
 	void CompileComputeShaders();
 	/** @brief Checks whether all required compute shaders and the noise texture loaded successfully. */
-	bool ShadersOK();
+	bool ShadersOK() const;
 
 	/** @brief Executes the full SSGI pipeline: depth prefilter, radiance fetch, GI, blur, and upsample. */
 	void DrawSSGI();
 	/** @brief Updates the SSGI constant buffer with current camera, resolution, and settings data. */
 	void UpdateSB();
+
+	// IGIBackend
+	/** @brief Returns true when ScreenSpaceGI is loaded, enabled, and its compute shaders are ready. */
+	bool IsGIActive() const override { return loaded && settings.Enabled && ShadersOK(); }
+	/** @brief Runs the SSGI compute pipeline when this backend is active. */
+	void RenderGI() override { DrawSSGI(); }
+	/** @brief Returns t10-t13 SRVs matching DeferredCompositeCS.hlsl's GI contract. */
+	GIOutputs GetGIOutputs() const override;
+	/** @brief Returns the stable GI backend name. */
+	std::string_view GetGIBackendName() const override { return "ScreenSpaceGI"; }
 
 	//////////////////////////////////////////////////////////////////////////////////
 
