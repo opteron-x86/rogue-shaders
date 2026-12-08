@@ -313,6 +313,12 @@ public:
 	[[nodiscard]] ID3D11ShaderResourceView* GetQuadPalettesSRV() const noexcept { return srvQuadPalettes_.get(); }
 	[[nodiscard]] ID3D11ShaderResourceView* GetSplatWeightsSRV() const noexcept { return srvSplatWeights_.get(); }
 	[[nodiscard]] ID3D11ShaderResourceView* GetMacroAlbedoSRV() const noexcept { return macroAtlas_.albedoSRV.get(); }
+	[[nodiscard]] ID3D11ShaderResourceView* GetMacroNormalRoughSRV() const noexcept { return macroAtlas_.normalRoughSRV.get(); }
+	[[nodiscard]] bool IsMacroAtlasReadyForSampling() const noexcept { return macroAtlas_.IsReadyForSampling(); }
+	[[nodiscard]] ID3D11ShaderResourceView* GetProxyAlbedoSRV() const noexcept
+	{
+		return macroAtlas_.IsReadyForSampling() ? macroAtlas_.albedoSRV.get() : srvVertexColor_.get();
+	}
 
 private:
 	enum class MaterialLoadState : std::uint8_t

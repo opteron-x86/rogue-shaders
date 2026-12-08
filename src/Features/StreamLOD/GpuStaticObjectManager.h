@@ -476,6 +476,10 @@ public:
 	{
 		return instancesBuf_ ? instancesBuf_->srv.get() : nullptr;
 	}
+	[[nodiscard]] ID3D11Buffer* GetInstancesBuffer() const noexcept
+	{
+		return instancesBuf_ ? instancesBuf_->resource.get() : nullptr;
+	}
 	[[nodiscard]] ID3D11ShaderResourceView* GetBucketsSRV() const noexcept
 	{
 		return bucketsBuf_ ? bucketsBuf_->srv.get() : nullptr;
@@ -492,6 +496,41 @@ public:
 	{
 		return residentSubmeshes_;
 	}
+	[[nodiscard]] std::uint32_t GetMegaVertSlabCount() const noexcept
+	{
+		return static_cast<std::uint32_t>(megaVertSlabs_.size());
+	}
+	[[nodiscard]] ID3D11Buffer* GetMegaVertSlabBuffer(std::uint32_t slabIdx) const noexcept
+	{
+		return (slabIdx < megaVertSlabs_.size() && megaVertSlabs_[slabIdx].buf) ? megaVertSlabs_[slabIdx].buf->resource.get() : nullptr;
+	}
+	[[nodiscard]] std::uint32_t GetMegaIdxSlabCount() const noexcept
+	{
+		return static_cast<std::uint32_t>(megaIdxSlabs_.size());
+	}
+	[[nodiscard]] ID3D11Buffer* GetMegaIdxSlabBuffer(std::uint32_t slabIdx) const noexcept
+	{
+		return (slabIdx < megaIdxSlabs_.size()) ? megaIdxSlabs_[slabIdx].buf.get() : nullptr;
+	}
+	[[nodiscard]] std::uint64_t GetGeometryRevision() const noexcept
+	{
+		return geometryRevision_.load(std::memory_order_acquire);
+	}
+
+	/** @brief Lightweight read-only metadata for a resident static variant consumed by WorldSceneProxy / Phase 3 DXR. */
+	struct VariantProxyInfo
+	{
+		std::string_view modelPath;
+		Aabb worldBox{};
+		bool worldBoxValid = false;
+		bool isLandmark = false;
+		bool isDirectionalSnow = false;
+		float firstInstPos[3]{ 0.0f, 0.0f, 0.0f };
+		float firstInstRot[3]{ 0.0f, 0.0f, 0.0f };
+		float firstInstScale = 1.0f;
+		bool hasFirstInst = false;
+	};
+	[[nodiscard]] bool QueryVariantProxyInfo(std::uint32_t variantId, VariantProxyInfo& outInfo) const noexcept;
 	[[nodiscard]] StaticObjectStats GetStats() const;
 
 private:
@@ -569,6 +608,10 @@ private:
 		bool hasMidLod = false;
 		bool hasUltraFarLod = false;
 		std::vector<std::uint32_t> submeshSlots;
+		float firstInstPos[3]{ 0.0f, 0.0f, 0.0f };
+		float firstInstRot[3]{ 0.0f, 0.0f, 0.0f };
+		float firstInstScale = 1.0f;
+		bool hasFirstInst = false;
 	};
 
 	// Tight per-variant 2x2-cell (8192u x 8192u) spatial cluster AABB for zero-lag CPU frustum,
@@ -927,6 +970,7 @@ private:
 	std::atomic<std::uint32_t> lastSubmittedDraws_{ 0u };
 	std::atomic<std::uint32_t> lastEmptyDrawsSkipped_{ 0u };
 	std::atomic<bool> warnedDdcWriteFail_{ false };
+	std::atomic<std::uint64_t> geometryRevision_{ 0u };
 };
 
 } // namespace streamlod::adapter

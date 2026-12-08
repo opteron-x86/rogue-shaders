@@ -1134,6 +1134,7 @@ void GpuStaticObjectManager::Release()
 	freeBuckets_.clear();
 	freeVisibleSpans_.clear();
 	ClearMegaPools();
+	geometryRevision_.fetch_add(1u, std::memory_order_release);
 	loggedMissingDiffuses_.clear();
 
 	residentSubmeshes_.clear();
@@ -1740,6 +1741,7 @@ bool GpuStaticObjectManager::BeginWorldspace(
 	freeBuckets_.clear();
 	freeVisibleSpans_.clear();
 	ClearMegaPools();
+	geometryRevision_.fetch_add(1u, std::memory_order_release);
 	residentSubmeshes_.clear();
 	submeshDescsCPU_.clear();
 	submeshDrawParamsCPU_.clear();
@@ -2196,6 +2198,16 @@ bool GpuStaticObjectManager::BeginWorldspaceCommon(
 		const float px = inst.posAndScale[0];
 		const float py = inst.posAndScale[1];
 		const float pz = inst.posAndScale[2];
+		if (!vr.hasFirstInst) {
+			vr.firstInstPos[0] = px;
+			vr.firstInstPos[1] = py;
+			vr.firstInstPos[2] = pz;
+			vr.firstInstRot[0] = inst.rotXyzAndRadius[0];
+			vr.firstInstRot[1] = inst.rotXyzAndRadius[1];
+			vr.firstInstRot[2] = inst.rotXyzAndRadius[2];
+			vr.firstInstScale = scale;
+			vr.hasFirstInst = true;
+		}
 		const Vec3 bMin{ px - instReach, py - instReach, pz - instReach };
 		const Vec3 bMax{ px + instReach, py + instReach, pz + instReach };
 		if (!vr.worldBoxValid) {
@@ -2326,6 +2338,7 @@ bool GpuStaticObjectManager::BeginWorldspaceCommon(
 
 	residentSubmeshes_.clear();
 	ClearMegaPools();
+	geometryRevision_.fetch_add(1u, std::memory_order_release);
 	submeshDescsCPU_.clear();
 	submeshDrawParamsCPU_.clear();
 	residentVariantIds_.clear();
@@ -2402,6 +2415,7 @@ bool GpuStaticObjectManager::BeginWorldspaceCommon(
 
 	totalModelsQueued_.store(effectiveMaxModels_, std::memory_order_relaxed);
 	residentModels_.store(0u, std::memory_order_relaxed);
+	geometryRevision_.fetch_add(1u, std::memory_order_release);
 	totalTriangles_.store(0u, std::memory_order_relaxed);
 	cacheHits_.store(0u, std::memory_order_relaxed);
 	authoredLodHits_.store(0u, std::memory_order_relaxed);
@@ -2902,6 +2916,7 @@ void GpuStaticObjectManager::EvictVariantById(std::uint32_t variantId)
 		residentModels_.store(curRes - 1u, std::memory_order_relaxed);
 	}
 	evictedModels_.fetch_add(1u, std::memory_order_relaxed);
+	geometryRevision_.fetch_add(1u, std::memory_order_release);
 
 	victim.state = VariantResidency::NotLoaded;
 	victim.bucketIndex = kInvalidBucketIndex;
@@ -4183,6 +4198,7 @@ bool GpuStaticObjectManager::UploadReadyModel(
 	submeshDrawParamsDirty_ = true;
 	activeSubmeshesDirty_ = true;
 	residentModels_.fetch_add(1u, std::memory_order_relaxed);
+	geometryRevision_.fetch_add(1u, std::memory_order_release);
 	totalTriangles_.fetch_add(addedTris, std::memory_order_relaxed);
 	if (job.fromCache) {
 		cacheHits_.fetch_add(1u, std::memory_order_relaxed);
@@ -5434,6 +5450,28 @@ bool GpuStaticObjectManager::Render(ID3D11DeviceContext* ctx, const StaticRender
 	ID3D11ShaderResourceView* nullPsSRVs[4]{ nullptr, nullptr, nullptr, nullptr };
 	ctx->VSSetShaderResources(0, 3, nullVsSRVs);
 	ctx->PSSetShaderResources(0, 4, nullPsSRVs);
+	return true;
+}
+
+bool GpuStaticObjectManager::QueryVariantProxyInfo(std::uint32_t variantId, VariantProxyInfo& outInfo) const noexcept
+{
+	if (variantId >= variants_.size()) {
+		return false;
+	}
+	const StaticVariantRecord& v = variants_[variantId];
+	outInfo.modelPath = v.modelPath;
+	outInfo.worldBox = v.worldBox;
+	outInfo.worldBoxValid = v.worldBoxValid;
+	outInfo.isLandmark = v.isLandmark;
+	outInfo.isDirectionalSnow = v.extra.isDirectionalSnow;
+	outInfo.firstInstPos[0] = v.firstInstPos[0];
+	outInfo.firstInstPos[1] = v.firstInstPos[1];
+	outInfo.firstInstPos[2] = v.firstInstPos[2];
+	outInfo.firstInstRot[0] = v.firstInstRot[0];
+	outInfo.firstInstRot[1] = v.firstInstRot[1];
+	outInfo.firstInstRot[2] = v.firstInstRot[2];
+	outInfo.firstInstScale = v.firstInstScale;
+	outInfo.hasFirstInst = v.hasFirstInst;
 	return true;
 }
 

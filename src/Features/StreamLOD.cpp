@@ -1,6 +1,7 @@
 #include "StreamLOD.h"
 
 #include "Menu.h"
+#include "Utils/DebugSection.h"
 
 #include <algorithm>
 #include <bit>
@@ -44,6 +45,13 @@ inline void to_json(nlohmann::json& j, const StreamLOD::Settings& s)
 		{ "Tree3DTriangleRatio", s.Tree3DTriangleRatio },
 		{ "MaxTree3DModels", s.MaxTree3DModels },
 		{ "RenderTree3DInReflections", s.RenderTree3DInReflections },
+		{ "TreeFarLodMode", s.TreeFarLodMode },
+		{ "SurfelBudgetPerTree", s.SurfelBudgetPerTree },
+		{ "SurfelScale", s.SurfelScale },
+		{ "SurfelAlphaBoost", s.SurfelAlphaBoost },
+		{ "SurfelTemporalJitter", s.SurfelTemporalJitter },
+		{ "EnableWorldSceneProxy", s.EnableWorldSceneProxy },
+		{ "WorldSceneProxyRadius", s.WorldSceneProxyRadius },
 		{ "EnableTerrainLOD", s.EnableTerrainLOD },
 		{ "SuppressVanillaTerrainLOD", s.SuppressVanillaTerrainLOD },
 		{ "EnableTerrainRvt", s.EnableTerrainRvt },
@@ -156,6 +164,13 @@ inline void from_json(const nlohmann::json& j, StreamLOD::Settings& s)
 	read("Tree3DTriangleRatio", s.Tree3DTriangleRatio, def.Tree3DTriangleRatio);
 	read("MaxTree3DModels", s.MaxTree3DModels, def.MaxTree3DModels);
 	read("RenderTree3DInReflections", s.RenderTree3DInReflections, def.RenderTree3DInReflections);
+	read("TreeFarLodMode", s.TreeFarLodMode, def.TreeFarLodMode);
+	read("SurfelBudgetPerTree", s.SurfelBudgetPerTree, def.SurfelBudgetPerTree);
+	read("SurfelScale", s.SurfelScale, def.SurfelScale);
+	read("SurfelAlphaBoost", s.SurfelAlphaBoost, def.SurfelAlphaBoost);
+	read("SurfelTemporalJitter", s.SurfelTemporalJitter, def.SurfelTemporalJitter);
+	read("EnableWorldSceneProxy", s.EnableWorldSceneProxy, def.EnableWorldSceneProxy);
+	read("WorldSceneProxyRadius", s.WorldSceneProxyRadius, def.WorldSceneProxyRadius);
 	read("EnableTerrainLOD", s.EnableTerrainLOD, def.EnableTerrainLOD);
 	read("SuppressVanillaTerrainLOD", s.SuppressVanillaTerrainLOD, def.SuppressVanillaTerrainLOD);
 	read("EnableTerrainRvt", s.EnableTerrainRvt, def.EnableTerrainRvt);
@@ -252,6 +267,11 @@ void ClampStreamLODSettings(StreamLOD::Settings& s)
 	if (s.MaxTree3DModels != 0u) {
 		s.MaxTree3DModels = std::clamp(s.MaxTree3DModels, 16u, 512u);
 	}
+	s.TreeFarLodMode = std::min(s.TreeFarLodMode, static_cast<uint32_t>(StreamLOD::TreeLodVisualMode::HybridMeshPlusSurfels));
+	s.SurfelBudgetPerTree = std::clamp(s.SurfelBudgetPerTree, 64u, 512u);
+	s.SurfelScale = std::clamp(s.SurfelScale, 0.5f, 2.0f);
+	s.SurfelAlphaBoost = std::clamp(s.SurfelAlphaBoost, 0.6f, 2.0f);
+	s.WorldSceneProxyRadius = std::clamp(s.WorldSceneProxyRadius, 16384.0f, 160000.0f);
 	s.TerrainClipmapGridSize = (s.TerrainClipmapGridSize >= 384u)
 		? 512u
 		: ((s.TerrainClipmapGridSize >= 192u) ? 256u : 128u);
@@ -567,7 +587,9 @@ void StreamLOD::Hooks::BSBatchRenderer__RenderPassImmediately<N>::thunk(
 				(self.settings.EnableTreeImpostors || self.settings.EnableTree3DMeshes) &&
 				self.settings.SuppressVanillaTreeLOD &&
 				self.treeCullPipeline_.GetInstanceCount() > 0u &&
-				(self.impostorBaker_.GetResidentSliceCount() > 0u || self.tree3DManager_.GetResidentModelCount() > 0u) &&
+				(self.impostorBaker_.GetResidentSliceCount() > 0u ||
+					self.surfelBaker_.GetResidentModelCount() > 0u ||
+					self.tree3DManager_.GetResidentModelCount() > 0u) &&
 				getChunkLandCoverage() >= 0.35f) {
 				return;
 			}
@@ -668,6 +690,7 @@ void StreamLOD::LoadSettings(json& o_json)
 	testSceneDirty_ = true;
 	worldspaceDirty_ = true;
 	bakerConfigDirty_ = true;
+	surfelConfigDirty_ = true;
 	tree3DConfigDirty_ = true;
 	terrainConfigDirty_ = true;
 	staticConfigDirty_ = true;
@@ -689,6 +712,7 @@ void StreamLOD::RestoreDefaultSettings()
 	testSceneDirty_ = true;
 	worldspaceDirty_ = true;
 	bakerConfigDirty_ = true;
+	surfelConfigDirty_ = true;
 	tree3DConfigDirty_ = true;
 	terrainConfigDirty_ = true;
 	staticConfigDirty_ = true;
@@ -837,6 +861,7 @@ void StreamLOD::ClearCacheBucket(std::string_view bucket)
 	constexpr uint32_t kRebuildTrees3D    = 1u << 2;
 	constexpr uint32_t kRebuildTerrain    = 1u << 3;
 	constexpr uint32_t kRebuildStatics    = 1u << 4;
+	constexpr uint32_t kRebuildSurfels = 1u << 5;
 
 	const bool touchesIndex = (bucket == "world_index" || bucket == "all");
 	if (touchesIndex && scanInProgress_.load(std::memory_order_acquire)) {
@@ -857,7 +882,11 @@ void StreamLOD::ClearCacheBucket(std::string_view bucket)
 		rebuildMask = kRebuildWorldIndex;
 	} else if (bucket == "trees") {
 		impostorBaker_.PauseForCacheClear();
-		rebuildMask = kRebuildTrees;
+		surfelBaker_.PauseForCacheClear();
+		rebuildMask = kRebuildTrees | kRebuildSurfels;
+	} else if (bucket == "surfels") {
+		surfelBaker_.PauseForCacheClear();
+		rebuildMask = kRebuildSurfels;
 	} else if (bucket == "trees3d") {
 		tree3DManager_.PauseForCacheClear();
 		rebuildMask = kRebuildTrees3D;
@@ -871,10 +900,11 @@ void StreamLOD::ClearCacheBucket(std::string_view bucket)
 		rebuildMask = 0u;
 	} else if (bucket == "all") {
 		impostorBaker_.PauseForCacheClear();
+		surfelBaker_.PauseForCacheClear();
 		tree3DManager_.PauseForCacheClear();
 		terrainManager_.PauseForCacheClear();
 		staticObjectManager_.PauseForCacheClear();
-		rebuildMask = kRebuildWorldIndex | kRebuildTrees | kRebuildTrees3D | kRebuildTerrain | kRebuildStatics;
+		rebuildMask = kRebuildWorldIndex | kRebuildTrees | kRebuildTrees3D | kRebuildTerrain | kRebuildStatics | kRebuildSurfels;
 	} else {
 		cacheClearInProgress_.store(false, std::memory_order_release);
 		return;
@@ -904,8 +934,11 @@ void StreamLOD::ClearCacheBucket(std::string_view bucket)
 			}
 			statusMsg = "Cleared World Index; rescanning active load order...";
 		} else if (bucketOwned == "trees") {
-			removed = ddc.ClearCategory("trees");
-			statusMsg = std::format("Cleared {} tree impostor cache files; rebaking on demand.", removed);
+			removed = ddc.ClearCategory("trees") + ddc.ClearCategory("surfels");
+			statusMsg = std::format("Cleared {} tree impostor & surfel cache files; rebaking on demand.", removed);
+		} else if (bucketOwned == "surfels") {
+			removed = ddc.ClearCategory("surfels");
+			statusMsg = std::format("Cleared {} Gaussian surfel cache files; rebaking on demand.", removed);
 		} else if (bucketOwned == "trees3d") {
 			removed = ddc.ClearCategory("trees3d");
 			statusMsg = std::format("Cleared {} 3D tree cache files; rebuilding on demand.", removed);
@@ -916,7 +949,7 @@ void StreamLOD::ClearCacheBucket(std::string_view bucket)
 			removed = ddc.ClearCategory("statics");
 			statusMsg = std::format("Cleared {} static object cache files; rebuilding on demand.", removed);
 		} else if (bucketOwned == "other") {
-			static constexpr std::string_view kKnownCats[] = { "trees", "trees3d", "terrain", "statics" };
+			static constexpr std::string_view kKnownCats[] = { "trees", "trees3d", "terrain", "statics", "surfels" };
 			removed = ddc.ClearOtherCategories(kKnownCats);
 			statusMsg = std::format("Cleared {} other cached files.", removed);
 		} else if (bucketOwned == "all") {
@@ -1064,6 +1097,17 @@ streamlod::adapter::ImpostorBakeConfig StreamLOD::BuildBakerConfig() const
 	}
 	cfg.maxSlices = (settings.MaxImpostorSlices == 0u) ? 0u : std::clamp(settings.MaxImpostorSlices, 64u, 2048u);
 	cfg.maxBakesPerFrame = std::clamp(settings.MaxBakesPerFrame, 1u, 8u);
+	cfg.maxUploadsPerFrame = settings.PrewarmCurrentWorldspace ? 16u : 8u;
+	cfg.minTreeSpan = std::max(0.0f, settings.MinTreeSpan);
+	cfg.ddcRoot = streamlod::host::GetStreamLODCacheDir() / "DDC";
+	return cfg;
+}
+
+streamlod::adapter::SurfelBakeConfig StreamLOD::BuildSurfelConfig() const
+{
+	streamlod::adapter::SurfelBakeConfig cfg{};
+	cfg.targetSurfelsPerTree = std::clamp(settings.SurfelBudgetPerTree, 64u, 512u);
+	cfg.maxModels = (settings.MaxImpostorSlices == 0u) ? 1024u : std::clamp(settings.MaxImpostorSlices, 64u, 2048u);
 	cfg.maxUploadsPerFrame = settings.PrewarmCurrentWorldspace ? 16u : 8u;
 	cfg.minTreeSpan = std::max(0.0f, settings.MinTreeSpan);
 	cfg.ddcRoot = streamlod::host::GetStreamLODCacheDir() / "DDC";
@@ -1404,20 +1448,68 @@ void StreamLOD::DrawTreesTab()
 	ImGui::Checkbox(T(TKEY("enable_tree_impostors"), "Enable Distant Tree LOD"), &settings.EnableTreeImpostors);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("enable_tree_impostors_tooltip"),
-							  "Renders distant forests via 360-degree octahedral tree impostors baked directly from your installed tree mods."));
+							  "Renders distant forests via 360-degree octahedral tree impostors or stochastic 2D Gaussian surfels baked directly from your installed tree mods."));
 	}
 
-	static constexpr const char* kQualityLabels[] = {
-		"Performance (256px, 6x6 views)",
-		"Balanced (512px, 8x8 views)",
-		"High (1024px, 12x12 views)"
+	const char* farLodModeLabels[] = {
+		T(TKEY("tree_far_mode_impostors"), "Octahedral Impostors (Classic)"),
+		T(TKEY("tree_far_mode_surfels"), "2D Gaussian Surfels (Stochastic Deferred)"),
+		T(TKEY("tree_far_mode_hybrid"), "Hybrid 3D Trunks + 2D Gaussian Surfels")
 	};
 	ImGui::BeginDisabled(!settings.EnableTreeImpostors);
-	int qualityIdx = static_cast<int>(std::min(settings.ImpostorQualityPreset, 2u));
-	if (ImGui::Combo(T(TKEY("impostor_quality"), "Impostor Quality"), &qualityIdx, kQualityLabels, 3)) {
-		settings.ImpostorQualityPreset = static_cast<uint32_t>(qualityIdx);
-		bakerConfigDirty_ = true;
-		MarkPresetCustomIfDiverged();
+	int farModeIdx = static_cast<int>(std::min(settings.TreeFarLodMode, 2u));
+	if (ImGui::Combo(T(TKEY("tree_far_lod_mode"), "Far Tree LOD Mode"), &farModeIdx, farLodModeLabels, 3)) {
+		settings.TreeFarLodMode = static_cast<uint32_t>(farModeIdx);
+		if (IsSurfelModeActive()) {
+			surfelConfigDirty_ = true;
+		} else if (impostorBaker_.GetResidentSliceCount() == 0u) {
+			bakerConfigDirty_ = true;
+		}
+	}
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("%s", T(TKEY("tree_far_lod_mode_tooltip"),
+							  "Choose between classic 360-degree octahedral billboard sheets, volumetric stochastic 2D Gaussian surfels, or hybrid 3D woody trunks with 2D Gaussian surfel canopies."));
+	}
+
+	if (!IsSurfelModeActive()) {
+		const char* qualityLabels[] = {
+			T(TKEY("impostor_quality_perf"), "Performance (256px, 6x6 views)"),
+			T(TKEY("impostor_quality_bal"), "Balanced (512px, 8x8 views)"),
+			T(TKEY("impostor_quality_high"), "High (1024px, 12x12 views)")
+		};
+		int qualityIdx = static_cast<int>(std::min(settings.ImpostorQualityPreset, 2u));
+		if (ImGui::Combo(T(TKEY("impostor_quality"), "Impostor Quality"), &qualityIdx, qualityLabels, 3)) {
+			settings.ImpostorQualityPreset = static_cast<uint32_t>(qualityIdx);
+			bakerConfigDirty_ = true;
+			MarkPresetCustomIfDiverged();
+		}
+	} else {
+		int surfelBudget = static_cast<int>(std::clamp(settings.SurfelBudgetPerTree, 64u, 512u));
+		if (ImGui::SliderInt(T(TKEY("surfel_budget"), "Surfels Per Tree"), &surfelBudget, 64, 512)) {
+			settings.SurfelBudgetPerTree = static_cast<uint32_t>(surfelBudget);
+		}
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("surfel_budget_tooltip"),
+								  "Number of oriented 2D Gaussian surfels analytically distilled per unique tree species (128 = fast, 256 = balanced, 512 = high detail)."));
+		}
+		if (ImGui::IsItemDeactivatedAfterEdit()) {
+			surfelConfigDirty_ = true;
+		}
+		ImGui::SliderFloat(T(TKEY("surfel_scale"), "Surfel Radius Scale"), &settings.SurfelScale, 0.50f, 2.00f, "%.2fx");
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("surfel_scale_tooltip"),
+								  "Scales each 2D Gaussian surfel's elliptical footprint to tune distant canopy fullness vs. crispness."));
+		}
+		ImGui::SliderFloat(T(TKEY("surfel_alpha_boost"), "Surfel Opacity Boost"), &settings.SurfelAlphaBoost, 0.60f, 2.00f, "%.2fx");
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("surfel_alpha_boost_tooltip"),
+								  "Multiplies Gaussian alpha prior to stochastic blue-noise clipping to control foliage density."));
+		}
+		ImGui::Checkbox(T(TKEY("surfel_temporal_jitter"), "Surfel Temporal Blue-Noise Jitter"), &settings.SurfelTemporalJitter);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("surfel_temporal_jitter_tooltip"),
+								  "Animates the spatio-temporal blue-noise stipple per frame so TAA, DLSS, and FSR reconstruct smooth translucent edges. Disable if running without temporal AA."));
+		}
 	}
 	ImGui::EndDisabled();
 
@@ -1496,6 +1588,7 @@ void StreamLOD::DrawTreesTab()
 		}
 		if (ImGui::IsItemDeactivatedAfterEdit()) {
 			bakerConfigDirty_ = true;
+			surfelConfigDirty_ = true;
 		}
 
 		int bakesPerFrame = static_cast<int>(settings.MaxBakesPerFrame);
@@ -1513,6 +1606,7 @@ void StreamLOD::DrawTreesTab()
 		}
 		if (ImGui::IsItemDeactivatedAfterEdit()) {
 			bakerConfigDirty_ = true;
+			surfelConfigDirty_ = true;
 			tree3DConfigDirty_ = true;
 		}
 		ImGui::SliderFloat(T(TKEY("alpha_cutoff"), "Leaf Edge Sharpness (Alpha Cutoff)"), &settings.ImpostorAlphaCutoff, 0.1f, 0.85f, "%.2f");
@@ -1927,6 +2021,14 @@ void StreamLOD::DrawWorldAndEffectsTab()
 		if (ImGui::Checkbox(T(TKEY("enable_rules_world"), "Enable External JSON Rules (StreamLOD/rules/*.json)"), &settings.EnableRulesEngine)) {
 			staticConfigDirty_ = true;
 		}
+		ImGui::Checkbox(T(TKEY("enable_world_scene_proxy"), "Enable Shared World Scene Proxy (GI / DXR)"), &settings.EnableWorldSceneProxy);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("enable_world_scene_proxy_tooltip"),
+								  "Exposes StreamLOD's resident terrain heightfield, RVT macro albedo, coarse mountain/architecture/canopy proxies, and Mega-VB/IB descriptors to Radiance Cascades GI and DXR."));
+		}
+		ImGui::BeginDisabled(!settings.EnableWorldSceneProxy);
+		ImGui::SliderFloat(T(TKEY("world_scene_proxy_radius"), "World Scene Proxy Radius"), &settings.WorldSceneProxyRadius, 16384.0f, 160000.0f, "%.0f units");
+		ImGui::EndDisabled();
 		ImGui::TreePop();
 	}
 
@@ -1971,6 +2073,9 @@ void StreamLOD::DrawCacheAndStatsTab()
 			}
 			if ((mask & (1u << 4)) != 0u) {
 				staticConfigDirty_ = true;
+			}
+			if ((mask & (1u << 5)) != 0u) {
+				surfelConfigDirty_ = true;
 			}
 		}
 	}
@@ -2434,27 +2539,88 @@ void StreamLOD::DrawCacheAndStatsTab()
 
 		ImGui::EndTable();
 	}
+}
+
+void StreamLOD::DrawDebugSection()
+{
+	Util::DebugSection section;
+	if (!section) {
+		return;
+	}
+
+	section.Hint(T(TKEY("debug_section_hint"),
+		"Live diagnostics for Shared World Scene Proxy, 2D Gaussian Surfel foliage baker, and test scene overlays."));
+
+	const auto proxyStats = worldSceneProxy_.GetStats();
+	const auto surfelStats = surfelBaker_.GetStats();
+
+	ImGui::SeparatorText(T(TKEY("debug_world_proxy_header"), "Shared World Scene Proxy"));
+	ImGui::Text(
+		T(TKEY("debug_world_proxy_status"), "Status: %s | Terrain Atlas: %s | Macro RVT Albedo: %s"),
+		proxyStats.valid ? T(TKEY("debug_active"), "Active") : T(TKEY("debug_inactive"), "Inactive"),
+		proxyStats.terrainReady ? T(TKEY("debug_ready"), "Ready") : T(TKEY("debug_pending"), "Pending"),
+		proxyStats.macroAlbedoReady ? T(TKEY("debug_ready"), "Ready") : T(TKEY("debug_vclr_fallback"), "VCLR Fallback"));
+	ImGui::Text(
+		T(TKEY("debug_world_proxy_prims"), "Proxy Primitives: %u / %u (Statics: %u, Tree Canopies: %u | Indexed: %u / %u)"),
+		proxyStats.proxyPrimitiveCount,
+		proxyStats.proxyCapacity,
+		proxyStats.staticPrimitiveCount,
+		proxyStats.treeCanopyPrimitiveCount,
+		proxyStats.totalIndexedStatics,
+		proxyStats.totalIndexedTreeClusters);
+	ImGui::Text(
+		T(TKEY("debug_world_proxy_meshes"), "DXR Mesh Refs: %u | Revisions (T/P/M): %llu / %llu / %llu | GPU: %.1f KB"),
+		proxyStats.meshRefCount,
+		static_cast<unsigned long long>(proxyStats.terrainRevision),
+		static_cast<unsigned long long>(proxyStats.proxyRevision),
+		static_cast<unsigned long long>(proxyStats.meshRevision),
+		static_cast<float>(proxyStats.gpuBytes) / 1024.0f);
 
 	ImGui::Spacing();
-	if (ImGui::TreeNodeEx(T(TKEY("debug"), "Debug"), ImGuiTreeNodeFlags_SpanAvailWidth)) {
-		ImGui::Checkbox(T(TKEY("debug_cell_color"), "Debug Color by Cell Coordinate"), &settings.DebugColorByCell);
-		if (ImGui::Checkbox(T(TKEY("enable_test_scene"), "Enable Diagnostic Test Scene"), &settings.EnableTestScene)) {
+	ImGui::SeparatorText(T(TKEY("debug_surfel_header"), "2D Gaussian Surfel Foliage LOD"));
+	const char* activeModeName = T(TKEY("debug_mode_impostors"), "Octahedral Impostors");
+	if (settings.TreeFarLodMode == static_cast<uint32_t>(TreeLodVisualMode::GaussianSurfels)) {
+		activeModeName = T(TKEY("debug_mode_surfels"), "2D Gaussian Surfels");
+	} else if (settings.TreeFarLodMode == static_cast<uint32_t>(TreeLodVisualMode::HybridMeshPlusSurfels)) {
+		activeModeName = T(TKEY("debug_mode_hybrid"), "Hybrid 3D Trunks + Surfels");
+	}
+	ImGui::Text(
+		T(TKEY("debug_surfel_models"), "Mode: %s | Resident Species: %u / %u (DDC Hits: %u, CPU Baked: %u, Avg: %.1f ms)"),
+		activeModeName,
+		surfelStats.residentModels,
+		surfelStats.totalModelsQueued,
+		surfelStats.cacheHits,
+		surfelStats.bakedOnCpu,
+		surfelStats.avgBakeMs);
+	ImGui::Text(
+		T(TKEY("debug_surfel_counts"), "Surfels: %u / %u (Foliage: %u, Wood: %u) | Pending: %u prep / %u up | Draws: %u | VRAM: %.2f MB"),
+		surfelStats.totalSurfelsResident,
+		surfelStats.surfelPoolCapacity,
+		surfelStats.totalFoliageSurfels,
+		surfelStats.totalWoodSurfels,
+		surfelStats.pendingPrepare,
+		surfelStats.pendingUpload,
+		lastSurfelDraws_,
+		static_cast<float>(surfelStats.gpuBytes) / (1024.0f * 1024.0f));
+
+	ImGui::Spacing();
+	ImGui::SeparatorText(T(TKEY("debug_visual_tools_header"), "Visual Diagnostics"));
+	ImGui::Checkbox(T(TKEY("debug_cell_color"), "Debug Color by Cell Coordinate"), &settings.DebugColorByCell);
+	if (ImGui::Checkbox(T(TKEY("enable_test_scene"), "Enable Diagnostic Test Scene"), &settings.EnableTestScene)) {
+		testSceneDirty_ = true;
+	}
+	if (settings.EnableTestScene) {
+		int instCount = static_cast<int>(settings.TestInstanceCount);
+		if (ImGui::SliderInt(T(TKEY("test_inst_count"), "Test Instance Count"), &instCount, 100, 100000)) {
+			settings.TestInstanceCount = static_cast<uint32_t>(instCount);
 			testSceneDirty_ = true;
 		}
-		if (settings.EnableTestScene) {
-			int instCount = static_cast<int>(settings.TestInstanceCount);
-			if (ImGui::SliderInt(T(TKEY("test_inst_count"), "Test Instance Count"), &instCount, 100, 100000)) {
-				settings.TestInstanceCount = static_cast<uint32_t>(instCount);
-				testSceneDirty_ = true;
-			}
-			if (ImGui::Checkbox(T(TKEY("test_whiterun"), "Anchor Test Scene to Whiterun"), &settings.AnchorTestSceneToWhiterun)) {
-				testSceneDirty_ = true;
-			}
-			if (ImGui::Checkbox(T(TKEY("test_beacons"), "Include Cell Beacons"), &settings.IncludeCellBeacons)) {
-				testSceneDirty_ = true;
-			}
+		if (ImGui::Checkbox(T(TKEY("test_whiterun"), "Anchor Test Scene to Whiterun"), &settings.AnchorTestSceneToWhiterun)) {
+			testSceneDirty_ = true;
 		}
-		ImGui::TreePop();
+		if (ImGui::Checkbox(T(TKEY("test_beacons"), "Include Cell Beacons"), &settings.IncludeCellBeacons)) {
+			testSceneDirty_ = true;
+		}
 	}
 }
 bool StreamLOD::IsProfilerPassActive(std::string_view passName) const noexcept
@@ -2563,12 +2729,14 @@ void StreamLOD::SetupResources()
 	treeCullPipeline_.SetupResources();
 	testCullPipeline_.SetupResources();
 	impostorBaker_.SetupResources(BuildBakerConfig());
+	surfelBaker_.SetupResources(BuildSurfelConfig());
 	tree3DManager_.SetupResources(BuildTree3DConfig());
 	terrainManager_.SetupResources(BuildTerrainConfig());
 	staticObjectManager_.SetupResources(BuildStaticObjectConfig());
 	distantLightManager_.SetupResources();
 	distantVfxManager_.SetupResources();
 	distantGrassManager_.SetupResources();
+	worldSceneProxy_.SetupResources();
 	localHiZ_.SetupResources();
 
 	const bool meshOk = CreateQuadAndTestMeshResources(device);
@@ -2603,6 +2771,7 @@ void StreamLOD::Reset()
 	prepassCullValid_ = false;
 	prepassStaticCullValid_ = false;
 	prepassHasStatics_ = false;
+	prepassDrawSurfels_ = false;
 	postDeferredValidFrame_ = UINT32_MAX;
 	postDeferredPerFrameValid_ = false;
 
@@ -2619,6 +2788,10 @@ void StreamLOD::Reset()
 	}
 
 	const uint32_t currentFrame = globals::state ? globals::state->frameCount : 0u;
+	worldProxyExteriorActive_ =
+		settings.Enabled && settings.EnableWorldSceneProxy && globals::state &&
+		!globals::state->isMainMenuOpen && !globals::state->isLoadingMenuOpen &&
+		!globals::state->isMapMenuOpen && !Util::IsInterior();
 	if (!settings.Enabled || !globals::state || !globals::state->inWorld ||
 		Util::IsInterior() || globals::state->isMapMenuOpen ||
 		(lastDrawCountFrame_ != UINT32_MAX && (currentFrame - lastDrawCountFrame_) > 2u)) {
@@ -2627,6 +2800,7 @@ void StreamLOD::Reset()
 		lastStaticDraws_ = 0u;
 		lastTree3DDraws_ = 0u;
 		lastImpostorDraws_ = 0u;
+		lastSurfelDraws_ = 0u;
 		lastVfxDraws_ = 0u;
 		lastLightDraws_ = 0u;
 		lastGrassDraws_ = 0u;
@@ -2640,6 +2814,7 @@ void StreamLOD::ClearShaderCache()
 	treeCullPipeline_.ClearShaderCache();
 	testCullPipeline_.ClearShaderCache();
 	impostorBaker_.ClearShaderCache();
+	surfelBaker_.ClearShaderCache();
 	tree3DManager_.ClearShaderCache();
 	terrainManager_.ClearShaderCache();
 	staticObjectManager_.ClearShaderCache();
@@ -2665,6 +2840,10 @@ void StreamLOD::ClearShaderCache()
 	releasePtr(tree3DPSDeferred_);
 	releasePtr(tree3DPSForward_);
 	releasePtr(tree3DPSDepth_);
+	releasePtr(surfelVS_);
+	releasePtr(surfelPSDeferred_);
+	releasePtr(surfelPSForward_);
+	releasePtr(surfelPSDepth_);
 }
 
 void StreamLOD::PostPostLoad()
@@ -3086,11 +3265,15 @@ void StreamLOD::PollWorldDataAndActivateWorldspace(ID3D11Device* device, ID3D11D
 		if ((mask & (1u << 4)) != 0u) {
 			staticConfigDirty_ = true;
 		}
+		if ((mask & (1u << 5)) != 0u) {
+			surfelConfigDirty_ = true;
+		}
 	}
 
 	if (currentWs == activeWorldspaceId_ &&
 		!worldspaceDirty_ &&
 		!bakerConfigDirty_ &&
+		!surfelConfigDirty_ &&
 		!tree3DConfigDirty_ &&
 		!terrainConfigDirty_ &&
 		!staticConfigDirty_) {
@@ -3111,7 +3294,7 @@ void StreamLOD::PollWorldDataAndActivateWorldspace(ID3D11Device* device, ID3D11D
 	if (currentWs == activeWorldspaceId_ && !worldspaceDirty_) {
 		if (bakerConfigDirty_) {
 			bakerConfigDirty_ = false;
-			if (!activeModelIndices_.empty()) {
+			if (!activeModelIndices_.empty() && !IsSurfelModeActive()) {
 				(void)impostorBaker_.BeginWorldspaceModels(
 					device,
 					bundle->vfs,
@@ -3119,6 +3302,18 @@ void StreamLOD::PollWorldDataAndActivateWorldspace(ID3D11Device* device, ID3D11D
 					bundle->index.models,
 					activeModelIndices_,
 					BuildBakerConfig());
+			}
+		}
+		if (surfelConfigDirty_) {
+			surfelConfigDirty_ = false;
+			if (!activeModelIndices_.empty() && IsSurfelModeActive()) {
+				(void)surfelBaker_.BeginWorldspaceModels(
+					device,
+					bundle->vfs,
+					bundle->pbrCatalog,
+					bundle->index.models,
+					activeModelIndices_,
+					BuildSurfelConfig());
 			}
 		}
 		if (tree3DConfigDirty_) {
@@ -3195,6 +3390,7 @@ void StreamLOD::PollWorldDataAndActivateWorldspace(ID3D11Device* device, ID3D11D
 
 	worldspaceDirty_ = false;
 	bakerConfigDirty_ = false;
+	surfelConfigDirty_ = false;
 	tree3DConfigDirty_ = false;
 	terrainConfigDirty_ = false;
 	staticConfigDirty_ = false;
@@ -3235,6 +3431,8 @@ void StreamLOD::ActivateWorldspace(
 	prepassCullValid_ = false;
 	prepassStaticCullValid_ = false;
 	prepassHasStatics_ = false;
+	prepassDrawSurfels_ = false;
+	worldSceneProxy_.ResetWorldspace();
 	lastDepthPrepassActive_ = false;
 	lastPrepassUsedFallbackPerFrame_ = false;
 	lastVisReadbackValid_ = false;
@@ -3448,13 +3646,23 @@ void StreamLOD::ActivateWorldspace(
 			activeModelPlacementCounts_ = modelPlacementCounts;
 			activeTreeInstances_ = instances;
 
-			(void)impostorBaker_.BeginWorldspaceModels(
-				device,
-				bundle->vfs,
-				bundle->pbrCatalog,
-				bundle->index.models,
-				activeModelIndices_,
-				BuildBakerConfig());
+			if (!IsSurfelModeActive()) {
+				(void)impostorBaker_.BeginWorldspaceModels(
+					device,
+					bundle->vfs,
+					bundle->pbrCatalog,
+					bundle->index.models,
+					activeModelIndices_,
+					BuildBakerConfig());
+			} else {
+				(void)surfelBaker_.BeginWorldspaceModels(
+					device,
+					bundle->vfs,
+					bundle->pbrCatalog,
+					bundle->index.models,
+					activeModelIndices_,
+					BuildSurfelConfig());
+			}
 			(void)tree3DManager_.BeginWorldspaceModels(
 				device,
 				bundle->vfs,
@@ -3557,6 +3765,9 @@ void StreamLOD::ActivateWorldspace(
 		settings.EnableSeasonsOfSkyrim ? bundle->seasonCatalog.get() : nullptr,
 		activeSeason_,
 		activeLandWorldspaceEdid_);
+
+	// 6. Phase 2A — Shared World Scene Proxy spatial index (mountains, static architecture, tree canopies)
+	worldSceneProxy_.BeginWorldspace(worldspaceId, bundle->index, *ws, activeTreeInstances_);
 
 	logger::info(
 		"[StreamLOD] Activated worldspace '{}' (0x{:08X}, parentComp={}, landWs='{}', season={}): "
@@ -4207,6 +4418,9 @@ void StreamLOD::ClearPixelShaderCache()
 	releasePtr(tree3DPSDeferred_);
 	releasePtr(tree3DPSForward_);
 	releasePtr(tree3DPSDepth_);
+	releasePtr(surfelPSDeferred_);
+	releasePtr(surfelPSForward_);
+	releasePtr(surfelPSDepth_);
 }
 
 ID3D11VertexShader* StreamLOD::GetTestVS()
@@ -4318,6 +4532,49 @@ ID3D11PixelShader* StreamLOD::GetTree3DDepthPS(bool reverseZ)
 			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\Tree3D.hlsl", defines, "ps_5_0"));
 	}
 	return tree3DPSDepth_;
+}
+
+ID3D11VertexShader* StreamLOD::GetGaussianSurfelVS()
+{
+	if (!surfelVS_) {
+		surfelVS_ = static_cast<ID3D11VertexShader*>(
+			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\GaussianSurfel.hlsl", {}, "vs_5_0"));
+	}
+	return surfelVS_;
+}
+
+ID3D11PixelShader* StreamLOD::GetGaussianSurfelPS(bool deferredPass, bool reverseZ)
+{
+	if (cachedPSReverseZ_ != reverseZ) {
+		ClearPixelShaderCache();
+		cachedPSReverseZ_ = reverseZ;
+	}
+	ID3D11PixelShader*& slot = deferredPass ? surfelPSDeferred_ : surfelPSForward_;
+	if (!slot) {
+		std::vector<std::pair<const char*, const char*>> defines;
+		streamlod::host::AppendHostShaderDefines(defines, deferredPass, reverseZ);
+		slot = static_cast<ID3D11PixelShader*>(
+			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\GaussianSurfel.hlsl", defines, "ps_5_0"));
+	}
+	return slot;
+}
+
+ID3D11PixelShader* StreamLOD::GetGaussianSurfelDepthPS(bool reverseZ)
+{
+	if (cachedPSReverseZ_ != reverseZ) {
+		ClearPixelShaderCache();
+		cachedPSReverseZ_ = reverseZ;
+	}
+	if (!surfelPSDepth_) {
+		std::vector<std::pair<const char*, const char*>> defines;
+		defines.push_back({ "DEPTH_ONLY", "1" });
+		if (reverseZ) {
+			defines.push_back({ "STREAMLOD_REVERSE_Z", "1" });
+		}
+		surfelPSDepth_ = static_cast<ID3D11PixelShader*>(
+			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\GaussianSurfel.hlsl", defines, "ps_5_0"));
+	}
+	return surfelPSDepth_;
 }
 
 void StreamLOD::RenderDepthPrepass(bool a1, bool a2)
@@ -4909,6 +5166,7 @@ void StreamLOD::RenderWorldPass(
 			lastStaticDraws_ = 0u;
 			lastTree3DDraws_ = 0u;
 			lastImpostorDraws_ = 0u;
+			lastSurfelDraws_ = 0u;
 			lastVfxDraws_ = 0u;
 			lastLightDraws_ = 0u;
 			lastGrassDraws_ = 0u;
@@ -4966,18 +5224,37 @@ void StreamLOD::RenderWorldPass(
 				((minModelsForSuppress > 0u && sStats.residentModels >= minModelsForSuppress) ||
 				 (sStats.residentModels > 0u && sStats.pendingPrepare == 0u && sStats.pendingUpload == 0u));
 		}
-		if (impostorBaker_.IsReady()) {
+		if (impostorBaker_.IsReady() && !IsSurfelModeActive()) {
 			const uint32_t bakesBudget = settings.PrewarmCurrentWorldspace
 				? std::max(4u, settings.MaxBakesPerFrame)
 				: std::clamp(settings.MaxBakesPerFrame, 1u, 8u);
 			const uint32_t uploadsBudget = settings.PrewarmCurrentWorldspace ? 16u : 8u;
 			impostorBaker_.Tick(device, ctx, globals::state->timer, bakesBudget, uploadsBudget);
 		}
+		if (IsSurfelModeActive() && surfelBaker_.IsReady()) {
+			const uint32_t surfelUploadsBudget = settings.PrewarmCurrentWorldspace ? 16u : 8u;
+			surfelBaker_.Tick(device, ctx, globals::state->timer, surfelUploadsBudget);
+		}
 		if (settings.EnableTree3DMeshes && tree3DManager_.IsReady()) {
 			const uint32_t meshUploadsBudget = settings.PrewarmCurrentWorldspace ? 8u : 4u;
 			tree3DManager_.Tick(device, ctx, globals::state->timer, meshUploadsBudget);
 		}
 		UpdateEnableParentBitset(ctx, false);
+
+		const auto& camP = cam->world.translate;
+		worldProxyExteriorActive_ = settings.Enabled && settings.EnableWorldSceneProxy;
+		worldSceneProxy_.Update(
+			device,
+			ctx,
+			{ camP.x, camP.y, camP.z },
+			settings.WorldSceneProxyRadius,
+			currentFrame,
+			settings.EnableWorldSceneProxy,
+			terrainManager_,
+			staticObjectManager_,
+			treeCullPipeline_,
+			surfelBaker_.GetModelMeanAlbedos(),
+			surfelBaker_.GetAlbedoRevision());
 	}
 
 	const auto lodVis = streamlod::host::QueryEngineLodVisibility();
@@ -4997,10 +5274,24 @@ void StreamLOD::RenderWorldPass(
 		(!isDepthPrepass || depthPrepassMode >= 2u) &&
 		(isPrimaryView || settings.RenderStaticsInReflections);
 
+	const auto treeLodMode = static_cast<TreeLodVisualMode>(std::min(settings.TreeFarLodMode, 2u));
+	const bool wantSurfels =
+		treeLodMode == TreeLodVisualMode::GaussianSurfels ||
+		treeLodMode == TreeLodVisualMode::HybridMeshPlusSurfels;
+	const bool isHybridSurfelMode = treeLodMode == TreeLodVisualMode::HybridMeshPlusSurfels;
+
 	const bool hasTreeInstances = !lodVis.treesHidden && (treeCullPipeline_.GetInstanceCount() > 0u);
+	const bool useSurfels =
+		hasTreeInstances &&
+		settings.EnableTreeImpostors &&
+		wantSurfels &&
+		surfelBaker_.IsReady() &&
+		surfelBaker_.GetModelMetaSRV() != nullptr &&
+		surfelBaker_.GetSurfelPoolSRV() != nullptr;
 	const bool useImpostors =
 		hasTreeInstances &&
 		settings.EnableTreeImpostors &&
+		!wantSurfels &&
 		impostorBaker_.IsReady() &&
 		quadIndexBuf_ &&
 		impostorBaker_.GetModelMetaSRV() != nullptr;
@@ -5014,14 +5305,17 @@ void StreamLOD::RenderWorldPass(
 	ID3D11PixelShader* impPS = useImpostors
 		? (isDepthPrepass ? GetTreeImpostorDepthPS(reverseZ) : GetTreeImpostorPS(isDeferredColor, reverseZ))
 		: nullptr;
+	ID3D11VertexShader* surfelVS = useSurfels ? GetGaussianSurfelVS() : nullptr;
+	ID3D11PixelShader* surfelPS = useSurfels ? (isDepthPrepass ? GetGaussianSurfelDepthPS(reverseZ) : GetGaussianSurfelPS(isDeferredColor, reverseZ)) : nullptr;
 	ID3D11VertexShader* mesh3DVS = use3DMeshes ? GetTree3DVS() : nullptr;
 	ID3D11PixelShader* mesh3DPS = use3DMeshes
 		? (isDepthPrepass ? GetTree3DDepthPS(reverseZ) : GetTree3DPS(isDeferredColor, reverseZ))
 		: nullptr;
 
 	bool drawImpostors = useImpostors && impVS && impPS;
+	bool drawSurfels = useSurfels && surfelVS && surfelPS;
 	bool draw3DMeshes = use3DMeshes && mesh3DVS && mesh3DPS;
-	if (!drawTerrain && !drawStatics && !drawImpostors && !draw3DMeshes) {
+	if (!drawTerrain && !drawStatics && !drawImpostors && !drawSurfels && !draw3DMeshes) {
 		return;
 	}
 
@@ -5088,7 +5382,7 @@ void StreamLOD::RenderWorldPass(
 		prepassHasStatics_ &&
 		!fadeState.anyObjectInAttachHandoff;
 
-	const bool needTreeCull = (drawImpostors || draw3DMeshes) && !reuseTreePrepassCull;
+	const bool needTreeCull = (drawImpostors || drawSurfels || draw3DMeshes) && !reuseTreePrepassCull;
 	const bool needStaticCull = drawStatics && !reuseStaticPrepassCull;
 
 	// Build shared frustum & Hi-Z once whenever either Trees or Statics need a GPU cull pass,
@@ -5271,11 +5565,12 @@ void StreamLOD::RenderWorldPass(
 	float crossFadeInvWidth = 0.0f;
 	float crossFadeEnd = 0.0f;
 
-	if (drawImpostors || draw3DMeshes) {
+	if (drawImpostors || drawSurfels || draw3DMeshes) {
 		if (reuseTreePrepassCull) {
 			treesCulled = true;
 			has3DResident = draw3DMeshes && prepassHas3D_;
 			drawImpostors = drawImpostors && prepassDrawImpostors_;
+			drawSurfels = drawSurfels && prepassDrawSurfels_;
 			crossFadeStart = prepassCrossFadeStart_;
 			crossFadeInvWidth = prepassCrossFadeInvWidth_;
 			crossFadeEnd = prepassCrossFadeEnd_;
@@ -5285,6 +5580,7 @@ void StreamLOD::RenderWorldPass(
 			if (hasPrepassDepthThisFrame) {
 				has3DResident = draw3DMeshes && prepassHas3D_;
 				drawImpostors = drawImpostors && prepassDrawImpostors_;
+				drawSurfels = drawSurfels && prepassDrawSurfels_;
 				crossFadeStart = prepassCrossFadeStart_;
 				crossFadeInvWidth = prepassCrossFadeInvWidth_;
 				crossFadeEnd = prepassCrossFadeEnd_;
@@ -5306,18 +5602,24 @@ void StreamLOD::RenderWorldPass(
 				const float mesh3DFadeStart = unlimited3DDist
 					? mesh3DMaxDist
 					: std::max(0.0f, mesh3DMaxDist - mesh3DFadeWidth);
-				const bool crossFadeActive = !unlimited3DDist && has3DResident && drawImpostors && mesh3DFadeWidth >= 1.0f;
+				const bool hasFarTreePass = drawImpostors || drawSurfels;
+				const bool crossFadeActive = !unlimited3DDist && has3DResident && hasFarTreePass && mesh3DFadeWidth >= 1.0f;
 
 				crossFadeStart = mesh3DFadeStart;
 				crossFadeInvWidth = crossFadeActive ? (1.0f / mesh3DFadeWidth) : 0.0f;
 				crossFadeEnd = mesh3DMaxDist;
 			}
 
+			const bool hasFarTreePass = drawImpostors || drawSurfels;
+			// In HybridMeshPlusSurfels mode, near-ring trees render opaque 3D trunks via Tree3D AND
+			// volumetric foliage canopies via GaussianSurfels, so emit both tiers from distance 0.
+			const float cullMesh3DFadeWidth = (isHybridSurfelMode && drawSurfels && has3DResident) ? mesh3DMaxDist : mesh3DFadeWidth;
+
 			streamlod::adapter::CullDispatchInput cullInput{};
 			cullInput.frustum = frustum;
 			cullInput.activeCells = cullGrid;
 			cullInput.hiZ = allowHiZForTrees ? hiZ : streamlod::host::HiZSnapshot{};
-			cullInput.modelMetaSRV = drawImpostors ? impostorBaker_.GetModelMetaSRV() : nullptr;
+			cullInput.modelMetaSRV = drawSurfels ? surfelBaker_.GetModelMetaSRV() : (drawImpostors ? impostorBaker_.GetModelMetaSRV() : nullptr);
 			cullInput.enableVisibilitySRV = visibilityBitsBuf_ ? visibilityBitsBuf_->srv.get() : nullptr;
 			cullInput.tree3DBucketsSRV = has3DResident ? tree3DManager_.GetBucketsSRV() : nullptr;
 			cullInput.mesh3DVisibleIndicesUAV = has3DResident ? tree3DManager_.GetVisibleIndicesUAV() : nullptr;
@@ -5325,8 +5627,8 @@ void StreamLOD::RenderWorldPass(
 			cullInput.perFrameOverride = perFrameOverride;
 			cullInput.mesh3DBucketCount = has3DResident ? tree3DManager_.GetBucketCapacity() : 0u;
 			cullInput.mesh3DMaxDist = has3DResident ? mesh3DMaxDist : 0.0f;
-			cullInput.mesh3DFadeWidth = mesh3DFadeWidth;
-			cullInput.enableImpostors = drawImpostors;
+			cullInput.mesh3DFadeWidth = cullMesh3DFadeWidth;
+			cullInput.enableImpostors = hasFarTreePass;
 			cullInput.enableMesh3D = has3DResident;
 			cullInput.maxRenderDistance = effectiveTreeMaxDist;
 			cullInput.minRenderDistance = 0.0f;
@@ -5347,13 +5649,14 @@ void StreamLOD::RenderWorldPass(
 			}
 
 			if (treesCulled && isPrimaryView) {
-				SubmitVisibilityReadback(ctx, currentFrame, has3DResident, drawImpostors, isDepthPrepass);
+				SubmitVisibilityReadback(ctx, currentFrame, has3DResident, hasFarTreePass, isDepthPrepass);
 			}
 
 			if (isDepthPrepass && treesCulled) {
 				prepassCullValid_ = true;
 				prepassHas3D_ = has3DResident;
 				prepassDrawImpostors_ = drawImpostors;
+				prepassDrawSurfels_ = drawSurfels;
 				prepassCrossFadeStart_ = crossFadeStart;
 				prepassCrossFadeInvWidth_ = crossFadeInvWidth;
 				prepassCrossFadeEnd_ = crossFadeEnd;
@@ -5384,7 +5687,7 @@ void StreamLOD::RenderWorldPass(
 		settings.EnableDistantGrassLOD &&
 		distantGrassManager_.IsReady() &&
 		terrainManager_.IsAtlasReady();
-	const bool anythingToDraw = (drawTerrain && !drewTerrainInPrepass) || (staticsCulled && drawStatics) || (treesCulled && (has3DResident || drawImpostors)) || drawGrass;
+	const bool anythingToDraw = (drawTerrain && !drewTerrainInPrepass) || (staticsCulled && drawStatics) || (treesCulled && (has3DResident || drawImpostors || drawSurfels)) || drawGrass;
 	bool drewSuccessfully = drewTerrainInPrepass;
 	if (anythingToDraw || wantPostDeferred) {
 		const streamlod::host::WeatherFogSnapshot fog = isDepthPrepass
@@ -5589,7 +5892,7 @@ void StreamLOD::RenderWorldPass(
 				tr.cellFadeCB = cellFadeCB_->CB();
 				tr.perFrameCB = activePerFrame;
 				tr.instancesSRV = treeCullPipeline_.GetInstancesSRV();
-				tr.impostorMetaSRV = drawImpostors ? impostorBaker_.GetModelMetaSRV() : nullptr;
+				tr.impostorMetaSRV = drawSurfels ? surfelBaker_.GetModelMetaSRV() : (drawImpostors ? impostorBaker_.GetModelMetaSRV() : nullptr);
 				tr.anisoWrapSampler = anisoWrapSampler_.get();
 				tr.linearSampler = linearSampler_.get();
 				tr.rsSolid = rsStateSolid_.get();
@@ -5602,6 +5905,7 @@ void StreamLOD::RenderWorldPass(
 				tr.enableFrustumCull = settings.EnableFrustumCulling;
 				tr.cameraPos = { cam->world.translate.x, cam->world.translate.y, cam->world.translate.z };
 				tr.max3DDistance = (crossFadeEnd > 1.0f) ? crossFadeEnd : settings.MaxRenderDistance;
+				tr.skipFoliageSubmeshes = isHybridSurfelMode && drawSurfels;
 				(void)tree3DManager_.Render(ctx, tr);
 				if (isPrimaryView) {
 					globals::profiler->EndPass();
@@ -5611,7 +5915,78 @@ void StreamLOD::RenderWorldPass(
 				}
 			}
 
-			// Pass 3 (Milestone 1a): Far octahedral tree impostors (1 single indirect draw call for all distant forests!).
+			// Pass 3a (Phase 2A): Stochastic Deferred 2D Gaussian Surfel Tree LOD (1 DrawInstancedIndirect call).
+			if (treesCulled && drawSurfels) {
+				streamlod::adapter::SurfelDrawParamsCB scb{};
+				scb.surfelScale = std::clamp(settings.SurfelScale, 0.5f, 2.0f);
+				scb.alphaBoost = std::clamp(settings.SurfelAlphaBoost, 0.6f, 2.0f);
+				scb.lodThinStartDist = 28000.0f;
+				scb.lodThinEndDist = std::max(64000.0f, effectiveTreeMaxDist * 0.65f);
+				scb.maxSurfelsPerTree = std::clamp(settings.SurfelBudgetPerTree, 64u, 512u);
+				scb.minFarSurfels = std::min(24u, scb.maxSurfelsPerTree);
+				scb.drawFlags =
+					((isHybridSurfelMode && has3DResident) ? 1u : 0u) |
+					(settings.SurfelTemporalJitter ? 2u : 0u);
+				scb.grazingTiltStrength = 0.45f;
+				scb.minScreenRadiusPx = isPrimaryView ? 0.85f : 1.5f;
+				scb.projScale = projScale;
+				surfelBaker_.UpdateDrawParams(scb);
+
+				if (surfelBaker_.GetDrawParamsCB() &&
+					surfelBaker_.GetIndirectArgsBuffer() &&
+					surfelBaker_.PrepareIndirectDrawArgs(
+						ctx,
+						treeCullPipeline_.GetIndirectArgsBuffer(),
+						scb.maxSurfelsPerTree)) {
+					ctx->RSSetState(rsStateDoubleSided_.get());
+					ctx->IASetIndexBuffer(nullptr, DXGI_FORMAT_UNKNOWN, 0u);
+
+					ID3D11Buffer* surfelCB[1]{ surfelBaker_.GetDrawParamsCB() };
+					ID3D11ShaderResourceView* vsSRVs[5]{
+						treeCullPipeline_.GetInstancesSRV(),
+						treeCullPipeline_.GetVisibleIndicesSRV(),
+						surfelBaker_.GetModelMetaSRV(),
+						surfelBaker_.GetSurfelPoolSRV(),
+						has3DResident ? tree3DManager_.GetBucketsSRV() : nullptr
+					};
+					ID3D11SamplerState* psSamplers[1]{ linearSampler_.get() };
+
+					ctx->VSSetShader(surfelVS, nullptr, 0);
+					ctx->VSSetConstantBuffers(0, 1, renderCB);
+					ctx->VSSetConstantBuffers(1, 1, surfelCB);
+					ctx->VSSetConstantBuffers(2, 1, cellFadeBuf);
+					ctx->VSSetConstantBuffers(5, 1, sharedCB);
+					ctx->VSSetConstantBuffers(12, 1, perFrameCB);
+					ctx->VSSetShaderResources(0, 5, vsSRVs);
+
+					ctx->PSSetShader(surfelPS, nullptr, 0);
+					ctx->PSSetConstantBuffers(0, 1, renderCB);
+					ctx->PSSetConstantBuffers(1, 1, surfelCB);
+					ctx->PSSetConstantBuffers(4, 3, hostPSCBs);
+					ctx->PSSetConstantBuffers(12, 1, perFrameCB);
+					ctx->PSSetSamplers(0, 1, psSamplers);
+
+					{
+						if (isPrimaryView && globals::profiler)
+							globals::profiler->BeginPass(isDepthPrepass ? "StreamLOD::TreeDepth" : "StreamLOD::TreeDraw");
+						ctx->DrawInstancedIndirect(surfelBaker_.GetIndirectArgsBuffer(), 0u);
+						if (isPrimaryView) {
+							if (globals::profiler)
+								globals::profiler->EndPass();
+							lastSurfelDraws_ += 1u;
+							lastFrameDrawCalls_ += 1u;
+						}
+					}
+
+					ID3D11ShaderResourceView* nullSRVs[5]{ nullptr, nullptr, nullptr, nullptr, nullptr };
+					ID3D11Buffer* nullCB[1]{ nullptr };
+					ctx->VSSetShaderResources(0, 5, nullSRVs);
+					ctx->VSSetConstantBuffers(1, 1, nullCB);
+					ctx->PSSetConstantBuffers(1, 1, nullCB);
+				}
+			}
+
+			// Pass 3b (Milestone 1a): Far octahedral tree impostors (1 single indirect draw call for all distant forests!).
 			if (treesCulled && drawImpostors) {
 				ctx->RSSetState(rsStateDoubleSided_.get());
 				ctx->IASetIndexBuffer(quadIndexBuf_.get(), DXGI_FORMAT_R16_UINT, 0u);
@@ -5745,7 +6120,7 @@ void StreamLOD::RenderWorldPass(
 		*outHas3D = has3DResident;
 	}
 	if (outDrawImpostors) {
-		*outDrawImpostors = drawImpostors;
+		*outDrawImpostors = drawImpostors || drawSurfels;
 	}
 
 	if (isPrimaryView && globals::game::stateUpdateFlags) {

@@ -23,9 +23,11 @@
 #include "StreamLOD/GpuDistantVfxManager.h"
 #include "StreamLOD/GpuImpostorBaker.h"
 #include "StreamLOD/GpuStaticObjectManager.h"
+#include "StreamLOD/GpuSurfelBaker.h"
 #include "StreamLOD/GpuTerrainManager.h"
 #include "StreamLOD/GpuTree3DManager.h"
 #include "StreamLOD/HostBridge.h"
+#include "StreamLOD/WorldSceneProxy.h"
 #include "streamlod/AdaptiveLodController.h"
 #include "streamlod/BosSwapCatalog.h"
 #include "streamlod/BsaArchive.h"
@@ -84,6 +86,13 @@ public:
 		High = 2         // 1024x1024 sheet, 12x12 grid (~3.33 MB/tree)
 	};
 
+	enum class TreeLodVisualMode : uint32_t
+	{
+		OctahedralImpostors = 0,   // Classic 360-degree octahedral impostor sheets [Default]
+		GaussianSurfels = 1,       // Stochastic deferred 2D Gaussian Surfel foliage + trunk surfels
+		HybridMeshPlusSurfels = 2  // Simplified 3D woody trunk meshes + volumetric 2D Gaussian Surfel canopies
+	};
+
 	struct Settings
 	{
 		bool Enabled = true;
@@ -112,6 +121,15 @@ public:
 		float Tree3DTriangleRatio = 0.35f;
 		uint32_t MaxTree3DModels = 96u; // 0 = Unlimited (all unique models in active worldspace)
 		bool RenderTree3DInReflections = false;
+
+		// Phase 2A — Stochastic Deferred 2D Gaussian Surfel Foliage LODs & Shared World Scene Proxy
+		uint32_t TreeFarLodMode = static_cast<uint32_t>(TreeLodVisualMode::OctahedralImpostors);
+		uint32_t SurfelBudgetPerTree = 256u;     // Target surfels per unique tree NIF (128 / 256 / 512)
+		float SurfelScale = 1.0f;                // User 2D Gaussian radius scale multiplier (0.5..2.0)
+		float SurfelAlphaBoost = 1.15f;          // Opacity scale before stochastic blue-noise alpha test
+		bool SurfelTemporalJitter = true;        // Spatio-temporal frame jitter (best with TAA/DLSS/FSR)
+		bool EnableWorldSceneProxy = true;       // Expose CDLOD terrain + coarse world proxy to GI/DXR
+		float WorldSceneProxyRadius = 65536.0f;  // Camera-centered radius for coarse world proxy primitives
 
 		// Milestone 2 — GPU Terrain Geometry Clipmap (CDLOD) + RVT + Global Macro Atlas
 		bool EnableTerrainLOD = true;
@@ -202,6 +220,8 @@ public:
 	Settings settings{};
 
 	virtual void DrawSettings() override;
+	virtual bool HasDebugSection() const override { return true; }
+	virtual void DrawDebugSection() override;
 	virtual void LoadSettings(json& o_json) override;
 	virtual void SaveSettings(json& o_json) override;
 	virtual void RestoreDefaultSettings() override;
@@ -247,6 +267,21 @@ public:
 
 	/** @brief Summed GPU time (ms) of all active StreamLOD::* profiler passes (for Performance Overlay). */
 	[[nodiscard]] float GetLastFrameGpuTimeMs() const;
+
+	/**
+	 * @brief Returns a stable, zero-copy snapshot of StreamLOD's shared WorldSceneProxy.
+	 *
+	 * Consumed by Phase 2A `RadianceCascadesGI` (far-field terrain heightfield, RVT albedo, and
+	 * coarse proxy primitives) and Phase 3 DXR BLAS/TLAS builders (resident Mega-VB/IB mesh refs).
+	 */
+	[[nodiscard]] streamlod::WorldSceneProxySnapshot GetWorldSceneProxy() const noexcept
+	{
+		if (!loaded || !settings.Enabled || !settings.EnableWorldSceneProxy ||
+			!worldProxyExteriorActive_ || activeWorldspaceId_ == streamlod::kInvalidFormId) {
+			return {};
+		}
+		return worldSceneProxy_.GetSnapshot();
+	}
 
 	/** @brief Hooks for suppressing vanilla `.btt` distant trees and running StreamLOD's depth prepass. */
 	struct Hooks
@@ -458,9 +493,15 @@ private:
 	bool EnsureTestSceneUploaded(ID3D11Device* device);
 	void RebuildTestSceneAround(const streamlod::Vec3& anchor);
 	streamlod::adapter::ImpostorBakeConfig BuildBakerConfig() const;
+	streamlod::adapter::SurfelBakeConfig BuildSurfelConfig() const;
 	streamlod::adapter::Tree3DConfig BuildTree3DConfig() const;
 	streamlod::adapter::TerrainConfig BuildTerrainConfig() const;
 	streamlod::adapter::StaticObjectConfig BuildStaticObjectConfig() const;
+	[[nodiscard]] bool IsSurfelModeActive() const noexcept
+	{
+		return settings.TreeFarLodMode == static_cast<uint32_t>(TreeLodVisualMode::GaussianSurfels) ||
+		       settings.TreeFarLodMode == static_cast<uint32_t>(TreeLodVisualMode::HybridMeshPlusSurfels);
+	}
 
 	void ApplyAutotestSettings(const json& mergedJson);
 	void TickAutotest();
@@ -486,18 +527,23 @@ private:
 	ID3D11VertexShader* GetTree3DVS();
 	ID3D11PixelShader* GetTree3DPS(bool deferredPass, bool reverseZ);
 	ID3D11PixelShader* GetTree3DDepthPS(bool reverseZ);
+	ID3D11VertexShader* GetGaussianSurfelVS();
+	ID3D11PixelShader* GetGaussianSurfelPS(bool deferredPass, bool reverseZ);
+	ID3D11PixelShader* GetGaussianSurfelDepthPS(bool reverseZ);
 	void ClearPixelShaderCache();
 
 	// GPU pipelines
 	streamlod::adapter::GpuCullPipeline treeCullPipeline_{};
 	streamlod::adapter::GpuCullPipeline testCullPipeline_{};
 	streamlod::adapter::GpuImpostorBaker impostorBaker_{};
+	streamlod::adapter::GpuSurfelBaker surfelBaker_{};
 	streamlod::adapter::GpuTree3DManager tree3DManager_{};
 	streamlod::adapter::GpuTerrainManager terrainManager_{};
 	streamlod::adapter::GpuStaticObjectManager staticObjectManager_{};
 	streamlod::adapter::GpuDistantLightManager distantLightManager_{};
 	streamlod::adapter::GpuDistantVfxManager distantVfxManager_{};
 	streamlod::adapter::GpuDistantGrassManager distantGrassManager_{};
+	streamlod::adapter::WorldSceneProxy worldSceneProxy_{};
 	HiZPyramid localHiZ_{};
 
 	// Shared D3D11 resources
@@ -555,6 +601,10 @@ private:
 	ID3D11PixelShader* tree3DPSDeferred_ = nullptr;
 	ID3D11PixelShader* tree3DPSForward_ = nullptr;
 	ID3D11PixelShader* tree3DPSDepth_ = nullptr;
+	ID3D11VertexShader* surfelVS_ = nullptr;
+	ID3D11PixelShader* surfelPSDeferred_ = nullptr;
+	ID3D11PixelShader* surfelPSForward_ = nullptr;
+	ID3D11PixelShader* surfelPSDepth_ = nullptr;
 	bool cachedPSReverseZ_ = false;
 
 	// Background world-index discovery state
@@ -576,10 +626,12 @@ private:
 	streamlod::BosApplyStats activeStaticBosStats_{};
 	bool worldspaceDirty_ = false;
 	bool bakerConfigDirty_ = false;
+	bool surfelConfigDirty_ = false;
 	bool tree3DConfigDirty_ = false;
 	bool terrainConfigDirty_ = false;
 	bool staticConfigDirty_ = false;
 	bool staticLodSuppressionReady_ = false;
+	bool worldProxyExteriorActive_ = false;
 
 	// Smooth padded active-cell attach-overlap & detach fade tracking
 	std::unordered_map<int64_t, CellAttachState> cellAttachStates_;
@@ -601,6 +653,7 @@ private:
 	bool prepassStaticCullValid_ = false;
 	bool prepassHas3D_ = false;
 	bool prepassDrawImpostors_ = false;
+	bool prepassDrawSurfels_ = false;
 	bool prepassHasStatics_ = false;
 	float prepassTimer_ = 0.0f;
 	uint32_t prepassDitherFrame_ = 0u;
@@ -632,6 +685,7 @@ private:
 	uint32_t lastStaticDraws_ = 0u;
 	uint32_t lastTree3DDraws_ = 0u;
 	uint32_t lastImpostorDraws_ = 0u;
+	uint32_t lastSurfelDraws_ = 0u;
 	uint32_t lastVfxDraws_ = 0u;
 	uint32_t lastLightDraws_ = 0u;
 	uint32_t lastGrassDraws_ = 0u;

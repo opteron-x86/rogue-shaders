@@ -82,6 +82,7 @@ struct Tree3DRenderInput
 	bool enableFrustumCull = false;
 	Vec3 cameraPos{};
 	float max3DDistance = 0.0f;
+	bool skipFoliageSubmeshes = false;  // HybridMeshPlusSurfels: draw crisp opaque 3D woody trunks only while GaussianSurfels draw canopies
 };
 
 struct Tree3DConfig

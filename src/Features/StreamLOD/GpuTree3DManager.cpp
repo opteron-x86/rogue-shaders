@@ -1359,6 +1359,10 @@ bool GpuTree3DManager::Render(ID3D11DeviceContext* ctx, const Tree3DRenderInput&
 		if (sub.bucketIndex < bucketVisibleScratch_.size() && bucketVisibleScratch_[sub.bucketIndex] == 0u) {
 			continue;
 		}
+		if (input.skipFoliageSubmeshes &&
+			((sub.materialFlags & (TreeMeshMaterialFlags::AlphaTest | TreeMeshMaterialFlags::Foliage)) != 0u)) {
+			continue;
+		}
 
 		const int ds = ((sub.materialFlags & TreeMeshMaterialFlags::DoubleSided) != 0u) ? 1 : 0;
 		if (ds != lastDoubleSided) {
