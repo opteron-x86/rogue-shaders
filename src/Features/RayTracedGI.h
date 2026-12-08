@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -149,6 +150,9 @@ public:
 
 	/** @brief Returns true when DXR 1.1 Inline Ray Tracing executed on the most recent frame. */
 	bool IsDXRActive() const { return dxrActiveThisFrame; }
+
+	/** @brief Returns the human-readable reason DXR 1.1 fell back to software on the latest frame, or empty when active. */
+	const std::string& GetDXRFallbackReason() const noexcept { return dxrFallbackReason; }
 
 	/** @brief Live SHaRC occupancy telemetry read back asynchronously from GPU. */
 	struct SharcStatsSnapshot
@@ -382,7 +386,6 @@ private:
 		const std::vector<RTLight>& a_lights,
 		ID3D11ShaderResourceView* a_normalRoughnessSRV,
 		ID3D11ShaderResourceView* a_albedoSRV,
-		ID3D11ShaderResourceView* a_hiZSRV,
 		ID3D11ShaderResourceView* a_motionVectorSRV,
 		ID3D11ShaderResourceView* a_prevDepthSRV,
 		ID3D11ShaderResourceView* a_nrcSRV,
@@ -404,6 +407,7 @@ private:
 	bool externalDenoiserUsedThisFrame = false;
 	bool nrcActiveThisFrame = false;
 	uint32_t activeLightCountThisFrame = 0u;
+	std::string dxrFallbackReason;
 
 	SharcStatsSnapshot sharcStats{};
 	std::vector<RTLight> activeLightsCPU;

@@ -205,16 +205,8 @@
 		}
 	}
 
-	// 3. Optional Online NRC full-screen multi-bounce fallback blend on smooth surfaces
-	if ((Flags & kFlagHasNRC) != 0u && NrcBlendStrength > 1e-4) {
-		float2 frameScale = FrameDim * RcpTexDim;
-		float3 nrcRad = max(SanitizeFloat3(NRCRadianceTexture.SampleLevel(SamplerLinearClamp, viewportUV * frameScale, 0.0).rgb), 0.0);
-		if (any(nrcRad > 1e-4)) {
-			float3 nrcYCoCg = RGBToYCoCg(CompressRadiance(nrcRad * (GIStrength * NrcBlendStrength * 0.5)));
-			shY += EvaluateSH2(normalWS) * (nrcYCoCg.x * kPi);
-			coCgSum += nrcYCoCg.yz * GISaturation;
-		}
-	}
+	// Note: Optional Online NRC multi-bounce radiance is injected strictly on verified secondary
+	// ray hits inside ShadeHitPoint() (never added as a raw primary-pixel screen glow).
 
 	EnforceL1SHRealizability(shY, coCgSum, normalWS);
 

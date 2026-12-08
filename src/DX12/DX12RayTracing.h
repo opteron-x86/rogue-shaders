@@ -6,6 +6,7 @@
 #include <d3d12.h>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <unordered_map>
 #include <vector>
 #include <winrt/base.h>
@@ -39,9 +40,9 @@ class DX12RayTracing
 public:
 	static constexpr uint32_t kProxyGridDim = 64u;
 	static constexpr uint32_t kProxyQuadDim = kProxyGridDim - 1u;
-	static constexpr uint32_t kMaxTLASInstances = 384u;
-	static constexpr uint32_t kMaxCoarseProxyInstances = 256u;
-	static constexpr uint32_t kMaxStaticBlasCache = 48u;
+	static constexpr uint32_t kMaxTLASInstances = 512u;
+	static constexpr uint32_t kMaxCoarseProxyInstances = 384u;
+	static constexpr uint32_t kMaxStaticBlasCache = 96u;
 	static constexpr uint32_t kMaxStaticBuildsPerFrame = 2u;
 	static constexpr uint32_t kMaxStaticTrianglesPerMesh = 16384u;
 	static constexpr uint32_t kDefaultBudgetMB = 64u;
@@ -122,6 +123,7 @@ public:
 		float4 cameraData{ 0.0f, 0.0f, 0.0f, 0.0f };
 		float4x4 cameraViewProjInverse{};
 		bool reverseZ = false;
+		bool isInterior = false;
 		bool useWorldSceneProxy = true;
 		uint32_t frameIndex = 0u;
 		uint32_t memoryBudgetMB = kDefaultBudgetMB;
@@ -138,10 +140,15 @@ public:
 		bool tlasValid = false;
 		bool hasNearFieldBlas = false;
 		bool hasTerrainBlas = false;
+		bool worldProxyValid = false;
+		bool inInterior = false;
 		uint32_t blasCount = 0u;
 		uint32_t staticBlasCount = 0u;
 		uint32_t cachedStaticMeshCount = 0u;
 		uint32_t instanceCount = 0u;
+		uint32_t nearFieldInstances = 0u;
+		uint32_t terrainInstances = 0u;
+		uint32_t staticInstances = 0u;
 		uint32_t nearFieldTriangles = 0u;
 		uint32_t terrainTriangles = 0u;
 		uint32_t staticTriangles = 0u;
@@ -214,6 +221,9 @@ public:
 	/** @brief Returns a thread-safe snapshot of live acceleration structure and VRAM telemetry. */
 	Stats GetStats() const;
 
+	/** @brief Returns the most recent initialization or TLAS build failure reason, or empty when healthy. */
+	std::string GetLastError() const;
+
 private:
 	DX12RayTracing() = default;
 	~DX12RayTracing();
@@ -258,6 +268,7 @@ private:
 		uint64_t geometryBytes = 0u;
 		uint64_t blasBytes = 0u;
 		uint32_t lastUsedFrame = 0u;
+		uint32_t lastTlasFrame = 0u;
 		uint32_t builtFrame = 0u;
 		bool built = false;
 		bool needsBuild = false;
@@ -387,6 +398,8 @@ private:
 	std::vector<CachedCoarseProxy> cachedCoarseProxies;
 	winrt::com_ptr<ID3D11Buffer> d3d11StagingBuf;
 	uint32_t d3d11StagingCapacity = 0u;
+	bool loggedCoarseReadbackWarning = false;
 
+	std::string lastError;
 	Stats stats{};
 };

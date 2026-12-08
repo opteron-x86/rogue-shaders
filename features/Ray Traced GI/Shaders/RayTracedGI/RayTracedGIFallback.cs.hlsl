@@ -491,13 +491,27 @@ void EnforceL1SH(inout float4 shY, inout float2 coCg, float3 normalWS)
 
 		if (hit) {
 			int2 hitPx = clamp(int2(hitUV * FrameDim), int2(0, 0), maxFull);
-			float3 hitNVS = SafeNorm(GBuffer::DecodeNormal(NormalRoughnessTexture.Load(int3(hitPx, 0)).xy), float3(0.0, 0.0, -1.0));
+			float3 hitNG = NormalRoughnessTexture.Load(int3(hitPx, 0)).xyz;
+			float3 hitNVS = SafeNorm(GBuffer::DecodeNormal(hitNG.xy), float3(0.0, 0.0, -1.0));
 			float3 hitNWS = SafeNorm(mul(FrameBuffer::CameraViewInverse, float4(hitNVS, 0.0)).xyz, -rayDir);
 			float frontMask = saturate(-dot(hitNWS, rayDir) * 0.75 + 0.25);
 			sampleRad = RadianceTexture.SampleLevel(SamplerLinearClamp, hitUV * frameScale, 0.0) * frontMask;
 			float aoRad = clamp(MaxRayDistance * 0.12, 96.0, 512.0);
 			sampleOcc = saturate(1.0 - hitT / aoRad);
 			sampleOcc *= sampleOcc;
+
+			// Optional Online NRC multi-bounce injection strictly on verified non-sky indirect hits
+			if ((Flags & kFlagHasNRC) != 0u && NrcBlendStrength > 1e-4) {
+				float hitStdZ = FrameBuffer::ToStandardDepth(DepthTexture.Load(int3(hitPx, 0)).x);
+				if (hitStdZ < 1.0 - kSkyDepthEpsilon) {
+					float3 hitAlbedo = AlbedoTexture.Load(int3(hitPx, 0)).rgb;
+					float hitRoughness = clamp(1.0 - hitNG.z, 0.04, 1.0);
+					float nrcDistFade = 1.0 - smoothstep(4096.0, 16384.0, hitT);
+					float3 nrcRad = max(SanitizeF3(NRCRadianceTexture.SampleLevel(SamplerLinearClamp, hitUV * frameScale, 0.0).rgb), 0.0);
+					float bounceScale = Math::INV_PI * saturate(SharcBounceWeight) * lerp(0.35, 1.0, hitRoughness) * lerp(0.35, 1.0, sampleOcc) * nrcDistFade * saturate(NrcBlendStrength);
+					sampleRad += hitAlbedo * nrcRad * bounceScale;
+				}
+			}
 		} else {
 			float terrT;
 			float3 terrRad;
@@ -570,15 +584,8 @@ void EnforceL1SH(inout float4 shY, inout float2 coCg, float3 normalWS)
 		}
 	}
 
-	// Optional Online NRC multi-bounce blend
-	if ((Flags & kFlagHasNRC) != 0u && NrcBlendStrength > 1e-4) {
-		float3 nrcRad = max(SanitizeF3(NRCRadianceTexture.SampleLevel(SamplerLinearClamp, viewportUV * frameScale, 0.0).rgb), 0.0);
-		if (any(nrcRad > 1e-4)) {
-			float3 nrcYCoCg = Color::RGBToYCoCg(CompressRad(nrcRad * (GIStrength * NrcBlendStrength * 0.5)));
-			shY += SphericalHarmonics::Evaluate(normalWS) * (nrcYCoCg.x * Math::PI);
-			coCgSum += nrcYCoCg.yz * GISaturation;
-		}
-	}
+	// Note: Optional Online NRC multi-bounce radiance is blended strictly into verified indirect
+	// ray hits above (never added as a raw primary-pixel screen glow).
 
 	EnforceL1SH(shY, coCgSum, normalWS);
 

@@ -20,8 +20,8 @@ namespace
 
 	constexpr float kTerrainHalfExtent = 16384.0f;  // +/- 16384 Skyrim units (~234m) centered on snapped camera XY
 	constexpr float kTerrainSnapStep = 512.0f;      // 1 grid cell = 32768 / 64 = 512 units
-	constexpr float kCoarseProxyMaxDistSq = 48000.0f * 48000.0f;
-	constexpr float kStaticMeshMaxDistSq = 32000.0f * 32000.0f;
+	constexpr float kCoarseProxyMaxDist = 65536.0f;
+	constexpr float kStaticMeshMaxDist = 65536.0f;
 
 	struct PackedStaticVertexPrefix
 	{
@@ -72,7 +72,7 @@ namespace
 
 	// Converts a row-vector SimpleMath::Matrix (WorldSceneProxy representativeTransform)
 	// into a DXR column-vector 3x4 row-major transform in camera-relative world space.
-	void FillCameraRelativeTransform(float (&a_out)[3][4], const float4x4& a_worldMat, const float4& a_camPosAbs) noexcept
+	bool FillCameraRelativeTransform(float (&a_out)[3][4], const float4x4& a_worldMat, const float4& a_camPosAbs) noexcept
 	{
 		a_out[0][0] = a_worldMat._11;
 		a_out[0][1] = a_worldMat._21;
@@ -88,6 +88,19 @@ namespace
 		a_out[2][1] = a_worldMat._23;
 		a_out[2][2] = a_worldMat._33;
 		a_out[2][3] = a_worldMat._43 - a_camPosAbs.z;
+
+		for (int r = 0; r < 3; ++r) {
+			for (int c = 0; c < 4; ++c) {
+				if (!std::isfinite(a_out[r][c]))
+					return false;
+			}
+		}
+
+		// Reject degenerate zero-scale basis rows that would corrupt BVH AABBs.
+		const float row0Sq = a_out[0][0] * a_out[0][0] + a_out[0][1] * a_out[0][1] + a_out[0][2] * a_out[0][2];
+		const float row1Sq = a_out[1][0] * a_out[1][0] + a_out[1][1] * a_out[1][1] + a_out[1][2] * a_out[1][2];
+		const float row2Sq = a_out[2][0] * a_out[2][0] + a_out[2][1] * a_out[2][1] + a_out[2][2] * a_out[2][2];
+		return row0Sq > 1e-6f && row1Sq > 1e-6f && row2Sq > 1e-6f;
 	}
 
 	void BuildUnitIcosahedron(std::array<float3, 12>& a_outVerts, std::array<uint32_t, 60>& a_outIndices) noexcept
@@ -166,44 +179,63 @@ bool DX12RayTracing::Initialize()
 {
 	std::scoped_lock lock(stateMutex);
 
-	if (available)
-		return true;
-	if (initAttempted)
-		return false;
-	initAttempted = true;
-
 	auto* bridge = DX12Bridge::GetSingleton();
 	if (!bridge || !bridge->IsReady()) {
-		logger::info("[DX12RayTracing] DX12Bridge not ready; inline ray tracing disabled (software hybrid fallback active)");
+		lastError = "DX12Bridge not ready";
 		return false;
 	}
 
 	const auto& caps = bridge->GetCapabilities();
 	ID3D12Device5* device5 = bridge->GetDevice5();
 	if (!caps.dxr11 || !caps.sm66 || !device5) {
-		logger::info("[DX12RayTracing] Hardware DXR 1.1 unavailable (dxr11={}, sm66={}, device5={}); using software hybrid fallback",
+		if (!initAttempted) {
+			initAttempted = true;
+			logger::info("[DX12RayTracing] Hardware DXR 1.1 unavailable (dxr11={}, sm66={}, device5={}); using software hybrid fallback",
+				caps.dxr11, caps.sm66, device5 != nullptr);
+		}
+		lastError = std::format("GPU lacks DXR 1.1 / SM 6.6 (dxr11={}, sm66={}, device5={})",
 			caps.dxr11, caps.sm66, device5 != nullptr);
 		return false;
 	}
 
+	// Recover proxy compute PSO cleanly after ClearShaderCache() / RestoreDefaultSettings().
+	if (available) {
+		if (proxyPipelineReady)
+			return true;
+		if (!EnsureProxyComputePipeline(device5)) {
+			logger::warn("[DX12RayTracing] Proxy geometry compute pipeline reload failed ({})", lastError);
+			return false;
+		}
+		lastError.clear();
+		return true;
+	}
+
+	if (initAttempted)
+		return false;
+	initAttempted = true;
+
 	auto* shaderCache = DX12ShaderCache::GetSingleton();
 	if (!shaderCache || !shaderCache->EnsureInitialized()) {
+		lastError = "Runtime DXC (dxcompiler.dll) unavailable";
 		logger::info("[DX12RayTracing] Runtime DXC (dxcompiler.dll) unavailable; inline ray tracing disabled (software hybrid fallback active)");
 		return false;
 	}
 
 	if (!EnsureProxyComputePipeline(device5)) {
-		logger::warn("[DX12RayTracing] Proxy geometry compute pipeline failed; inline ray tracing disabled");
+		logger::warn("[DX12RayTracing] Proxy geometry compute pipeline failed ({}); inline ray tracing disabled", lastError);
 		return false;
 	}
 
 	if (!CreateStaticResources(device5)) {
+		if (lastError.empty())
+			lastError = "Static acceleration structure resource allocation failed";
 		logger::warn("[DX12RayTracing] Static acceleration structure resource allocation failed; inline ray tracing disabled");
 		return false;
 	}
 
 	available = true;
 	stats.dxrAvailable = true;
+	lastError.clear();
 	RecomputeMemoryStatsLocked();
 	logger::info("[DX12RayTracing] DXR 1.1 Inline Ray Tracing (RayQuery) ready on '{}' (budget={} MB)",
 		caps.adapterName, memoryBudgetBytes / (1024ull * 1024ull));
@@ -239,6 +271,7 @@ void DX12RayTracing::Shutdown(bool a_waitForGpu)
 	cachedCoarseProxies.clear();
 	d3d11StagingBuf = nullptr;
 	d3d11StagingCapacity = 0u;
+	loggedCoarseReadbackWarning = false;
 
 	tlasBuffer = nullptr;
 	tlasBytes = 0u;
@@ -282,6 +315,7 @@ void DX12RayTracing::Shutdown(bool a_waitForGpu)
 	lastProxyRevision = 0u;
 	lastTerrainRevision = 0u;
 	hasLastTerrainSnap = false;
+	lastError.clear();
 	stats = {};
 }
 
@@ -313,6 +347,7 @@ void DX12RayTracing::ClearShaderCache()
 	proxyRootSig = nullptr;
 	proxyPipelineReady = false;
 	proxyPipelineAttempted = false;
+	lastError.clear();
 	if (!available)
 		initAttempted = false;
 }
@@ -367,6 +402,12 @@ DX12RayTracing::Stats DX12RayTracing::GetStats() const
 	return stats;
 }
 
+std::string DX12RayTracing::GetLastError() const
+{
+	std::scoped_lock lock(stateMutex);
+	return lastError;
+}
+
 bool DX12RayTracing::EnsureBuffer12(
 	ID3D12Device* a_device,
 	winrt::com_ptr<ID3D12Resource>& a_outBuf,
@@ -416,8 +457,9 @@ bool DX12RayTracing::EnsureScratchBuffer(ID3D12Device5* a_device, uint64_t a_req
 			allocBytes,
 			D3D12_HEAP_TYPE_DEFAULT,
 			D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-			D3D12_RESOURCE_STATE_COMMON,
+			D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
 			L"DX12RayTracing::ScratchBuffer")) {
+		lastError = "Scratch buffer allocation failed";
 		return false;
 	}
 	scratchBuffer = std::move(newScratch);
@@ -456,24 +498,32 @@ bool DX12RayTracing::EnsureProxyComputePipeline(ID3D12Device5* a_device)
 	winrt::com_ptr<ID3DBlob> errorBlob;
 	HRESULT hr = D3DX12SerializeVersionedRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1_1, serializedSig.put(), errorBlob.put());
 	if (FAILED(hr) || !serializedSig) {
+		lastError = std::format("Proxy root signature serialization failed (0x{:08X})", static_cast<uint32_t>(hr));
 		logger::error("[DX12RayTracing] Failed to serialize proxy root signature (HRESULT: 0x{:08X})", static_cast<uint32_t>(hr));
 		return false;
 	}
 
 	hr = a_device->CreateRootSignature(0u, serializedSig->GetBufferPointer(), serializedSig->GetBufferSize(), IID_PPV_ARGS(proxyRootSig.put()));
 	if (FAILED(hr) || !proxyRootSig) {
+		lastError = std::format("Proxy CreateRootSignature failed (0x{:08X})", static_cast<uint32_t>(hr));
 		logger::error("[DX12RayTracing] CreateRootSignature for proxy builder failed (HRESULT: 0x{:08X})", static_cast<uint32_t>(hr));
 		return false;
 	}
 	proxyRootSig->SetName(L"DX12RayTracing::ProxyRootSignature");
 
 	auto* shaderCache = DX12ShaderCache::GetSingleton();
+	if (!shaderCache || !shaderCache->EnsureInitialized()) {
+		lastError = "Runtime DXC unavailable for BuildProxyGeometry_SM66";
+		proxyRootSig = nullptr;
+		return false;
+	}
 	const DX12ShaderBlob dxilBlob = shaderCache->CompileFromFile(
 		L"Data\\Shaders\\RayTracedGI\\BuildProxyGeometry_SM66.cs.hlsl",
 		"main",
 		"cs_6_6",
 		{});
 	if (!dxilBlob.IsValid()) {
+		lastError = "BuildProxyGeometry_SM66.cs.hlsl DXC compile failed";
 		logger::warn("[DX12RayTracing] BuildProxyGeometry_SM66.cs.hlsl failed to compile via DXC");
 		proxyRootSig = nullptr;
 		return false;
@@ -481,6 +531,7 @@ bool DX12RayTracing::EnsureProxyComputePipeline(ID3D12Device5* a_device)
 
 	proxyPSO = shaderCache->CreateComputePipelineState(proxyRootSig.get(), dxilBlob, L"DX12RayTracing::ProxyBuildPSO", a_device);
 	if (!proxyPSO) {
+		lastError = "BuildProxyGeometry_SM66 CreateComputePipelineState failed";
 		proxyRootSig = nullptr;
 		return false;
 	}
@@ -492,6 +543,7 @@ bool DX12RayTracing::EnsureProxyComputePipeline(ID3D12Device5* a_device)
 		heapDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
 		hr = a_device->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(proxyDescHeap.put()));
 		if (FAILED(hr) || !proxyDescHeap) {
+			lastError = std::format("Proxy descriptor heap creation failed (0x{:08X})", static_cast<uint32_t>(hr));
 			proxyPSO = nullptr;
 			proxyRootSig = nullptr;
 			return false;
@@ -750,8 +802,15 @@ void DX12RayTracing::StageCoarsePrimitivesFromD3D11(const FrameSceneInput& a_inp
 	a_input.d3d11Context->CopySubresourceRegion(d3d11StagingBuf.get(), 0u, 0u, 0u, 0u, srcBuf.get(), 0u, &box);
 
 	D3D11_MAPPED_SUBRESOURCE mapped{};
-	if (FAILED(a_input.d3d11Context->Map(d3d11StagingBuf.get(), 0u, D3D11_MAP_READ, 0u, &mapped)) || !mapped.pData)
+	const HRESULT mapHr = a_input.d3d11Context->Map(d3d11StagingBuf.get(), 0u, D3D11_MAP_READ, 0u, &mapped);
+	if (FAILED(mapHr) || !mapped.pData) {
+		if (!loggedCoarseReadbackWarning) {
+			loggedCoarseReadbackWarning = true;
+			logger::warn("[DX12RayTracing] Staging readback of Dynamic LOD coarse proxies failed (count={}, HRESULT=0x{:08X})",
+				count, static_cast<uint32_t>(mapHr));
+		}
 		return;
+	}
 
 	const auto* srcPrims = static_cast<const streamlod::WorldProxyPrimitive*>(mapped.pData);
 	cachedCoarseProxies.clear();
@@ -802,11 +861,17 @@ void DX12RayTracing::StageStaticMeshesFromD3D11(const FrameSceneInput& a_input)
 		if (ref.indexCount / 3u > kMaxStaticTrianglesPerMesh)
 			continue;
 
-		const float dx = ref.representativeTransform._41 - a_input.cameraPosAbs.x;
-		const float dy = ref.representativeTransform._42 - a_input.cameraPosAbs.y;
-		const float dz = ref.representativeTransform._43 - a_input.cameraPosAbs.z;
+		float probeXform[3][4];
+		if (!FillCameraRelativeTransform(probeXform, ref.representativeTransform, a_input.cameraPosAbs))
+			continue;
+
+		const float boundRadius = std::max(ref.boundCenterRadius.w, 16.0f);
+		const float dx = probeXform[0][3];
+		const float dy = probeXform[1][3];
+		const float dz = probeXform[2][3];
 		const float distSq = dx * dx + dy * dy + dz * dz;
-		if (distSq > kStaticMeshMaxDistSq)
+		const float maxAllow = kStaticMeshMaxDist + boundRadius;
+		if (distSq > maxAllow * maxAllow)
 			continue;
 
 		StaticMeshKey key{
@@ -821,6 +886,7 @@ void DX12RayTracing::StageStaticMeshesFromD3D11(const FrameSceneInput& a_input)
 			it->second.lastUsedFrame = a_input.frameIndex;
 			it->second.representativeTransform = ref.representativeTransform;
 			it->second.albedoEmissive = ref.albedoEmissive;
+			it->second.boundingRadius = boundRadius;
 			continue;
 		}
 
@@ -935,8 +1001,14 @@ void DX12RayTracing::PrepareStageFromD3D11(const FrameSceneInput& a_input)
 	const uint32_t clampedBudget = std::clamp(a_input.memoryBudgetMB, kMinBudgetMB, kMaxBudgetMB);
 	memoryBudgetBytes = static_cast<uint64_t>(clampedBudget) * 1024ull * 1024ull;
 
-	if (!a_input.useWorldSceneProxy || !a_input.worldProxy.valid) {
+	if (!a_input.useWorldSceneProxy) {
 		cachedCoarseProxies.clear();
+		pendingStaticUploads.clear();
+		return;
+	}
+	if (a_input.isInterior || !a_input.worldProxy.valid) {
+		// Retain cached exterior BLASes & coarse proxies across transient non-interior frames
+		// (e.g. map/menu overlays) and keep exterior geometry off-TLAS while inside interiors.
 		pendingStaticUploads.clear();
 		return;
 	}
@@ -972,13 +1044,14 @@ void DX12RayTracing::EvictStaticBlasToBudget(uint32_t a_currentFrame, uint64_t a
 
 	while (!staticBlasCache.empty() &&
 		   (staticBlasCache.size() >= kMaxStaticBlasCache || currentTotalBytes() + a_extraBytesNeeded > memoryBudgetBytes)) {
-		// Find least-recently-used static BLAS that is safely past the frame ring latency.
+		// Find least-recently-used static BLAS that is safely past both staging and TLAS frame-ring latency.
 		auto victimIt = staticBlasCache.end();
 		uint32_t oldestFrame = UINT32_MAX;
 		for (auto it = staticBlasCache.begin(); it != staticBlasCache.end(); ++it) {
-			if (a_currentFrame >= it->second.lastUsedFrame + kFrameRingSize + 1u &&
-				it->second.lastUsedFrame < oldestFrame) {
-				oldestFrame = it->second.lastUsedFrame;
+			const uint32_t latestRef = std::max(it->second.lastUsedFrame, it->second.lastTlasFrame);
+			if (a_currentFrame >= latestRef + kFrameRingSize + 2u &&
+				latestRef < oldestFrame) {
+				oldestFrame = latestRef;
 				victimIt = it;
 			}
 		}
@@ -1028,8 +1101,10 @@ void DX12RayTracing::RecomputeMemoryStatsLocked()
 bool DX12RayTracing::RecordBuildAccelerationStructures(ID3D12GraphicsCommandList4* a_cmdList, const FrameSceneInput& a_input)
 {
 	std::scoped_lock lock(stateMutex);
-	if (!available || !a_cmdList || !proxyPipelineReady) {
+	if (!available || !a_cmdList) {
 		tlasValid = false;
+		if (lastError.empty())
+			lastError = !available ? "DX12RayTracing unavailable" : "Null DX12 command list";
 		return false;
 	}
 
@@ -1037,6 +1112,14 @@ bool DX12RayTracing::RecordBuildAccelerationStructures(ID3D12GraphicsCommandList
 	ID3D12Device5* device5 = bridge ? bridge->GetDevice5() : nullptr;
 	if (!device5) {
 		tlasValid = false;
+		lastError = "ID3D12Device5 unavailable";
+		return false;
+	}
+
+	if (!proxyPipelineReady && !EnsureProxyComputePipeline(device5)) {
+		tlasValid = false;
+		if (lastError.empty())
+			lastError = "Proxy compute pipeline unavailable";
 		return false;
 	}
 
@@ -1197,7 +1280,7 @@ bool DX12RayTracing::RecordBuildAccelerationStructures(ID3D12GraphicsCommandList
 	}
 
 	// 4. Incrementally rebuild Dynamic LOD terrain heightfield BLAS when snapped cell or terrain revision changes
-	if (a_input.useWorldSceneProxy && a_input.worldProxy.valid && a_input.terrainHeightResource12 && terrainIBUploaded) {
+	if (a_input.useWorldSceneProxy && !a_input.isInterior && a_input.worldProxy.valid && a_input.terrainHeightResource12 && terrainIBUploaded) {
 		const float snapX = std::floor(a_input.cameraPosAbs.x / kTerrainSnapStep) * kTerrainSnapStep;
 		const float snapY = std::floor(a_input.cameraPosAbs.y / kTerrainSnapStep) * kTerrainSnapStep;
 		const bool needTerrainRebuild =
@@ -1371,11 +1454,19 @@ bool DX12RayTracing::RecordBuildAccelerationStructures(ID3D12GraphicsCommandList
 	D3D12_RAYTRACING_INSTANCE_DESC* instDescs = tlasInstanceMapped[ring];
 	RTInstanceInfo* instInfos = instanceInfoMapped[ring];
 	uint32_t instCount = 0u;
+	uint32_t nearFieldInstCount = 0u;
+	uint32_t terrainInstCount = 0u;
+	uint32_t staticInstCount = 0u;
 	uint32_t proxySphereCount = 0u;
 
-	auto pushInstance = [&](D3D12_GPU_VIRTUAL_ADDRESS a_blasAddr, const float (&a_xform)[3][4], uint32_t a_flags, const RTInstanceInfo& a_info) {
+	const bool includeExteriorWorld =
+		a_input.useWorldSceneProxy &&
+		!a_input.isInterior &&
+		(a_input.worldProxy.valid || activeWorldspaceId != 0u);
+
+	auto pushInstance = [&](D3D12_GPU_VIRTUAL_ADDRESS a_blasAddr, const float (&a_xform)[3][4], uint32_t a_flags, const RTInstanceInfo& a_info) -> bool {
 		if (instCount >= kMaxTLASInstances || a_blasAddr == 0ull)
-			return;
+			return false;
 		D3D12_RAYTRACING_INSTANCE_DESC& desc = instDescs[instCount];
 		std::memcpy(desc.Transform, a_xform, sizeof(desc.Transform));
 		desc.InstanceID = instCount;
@@ -1385,6 +1476,7 @@ bool DX12RayTracing::RecordBuildAccelerationStructures(ID3D12GraphicsCommandList
 		desc.AccelerationStructure = a_blasAddr;
 		instInfos[instCount] = a_info;
 		++instCount;
+		return true;
 	};
 
 	// Instance 0: Near-field depth-surface proxy (always camera-relative identity)
@@ -1400,11 +1492,12 @@ bool DX12RayTracing::RecordBuildAccelerationStructures(ID3D12GraphicsCommandList
 		info.flags = kFlagDoubleSided;
 		info.roughness = 0.85f;
 		info.boundingRadius = 24000.0f;
-		pushInstance(nearFieldBlas->GetGPUVirtualAddress(), xform, D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE, info);
+		if (pushInstance(nearFieldBlas->GetGPUVirtualAddress(), xform, D3D12_RAYTRACING_INSTANCE_FLAG_NONE, info))
+			++nearFieldInstCount;
 	}
 
 	// Instance 1: Dynamic LOD terrain heightfield patch
-	if (a_input.useWorldSceneProxy && a_input.worldProxy.valid && terrainBlasBuilt && terrainBlas && hasLastTerrainSnap) {
+	if (includeExteriorWorld && terrainBlasBuilt && terrainBlas && hasLastTerrainSnap) {
 		float xform[3][4];
 		FillIdentityTransform(
 			xform,
@@ -1420,22 +1513,46 @@ bool DX12RayTracing::RecordBuildAccelerationStructures(ID3D12GraphicsCommandList
 		info.flags = kFlagDoubleSided;
 		info.roughness = 0.92f;
 		info.boundingRadius = kTerrainHalfExtent;
-		pushInstance(terrainBlas->GetGPUVirtualAddress(), xform, D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE, info);
+		if (pushInstance(terrainBlas->GetGPUVirtualAddress(), xform, D3D12_RAYTRACING_INSTANCE_FLAG_NONE, info))
+			++terrainInstCount;
 	}
 
-	// Instances 2..N: Cached Dynamic LOD static meshes
-	if (a_input.useWorldSceneProxy && a_input.worldProxy.valid) {
-		for (const auto& [key, entry] : staticBlasCache) {
-			if (!entry.built || !entry.blasBuffer || instCount >= kMaxTLASInstances)
-				continue;
-			const float dx = entry.representativeTransform._41 - a_input.cameraPosAbs.x;
-			const float dy = entry.representativeTransform._42 - a_input.cameraPosAbs.y;
-			const float dz = entry.representativeTransform._43 - a_input.cameraPosAbs.z;
-			if (dx * dx + dy * dy + dz * dz > kStaticMeshMaxDistSq)
-				continue;
-
+	// Instances 2..N: ALL resident Dynamic LOD static meshes within camera range (sorted nearest-first)
+	if (includeExteriorWorld && !staticBlasCache.empty()) {
+		struct RankedStatic
+		{
+			StaticBlasEntry* entry;
+			float sortDist;
 			float xform[3][4];
-			FillCameraRelativeTransform(xform, entry.representativeTransform, a_input.cameraPosAbs);
+		};
+		std::vector<RankedStatic> rankedStatics;
+		rankedStatics.reserve(staticBlasCache.size());
+
+		for (auto& [key, entry] : staticBlasCache) {
+			if (!entry.built || !entry.blasBuffer)
+				continue;
+			RankedStatic item{};
+			if (!FillCameraRelativeTransform(item.xform, entry.representativeTransform, a_input.cameraPosAbs))
+				continue;
+			const float dx = item.xform[0][3];
+			const float dy = item.xform[1][3];
+			const float dz = item.xform[2][3];
+			const float distSq = dx * dx + dy * dy + dz * dz;
+			const float maxAllow = kStaticMeshMaxDist + entry.boundingRadius;
+			if (distSq > maxAllow * maxAllow)
+				continue;
+			item.entry = &entry;
+			item.sortDist = std::sqrt(distSq) - entry.boundingRadius;
+			rankedStatics.push_back(item);
+		}
+
+		std::sort(rankedStatics.begin(), rankedStatics.end(),
+			[](const RankedStatic& a, const RankedStatic& b) { return a.sortDist < b.sortDist; });
+
+		for (const auto& item : rankedStatics) {
+			if (instCount >= kMaxTLASInstances)
+				break;
+			auto& entry = *item.entry;
 			RTInstanceInfo info{};
 			info.albedoR = entry.albedoEmissive.x;
 			info.albedoG = entry.albedoEmissive.y;
@@ -1445,12 +1562,15 @@ bool DX12RayTracing::RecordBuildAccelerationStructures(ID3D12GraphicsCommandList
 			info.flags = kFlagDoubleSided | ((entry.albedoEmissive.w > 1e-3f) ? kFlagEmissive : 0u);
 			info.roughness = 0.8f;
 			info.boundingRadius = entry.boundingRadius;
-			pushInstance(entry.blasBuffer->GetGPUVirtualAddress(), xform, D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE, info);
+			if (pushInstance(entry.blasBuffer->GetGPUVirtualAddress(), item.xform, D3D12_RAYTRACING_INSTANCE_FLAG_NONE, info)) {
+				entry.lastTlasFrame = a_input.frameIndex;
+				++staticInstCount;
+			}
 		}
 	}
 
-	// Remaining instances: Closest Dynamic LOD coarse proxy spheres (shared icosahedron BLAS)
-	if (a_input.useWorldSceneProxy && a_input.worldProxy.valid && icosahedronBlasBuilt && icoBlas && !cachedCoarseProxies.empty()) {
+	// Remaining instances: Closest / highest solid-angle Dynamic LOD coarse proxy spheres (shared icosahedron BLAS)
+	if (includeExteriorWorld && icosahedronBlasBuilt && icoBlas && !cachedCoarseProxies.empty()) {
 		struct ScoredProxy
 		{
 			uint32_t idx;
@@ -1464,7 +1584,8 @@ bool DX12RayTracing::RecordBuildAccelerationStructures(ID3D12GraphicsCommandList
 			const float dy = p.centerY - a_input.cameraPosAbs.y;
 			const float dz = p.centerZ - a_input.cameraPosAbs.z;
 			const float distSq = dx * dx + dy * dy + dz * dz;
-			if (distSq > kCoarseProxyMaxDistSq)
+			const float maxAllow = kCoarseProxyMaxDist + p.radius;
+			if (distSq > maxAllow * maxAllow)
 				continue;
 			// Prioritize visually large angular occluders (radius / distance)
 			const float score = (p.radius * p.radius) / std::max(distSq, 256.0f);
@@ -1499,8 +1620,8 @@ bool DX12RayTracing::RecordBuildAccelerationStructures(ID3D12GraphicsCommandList
 				info.flags = (p.emissive > 1e-3f) ? kFlagEmissive : kFlagNone;
 				info.roughness = 0.88f;
 				info.boundingRadius = p.radius;
-				pushInstance(icoAddr, xform, D3D12_RAYTRACING_INSTANCE_FLAG_NONE, info);
-				++proxySphereCount;
+				if (pushInstance(icoAddr, xform, D3D12_RAYTRACING_INSTANCE_FLAG_NONE, info))
+					++proxySphereCount;
 			}
 		}
 	}
@@ -1508,11 +1629,19 @@ bool DX12RayTracing::RecordBuildAccelerationStructures(ID3D12GraphicsCommandList
 	if (instCount == 0u) {
 		tlasValid = false;
 		activeInstanceCount = 0u;
+		stats.instanceCount = 0u;
+		stats.nearFieldInstances = 0u;
+		stats.terrainInstances = 0u;
+		stats.staticInstances = 0u;
+		stats.proxySphereInstances = 0u;
+		stats.worldProxyValid = a_input.worldProxy.valid;
+		stats.inInterior = a_input.isInterior;
+		lastError = "TLAS build produced 0 instances (near-field depth BLAS not ready)";
 		RecomputeMemoryStatsLocked();
 		return false;
 	}
 
-	// 7. Build TLAS & insert UAV barrier so downstream RayQuery passes read coherent BVH nodes
+	// 7. Build TLAS & insert full UAV barrier so downstream RayQuery passes read coherent BVH nodes
 	D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC tlasDesc{};
 	tlasDesc.Inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
 	tlasDesc.Inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
@@ -1523,13 +1652,19 @@ bool DX12RayTracing::RecordBuildAccelerationStructures(ID3D12GraphicsCommandList
 	tlasDesc.ScratchAccelerationStructureData = scratchBuffer->GetGPUVirtualAddress();
 
 	a_cmdList->BuildRaytracingAccelerationStructure(&tlasDesc, 0u, nullptr);
-	EmitUavBarrier(a_cmdList, tlasBuffer.get());
+	EmitUavBarrier(a_cmdList, nullptr);
 
 	lastSubmittedRingIndex = ring;
 	activeInstanceCount = instCount;
 	tlasValid = true;
+	lastError.clear();
 	stats.instanceCount = instCount;
+	stats.nearFieldInstances = nearFieldInstCount;
+	stats.terrainInstances = terrainInstCount;
+	stats.staticInstances = staticInstCount;
 	stats.proxySphereInstances = proxySphereCount;
+	stats.worldProxyValid = a_input.worldProxy.valid;
+	stats.inInterior = a_input.isInterior;
 	++stats.totalBuilds;
 	RecomputeMemoryStatsLocked();
 	return true;

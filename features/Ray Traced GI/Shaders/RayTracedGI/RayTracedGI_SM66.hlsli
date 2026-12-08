@@ -725,12 +725,14 @@ float3 ShadeHitPoint(
 	float3 hitNormalEst = -rayDirWS;
 	float3 hitAlbedo = float3(0.25, 0.25, 0.25);
 	float hitEmissive = 0.0;
+	float hitRoughness = 0.85;
 	uint hitKind = 0u;
 
 	if (instanceId < InstanceCount) {
 		RTInstanceInfo info = InstanceInfoBuffer[instanceId];
 		hitAlbedo = info.albedo;
 		hitEmissive = info.emissive;
+		hitRoughness = clamp(info.roughness, 0.04, 1.0);
 		hitKind = info.kind;
 	}
 
@@ -749,8 +751,10 @@ float3 ShadeHitPoint(
 			float surfLinZ = StandardDepthToLinear(surfStdZ);
 			float relDiff = abs(hitLinZ - surfLinZ) / max(hitLinZ, 16.0);
 			if (relDiff < 0.14) {
-				float3 hitNormalVS = DecodeGBufferNormalVS(NormalRoughnessTexture.Load(int3(px, 0)).xy);
+				float3 hitNG = NormalRoughnessTexture.Load(int3(px, 0)).xyz;
+				float3 hitNormalVS = DecodeGBufferNormalVS(hitNG.xy);
 				hitNormalEst = SafeNormalize(mul(CameraViewInverse, float4(hitNormalVS, 0.0)).xyz, -rayDirWS);
+				hitRoughness = clamp(1.0 - hitNG.z, 0.04, 1.0);
 				float frontMask = saturate(-dot(hitNormalEst, rayDirWS) * 0.75 + 0.25);
 				float3 screenRad = RadianceTexture.SampleLevel(SamplerLinearClamp, proj.xy * frameScale, 0.0);
 				directRad = screenRad * frontMask;
@@ -777,20 +781,28 @@ float3 ShadeHitPoint(
 
 	// Persistent world-space SHaRC lookup for multi-bounce indirect lighting
 	float3 multiBounce = 0.0;
+	const float hitDist = length(hitPosCamRel);
 	if (querySharcForBounce && SharcEnabled != 0u && SharcBounceWeight > 1e-4) {
 		float3 hitPosAbs = hitPosCamRel + CameraPosAbsAndTime.xyz;
 		float3 cachedRad;
 		uint cachedSamples;
-		if (SharcQueryRadiance(hitPosAbs, hitNormalEst, length(hitPosCamRel), rngJitter, cachedRad, cachedSamples)) {
+		if (SharcQueryRadiance(hitPosAbs, hitNormalEst, hitDist, rngJitter, cachedRad, cachedSamples)) {
 			float confidence = saturate(float(cachedSamples) * 0.25);
 			multiBounce = hitAlbedo * cachedRad * (SharcBounceWeight * confidence);
 		}
 	}
 
-	// Optional Online Neural Radiance Cache (Milestone 3.3) secondary bounce injection
-	if ((Flags & kFlagHasNRC) != 0u && NrcBlendStrength > 1e-4 && all(proj.xy >= 0.0) && all(proj.xy <= 1.0)) {
-		float3 nrcRad = max(SanitizeFloat3(NRCRadianceTexture.SampleLevel(SamplerLinearClamp, proj.xy * frameScale, 0.0).rgb), 0.0);
-		multiBounce = lerp(multiBounce, hitAlbedo * nrcRad, saturate(NrcBlendStrength));
+	// Optional Online Neural Radiance Cache (Milestone 3.3) secondary bounce injection.
+	// Strictly gated to depth-verified non-sky indirect ray hits (never primary pixels or sky),
+	// attenuated by hit albedo, roughness, bounce weight, and distance fade.
+	if (querySharcForBounce && usedScreenRadiance && (Flags & kFlagHasNRC) != 0u && NrcBlendStrength > 1e-4) {
+		float nrcDistFade = 1.0 - smoothstep(4096.0, 16384.0, hitDist);
+		if (nrcDistFade > 1e-3) {
+			float3 nrcRad = max(SanitizeFloat3(NRCRadianceTexture.SampleLevel(SamplerLinearClamp, proj.xy * frameScale, 0.0).rgb), 0.0);
+			float bounceScale = kInvPi * saturate(SharcBounceWeight) * lerp(0.35, 1.0, hitRoughness) * nrcDistFade;
+			float3 nrcBounce = hitAlbedo * nrcRad * bounceScale;
+			multiBounce = lerp(multiBounce, nrcBounce, saturate(NrcBlendStrength));
+		}
 	}
 
 	return CompressRadiance(directRad + multiBounce);

@@ -142,6 +142,58 @@ namespace
 		return true;
 	}
 
+	DXGI_FORMAT ResolveConcreteFormat(DXGI_FORMAT a_resourceFmt, DXGI_FORMAT a_srvFmt) noexcept
+	{
+		if (a_srvFmt != DXGI_FORMAT_UNKNOWN)
+			return a_srvFmt;
+		switch (a_resourceFmt) {
+		case DXGI_FORMAT_R32_TYPELESS:
+			return DXGI_FORMAT_R32_FLOAT;
+		case DXGI_FORMAT_R16_TYPELESS:
+			return DXGI_FORMAT_R16_UNORM;
+		case DXGI_FORMAT_R16G16_TYPELESS:
+			return DXGI_FORMAT_R16G16_FLOAT;
+		case DXGI_FORMAT_R16G16B16A16_TYPELESS:
+			return DXGI_FORMAT_R16G16B16A16_FLOAT;
+		case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+			return DXGI_FORMAT_R10G10B10A2_UNORM;
+		case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+			return DXGI_FORMAT_R8G8B8A8_UNORM;
+		case DXGI_FORMAT_R32G32_TYPELESS:
+			return DXGI_FORMAT_R32G32_FLOAT;
+		case DXGI_FORMAT_R32G32B32A32_TYPELESS:
+			return DXGI_FORMAT_R32G32B32A32_FLOAT;
+		default:
+			return a_resourceFmt;
+		}
+	}
+
+	void CopyTexture2DMip0Safe(
+		ID3D11DeviceContext* a_ctx,
+		ID3D11Texture2D* a_dst,
+		ID3D11Texture2D* a_src,
+		const D3D11_TEXTURE2D_DESC& a_srcDesc)
+	{
+		if (!a_ctx || !a_dst || !a_src)
+			return;
+		D3D11_TEXTURE2D_DESC dstDesc{};
+		a_dst->GetDesc(&dstDesc);
+		if (dstDesc.Width == a_srcDesc.Width &&
+			dstDesc.Height == a_srcDesc.Height &&
+			dstDesc.MipLevels == a_srcDesc.MipLevels &&
+			dstDesc.ArraySize == a_srcDesc.ArraySize &&
+			dstDesc.Format == a_srcDesc.Format) {
+			a_ctx->CopyResource(a_dst, a_src);
+			return;
+		}
+		const UINT copyW = std::min(dstDesc.Width, a_srcDesc.Width);
+		const UINT copyH = std::min(dstDesc.Height, a_srcDesc.Height);
+		if (copyW == 0u || copyH == 0u)
+			return;
+		D3D11_BOX srcBox{ 0u, 0u, 0u, copyW, copyH, 1u };
+		a_ctx->CopySubresourceRegion(a_dst, 0u, 0u, 0u, 0u, a_src, 0u, &srcBox);
+	}
+
 	void TransitionBuf12(
 		ID3D12GraphicsCommandList* a_cmdList,
 		ID3D12Resource* a_res,
@@ -165,10 +217,11 @@ struct RayTracedGI::DX12PipelineResources
 	static_assert(offsetof(globals::FrameBuffer, CameraViewProjInverse) == 32u * 16u);
 
 	static constexpr uint32_t kFrameRing = 3u;
-	static constexpr uint32_t kSrvCount = 12u;
+	// t0 (SceneTLAS) is bound as an inline Root SRV; t1..t11 live in the SRV descriptor table.
+	static constexpr uint32_t kSrvTableCount = 11u;
 	static constexpr uint32_t kUavCount = 10u;
-	static constexpr uint32_t kSliceStride = kSrvCount + kUavCount;  // 22 descriptors per slice
-	static constexpr uint32_t kSlicesPerFrame = 2u;                  // Slice 0: Update/ReSTIR/ResolveCache, Slice 1: GIResolve
+	static constexpr uint32_t kSliceStride = kSrvTableCount + kUavCount;  // 21 descriptors per slice
+	static constexpr uint32_t kSlicesPerFrame = 2u;                       // Slice 0: Update/ReSTIR/ResolveCache, Slice 1: GIResolve
 	static constexpr uint32_t kTotalDescriptors = kFrameRing * kSlicesPerFrame * kSliceStride;
 
 	winrt::com_ptr<ID3D12RootSignature> rootSignature;
@@ -208,16 +261,16 @@ struct RayTracedGI::DX12PipelineResources
 	uint32_t reservoirPixelCapacity = 0u;
 	uint32_t reservoirHistIdx = 0u;
 
-	// Dummy 1x1 black texture bound on t10 when Online NRC is inactive
+	// Zero-initialized 1x1 black texture bound on unused/optional SRV slots (t5 HiZ placeholder, t6 MV fallback, t10 NRC fallback)
 	winrt::com_ptr<ID3D12Resource> dummyBlackTex;
+	winrt::com_ptr<ID3D12Resource> dummyBlackUpload;
 	bool dummyBlackCleared = false;
 
-	// Shared D3D11 <-> D3D12 textures
+	// Shared D3D11 <-> D3D12 textures (always single-plane concrete formats; never typeless multi-plane depth)
 	DX12SharedTexture depthR32Tex;
 	DX12SharedTexture normalRoughnessTex;
 	DX12SharedTexture albedoTex;
 	DX12SharedTexture radianceTex;
-	DX12SharedTexture hiZTex;
 	DX12SharedTexture motionVectorTex;
 	DX12SharedTexture prevDepthTex;
 	DX12SharedTexture nrcTex;
@@ -233,7 +286,6 @@ struct RayTracedGI::DX12PipelineResources
 	TextureKey normalKey{};
 	TextureKey albedoKey{};
 	TextureKey radianceKey{};
-	TextureKey hiZKey{};
 	TextureKey mvKey{};
 	TextureKey prevDepthKey{};
 	TextureKey nrcKey{};
@@ -245,10 +297,17 @@ struct RayTracedGI::DX12PipelineResources
 	TextureKey outSpecKey{};
 
 	uint64_t lastTerrainRevisionCopied = 0u;
+	bool terrainHeightCopied = false;
 	bool pipelineAttempted = false;
 	bool pipelineReady = false;
 	bool sharcInitialized = false;
 	bool interopFailed = false;
+	uint32_t lastInteropFailFullW = 0u;
+	uint32_t lastInteropFailFullH = 0u;
+	uint32_t lastInteropFailTraceW = 0u;
+	uint32_t lastInteropFailTraceH = 0u;
+	std::string lastPipelineError;
+	std::string lastInteropError;
 
 	~DX12PipelineResources()
 	{
@@ -292,6 +351,7 @@ struct RayTracedGI::DX12PipelineResources
 		reservoirPixelCapacity = 0u;
 		reservoirHistIdx = 0u;
 
+		dummyBlackUpload = nullptr;
 		dummyBlackTex = nullptr;
 		dummyBlackCleared = false;
 
@@ -299,7 +359,6 @@ struct RayTracedGI::DX12PipelineResources
 		normalRoughnessTex.Reset();
 		albedoTex.Reset();
 		radianceTex.Reset();
-		hiZTex.Reset();
 		motionVectorTex.Reset();
 		prevDepthTex.Reset();
 		nrcTex.Reset();
@@ -315,7 +374,6 @@ struct RayTracedGI::DX12PipelineResources
 		normalKey = {};
 		albedoKey = {};
 		radianceKey = {};
-		hiZKey = {};
 		mvKey = {};
 		prevDepthKey = {};
 		nrcKey = {};
@@ -334,10 +392,17 @@ struct RayTracedGI::DX12PipelineResources
 		rootSignature = nullptr;
 
 		lastTerrainRevisionCopied = 0u;
+		terrainHeightCopied = false;
 		pipelineAttempted = false;
 		pipelineReady = false;
 		sharcInitialized = false;
 		interopFailed = false;
+		lastInteropFailFullW = 0u;
+		lastInteropFailFullH = 0u;
+		lastInteropFailTraceW = 0u;
+		lastInteropFailTraceH = 0u;
+		lastPipelineError.clear();
+		lastInteropError.clear();
 	}
 
 	bool CreateDefaultBuffer(ID3D12Device* a_device, winrt::com_ptr<ID3D12Resource>& a_out, uint64_t a_bytes, D3D12_RESOURCE_STATES a_initState, const wchar_t* a_name)
@@ -357,23 +422,35 @@ struct RayTracedGI::DX12PipelineResources
 	{
 		if (pipelineReady)
 			return true;
+		if (!a_device) {
+			lastPipelineError = "Null D3D12 device";
+			return false;
+		}
+
+		auto* shaderCache = DX12ShaderCache::GetSingleton();
+		if (!shaderCache || !shaderCache->EnsureInitialized()) {
+			lastPipelineError = "Runtime DXC (dxcompiler.dll) unavailable";
+			return false;
+		}
+
 		if (pipelineAttempted)
 			return false;
 		pipelineAttempted = true;
-
-		if (!a_device)
-			return false;
+		lastPipelineError.clear();
 
 		// Unified root signature shared across SharcUpdate, SharcResolve, RestirDI, and RayTracedGIResolve:
-		// b1 (RayTracedGICB), b12 (PerFrameCB), t0..t11 (12 SRVs), u0..u9 (10 UAVs), s0..s1 (Point/Linear Clamp).
-		CD3DX12_DESCRIPTOR_RANGE1 srvRange(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kSrvCount, 0u, 0u, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE);
+		// b1 (RayTracedGICB), b12 (PerFrameCB), inline root SRV t0 (SceneTLAS GPU VA),
+		// descriptor table t1..t11 (11 Texture2D/StructuredBuffer SRVs), descriptor table u0..u9 (10 UAVs),
+		// s0..s1 (Point/Linear Clamp).
+		CD3DX12_DESCRIPTOR_RANGE1 srvRange(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kSrvTableCount, 1u, 0u, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE);
 		CD3DX12_DESCRIPTOR_RANGE1 uavRange(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kUavCount, 0u, 0u, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE);
 
-		std::array<CD3DX12_ROOT_PARAMETER1, 4> params{};
+		std::array<CD3DX12_ROOT_PARAMETER1, 5> params{};
 		params[0].InitAsConstantBufferView(1u, 0u, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, D3D12_SHADER_VISIBILITY_ALL);
 		params[1].InitAsConstantBufferView(12u, 0u, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, D3D12_SHADER_VISIBILITY_ALL);
-		params[2].InitAsDescriptorTable(1u, &srvRange, D3D12_SHADER_VISIBILITY_ALL);
-		params[3].InitAsDescriptorTable(1u, &uavRange, D3D12_SHADER_VISIBILITY_ALL);
+		params[2].InitAsShaderResourceView(0u, 0u, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE, D3D12_SHADER_VISIBILITY_ALL);
+		params[3].InitAsDescriptorTable(1u, &srvRange, D3D12_SHADER_VISIBILITY_ALL);
+		params[4].InitAsDescriptorTable(1u, &uavRange, D3D12_SHADER_VISIBILITY_ALL);
 
 		std::array<CD3DX12_STATIC_SAMPLER_DESC, 2> samplers{};
 		samplers[0].Init(0u, D3D12_FILTER_MIN_MAG_MIP_POINT, D3D12_TEXTURE_ADDRESS_MODE_CLAMP, D3D12_TEXTURE_ADDRESS_MODE_CLAMP, D3D12_TEXTURE_ADDRESS_MODE_CLAMP);
@@ -386,12 +463,14 @@ struct RayTracedGI::DX12PipelineResources
 		winrt::com_ptr<ID3DBlob> errBlob;
 		HRESULT hr = D3DX12SerializeVersionedRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1_1, sigBlob.put(), errBlob.put());
 		if (FAILED(hr) || !sigBlob) {
+			lastPipelineError = std::format("Root signature serialization failed (0x{:08X})", static_cast<uint32_t>(hr));
 			logger::warn("[RayTracedGI] Root signature serialization failed (HRESULT: 0x{:08X}); using software hybrid fallback", static_cast<uint32_t>(hr));
 			return false;
 		}
 
 		hr = a_device->CreateRootSignature(0u, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(rootSignature.put()));
 		if (FAILED(hr) || !rootSignature) {
+			lastPipelineError = std::format("CreateRootSignature failed (0x{:08X})", static_cast<uint32_t>(hr));
 			logger::warn("[RayTracedGI] CreateRootSignature failed (HRESULT: 0x{:08X}); using software hybrid fallback", static_cast<uint32_t>(hr));
 			return false;
 		}
@@ -408,26 +487,25 @@ struct RayTracedGI::DX12PipelineResources
 			}
 		}
 
-		auto* shaderCache = DX12ShaderCache::GetSingleton();
-		if (!shaderCache || !shaderCache->EnsureInitialized()) {
-			logger::info("[RayTracedGI] Runtime DXC unavailable; using DX11 software hybrid fallback");
-			rootSignature = nullptr;
-			return false;
-		}
-
-		auto compilePso = [&](const wchar_t* a_path, const wchar_t* a_psoName, winrt::com_ptr<ID3D12PipelineState>& a_out) -> bool {
+		auto compilePso = [&](const wchar_t* a_path, const char* a_label, const wchar_t* a_psoName, winrt::com_ptr<ID3D12PipelineState>& a_out) -> bool {
 			const DX12ShaderBlob blob = shaderCache->CompileFromFile(a_path, "main", "cs_6_6", defines);
-			if (!blob.IsValid())
+			if (!blob.IsValid()) {
+				lastPipelineError = std::format("{} DXC compile failed", a_label);
 				return false;
+			}
 			a_out = shaderCache->CreateComputePipelineState(rootSignature.get(), blob, a_psoName, a_device);
-			return a_out != nullptr;
+			if (!a_out) {
+				lastPipelineError = std::format("{} CreateComputePipelineState failed", a_label);
+				return false;
+			}
+			return true;
 		};
 
-		if (!compilePso(L"Data\\Shaders\\RayTracedGI\\SharcUpdate_SM66.cs.hlsl", L"RayTracedGI::SharcUpdatePSO", sharcUpdatePSO) ||
-			!compilePso(L"Data\\Shaders\\RayTracedGI\\SharcResolve_SM66.cs.hlsl", L"RayTracedGI::SharcResolvePSO", sharcResolvePSO) ||
-			!compilePso(L"Data\\Shaders\\RayTracedGI\\RestirDI_SM66.cs.hlsl", L"RayTracedGI::RestirDIPSO", restirDIPSO) ||
-			!compilePso(L"Data\\Shaders\\RayTracedGI\\RayTracedGIResolve_SM66.cs.hlsl", L"RayTracedGI::ResolveGIPSO", resolveGIPSO)) {
-			logger::warn("[RayTracedGI] One or more DX12 SM 6.6 shaders failed to compile; using DX11 software hybrid fallback");
+		if (!compilePso(L"Data\\Shaders\\RayTracedGI\\SharcUpdate_SM66.cs.hlsl", "SharcUpdate_SM66", L"RayTracedGI::SharcUpdatePSO", sharcUpdatePSO) ||
+			!compilePso(L"Data\\Shaders\\RayTracedGI\\SharcResolve_SM66.cs.hlsl", "SharcResolve_SM66", L"RayTracedGI::SharcResolvePSO", sharcResolvePSO) ||
+			!compilePso(L"Data\\Shaders\\RayTracedGI\\RestirDI_SM66.cs.hlsl", "RestirDI_SM66", L"RayTracedGI::RestirDIPSO", restirDIPSO) ||
+			!compilePso(L"Data\\Shaders\\RayTracedGI\\RayTracedGIResolve_SM66.cs.hlsl", "RayTracedGIResolve_SM66", L"RayTracedGI::ResolveGIPSO", resolveGIPSO)) {
+			logger::warn("[RayTracedGI] DX12 SM 6.6 shader/PSO init failed ({}); using DX11 software hybrid fallback", lastPipelineError);
 			sharcUpdatePSO = nullptr;
 			sharcResolvePSO = nullptr;
 			restirDIPSO = nullptr;
@@ -442,7 +520,10 @@ struct RayTracedGI::DX12PipelineResources
 		heapDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
 		hr = a_device->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(descHeap.put()));
 		if (FAILED(hr) || !descHeap) {
+			const std::string err = std::format("CreateDescriptorHeap failed (0x{:08X})", static_cast<uint32_t>(hr));
 			Reset(false);
+			pipelineAttempted = true;
+			lastPipelineError = err;
 			return false;
 		}
 		descHeap->SetName(L"RayTracedGI::DX12DescriptorHeap");
@@ -458,18 +539,22 @@ struct RayTracedGI::DX12PipelineResources
 		const CD3DX12_HEAP_PROPERTIES readbackHeap(D3D12_HEAP_TYPE_READBACK);
 		const D3D12_RANGE emptyRead{ 0u, 0u };
 
+		auto failInit = [&](std::string a_reason) {
+			Reset(false);
+			pipelineAttempted = true;
+			lastPipelineError = std::move(a_reason);
+			logger::warn("[RayTracedGI] DX12 pipeline resource allocation failed ({}); using DX11 software hybrid fallback", lastPipelineError);
+			return false;
+		};
+
 		{
 			const CD3DX12_RESOURCE_DESC cbDesc = CD3DX12_RESOURCE_DESC::Buffer(static_cast<UINT64>(cbSlotStride) * kFrameRing);
-			if (FAILED(a_device->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &cbDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(cbUploadRing.put()))) || !cbUploadRing) {
-				Reset(false);
-				return false;
-			}
+			if (FAILED(a_device->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &cbDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(cbUploadRing.put()))) || !cbUploadRing)
+				return failInit("CB upload ring allocation failed");
 			cbUploadRing->SetName(L"RayTracedGI::DX12CbUploadRing");
 			void* ptr = nullptr;
-			if (FAILED(cbUploadRing->Map(0u, &emptyRead, &ptr)) || !ptr) {
-				Reset(false);
-				return false;
-			}
+			if (FAILED(cbUploadRing->Map(0u, &emptyRead, &ptr)) || !ptr)
+				return failInit("CB upload ring Map failed");
 			cbMapped = static_cast<uint8_t*>(ptr);
 		}
 
@@ -477,23 +562,17 @@ struct RayTracedGI::DX12PipelineResources
 		const uint64_t lightsBytes = static_cast<uint64_t>(kMaxActiveLights) * sizeof(RTLight);
 		for (uint32_t i = 0u; i < kFrameRing; ++i) {
 			const CD3DX12_RESOURCE_DESC lDesc = CD3DX12_RESOURCE_DESC::Buffer(lightsBytes);
-			if (FAILED(a_device->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &lDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(lightsUploadRing[i].put()))) || !lightsUploadRing[i]) {
-				Reset(false);
-				return false;
-			}
+			if (FAILED(a_device->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &lDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(lightsUploadRing[i].put()))) || !lightsUploadRing[i])
+				return failInit("ActiveLights upload ring allocation failed");
 			lightsUploadRing[i]->SetName(std::format(L"RayTracedGI::ActiveLightsUpload[{}]", i).c_str());
 			void* ptr = nullptr;
-			if (FAILED(lightsUploadRing[i]->Map(0u, &emptyRead, &ptr)) || !ptr) {
-				Reset(false);
-				return false;
-			}
+			if (FAILED(lightsUploadRing[i]->Map(0u, &emptyRead, &ptr)) || !ptr)
+				return failInit("ActiveLights upload ring Map failed");
 			lightsMapped[i] = static_cast<RTLight*>(ptr);
 
 			const CD3DX12_RESOURCE_DESC rbDesc = CD3DX12_RESOURCE_DESC::Buffer(16ull);
-			if (FAILED(a_device->CreateCommittedResource(&readbackHeap, D3D12_HEAP_FLAG_NONE, &rbDesc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(sharcStatsReadback[i].put()))) || !sharcStatsReadback[i]) {
-				Reset(false);
-				return false;
-			}
+			if (FAILED(a_device->CreateCommittedResource(&readbackHeap, D3D12_HEAP_FLAG_NONE, &rbDesc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(sharcStatsReadback[i].put()))) || !sharcStatsReadback[i])
+				return failInit("SHaRC stats readback allocation failed");
 			sharcStatsReadback[i]->SetName(std::format(L"RayTracedGI::SharcStatsReadback[{}]", i).c_str());
 			sharcStatsReadbackValid[i] = false;
 		}
@@ -502,18 +581,14 @@ struct RayTracedGI::DX12PipelineResources
 		if (!CreateDefaultBuffer(a_device, sharcKeysBuf, static_cast<uint64_t>(kSharcCapacity) * 8ull, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, L"RayTracedGI::SharcKeys") ||
 			!CreateDefaultBuffer(a_device, sharcAccumBuf, static_cast<uint64_t>(kSharcCapacity) * 16ull, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, L"RayTracedGI::SharcAccum") ||
 			!CreateDefaultBuffer(a_device, sharcResolvedBuf, static_cast<uint64_t>(kSharcCapacity) * 8ull, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, L"RayTracedGI::SharcResolved") ||
-			!CreateDefaultBuffer(a_device, sharcStatsBuf, 16ull, D3D12_RESOURCE_STATE_COMMON, L"RayTracedGI::SharcStats")) {
-			Reset(false);
-			return false;
-		}
+			!CreateDefaultBuffer(a_device, sharcStatsBuf, 16ull, D3D12_RESOURCE_STATE_COMMON, L"RayTracedGI::SharcStats"))
+			return failInit("SHaRC GPU hash buffer allocation failed");
 		sharcStatsState = D3D12_RESOURCE_STATE_COMMON;
 
 		{
 			const CD3DX12_RESOURCE_DESC zeroDesc = CD3DX12_RESOURCE_DESC::Buffer(16ull);
-			if (FAILED(a_device->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &zeroDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(sharcStatsZeroUpload.put()))) || !sharcStatsZeroUpload) {
-				Reset(false);
-				return false;
-			}
+			if (FAILED(a_device->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &zeroDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(sharcStatsZeroUpload.put()))) || !sharcStatsZeroUpload)
+				return failInit("SHaRC zero upload buffer allocation failed");
 			sharcStatsZeroUpload->SetName(L"RayTracedGI::SharcStatsZeroUpload");
 			void* ptr = nullptr;
 			if (SUCCEEDED(sharcStatsZeroUpload->Map(0u, &emptyRead, &ptr)) && ptr) {
@@ -522,25 +597,36 @@ struct RayTracedGI::DX12PipelineResources
 			}
 		}
 
-		// Dummy 1x1 black texture for optional Online NRC slot t10
+		// Zero-initialized 1x1 black texture for optional SRV slots (t5/t6/t10)
 		{
 			const CD3DX12_HEAP_PROPERTIES defaultHeap(D3D12_HEAP_TYPE_DEFAULT);
 			const CD3DX12_RESOURCE_DESC texDesc = CD3DX12_RESOURCE_DESC::Tex2D(DXGI_FORMAT_R16G16B16A16_FLOAT, 1u, 1u, 1u, 1u);
-			if (FAILED(a_device->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &texDesc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(dummyBlackTex.put()))) || !dummyBlackTex) {
-				Reset(false);
-				return false;
-			}
+			if (FAILED(a_device->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &texDesc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(dummyBlackTex.put()))) || !dummyBlackTex)
+				return failInit("Dummy black texture allocation failed");
 			dummyBlackTex->SetName(L"RayTracedGI::DummyBlackTex");
+
+			const CD3DX12_RESOURCE_DESC upDesc = CD3DX12_RESOURCE_DESC::Buffer(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+			if (FAILED(a_device->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &upDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(dummyBlackUpload.put()))) || !dummyBlackUpload)
+				return failInit("Dummy black upload buffer allocation failed");
+			dummyBlackUpload->SetName(L"RayTracedGI::DummyBlackUpload");
+			void* ptr = nullptr;
+			if (SUCCEEDED(dummyBlackUpload->Map(0u, &emptyRead, &ptr)) && ptr) {
+				std::memset(ptr, 0, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+				dummyBlackUpload->Unmap(0u, nullptr);
+			}
+			dummyBlackCleared = false;
 		}
 
 		pipelineReady = true;
 		sharcInitialized = false;
+		lastPipelineError.clear();
 		logger::info("[RayTracedGI] DX12 SM 6.6 Inline Ray Tracing + SHaRC (1M entries) + Histogram-Stratified ReSTIR DI pipeline ready");
 		return true;
 	}
 
-	bool EnsureReservoirs(ID3D12Device* a_device, uint32_t a_traceW, uint32_t a_traceH)
+	bool EnsureReservoirs(ID3D12Device* a_device, uint32_t a_traceW, uint32_t a_traceH, bool& a_outRecreated)
 	{
+		a_outRecreated = false;
 		const uint32_t needed = std::max(1u, a_traceW * a_traceH);
 		if (reservoirBuf[0] && reservoirBuf[1] && reservoirPixelCapacity == needed)
 			return true;
@@ -559,11 +645,13 @@ struct RayTracedGI::DX12PipelineResources
 			reservoirBuf[0] = nullptr;
 			reservoirBuf[1] = nullptr;
 			reservoirPixelCapacity = 0u;
+			lastInteropError = "ReSTIR reservoir buffer allocation failed";
 			return false;
 		}
 		reservoirState = { D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COMMON };
 		reservoirPixelCapacity = needed;
 		reservoirHistIdx = 0u;
+		a_outRecreated = true;
 		return true;
 	}
 
@@ -573,14 +661,18 @@ struct RayTracedGI::DX12PipelineResources
 		const D3D11_TEXTURE2D_DESC& a_srcDesc,
 		DXGI_FORMAT a_srvFormat,
 		UINT a_bindFlags,
-		const char* a_name)
+		const char* a_name,
+		bool* a_outRecreated = nullptr)
 	{
+		if (a_outRecreated)
+			*a_outRecreated = false;
+		const DXGI_FORMAT concreteFmt = ResolveConcreteFormat(a_srcDesc.Format, a_srvFormat);
 		const TextureKey wanted{
 			.width = a_srcDesc.Width,
 			.height = a_srcDesc.Height,
-			.mipLevels = std::max(1u, a_srcDesc.MipLevels),
-			.resourceFormat = a_srcDesc.Format,
-			.srvFormat = a_srvFormat
+			.mipLevels = 1u,
+			.resourceFormat = concreteFmt,
+			.srvFormat = concreteFmt
 		};
 		if (a_tex.IsValid() && a_cachedKey == wanted)
 			return true;
@@ -596,45 +688,40 @@ struct RayTracedGI::DX12PipelineResources
 		D3D11_TEXTURE2D_DESC sharedDesc{};
 		sharedDesc.Width = wanted.width;
 		sharedDesc.Height = wanted.height;
-		sharedDesc.MipLevels = wanted.mipLevels;
+		sharedDesc.MipLevels = 1u;
 		sharedDesc.ArraySize = 1u;
-		sharedDesc.Format = wanted.resourceFormat;
+		sharedDesc.Format = concreteFmt;
 		sharedDesc.SampleDesc = { 1u, 0u };
 		sharedDesc.Usage = D3D11_USAGE_DEFAULT;
 		sharedDesc.BindFlags = a_bindFlags;
 
-		if (!a_tex.Create(sharedDesc, a_name))
+		if (!a_tex.Create(sharedDesc, a_name)) {
+			lastInteropError = std::format("DX11<->DX12 shared texture failed: {} ({}x{}, fmt={})",
+				a_name ? a_name : "unknown", wanted.width, wanted.height, static_cast<uint32_t>(concreteFmt));
 			return false;
+		}
 
 		a_cachedKey = wanted;
+		if (a_outRecreated)
+			*a_outRecreated = true;
 		return true;
 	}
 
 	void WriteDescriptorSlice(
 		ID3D12Device* a_device,
 		uint32_t a_baseSlot,
-		D3D12_GPU_VIRTUAL_ADDRESS a_tlasAddr,
 		ID3D12Resource* a_instInfoRes,
 		uint32_t a_instInfoCount,
 		ID3D12Resource* a_lightsRes,
 		ID3D12Resource* a_inputReservoirRes,
 		ID3D12Resource* a_outputReservoirRes,
+		bool a_hasMotionVectors,
 		bool a_hasNrc)
 	{
 		const D3D12_CPU_DESCRIPTOR_HANDLE cpuStart = descHeap->GetCPUDescriptorHandleForHeapStart();
 		auto slotHandle = [&](uint32_t a_offset) {
 			return CD3DX12_CPU_DESCRIPTOR_HANDLE(cpuStart, static_cast<INT>(a_baseSlot + a_offset), descStride);
 		};
-
-		// t0: RaytracingAccelerationStructure (SceneTLAS)
-		{
-			D3D12_SHADER_RESOURCE_VIEW_DESC tlasSrv{};
-			tlasSrv.Format = DXGI_FORMAT_UNKNOWN;
-			tlasSrv.ViewDimension = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE;
-			tlasSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-			tlasSrv.RaytracingAccelerationStructure.Location = a_tlasAddr;
-			a_device->CreateShaderResourceView(nullptr, &tlasSrv, slotHandle(0u));
-		}
 
 		auto createSrv2D = [&](uint32_t a_slot, ID3D12Resource* a_res, DXGI_FORMAT a_fmt, uint32_t a_mips) {
 			D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
@@ -657,26 +744,32 @@ struct RayTracedGI::DX12PipelineResources
 			a_device->CreateShaderResourceView(a_res, &srv, slotHandle(a_slot));
 		};
 
-		// t1..t6: G-Buffer & Pyramid textures
-		createSrv2D(1u, depthR32Tex.GetResource12(), depthKey.srvFormat, depthKey.mipLevels);
-		createSrv2D(2u, normalRoughnessTex.GetResource12(), normalKey.srvFormat, normalKey.mipLevels);
-		createSrv2D(3u, albedoTex.GetResource12(), albedoKey.srvFormat, albedoKey.mipLevels);
-		createSrv2D(4u, radianceTex.GetResource12(), radianceKey.srvFormat, radianceKey.mipLevels);
-		createSrv2D(5u, hiZTex.GetResource12(), hiZKey.srvFormat, hiZKey.mipLevels);
-		createSrv2D(6u, motionVectorTex.GetResource12(), mvKey.srvFormat, mvKey.mipLevels);
-
-		// t7..t9: Structured buffers (InstanceInfo, ActiveLights, InputReservoirs)
-		createStructuredSrv(7u, a_instInfoRes, std::max(1u, a_instInfoCount), sizeof(DX12RayTracing::RTInstanceInfo));
-		createStructuredSrv(8u, a_lightsRes, kMaxActiveLights, sizeof(RTLight));
-		createStructuredSrv(9u, a_inputReservoirRes, reservoirPixelCapacity, sizeof(RestirReservoir));
-
-		// t10..t11: Optional Online NRC & Previous Frame Linear Depth
-		if (a_hasNrc && nrcTex.IsValid()) {
-			createSrv2D(10u, nrcTex.GetResource12(), nrcKey.srvFormat, nrcKey.mipLevels);
+		// SRV table registers t1..t11 (t0 SceneTLAS is bound via inline Root SRV):
+		// slot 0 -> t1 (DepthTexture), slot 1 -> t2 (NormalRoughness), slot 2 -> t3 (Albedo),
+		// slot 3 -> t4 (Radiance), slot 4 -> t5 (HiZ placeholder), slot 5 -> t6 (MotionVectors)
+		createSrv2D(0u, depthR32Tex.GetResource12(), depthKey.srvFormat, depthKey.mipLevels);
+		createSrv2D(1u, normalRoughnessTex.GetResource12(), normalKey.srvFormat, normalKey.mipLevels);
+		createSrv2D(2u, albedoTex.GetResource12(), albedoKey.srvFormat, albedoKey.mipLevels);
+		createSrv2D(3u, radianceTex.GetResource12(), radianceKey.srvFormat, radianceKey.mipLevels);
+		createSrv2D(4u, dummyBlackTex.get(), DXGI_FORMAT_R16G16B16A16_FLOAT, 1u);
+		if (a_hasMotionVectors && motionVectorTex.IsValid()) {
+			createSrv2D(5u, motionVectorTex.GetResource12(), mvKey.srvFormat, mvKey.mipLevels);
 		} else {
-			createSrv2D(10u, dummyBlackTex.get(), DXGI_FORMAT_R16G16B16A16_FLOAT, 1u);
+			createSrv2D(5u, dummyBlackTex.get(), DXGI_FORMAT_R16G16B16A16_FLOAT, 1u);
 		}
-		createSrv2D(11u, prevDepthTex.GetResource12(), prevDepthKey.srvFormat, prevDepthKey.mipLevels);
+
+		// slot 6 -> t7 (InstanceInfo), slot 7 -> t8 (ActiveLights), slot 8 -> t9 (InputReservoirs)
+		createStructuredSrv(6u, a_instInfoRes, std::max(1u, a_instInfoCount), sizeof(DX12RayTracing::RTInstanceInfo));
+		createStructuredSrv(7u, a_lightsRes, kMaxActiveLights, sizeof(RTLight));
+		createStructuredSrv(8u, a_inputReservoirRes, reservoirPixelCapacity, sizeof(RestirReservoir));
+
+		// slot 9 -> t10 (Optional Online NRC), slot 10 -> t11 (Previous Frame Linear Depth)
+		if (a_hasNrc && nrcTex.IsValid()) {
+			createSrv2D(9u, nrcTex.GetResource12(), nrcKey.srvFormat, nrcKey.mipLevels);
+		} else {
+			createSrv2D(9u, dummyBlackTex.get(), DXGI_FORMAT_R16G16B16A16_FLOAT, 1u);
+		}
+		createSrv2D(10u, prevDepthTex.GetResource12(), prevDepthKey.srvFormat, prevDepthKey.mipLevels);
 
 		// u0..u4: Structured Buffer UAVs
 		auto createStructuredUav = [&](uint32_t a_slot, ID3D12Resource* a_res, uint32_t a_numElements, uint32_t a_stride) {
@@ -686,7 +779,7 @@ struct RayTracedGI::DX12PipelineResources
 			uav.Buffer.FirstElement = 0u;
 			uav.Buffer.NumElements = std::max(1u, a_numElements);
 			uav.Buffer.StructureByteStride = a_stride;
-			a_device->CreateUnorderedAccessView(a_res, nullptr, &uav, slotHandle(kSrvCount + a_slot));
+			a_device->CreateUnorderedAccessView(a_res, nullptr, &uav, slotHandle(kSrvTableCount + a_slot));
 		};
 
 		createStructuredUav(0u, sharcKeysBuf.get(), kSharcCapacity, 8u);
@@ -701,7 +794,7 @@ struct RayTracedGI::DX12PipelineResources
 			uav.Format = a_fmt;
 			uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
 			uav.Texture2D.MipSlice = 0u;
-			a_device->CreateUnorderedAccessView(a_res, nullptr, &uav, slotHandle(kSrvCount + a_slot));
+			a_device->CreateUnorderedAccessView(a_res, nullptr, &uav, slotHandle(kSrvTableCount + a_slot));
 		};
 
 		createUav2D(5u, outRestirDirectTex.GetResource12(), outRestirKey.resourceFormat);
@@ -804,6 +897,10 @@ void RayTracedGI::DrawSettings()
 		                               T(TKEY("backend_dxr11"), "DXR 1.1 Inline RT (SHaRC + ReSTIR DI)") :
 		                               T(TKEY("backend_software"), "Software Hybrid Fallback (DX11 SM 5.0)");
 		ImGui::Text(T(TKEY("active_backend_status"), "Active Backend: %s"), backendLabel);
+
+		if (!dxrActiveThisFrame && !dxrFallbackReason.empty()) {
+			Util::Text::WrappedWarning(T(TKEY("dxr_fallback_reason"), "DXR Fallback Reason: %s"), dxrFallbackReason.c_str());
+		}
 
 		const char* denoiserLabel = externalDenoiserUsedThisFrame ?
 		                                T(TKEY("denoiser_external"), "Universal Denoiser (Connected)") :
@@ -1037,12 +1134,23 @@ void RayTracedGI::DrawDebugSection()
 	                               T(TKEY("backend_software"), "Software Hybrid Fallback (DX11 SM 5.0)");
 	ImGui::Text(T(TKEY("debug_backend"), "Compute Path: %s"), backendLabel);
 
+	if (!dxrActiveThisFrame && !dxrFallbackReason.empty()) {
+		Util::Text::WrappedWarning(T(TKEY("dxr_fallback_reason"), "DXR Fallback Reason: %s"), dxrFallbackReason.c_str());
+	}
+
 	const auto rtStats = DX12RayTracing::GetSingleton()->GetStats();
 	const double usedMB = static_cast<double>(rtStats.blasBytes + rtStats.tlasBytes + rtStats.scratchBytes + rtStats.geometryBytes) / (1024.0 * 1024.0);
 	const double budgetMB = static_cast<double>(rtStats.budgetBytes) / (1024.0 * 1024.0);
 
 	ImGui::Text(T(TKEY("debug_blas_tlas"), "BLAS: %u (%u Dynamic LOD static) | TLAS Instances: %u (%u coarse proxies)"),
 		rtStats.blasCount, rtStats.staticBlasCount, rtStats.instanceCount, rtStats.proxySphereInstances);
+	const char* worldModeLabel = rtStats.inInterior ?
+	                                 T(TKEY("debug_world_interior"), "Interior") :
+	                                 (rtStats.worldProxyValid ?
+											 T(TKEY("debug_world_exterior_proxy"), "Exterior + Dynamic LOD Proxy") :
+											 T(TKEY("debug_world_exterior_cached"), "Exterior (Cached Proxy)"));
+	ImGui::Text(T(TKEY("debug_tlas_breakdown"), "TLAS Breakdown — Near-Field: %u | Terrain: %u | Static: %u | Coarse: %u | Scene: %s"),
+		rtStats.nearFieldInstances, rtStats.terrainInstances, rtStats.staticInstances, rtStats.proxySphereInstances, worldModeLabel);
 	ImGui::Text(T(TKEY("debug_triangles"), "Triangles — Near-Field: %u | Dynamic LOD Terrain: %u | Static: %u"),
 		rtStats.nearFieldTriangles, rtStats.terrainTriangles, rtStats.staticTriangles);
 	ImGui::Text(T(TKEY("debug_rt_vram"), "Acceleration Memory: %.2f / %.0f MB | TLAS Builds: %llu"),
@@ -1372,6 +1480,7 @@ void RayTracedGI::ClearInactiveOutputs()
 	queuedResetHistory = true;
 	queuedResetSharc = true;
 	dxrActiveThisFrame = false;
+	dxrFallbackReason = "Inactive GI backend";
 	externalDenoiserUsedThisFrame = false;
 	nrcActiveThisFrame = false;
 	activeLightCountThisFrame = 0u;
@@ -1537,48 +1646,99 @@ bool RayTracedGI::TryExecuteDX12RayTracedPasses(
 	const std::vector<RTLight>& a_lights,
 	ID3D11ShaderResourceView* a_normalRoughnessSRV,
 	ID3D11ShaderResourceView* a_albedoSRV,
-	ID3D11ShaderResourceView* a_hiZSRV,
 	ID3D11ShaderResourceView* a_motionVectorSRV,
 	ID3D11ShaderResourceView* a_prevDepthSRV,
 	ID3D11ShaderResourceView* a_nrcSRV,
 	const streamlod::WorldSceneProxySnapshot& a_worldProxy)
 {
-	if (!settings.PreferDXR || REL::Module::IsVR())
+	if (!settings.PreferDXR) {
+		dxrFallbackReason = "Prefer DXR 1.1 Inline RT disabled in settings";
 		return false;
-
-	auto* bridge = DX12Bridge::GetSingleton();
-	if (!bridge || !bridge->IsReady() || !bridge->GetCapabilities().dxr11 || !bridge->GetCapabilities().sm66)
-		return false;
-
-	auto* rt = DX12RayTracing::GetSingleton();
-	if (!rt || !rt->Initialize())
-		return false;
-
-	ID3D12Device* dev12 = bridge->GetDevice();
-	auto* ctx11 = globals::d3d::context;
-	if (!dev12 || !ctx11)
-		return false;
-
-	if (!dx12Res)
-		dx12Res = std::make_unique<DX12PipelineResources>();
-	if (dx12Res->interopFailed || !dx12Res->EnsurePipeline(dev12))
-		return false;
-	if (!dx12Res->EnsureReservoirs(dev12, traceWidth, traceHeight)) {
-		dx12Res->interopFailed = true;
+	}
+	if (REL::Module::IsVR()) {
+		dxrFallbackReason = "VR mode uses DX11 software hybrid path";
 		return false;
 	}
 
-	// Extract D3D11 backing textures for interop
-	winrt::com_ptr<ID3D11Texture2D> srcNormal, srcAlbedo, srcHiZ, srcMv, srcPrevDepth, srcNrc, srcTerrainH;
-	D3D11_TEXTURE2D_DESC normalDesc{}, albedoDesc{}, hizDesc{}, mvDesc{}, prevDepthDesc{}, nrcDesc{}, terrainHDesc{};
-	DXGI_FORMAT normalFmt = DXGI_FORMAT_UNKNOWN, albedoFmt = DXGI_FORMAT_UNKNOWN, hizFmt = DXGI_FORMAT_UNKNOWN;
+	auto* ctx11 = globals::d3d::context;
+	auto* dev11 = globals::d3d::device;
+	auto* bridge = DX12Bridge::GetSingleton();
+	if (!bridge) {
+		dxrFallbackReason = "DX12Bridge singleton unavailable";
+		return false;
+	}
+	if (!bridge->IsReady() && dev11 && ctx11)
+		bridge->InitializeFromD3D11(dev11, ctx11);
+	if (!bridge->IsReady()) {
+		dxrFallbackReason = "DX12Bridge failed to initialize from D3D11 device";
+		return false;
+	}
+
+	const auto& caps = bridge->GetCapabilities();
+	if (!caps.dxr11 || !caps.sm66) {
+		dxrFallbackReason = std::format("GPU lacks required DX12 features (DXR 1.1={}, SM 6.6={})", caps.dxr11, caps.sm66);
+		return false;
+	}
+
+	auto* rt = DX12RayTracing::GetSingleton();
+	if (!rt || !rt->Initialize()) {
+		const std::string rtErr = rt ? rt->GetLastError() : std::string();
+		dxrFallbackReason = !rtErr.empty() ? ("DX12RayTracing init failed: " + rtErr) : "DX12RayTracing initialization failed";
+		return false;
+	}
+
+	ID3D12Device* dev12 = bridge->GetDevice();
+	if (!dev12 || !ctx11) {
+		dxrFallbackReason = "Null D3D12 device or D3D11 context";
+		return false;
+	}
+
+	if (!dx12Res)
+		dx12Res = std::make_unique<DX12PipelineResources>();
+
+	if (dx12Res->interopFailed &&
+		(dx12Res->lastInteropFailFullW != fullWidth || dx12Res->lastInteropFailFullH != fullHeight ||
+			dx12Res->lastInteropFailTraceW != traceWidth || dx12Res->lastInteropFailTraceH != traceHeight)) {
+		dx12Res->interopFailed = false;
+		dx12Res->lastInteropError.clear();
+	}
+
+	if (dx12Res->interopFailed) {
+		dxrFallbackReason = !dx12Res->lastInteropError.empty() ? dx12Res->lastInteropError : "DX11<->DX12 shared texture interop unavailable";
+		return false;
+	}
+	if (!dx12Res->EnsurePipeline(dev12)) {
+		dxrFallbackReason = !dx12Res->lastPipelineError.empty() ? dx12Res->lastPipelineError : "DX12 SM 6.6 RTGI pipeline initialization failed";
+		return false;
+	}
+
+	bool reservoirsRecreated = false;
+	if (!dx12Res->EnsureReservoirs(dev12, traceWidth, traceHeight, reservoirsRecreated)) {
+		dx12Res->interopFailed = true;
+		dx12Res->lastInteropFailFullW = fullWidth;
+		dx12Res->lastInteropFailFullH = fullHeight;
+		dx12Res->lastInteropFailTraceW = traceWidth;
+		dx12Res->lastInteropFailTraceH = traceHeight;
+		dxrFallbackReason = !dx12Res->lastInteropError.empty() ? dx12Res->lastInteropError : "ReSTIR reservoir buffer allocation failed";
+		return false;
+	}
+
+	// Extract D3D11 backing textures for interop (only concrete single-plane resources; depth always comes from texDepthR32Fallback)
+	winrt::com_ptr<ID3D11Texture2D> srcNormal, srcAlbedo, srcMv, srcPrevDepth, srcNrc, srcTerrainH;
+	D3D11_TEXTURE2D_DESC normalDesc{}, albedoDesc{}, mvDesc{}, prevDepthDesc{}, nrcDesc{}, terrainHDesc{};
+	DXGI_FORMAT normalFmt = DXGI_FORMAT_UNKNOWN, albedoFmt = DXGI_FORMAT_UNKNOWN;
 	DXGI_FORMAT mvFmt = DXGI_FORMAT_UNKNOWN, prevDepthFmt = DXGI_FORMAT_UNKNOWN, nrcFmt = DXGI_FORMAT_UNKNOWN, terrainHFmt = DXGI_FORMAT_UNKNOWN;
 
-	if (!ExtractTexture2DFromSRV(a_normalRoughnessSRV, srcNormal, normalDesc, normalFmt) ||
-		!ExtractTexture2DFromSRV(a_albedoSRV, srcAlbedo, albedoDesc, albedoFmt) ||
-		!ExtractTexture2DFromSRV(a_hiZSRV, srcHiZ, hizDesc, hizFmt) ||
-		!ExtractTexture2DFromSRV(a_motionVectorSRV, srcMv, mvDesc, mvFmt) ||
-		!ExtractTexture2DFromSRV(a_prevDepthSRV, srcPrevDepth, prevDepthDesc, prevDepthFmt)) {
+	if (!ExtractTexture2DFromSRV(a_normalRoughnessSRV, srcNormal, normalDesc, normalFmt)) {
+		dxrFallbackReason = "Failed to extract D3D11 NormalRoughness texture from SRV";
+		return false;
+	}
+	if (!ExtractTexture2DFromSRV(a_albedoSRV, srcAlbedo, albedoDesc, albedoFmt)) {
+		dxrFallbackReason = "Failed to extract D3D11 Albedo texture from SRV";
+		return false;
+	}
+	if (!ExtractTexture2DFromSRV(a_prevDepthSRV, srcPrevDepth, prevDepthDesc, prevDepthFmt)) {
+		dxrFallbackReason = "Failed to extract D3D11 PrevDepth texture from SRV";
 		return false;
 	}
 
@@ -1599,53 +1759,65 @@ bool RayTracedGI::TryExecuteDX12RayTracedPasses(
 	depthDesc.SampleDesc = { 1u, 0u };
 	depthDesc.Usage = D3D11_USAGE_DEFAULT;
 
-	if (!dx12Res->EnsureSharedTexture(dx12Res->depthR32Tex, dx12Res->depthKey, depthDesc, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, "RayTracedGI::DX12DepthR32F") ||
+	if (!dx12Res->EnsureSharedTexture(dx12Res->depthR32Tex, dx12Res->depthKey, depthDesc, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, "RayTracedGI::DX12DepthR32F") ||
 		!dx12Res->EnsureSharedTexture(dx12Res->normalRoughnessTex, dx12Res->normalKey, normalDesc, normalFmt, D3D11_BIND_SHADER_RESOURCE, "RayTracedGI::DX12NormalRoughness") ||
 		!dx12Res->EnsureSharedTexture(dx12Res->albedoTex, dx12Res->albedoKey, albedoDesc, albedoFmt, D3D11_BIND_SHADER_RESOURCE, "RayTracedGI::DX12Albedo") ||
 		!dx12Res->EnsureSharedTexture(dx12Res->radianceTex, dx12Res->radianceKey, radDesc, radDesc.Format, D3D11_BIND_SHADER_RESOURCE, "RayTracedGI::DX12Radiance") ||
-		!dx12Res->EnsureSharedTexture(dx12Res->hiZTex, dx12Res->hiZKey, hizDesc, hizFmt, D3D11_BIND_SHADER_RESOURCE, "RayTracedGI::DX12HiZ") ||
-		!dx12Res->EnsureSharedTexture(dx12Res->motionVectorTex, dx12Res->mvKey, mvDesc, mvFmt, D3D11_BIND_SHADER_RESOURCE, "RayTracedGI::DX12MotionVectors") ||
 		!dx12Res->EnsureSharedTexture(dx12Res->prevDepthTex, dx12Res->prevDepthKey, prevDepthDesc, prevDepthFmt, D3D11_BIND_SHADER_RESOURCE, "RayTracedGI::DX12PrevDepth") ||
 		!dx12Res->EnsureSharedTexture(dx12Res->outRestirDirectTex, dx12Res->outRestirKey, restirDesc, restirDesc.Format, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, "RayTracedGI::DX12OutRestir") ||
 		!dx12Res->EnsureSharedTexture(dx12Res->outAoTex, dx12Res->outAoKey, aoDesc, aoDesc.Format, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, "RayTracedGI::DX12OutAO") ||
 		!dx12Res->EnsureSharedTexture(dx12Res->outIlYTex, dx12Res->outIlYKey, yDesc, yDesc.Format, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, "RayTracedGI::DX12OutIlY") ||
 		!dx12Res->EnsureSharedTexture(dx12Res->outIlCoCgTex, dx12Res->outIlCoCgKey, cDesc, cDesc.Format, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, "RayTracedGI::DX12OutIlCoCg") ||
 		!dx12Res->EnsureSharedTexture(dx12Res->outSpecularTex, dx12Res->outSpecKey, sDesc, sDesc.Format, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, "RayTracedGI::DX12OutSpecular")) {
-		logger::info("[RayTracedGI] Shared DX11<->DX12 texture interop unavailable; falling back to DX11 software hybrid path");
 		dx12Res->interopFailed = true;
+		dx12Res->lastInteropFailFullW = fullWidth;
+		dx12Res->lastInteropFailFullH = fullHeight;
+		dx12Res->lastInteropFailTraceW = traceWidth;
+		dx12Res->lastInteropFailTraceH = traceHeight;
+		dxrFallbackReason = !dx12Res->lastInteropError.empty() ? dx12Res->lastInteropError : "DX11<->DX12 shared texture creation failed";
+		logger::warn("[RayTracedGI] Shared DX11<->DX12 texture interop unavailable ({}); falling back to DX11 software hybrid path", dxrFallbackReason);
 		return false;
+	}
+
+	// Optional motion vectors shared texture (falls back to dummyBlackTex + kFlagResetHistory if unavailable)
+	bool hasMvShared = false;
+	if (a_motionVectorSRV && ExtractTexture2DFromSRV(a_motionVectorSRV, srcMv, mvDesc, mvFmt)) {
+		if (dx12Res->EnsureSharedTexture(dx12Res->motionVectorTex, dx12Res->mvKey, mvDesc, mvFmt, D3D11_BIND_SHADER_RESOURCE, "RayTracedGI::DX12MotionVectors")) {
+			CopyTexture2DMip0Safe(ctx11, dx12Res->motionVectorTex.GetResource11(), srcMv.get(), mvDesc);
+			hasMvShared = true;
+		}
 	}
 
 	// Optional Online NRC shared texture
 	bool hasNrcShared = false;
 	if (a_nrcSRV && ExtractTexture2DFromSRV(a_nrcSRV, srcNrc, nrcDesc, nrcFmt)) {
 		if (dx12Res->EnsureSharedTexture(dx12Res->nrcTex, dx12Res->nrcKey, nrcDesc, nrcFmt, D3D11_BIND_SHADER_RESOURCE, "RayTracedGI::DX12NRCRadiance")) {
-			ctx11->CopyResource(dx12Res->nrcTex.GetResource11(), srcNrc.get());
+			CopyTexture2DMip0Safe(ctx11, dx12Res->nrcTex.GetResource11(), srcNrc.get(), nrcDesc);
 			hasNrcShared = true;
 		}
 	}
 
-	// Optional Dynamic LOD terrain heightmap shared texture (copied only on terrain revision change)
+	// Optional Dynamic LOD terrain heightmap shared texture (copied on creation or terrain revision change)
 	bool hasTerrainShared = false;
 	if (settings.UseWorldSceneProxy && a_worldProxy.valid && a_worldProxy.terrainHeightSRV &&
 		ExtractTexture2DFromSRV(a_worldProxy.terrainHeightSRV, srcTerrainH, terrainHDesc, terrainHFmt)) {
-		if (dx12Res->EnsureSharedTexture(dx12Res->terrainHeightTex, dx12Res->terrainKey, terrainHDesc, terrainHFmt, D3D11_BIND_SHADER_RESOURCE, "RayTracedGI::DX12TerrainHeight")) {
-			if (dx12Res->lastTerrainRevisionCopied != a_worldProxy.terrainRevision) {
-				ctx11->CopyResource(dx12Res->terrainHeightTex.GetResource11(), srcTerrainH.get());
+		bool terrainRecreated = false;
+		if (dx12Res->EnsureSharedTexture(dx12Res->terrainHeightTex, dx12Res->terrainKey, terrainHDesc, terrainHFmt, D3D11_BIND_SHADER_RESOURCE, "RayTracedGI::DX12TerrainHeight", &terrainRecreated)) {
+			if (terrainRecreated || !dx12Res->terrainHeightCopied || dx12Res->lastTerrainRevisionCopied != a_worldProxy.terrainRevision) {
+				CopyTexture2DMip0Safe(ctx11, dx12Res->terrainHeightTex.GetResource11(), srcTerrainH.get(), terrainHDesc);
 				dx12Res->lastTerrainRevisionCopied = a_worldProxy.terrainRevision;
+				dx12Res->terrainHeightCopied = true;
 			}
 			hasTerrainShared = true;
 		}
 	}
 
 	// Copy per-frame D3D11 input textures into shared interop textures before DX11->DX12 fence
-	ctx11->CopyResource(dx12Res->depthR32Tex.GetResource11(), texDepthR32Fallback->resource.get());
-	ctx11->CopyResource(dx12Res->normalRoughnessTex.GetResource11(), srcNormal.get());
-	ctx11->CopyResource(dx12Res->albedoTex.GetResource11(), srcAlbedo.get());
-	ctx11->CopyResource(dx12Res->radianceTex.GetResource11(), texRadiance->resource.get());
-	ctx11->CopyResource(dx12Res->hiZTex.GetResource11(), srcHiZ.get());
-	ctx11->CopyResource(dx12Res->motionVectorTex.GetResource11(), srcMv.get());
-	ctx11->CopyResource(dx12Res->prevDepthTex.GetResource11(), srcPrevDepth.get());
+	CopyTexture2DMip0Safe(ctx11, dx12Res->depthR32Tex.GetResource11(), texDepthR32Fallback->resource.get(), depthDesc);
+	CopyTexture2DMip0Safe(ctx11, dx12Res->normalRoughnessTex.GetResource11(), srcNormal.get(), normalDesc);
+	CopyTexture2DMip0Safe(ctx11, dx12Res->albedoTex.GetResource11(), srcAlbedo.get(), albedoDesc);
+	CopyTexture2DMip0Safe(ctx11, dx12Res->radianceTex.GetResource11(), texRadiance->resource.get(), radDesc);
+	CopyTexture2DMip0Safe(ctx11, dx12Res->prevDepthTex.GetResource11(), srcPrevDepth.get(), prevDepthDesc);
 
 	// Stage budgeted Dynamic LOD static mesh & coarse primitive updates on D3D11 side BEFORE DX12 command recording
 	DX12RayTracing::FrameSceneInput rtInput{};
@@ -1659,6 +1831,7 @@ bool RayTracedGI::TryExecuteDX12RayTracedPasses(
 	rtInput.cameraViewProjInverse = globals::game::frameBufferCached.GetCameraViewProjInverse();
 	rtInput.reverseZ = (a_cbData.Flags & kFlagReverseZ) != 0u;
 	rtInput.useWorldSceneProxy = settings.UseWorldSceneProxy;
+	rtInput.isInterior = (a_cbData.DirLightColorAndInterior.w > 0.5f);
 	rtInput.frameIndex = a_cbData.FrameIndex;
 	rtInput.memoryBudgetMB = settings.RTMemoryBudgetMB;
 	rtInput.worldProxy = a_worldProxy;
@@ -1699,13 +1872,39 @@ bool RayTracedGI::TryExecuteDX12RayTracedPasses(
 
 	const bool ok = bridge->ExecuteComputePass(
 		[&](ID3D12GraphicsCommandList4* a_cmdList) {
+			// One-time GPU zero-initialization of 1x1 dummyBlackTex
+			if (!dx12Res->dummyBlackCleared && dx12Res->dummyBlackTex && dx12Res->dummyBlackUpload) {
+				D3D12_TEXTURE_COPY_LOCATION dstLoc{};
+				dstLoc.pResource = dx12Res->dummyBlackTex.get();
+				dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+				dstLoc.SubresourceIndex = 0u;
+
+				D3D12_TEXTURE_COPY_LOCATION srcLoc{};
+				srcLoc.pResource = dx12Res->dummyBlackUpload.get();
+				srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+				srcLoc.PlacedFootprint.Offset = 0ull;
+				srcLoc.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+				srcLoc.PlacedFootprint.Footprint.Width = 1u;
+				srcLoc.PlacedFootprint.Footprint.Height = 1u;
+				srcLoc.PlacedFootprint.Footprint.Depth = 1u;
+				srcLoc.PlacedFootprint.Footprint.RowPitch = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;
+
+				a_cmdList->CopyTextureRegion(&dstLoc, 0u, 0u, 0u, &srcLoc, nullptr);
+				const D3D12_RESOURCE_BARRIER toSrv = CD3DX12_RESOURCE_BARRIER::Transition(
+					dx12Res->dummyBlackTex.get(),
+					D3D12_RESOURCE_STATE_COPY_DEST,
+					D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				a_cmdList->ResourceBarrier(1u, &toSrv);
+				dx12Res->dummyBlackCleared = true;
+			}
+
 			// Transition shared input textures to NON_PIXEL_SHADER_RESOURCE
 			dx12Res->depthR32Tex.Transition(a_cmdList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			dx12Res->normalRoughnessTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			dx12Res->albedoTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			dx12Res->radianceTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-			dx12Res->hiZTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-			dx12Res->motionVectorTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			if (hasMvShared)
+				dx12Res->motionVectorTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			dx12Res->prevDepthTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			if (hasNrcShared)
 				dx12Res->nrcTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -1714,14 +1913,30 @@ bool RayTracedGI::TryExecuteDX12RayTracedPasses(
 
 			// 1. Build Near-Field + Terrain + Static BLASes + camera-relative TLAS (with UAV barriers)
 			tlasBuiltOk = rt->RecordBuildAccelerationStructures(a_cmdList, rtInput);
+			const D3D12_GPU_VIRTUAL_ADDRESS tlasAddr = tlasBuiltOk ? rt->GetTLASGPUAddress() : 0ull;
+			if (!tlasBuiltOk || tlasAddr == 0ull) {
+				tlasBuiltOk = false;
+				// Never dispatch DXR RayQuery shaders with a null TLAS VA; cleanly return shared inputs to COMMON
+				dx12Res->depthR32Tex.Transition(a_cmdList, D3D12_RESOURCE_STATE_COMMON);
+				dx12Res->normalRoughnessTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_COMMON);
+				dx12Res->albedoTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_COMMON);
+				dx12Res->radianceTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_COMMON);
+				if (hasMvShared)
+					dx12Res->motionVectorTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_COMMON);
+				dx12Res->prevDepthTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_COMMON);
+				if (hasNrcShared)
+					dx12Res->nrcTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_COMMON);
+				if (hasTerrainShared)
+					dx12Res->terrainHeightTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_COMMON);
+				return;
+			}
 
 			// Prepare CB with live TLAS instance count & DXR active flag
 			RayTracedGICB cb = a_cbData;
-			cb.InstanceCount = tlasBuiltOk ? rt->GetInstanceInfoCount() : 0u;
-			if (tlasBuiltOk)
-				cb.Flags |= kFlagUseDXR;
-			else
-				cb.Flags &= ~kFlagUseDXR;
+			cb.InstanceCount = rt->GetInstanceInfoCount();
+			cb.Flags |= kFlagUseDXR;
+			if (reservoirsRecreated || !hasMvShared)
+				cb.Flags |= kFlagResetHistory;
 			if (hasNrcShared && cb.NrcBlendStrength > 1e-4f)
 				cb.Flags |= kFlagHasNRC;
 			else
@@ -1738,15 +1953,16 @@ bool RayTracedGI::TryExecuteDX12RayTracedPasses(
 			std::memcpy(cbDst + dx12Res->cbOffsetB12, &globals::game::frameBufferCached.data, sizeof(globals::FrameBuffer));
 
 			const D3D12_GPU_VIRTUAL_ADDRESS cbBaseAddr = dx12Res->cbUploadRing->GetGPUVirtualAddress() + cbSlotOffset;
-			const D3D12_GPU_VIRTUAL_ADDRESS tlasAddr = tlasBuiltOk ? rt->GetTLASGPUAddress() : 0ull;
-			ID3D12Resource* instInfoRes = tlasBuiltOk ? rt->GetInstanceInfoResource() : dx12Res->lightsUploadRing[ring].get();
+			ID3D12Resource* instInfoRes = rt->GetInstanceInfoResource();
+			if (!instInfoRes)
+				instInfoRes = dx12Res->lightsUploadRing[ring].get();
 
 			// Write Phase A (prevRes->SRV, currRes->UAV) and Phase B (currRes->SRV, prevRes->UAV) descriptor slices
 			const uint32_t sliceA = (ring * DX12PipelineResources::kSlicesPerFrame + 0u) * DX12PipelineResources::kSliceStride;
 			const uint32_t sliceB = (ring * DX12PipelineResources::kSlicesPerFrame + 1u) * DX12PipelineResources::kSliceStride;
 
-			dx12Res->WriteDescriptorSlice(dev12, sliceA, tlasAddr, instInfoRes, cb.InstanceCount, dx12Res->lightsUploadRing[ring].get(), dx12Res->reservoirBuf[prevResIdx].get(), dx12Res->reservoirBuf[currResIdx].get(), hasNrcShared);
-			dx12Res->WriteDescriptorSlice(dev12, sliceB, tlasAddr, instInfoRes, cb.InstanceCount, dx12Res->lightsUploadRing[ring].get(), dx12Res->reservoirBuf[currResIdx].get(), dx12Res->reservoirBuf[prevResIdx].get(), hasNrcShared);
+			dx12Res->WriteDescriptorSlice(dev12, sliceA, instInfoRes, cb.InstanceCount, dx12Res->lightsUploadRing[ring].get(), dx12Res->reservoirBuf[prevResIdx].get(), dx12Res->reservoirBuf[currResIdx].get(), hasMvShared, hasNrcShared);
+			dx12Res->WriteDescriptorSlice(dev12, sliceB, instInfoRes, cb.InstanceCount, dx12Res->lightsUploadRing[ring].get(), dx12Res->reservoirBuf[currResIdx].get(), dx12Res->reservoirBuf[prevResIdx].get(), hasMvShared, hasNrcShared);
 
 			// Transition outputs and buffers for compute passes
 			dx12Res->outRestirDirectTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -1771,8 +1987,9 @@ bool RayTracedGI::TryExecuteDX12RayTracedPasses(
 			auto bindSlice = [&](uint32_t a_sliceBase, D3D12_GPU_VIRTUAL_ADDRESS a_b1Addr) {
 				a_cmdList->SetComputeRootConstantBufferView(0u, a_b1Addr);
 				a_cmdList->SetComputeRootConstantBufferView(1u, cbBaseAddr + dx12Res->cbOffsetB12);
-				a_cmdList->SetComputeRootDescriptorTable(2u, CD3DX12_GPU_DESCRIPTOR_HANDLE(gpuBase, static_cast<INT>(a_sliceBase), dx12Res->descStride));
-				a_cmdList->SetComputeRootDescriptorTable(3u, CD3DX12_GPU_DESCRIPTOR_HANDLE(gpuBase, static_cast<INT>(a_sliceBase + DX12PipelineResources::kSrvCount), dx12Res->descStride));
+				a_cmdList->SetComputeRootShaderResourceView(2u, tlasAddr);
+				a_cmdList->SetComputeRootDescriptorTable(3u, CD3DX12_GPU_DESCRIPTOR_HANDLE(gpuBase, static_cast<INT>(a_sliceBase), dx12Res->descStride));
+				a_cmdList->SetComputeRootDescriptorTable(4u, CD3DX12_GPU_DESCRIPTOR_HANDLE(gpuBase, static_cast<INT>(a_sliceBase + DX12PipelineResources::kSrvTableCount), dx12Res->descStride));
 			};
 
 			const uint32_t sharcGroups = (kSharcCapacity + 63u) / 64u;
@@ -1838,8 +2055,8 @@ bool RayTracedGI::TryExecuteDX12RayTracedPasses(
 			dx12Res->normalRoughnessTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_COMMON);
 			dx12Res->albedoTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_COMMON);
 			dx12Res->radianceTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_COMMON);
-			dx12Res->hiZTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_COMMON);
-			dx12Res->motionVectorTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_COMMON);
+			if (hasMvShared)
+				dx12Res->motionVectorTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_COMMON);
 			dx12Res->prevDepthTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_COMMON);
 			if (hasNrcShared)
 				dx12Res->nrcTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_COMMON);
@@ -1856,8 +2073,15 @@ bool RayTracedGI::TryExecuteDX12RayTracedPasses(
 		/*syncBackToD3D11=*/true,
 		/*useAsyncCompute=*/false);
 
-	if (!ok)
+	if (!ok) {
+		dxrFallbackReason = "DX12Bridge::ExecuteComputePass failed (fence/queue sync)";
 		return false;
+	}
+	if (!tlasBuiltOk) {
+		const std::string rtErr = rt->GetLastError();
+		dxrFallbackReason = !rtErr.empty() ? ("TLAS build failed: " + rtErr) : "TLAS build returned 0 instances or null GPU VA";
+		return false;
+	}
 
 	dx12Res->sharcStatsReadbackValid[ring] = true;
 	dx12Res->reservoirHistIdx = currResIdx;
@@ -1869,7 +2093,8 @@ bool RayTracedGI::TryExecuteDX12RayTracedPasses(
 	ctx11->CopyResource(texRawIlCoCg->resource.get(), dx12Res->outIlCoCgTex.GetResource11());
 	ctx11->CopyResource(texRawSpecular->resource.get(), dx12Res->outSpecularTex.GetResource11());
 
-	return tlasBuiltOk;
+	dxrFallbackReason.clear();
+	return true;
 }
 
 void RayTracedGI::DrawRayTracedGI()
@@ -1888,6 +2113,7 @@ void RayTracedGI::DrawRayTracedGI()
 		ClearShaderCache();
 
 	if (!IsGIActive() || globals::state->IsFlatWorldMapOpen()) {
+		dxrFallbackReason = globals::state->IsFlatWorldMapOpen() ? "Flat world map open" : "Ray Traced GI inactive";
 		queuedResetHistory = true;
 		if (!settings.Enabled && texAo[0])
 			ReleaseWorkingTextures();
@@ -1897,20 +2123,26 @@ void RayTracedGI::DrawRayTracedGI()
 	auto* device = globals::d3d::device;
 	auto* context = globals::d3d::context;
 	auto* renderer = globals::game::renderer;
-	if (!device || !context || !renderer || !rtgiCB || !globals::state || !globals::state->sharedDataCB || !globals::state->featureDataCB)
+	if (!device || !context || !renderer || !rtgiCB || !globals::state || !globals::state->sharedDataCB || !globals::state->featureDataCB) {
+		dxrFallbackReason = "Core D3D11 or engine render state unavailable";
 		return;
+	}
 
 	auto rts = renderer->GetRuntimeData().renderTargets;
 	auto mainTarget = rts[globals::deferred->forwardRenderTargets[0]];
 	auto albedo = rts[ALBEDO];
 	auto normalRoughness = rts[NORMALROUGHNESS];
 	auto motionVectors = rts[RE::RENDER_TARGET::kMOTION_VECTOR];
-	if (!mainTarget.texture || !mainTarget.SRV || !normalRoughness.SRV || !albedo.SRV)
+	if (!mainTarget.texture || !mainTarget.SRV || !normalRoughness.SRV || !albedo.SRV) {
+		dxrFallbackReason = "Required G-buffer render target SRVs unavailable";
 		return;
+	}
 
 	ID3D11ShaderResourceView* depthSRV = Util::GetCurrentSceneDepthSRV(false);
-	if (!depthSRV)
+	if (!depthSRV) {
+		dxrFallbackReason = "Scene depth SRV unavailable";
 		return;
+	}
 
 	D3D11_TEXTURE2D_DESC mainDesc{};
 	mainTarget.texture->GetDesc(&mainDesc);
@@ -1919,8 +2151,10 @@ void RayTracedGI::DrawRayTracedGI()
 	const uint32_t reqTraceW = settings.HalfResolutionTrace ? std::max(1u, (reqFullW + 1u) / 2u) : reqFullW;
 	const uint32_t reqTraceH = settings.HalfResolutionTrace ? std::max(1u, (reqFullH + 1u) / 2u) : reqFullH;
 
-	if (!EnsureWorkingTextures(reqFullW, reqFullH, reqTraceW, reqTraceH))
+	if (!EnsureWorkingTextures(reqFullW, reqFullH, reqTraceW, reqTraceH)) {
+		dxrFallbackReason = "Failed to allocate D3D11 working textures";
 		return;
+	}
 
 	const bool hiZReady = globals::hiZPyramid && globals::hiZPyramid->Build(device, context, true);
 	ID3D11ShaderResourceView* hiZSRV = hiZReady ? globals::hiZPyramid->GetSRV() : nullptr;
@@ -2111,7 +2345,7 @@ void RayTracedGI::DrawRayTracedGI()
 
 	// Step 2: Execute DX12 DXR 1.1 (RayQuery + SHaRC + Histogram-Stratified ReSTIR DI) or fall back cleanly to DX11 SM 5.0
 	bool dxrExecuted = false;
-	if (settings.PreferDXR && hiZSRV && motionVectors.SRV) {
+	if (settings.PreferDXR) {
 		TracyD3D11Zone(globals::state->tracyCtx, "RayTracedGI - DX12 DXR + SHaRC + ReSTIR");
 		globals::profiler->BeginPass("RayTracedGI::DX12RayTracing");
 		dxrExecuted = TryExecuteDX12RayTracedPasses(
@@ -2119,12 +2353,13 @@ void RayTracedGI::DrawRayTracedGI()
 			activeLightsCPU,
 			normalRoughness.SRV,
 			albedo.SRV,
-			hiZSRV,
 			motionVectors.SRV,
 			texPrevDepth[prevHistIdx]->srv.get(),
 			nrcSRV,
 			worldProxy);
 		globals::profiler->EndPass();
+	} else {
+		dxrFallbackReason = "Prefer DXR 1.1 Inline RT disabled in settings";
 	}
 	dxrActiveThisFrame = dxrExecuted;
 
