@@ -9,6 +9,7 @@
 
 #include <d3dcompiler.h>
 
+#include "DX12/DX12ShaderCache.h"
 #include "Deferred.h"
 #include "HiZPyramid.h"
 #include "State.h"
@@ -2551,6 +2552,7 @@ namespace SIE
 		ResetActiveShaderTracking();
 		compilationSet.Clear();
 		Util::ClearShaderCompileFailures();
+		DX12ShaderCache::GetSingleton()->ClearCache(false);
 		globals::deferred->ClearShaderCache();
 		globals::hiZPyramid->ClearShaderCache();
 		for (auto* feature : Feature::GetFeatureList()) {
@@ -2581,6 +2583,7 @@ namespace SIE
 	bool ShaderCache::Clear(const std::string& a_path)
 	{
 		ResetActiveShaderTracking();
+		const bool clearedDx12 = DX12ShaderCache::GetSingleton()->InvalidateFile(a_path);
 		std::string lowerFilePath = Util::FixFilePath(a_path);
 
 		// Step 1: Lock hlslMapMutex to find and copy the relevant entries
@@ -2590,7 +2593,7 @@ namespace SIE
 			auto it = hlslToShaderMap.find(lowerFilePath);
 
 			if (it == hlslToShaderMap.end()) {
-				return false;
+				return clearedDx12;
 			}
 
 			entries = it->second;  // Copy the entries
@@ -2978,20 +2981,23 @@ namespace SIE
 
 	void ShaderCache::DeleteDiskCache(bool a_keepContentStore)
 	{
-		std::scoped_lock lock{ compilationSet.compilationMutex };
-		try {
-			if (!a_keepContentStore) {
-				std::filesystem::remove_all(L"Data/ShaderCache");
-			} else if (std::filesystem::exists(L"Data/ShaderCache")) {
-				for (const auto& entry : std::filesystem::directory_iterator(L"Data/ShaderCache")) {
-					if (entry.path().filename().wstring() != Util::ShaderContentStore::kDirName)
-						std::filesystem::remove_all(entry.path());
+		{
+			std::scoped_lock lock{ compilationSet.compilationMutex };
+			try {
+				if (!a_keepContentStore) {
+					std::filesystem::remove_all(L"Data/ShaderCache");
+				} else if (std::filesystem::exists(L"Data/ShaderCache")) {
+					for (const auto& entry : std::filesystem::directory_iterator(L"Data/ShaderCache")) {
+						if (entry.path().filename().wstring() != Util::ShaderContentStore::kDirName)
+							std::filesystem::remove_all(entry.path());
+					}
 				}
+				logger::info("Deleted disk cache{}", a_keepContentStore ? " (kept the persistent shader store)" : "");
+			} catch (std::filesystem::filesystem_error const& ex) {
+				logger::error("Failed to delete disk cache: {}", ex.what());
 			}
-			logger::info("Deleted disk cache{}", a_keepContentStore ? " (kept the persistent shader store)" : "");
-		} catch (std::filesystem::filesystem_error const& ex) {
-			logger::error("Failed to delete disk cache: {}", ex.what());
 		}
+		DX12ShaderCache::GetSingleton()->ClearCache(true);
 	}
 
 	void ShaderCache::ValidateDiskCache()

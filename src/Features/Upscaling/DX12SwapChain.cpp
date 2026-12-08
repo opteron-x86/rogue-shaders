@@ -1,8 +1,12 @@
 #include "DX12SwapChain.h"
 
 #include <FidelityFX/api/include/dx12/ffx_api_dx12.hpp>
+#include <cstring>
 #include <dxgi1_6.h>
+#include <format>
 
+#include "../../DX12/DX12Bridge.h"
+#include "../../Utils/D3D.h"
 #include "../HDRDisplay.h"
 #include "../ScreenshotFeature.h"
 #include "../Upscaling.h"
@@ -11,19 +15,42 @@
 
 void DX12SwapChain::CreateD3D12Device(IDXGIAdapter* a_adapter)
 {
-	DX::ThrowIfFailed(D3D12CreateDevice(a_adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&d3d12Device)));
+	auto* bridge = DX12Bridge::GetSingleton();
+	if (!bridge->IsReady() && d3d11Device && d3d11Context) {
+		bridge->InitializeFromD3D11(d3d11Device.get(), d3d11Context.get(), a_adapter);
+	}
 
-	D3D12_COMMAND_QUEUE_DESC queueDesc = {};
-	queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-	queueDesc.Flags = D3D12_COMMAND_QUEUE_FLAG_NONE;
-	queueDesc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
-	queueDesc.NodeMask = 0;
+	if (bridge->IsReady()) {
+		d3d12Device.copy_from(bridge->GetDevice());
+		commandQueue.copy_from(bridge->GetDirectQueue());
+		d3d11Fence.copy_from(bridge->GetD3D11Fence());
+		d3d12Fence.copy_from(bridge->GetD3D12Fence());
+		usingSharedBridge = true;
+		bridge->SetSwapChainActive(true);
+		logger::info("[DX12SwapChain] Borrowing shared ID3D12Device, direct queue, and interop fences from DX12Bridge");
+	} else {
+		usingSharedBridge = false;
+		DX::ThrowIfFailed(D3D12CreateDevice(a_adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&d3d12Device)));
+		d3d12Device->SetName(L"DX12SwapChain::Device");
 
-	DX::ThrowIfFailed(d3d12Device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&commandQueue)));
+		D3D12_COMMAND_QUEUE_DESC queueDesc = {};
+		queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+		queueDesc.Flags = D3D12_COMMAND_QUEUE_FLAG_NONE;
+		queueDesc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
+		queueDesc.NodeMask = 0;
+
+		DX::ThrowIfFailed(d3d12Device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&commandQueue)));
+		commandQueue->SetName(L"DX12SwapChain::DirectQueue");
+	}
 
 	for (int i = 0; i < 2; i++) {
 		DX::ThrowIfFailed(d3d12Device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&commandAllocators[i])));
+		const auto allocName = std::format(L"DX12SwapChain::CommandAllocator[{}]", i);
+		commandAllocators[i]->SetName(allocName.c_str());
+
 		DX::ThrowIfFailed(d3d12Device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, commandAllocators[i].get(), nullptr, IID_PPV_ARGS(&commandLists[i])));
+		const auto listName = std::format(L"DX12SwapChain::CommandList[{}]", i);
+		commandLists[i]->SetName(listName.c_str());
 		commandLists[i]->Close();
 	}
 }
@@ -100,11 +127,22 @@ void DX12SwapChain::CreateSwapChain(IDXGIAdapter* adapter, DXGI_SWAP_CHAIN_DESC 
 
 void DX12SwapChain::CreateInterop()
 {
-	HANDLE sharedFenceHandle;
-	DX::ThrowIfFailed(d3d12Device->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&d3d12Fence)));
-	DX::ThrowIfFailed(d3d12Device->CreateSharedHandle(d3d12Fence.get(), nullptr, GENERIC_ALL, nullptr, &sharedFenceHandle));
-	DX::ThrowIfFailed(d3d11Device->OpenSharedFence(sharedFenceHandle, IID_PPV_ARGS(&d3d11Fence)));
-	CloseHandle(sharedFenceHandle);
+	if (!d3d11Fence || !d3d12Fence) {
+		auto* bridge = DX12Bridge::GetSingleton();
+		if (bridge->IsReady() && bridge->GetDevice() == d3d12Device.get()) {
+			d3d11Fence.copy_from(bridge->GetD3D11Fence());
+			d3d12Fence.copy_from(bridge->GetD3D12Fence());
+			usingSharedBridge = true;
+		} else {
+			HANDLE sharedFenceHandle = nullptr;
+			DX::ThrowIfFailed(d3d12Device->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&d3d12Fence)));
+			d3d12Fence->SetName(L"DX12SwapChain::SharedFence");
+			DX::ThrowIfFailed(d3d12Device->CreateSharedHandle(d3d12Fence.get(), nullptr, GENERIC_ALL, nullptr, &sharedFenceHandle));
+			DX::ThrowIfFailed(d3d11Device->OpenSharedFence(sharedFenceHandle, IID_PPV_ARGS(&d3d11Fence)));
+			CloseHandle(sharedFenceHandle);
+			Util::SetResourceName(d3d11Fence.get(), "DX12SwapChain::SharedFence");
+		}
+	}
 
 	swapChainProxy = new DXGISwapChainProxy(swapChain);
 
@@ -125,11 +163,11 @@ void DX12SwapChain::RecreateWrappedResources(const DXGI_SWAP_CHAIN_DESC1& desc)
 
 	// Build both replacements before releasing the active resources so a failed
 	// allocation cannot leave the proxy with only half of its interop textures.
-	auto newSwapChainBuffer = std::make_unique<WrappedResource>(texDesc11, d3d11Device.get(), d3d12Device.get());
+	auto newSwapChainBuffer = std::make_unique<WrappedResource>(texDesc11, d3d11Device.get(), d3d12Device.get(), "DX12SwapChain::SwapChainBuffer");
 
 	// UI buffer uses R8G8B8A8_UNORM - vanilla UI is SDR and 8-bit precision
 	texDesc11.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-	auto newUiBuffer = std::make_unique<WrappedResource>(texDesc11, d3d11Device.get(), d3d12Device.get());
+	auto newUiBuffer = std::make_unique<WrappedResource>(texDesc11, d3d11Device.get(), d3d12Device.get(), "DX12SwapChain::UIBuffer");
 
 	delete swapChainBufferWrapped;
 	delete uiBufferWrapped;
@@ -232,12 +270,21 @@ HRESULT DX12SwapChain::Present(UINT SyncInterval, UINT Flags)
 	bool isHDR = hdr && hdr->settings.enableHDR;
 
 	// Wait for D3D11 to finish (includes ApplyHDR scene encoding AND UIBrightnessCS)
-	fenceValue++;
-	DX::ThrowIfFailed(d3d11Context->Signal(d3d11Fence.get(), fenceValue));
-	DX::ThrowIfFailed(commandQueue->Wait(d3d12Fence.get(), fenceValue));
+	auto* bridge = DX12Bridge::GetSingleton();
+	const bool sharedSync = usingSharedBridge && bridge->IsReady();
+	if (sharedSync) {
+		fenceValue = bridge->SignalD3D11ToD3D12(commandQueue.get());
+		if (fenceValue == 0) {
+			return E_FAIL;
+		}
+	} else {
+		fenceValue++;
+		DX::ThrowIfFailed(d3d11Context->Signal(d3d11Fence.get(), fenceValue));
+		DX::ThrowIfFailed(commandQueue->Wait(d3d12Fence.get(), fenceValue));
+	}
 
 	// New frame, reset
-	if (frameFenceValues[frameIndex])
+	if (frameFenceValues[frameIndex] && d3d12Fence->GetCompletedValue() < frameFenceValues[frameIndex])
 		DX::ThrowIfFailed(d3d12Fence->SetEventOnCompletion(frameFenceValues[frameIndex], nullptr));
 	DX::ThrowIfFailed(commandAllocators[frameIndex]->Reset());
 	DX::ThrowIfFailed(commandLists[frameIndex]->Reset(commandAllocators[frameIndex].get(), nullptr));
@@ -276,10 +323,18 @@ HRESULT DX12SwapChain::Present(UINT SyncInterval, UINT Flags)
 	DX::ThrowIfFailed(swapChain->Present(SyncInterval, Flags));
 
 	// Wait for D3D12 to finish
-	fenceValue++;
-	DX::ThrowIfFailed(commandQueue->Signal(d3d12Fence.get(), fenceValue));
-	frameFenceValues[frameIndex] = fenceValue;
-	DX::ThrowIfFailed(d3d11Context->Wait(d3d11Fence.get(), fenceValue));
+	if (sharedSync) {
+		fenceValue = bridge->SignalD3D12ToD3D11(commandQueue.get());
+		if (fenceValue == 0) {
+			return E_FAIL;
+		}
+		frameFenceValues[frameIndex] = fenceValue;
+	} else {
+		fenceValue++;
+		DX::ThrowIfFailed(commandQueue->Signal(d3d12Fence.get(), fenceValue));
+		frameFenceValues[frameIndex] = fenceValue;
+		DX::ThrowIfFailed(d3d11Context->Wait(d3d11Fence.get(), fenceValue));
+	}
 
 	// Update the frame index
 	frameIndex = swapChain->GetCurrentBackBufferIndex();
@@ -314,11 +369,14 @@ HANDLE DX12SwapChain::GetFrameLatencyWaitableObject()
 	return swapChain->GetFrameLatencyWaitableObject();
 }
 
-WrappedResource::WrappedResource(D3D11_TEXTURE2D_DESC a_texDesc, ID3D11Device5* a_d3d11Device, ID3D12Device* a_d3d12Device)
+WrappedResource::WrappedResource(D3D11_TEXTURE2D_DESC a_texDesc, ID3D11Device5* a_d3d11Device, ID3D12Device* a_d3d12Device, const char* a_name)
 {
+	const char* safeName = (a_name && a_name[0] != '\0') ? a_name : "DX12SwapChain::WrappedResource";
+
 	// Create D3D11 shared texture directly instead of wrapping D3D12 resource
 	a_texDesc.MiscFlags |= D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
 	DX::ThrowIfFailed(a_d3d11Device->CreateTexture2D(&a_texDesc, nullptr, &resource11));
+	Util::SetResourceName(resource11, "%s", safeName);
 
 	// Get shared handle from D3D11 texture to enable D3D12 access
 	winrt::com_ptr<IDXGIResource1> dxgiResource;
@@ -329,6 +387,8 @@ WrappedResource::WrappedResource(D3D11_TEXTURE2D_DESC a_texDesc, ID3D11Device5* 
 	// Open the shared D3D11 texture as D3D12 resource
 	DX::ThrowIfFailed(a_d3d12Device->OpenSharedHandle(sharedHandle, IID_PPV_ARGS(resource.put())));
 	CloseHandle(sharedHandle);
+	const std::wstring wideName(safeName, safeName + std::strlen(safeName));
+	resource->SetName(wideName.c_str());
 
 	if (a_texDesc.BindFlags & D3D11_BIND_SHADER_RESOURCE) {
 		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
@@ -338,6 +398,7 @@ WrappedResource::WrappedResource(D3D11_TEXTURE2D_DESC a_texDesc, ID3D11Device5* 
 		srvDesc.Texture2D.MipLevels = 1;
 
 		DX::ThrowIfFailed(a_d3d11Device->CreateShaderResourceView(resource11, &srvDesc, &srv));
+		Util::SetResourceName(srv, "%s SRV", safeName);
 	}
 
 	if (a_texDesc.BindFlags & D3D11_BIND_UNORDERED_ACCESS) {
@@ -357,6 +418,7 @@ WrappedResource::WrappedResource(D3D11_TEXTURE2D_DESC a_texDesc, ID3D11Device5* 
 
 			DX::ThrowIfFailed(a_d3d11Device->CreateUnorderedAccessView(resource11, &uavDesc, &uav));
 		}
+		Util::SetResourceName(uav, "%s UAV", safeName);
 	}
 
 	if (a_texDesc.BindFlags & D3D11_BIND_RENDER_TARGET) {
@@ -365,6 +427,7 @@ WrappedResource::WrappedResource(D3D11_TEXTURE2D_DESC a_texDesc, ID3D11Device5* 
 		rtvDesc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
 		rtvDesc.Texture2D.MipSlice = 0;
 		DX::ThrowIfFailed(a_d3d11Device->CreateRenderTargetView(resource11, &rtvDesc, &rtv));
+		Util::SetResourceName(rtv, "%s RTV", safeName);
 	}
 }
 
@@ -536,10 +599,10 @@ void DX12SwapChain::CreateSharedResources()
 	D3D11_TEXTURE2D_DESC texDesc{};
 	main.texture->GetDesc(&texDesc);
 	texDesc.Format = DXGI_FORMAT_R32_FLOAT;
-	depthBufferShared12 = new WrappedResource(texDesc, d3d11Device.get(), d3d12Device.get());
+	depthBufferShared12 = new WrappedResource(texDesc, d3d11Device.get(), d3d12Device.get(), "DX12SwapChain::DepthBuffer");
 
 	// Create motion vector buffer
 	auto& motionVector = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMOTION_VECTOR];
 	motionVector.texture->GetDesc(&texDesc);
-	motionVectorBufferShared12 = new WrappedResource(texDesc, d3d11Device.get(), d3d12Device.get());
+	motionVectorBufferShared12 = new WrappedResource(texDesc, d3d11Device.get(), d3d12Device.get(), "DX12SwapChain::MotionVectorBuffer");
 }

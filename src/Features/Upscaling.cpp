@@ -1,5 +1,6 @@
 #include "Upscaling.h"
 
+#include "../DX12/DX12Bridge.h"
 #include "../I18n/I18n.h"
 #include "Deferred.h"
 #include "HDRDisplay.h"
@@ -173,6 +174,11 @@ HRESULT WINAPI hk_D3D11CreateDeviceAndSwapChainUpscaling(
 		pFeatureLevel,
 		ppImmediateContext);
 
+	// Capture native D3D11 pointers before Streamline wraps them so headless DX12Bridge
+	// initializes cleanly on the exact same GPU without interfering with Reflex/Streamline.
+	ID3D11Device* rawD3D11Device = (SUCCEEDED(ret) && ppDevice) ? *ppDevice : nullptr;
+	ID3D11DeviceContext* rawD3D11Context = (SUCCEEDED(ret) && ppImmediateContext) ? *ppImmediateContext : nullptr;
+
 	if (upscaling.IsBackendInitialized()) {
 		upscaling.UpgradeBackendInterface((void**)&(*ppDevice));
 		upscaling.UpgradeBackendInterface((void**)&(*ppSwapChain));
@@ -180,6 +186,10 @@ HRESULT WINAPI hk_D3D11CreateDeviceAndSwapChainUpscaling(
 		// Feature availability (notably Reflex/PCL) is only reliable after device bind.
 		upscaling.CheckBackendFeatures(pAdapter);
 		upscaling.PostBackendDevice();
+	}
+
+	if (rawD3D11Device && rawD3D11Context) {
+		DX12Bridge::GetSingleton()->InitializeFromD3D11(rawD3D11Device, rawD3D11Context, pAdapter);
 	}
 
 	return ret;
@@ -474,6 +484,9 @@ void Upscaling::DrawDebugSection()
 	ImGui::Separator();
 	Util::DrawDllVersionTable(T(TKEY("amd_dlls_title"), "AMD FidelityFX DLLs (click to open folder)"), FidelityFX::PluginDir, FidelityFX::dllVersions, "ffx_dll_versions");
 	Util::DrawDllVersionTable(T(TKEY("nvidia_dlls_title"), "NVIDIA Streamline DLLs (click to open folder)"), Streamline::PluginDir, Streamline::dllVersions, "sl_dll_versions");
+
+	ImGui::Separator();
+	DX12Bridge::GetSingleton()->DrawStatusSection();
 }
 
 void Upscaling::SaveSettings(json& o_json)
@@ -1077,8 +1090,11 @@ void Upscaling::SetupResources()
 
 	rcas.Initialize();
 
-	if (d3d12SwapChainActive)
+	if (d3d12SwapChainActive) {
 		dx12SwapChain.CreateSharedResources();
+	} else if (!DX12Bridge::GetSingleton()->IsReady() && globals::d3d::device && globals::d3d::context) {
+		DX12Bridge::GetSingleton()->InitializeFromD3D11(globals::d3d::device, globals::d3d::context);
+	}
 
 	copyDepthToSharedBufferPS.attach((ID3D11PixelShader*)Util::CompileShader(L"Data\\Shaders\\Upscaling\\CopyDepthToSharedBufferPS.hlsl", { { "PSHADER", "" } }, "ps_5_0"));
 }
