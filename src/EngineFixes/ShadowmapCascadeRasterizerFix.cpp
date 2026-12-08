@@ -15,6 +15,7 @@ void ShadowmapRasterizerFix::BSShadowDirectionalLight_RenderShadowmaps_RenderCas
 	static uint cascade = 0;
 
 	static bool initialized = false;
+	const bool wasInitialized = initialized;
 	if (!initialized) {
 		//Backup
 		if (cascade == 0) {
@@ -28,10 +29,17 @@ void ShadowmapRasterizerFix::BSShadowDirectionalLight_RenderShadowmaps_RenderCas
 		initialized = cascade == numCascades - 1;
 	}
 
-	//Emplace
-	std::memcpy(*gRasterStates, shadowmapRasterStates[cascade], sizeof(RasterStateArray));
+	const bool shouldRender = !wasInitialized || !preRenderCascadeCallback || preRenderCascadeCallback(light, cascade, arg1, arg2, flags);
 
-	func(light, arg1, arg2, flags);
+	if (shouldRender) {
+		//Emplace
+		std::memcpy(*gRasterStates, shadowmapRasterStates[cascade], sizeof(RasterStateArray));
+
+		func(light, arg1, arg2, flags);
+	}
+
+	if (wasInitialized && postRenderCascadeCallback)
+		postRenderCascadeCallback(light, cascade, shouldRender, arg1, arg2, flags);
 
 	//Restore
 	if (cascade == numCascades - 1)

@@ -69,6 +69,45 @@ struct ShadowmapRasterizerFix : EngineFix
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
+	/**
+	 * @brief Optional pre-cascade callback invoked once rasterizer states are initialized.
+	 * @param a_light First argument forwarded to the engine's cascade render call.
+	 * @param a_cascade Zero-based shadow cascade index currently being rendered.
+	 * @param a_arg1 Second argument forwarded to the engine's cascade render call.
+	 * @param a_arg2 Third argument forwarded to the engine's cascade render call.
+	 * @param a_flags Render flags forwarded to the engine's cascade render call.
+	 * @return True to execute the engine's cascade render call, false to skip it.
+	 */
+	using PreRenderCascadeCallback = bool (*)(RE::BSShadowDirectionalLight* a_light, uint32_t a_cascade, void* a_arg1, void* a_arg2, uint32_t a_flags);
+
+	/**
+	 * @brief Optional post-cascade callback invoked immediately after the cascade render step.
+	 * @param a_light First argument forwarded to the engine's cascade render call.
+	 * @param a_cascade Zero-based shadow cascade index that just completed.
+	 * @param a_rendered True if the engine's cascade render call executed, false if skipped.
+	 * @param a_arg1 Second argument forwarded to the engine's cascade render call.
+	 * @param a_arg2 Third argument forwarded to the engine's cascade render call.
+	 * @param a_flags Render flags forwarded to the engine's cascade render call.
+	 */
+	using PostRenderCascadeCallback = void (*)(RE::BSShadowDirectionalLight* a_light, uint32_t a_cascade, bool a_rendered, void* a_arg1, void* a_arg2, uint32_t a_flags);
+
+	/**
+	 * @brief Registers cooperation callbacks invoked around each directional cascade render without conflicting hooks.
+	 * @param a_preCallback Callback executed before cascade rendering (may return false to skip).
+	 * @param a_postCallback Callback executed after cascade rendering.
+	 */
+	static void SetCascadeCallbacks(PreRenderCascadeCallback a_preCallback, PostRenderCascadeCallback a_postCallback) noexcept
+	{
+		preRenderCascadeCallback = a_preCallback;
+		postRenderCascadeCallback = a_postCallback;
+	}
+
+	/** @brief Returns the configured directional shadow cascade count (clamped to maxCascades after init). */
+	static uint32_t GetNumCascades() noexcept { return numCascades; }
+
+	static inline PreRenderCascadeCallback preRenderCascadeCallback = nullptr;
+	static inline PostRenderCascadeCallback postRenderCascadeCallback = nullptr;
+
 	std::map<std::string, Util::GameSetting> Settings{
 		{ "iNumSplits:Display", { "Number of Shadow Map Cascades (INI) ",
 									"Controls the number of shadow map cascades used for directional lighting. "

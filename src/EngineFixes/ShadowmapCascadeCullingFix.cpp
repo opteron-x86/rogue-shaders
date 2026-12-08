@@ -29,4 +29,16 @@ void ShadowmapCascadeCullingFix::BSShadowDirectionalLight_SetFrameCamera_BuildCa
 
 		farCorner -= dir * splitOverlap;
 	}
+
+	if (postBuildCascadeCullingCallback) {
+		CascadeCullingCallbackContext ctx{
+			dirLight,
+			outPlanes,
+			frustumSplit,
+			lightDir,
+			cameraPos,
+			cornerOffsetIndex
+		};
+		postBuildCascadeCullingCallback(ctx);
+	}
 }

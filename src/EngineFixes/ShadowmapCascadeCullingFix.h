@@ -17,17 +17,41 @@ struct ShadowmapCascadeCullingFix : EngineFix
 	/** @brief Installs the culling plane correction hook into the shadow cascade setup. */
 	void Install() override;
 
+	struct FrustumSplit
+	{
+		RE::NiPoint3 nearFace[4];
+		RE::NiPoint3 farFace[4];
+	};
+
+	/** @brief Context passed to cooperation callbacks after cascade culling planes and split overlap are updated. */
+	struct CascadeCullingCallbackContext
+	{
+		RE::BSShadowDirectionalLight* dirLight;
+		RE::NiFrustumPlanes& outPlanes;
+		FrustumSplit& frustumSplit;
+		const RE::NiPoint3& lightDir;
+		const RE::NiPoint3& cameraPos;
+		uint32_t cornerOffsetIndex;
+	};
+
+	/** @brief Callback invoked after each cascade's culling planes and split overlap pullback are computed. */
+	using PostBuildCascadeCullingCallback = void (*)(CascadeCullingCallbackContext& a_context);
+
+	/**
+	 * @brief Registers a cooperation callback for cascade frustum tracking and texel-snapping alignment.
+	 * @param a_callback Callback function pointer, or nullptr to unregister.
+	 */
+	static void SetPostBuildCascadeCullingCallback(PostBuildCascadeCullingCallback a_callback) noexcept
+	{
+		postBuildCascadeCullingCallback = a_callback;
+	}
+
 private:
 	inline static float* gfSplitOverlap = nullptr;
+	inline static PostBuildCascadeCullingCallback postBuildCascadeCullingCallback = nullptr;
 
 	struct BSShadowDirectionalLight_SetFrameCamera_BuildCascadeCameraCullingPlanes
 	{
-		struct FrustumSplit
-		{
-			RE::NiPoint3 nearFace[4];
-			RE::NiPoint3 farFace[4];
-		};
-
 		static void thunk(RE::BSShadowDirectionalLight* dirLight, RE::NiFrustumPlanes& outPlanes, FrustumSplit& frustumSplit, uint32_t splitCornerIndices[8], uint32_t numSplitCornerIndices, RE::NiPoint3& lightDir, RE::NiPoint3& cameraPos, uint32_t cornerOffsetIndex);
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
