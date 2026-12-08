@@ -99,6 +99,8 @@ public:
 	{
 		uint32_t catalogRuleCount = 0u;
 		uint32_t trackedStaticCount = 0u;
+		uint32_t rejectedStaticCount = 0u;
+		uint32_t evictedStaticCount = 0u;
 		uint32_t activeEmitterCount = 0u;
 		uint32_t activeDynamicCount = 0u;
 		uint32_t activeColliderCount = 0u;
@@ -117,6 +119,9 @@ public:
 
 	/** @brief Clears cell/actor/spell caches and any active debug bonfire on save load or reset. */
 	void GameReset();
+
+	/** @brief Immediately clears tracked static emitters and suppression zones so the next frame rescans live references. */
+	void InvalidateTrackedReferences();
 
 	/** @brief Spawns or refreshes an interactive roaring test bonfire directly ahead of the player. */
 	void InjectTestBonfire();
@@ -158,6 +163,8 @@ private:
 	struct TrackedStaticEmitter
 	{
 		RE::FormID refID = 0u;
+		RE::ObjectRefHandle refHandle{};
+		RE::FormID baseFormID = 0u;
 		uint32_t ruleIndex = 0u;
 		float3 worldPos{ 0.0f, 0.0f, 0.0f };
 		float3 worldJetDir{ 0.0f, 0.0f, 1.0f };
@@ -202,6 +209,14 @@ private:
 	};
 
 	int32_t MatchBaseForm(RE::TESBoundObject* a_base);
+	bool IsLinkedFireOrLightBase(RE::TESBoundObject* a_base);
+	bool EvaluateStaticEmitterRef(
+		RE::TESObjectREFR* a_ref,
+		const RE::TES* a_tes,
+		const RE::PlayerCharacter* a_player,
+		uint32_t a_ruleIndex,
+		TrackedStaticEmitter& o_tracked);
+	void RefreshTrackedStaticEmitters(RE::TES* a_tes, RE::PlayerCharacter* a_player);
 	void ScanNearbyStaticReferences(RE::TES* a_tes, RE::PlayerCharacter* a_player, float a_maxRange, uint32_t a_frameCount);
 	void GatherDynamicActorAndSpellEmitters(
 		RE::TES* a_tes,
@@ -224,7 +239,10 @@ private:
 	std::vector<TrackedStaticEmitter> trackedStaticEmitters;
 	RE::NiPoint3 lastScanPos{ 0.0f, 0.0f, 0.0f };
 	RE::TESObjectCELL* lastScanCell = nullptr;
+	RE::TESWorldSpace* lastScanWorldSpace = nullptr;
 	uint32_t lastScanFrame = UINT32_MAX;
+	uint32_t lastRejectedStaticCount = 0u;
+	uint32_t lastEvictedStaticCount = 0u;
 	bool catalogDirty = true;
 
 	// Actor velocity tracking for organic body-wake smoke displacement

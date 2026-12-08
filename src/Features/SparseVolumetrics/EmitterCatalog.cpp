@@ -22,6 +22,30 @@ namespace
 	constexpr float kActorTeleportDistSq = 600.0f * 600.0f;
 	constexpr float kTestBonfireDurationSec = 90.0f;
 
+	constexpr float kMinValidEmitterScale = 0.05f;
+	constexpr float kMaxValidEmitterScale = 4.0f;
+	constexpr float kMinValidWorldZ = -10000.0f;
+	constexpr float kMinValidBoundRadius = 0.01f;
+	constexpr int kMaxEnableParentDepth = 8;
+	constexpr int kMaxSceneGraphDepth = 24;
+	constexpr int kMaxParentChainDepth = 64;
+
+	constexpr std::array<std::string_view, 5> kEditorMarkerNodeKeywords = {
+		"editormarker", "editor_marker", "collisionmarker", "furnituremarker", "markerx"
+	};
+
+	constexpr std::array<std::string_view, 9> kLinkedFireFormKeywords = {
+		"fire", "flame", "ember", "torch", "burn", "hearth", "brazier", "forgefire", "campfire"
+	};
+
+	constexpr std::array<std::string_view, 10> kFireTextureKeywords = {
+		"fire", "flame", "ember", "spark", "glow", "coal", "burn", "lava", "torch", "candle"
+	};
+
+	constexpr std::array<std::string_view, 5> kSmokeMistTextureKeywords = {
+		"smoke", "steam", "mist", "cloud", "fog"
+	};
+
 	std::string NormalizeLower(std::string_view a_text, bool a_normalizeSlashes = false)
 	{
 		std::string out;
@@ -33,6 +57,338 @@ namespace
 			out.push_back(c);
 		}
 		return out;
+	}
+
+	bool ContainsCaseInsensitive(std::string_view a_haystack, std::string_view a_needle)
+	{
+		if (a_haystack.empty() || a_needle.empty() || a_needle.size() > a_haystack.size())
+			return false;
+		const size_t limit = a_haystack.size() - a_needle.size();
+		for (size_t i = 0; i <= limit; ++i) {
+			bool match = true;
+			for (size_t j = 0; j < a_needle.size(); ++j) {
+				const char hc = static_cast<char>(std::tolower(static_cast<unsigned char>(a_haystack[i + j])));
+				const char nc = static_cast<char>(std::tolower(static_cast<unsigned char>(a_needle[j])));
+				if (hc != nc) {
+					match = false;
+					break;
+				}
+			}
+			if (match)
+				return true;
+		}
+		return false;
+	}
+
+	template <size_t N>
+	bool ContainsAnyCaseInsensitive(std::string_view a_haystack, const std::array<std::string_view, N>& a_needles)
+	{
+		if (a_haystack.empty())
+			return false;
+		for (const auto needle : a_needles) {
+			if (ContainsCaseInsensitive(a_haystack, needle))
+				return true;
+		}
+		return false;
+	}
+
+	bool ContainsAnyCaseInsensitive(std::string_view a_haystack, const std::vector<std::string>& a_needles)
+	{
+		if (a_haystack.empty() || a_needles.empty())
+			return false;
+		for (const auto& needle : a_needles) {
+			if (ContainsCaseInsensitive(a_haystack, needle))
+				return true;
+		}
+		return false;
+	}
+
+	bool StartsWithCaseInsensitive(std::string_view a_text, size_t a_offset, std::string_view a_prefix)
+	{
+		if (a_offset + a_prefix.size() > a_text.size())
+			return false;
+		for (size_t i = 0; i < a_prefix.size(); ++i) {
+			const char tc = static_cast<char>(std::tolower(static_cast<unsigned char>(a_text[a_offset + i])));
+			const char pc = static_cast<char>(std::tolower(static_cast<unsigned char>(a_prefix[i])));
+			if (tc != pc)
+				return false;
+		}
+		return true;
+	}
+
+	bool EndsWithCaseInsensitive(std::string_view a_text, size_t a_endOffset, std::string_view a_suffix)
+	{
+		if (a_endOffset < a_suffix.size())
+			return false;
+		return StartsWithCaseInsensitive(a_text, a_endOffset - a_suffix.size(), a_suffix);
+	}
+
+	bool IsFireFlameNodeName(std::string_view a_name)
+	{
+		if (a_name.empty())
+			return false;
+
+		constexpr std::array<std::string_view, 9> kUnambiguousFireKeywords = {
+			"flame", "ember", "coal", "fxfire", "blaze", "spark", "torchfire", "glow", "burn"
+		};
+		if (ContainsAnyCaseInsensitive(a_name, kUnambiguousFireKeywords))
+			return true;
+
+		// Match standalone "fire" (e.g. "Fire", "Fire01", "SmelterFire", "ForgeFire") while ignoring
+		// structural container meshes like "Firepit", "Fireplace", "Firewood", "Campfire", "Firebowl".
+		constexpr std::string_view kFire = "fire";
+		if (a_name.size() < kFire.size())
+			return false;
+		const size_t limit = a_name.size() - kFire.size();
+		for (size_t i = 0; i <= limit; ++i) {
+			if (!StartsWithCaseInsensitive(a_name, i, kFire))
+				continue;
+			const size_t after = i + kFire.size();
+			const bool isContainerCompound =
+				StartsWithCaseInsensitive(a_name, after, "pit") ||
+				StartsWithCaseInsensitive(a_name, after, "place") ||
+				StartsWithCaseInsensitive(a_name, after, "wood") ||
+				StartsWithCaseInsensitive(a_name, after, "bowl") ||
+				StartsWithCaseInsensitive(a_name, after, "basin") ||
+				EndsWithCaseInsensitive(a_name, i, "camp") ||
+				EndsWithCaseInsensitive(a_name, i, "hearth");
+			if (!isContainerCompound)
+				return true;
+		}
+		return false;
+	}
+
+	bool IsRefEffectivelyDisabled(RE::TESObjectREFR* a_ref, int a_depth = 0)
+	{
+		if (!a_ref)
+			return true;
+
+		const uint32_t formFlags = a_ref->GetFormFlags();
+		if (a_ref->IsDisabled() ||
+			a_ref->IsDeleted() ||
+			a_ref->IsInitiallyDisabled() ||
+			a_ref->IsMarkedForDeletion() ||
+			a_ref->IsIgnored() ||
+			(formFlags & RE::TESObjectREFR::RecordFlags::kInitiallyDisabled) != 0u ||
+			(formFlags & RE::TESObjectREFR::RecordFlags::kDeleted) != 0u ||
+			(formFlags & RE::TESForm::RecordFlags::kDisabled) != 0u ||
+			a_ref->inGameFormFlags.any(
+				RE::TESForm::InGameFormFlag::kWantsDelete,
+				RE::TESForm::InGameFormFlag::kRefPermanentlyDeleted) ||
+			a_ref->GetReferenceRuntimeData().preDestroyed) {
+			return true;
+		}
+
+		// Respect ExtraEnableStateParent (XESP) chains including opposite-of-parent flags
+		if (a_depth < kMaxEnableParentDepth) {
+			if (const auto* xEnableParent = a_ref->extraList.GetByType<RE::ExtraEnableStateParent>()) {
+				auto parentHandle = xEnableParent->parent;
+				if (auto parentRef = parentHandle.get(); parentRef && parentRef.get() != a_ref) {
+					const bool parentDisabled = IsRefEffectivelyDisabled(parentRef.get(), a_depth + 1);
+					const bool oppositeOfParent = (xEnableParent->flags & 0x01) != 0;
+					const bool disabledByParent = oppositeOfParent ? !parentDisabled : parentDisabled;
+					if (disabledByParent)
+						return true;
+				}
+			}
+		}
+
+		return false;
+	}
+
+	bool IsRefInActiveParentCell(
+		const RE::TESObjectREFR* a_ref,
+		const RE::TES* a_tes,
+		const RE::PlayerCharacter* a_player)
+	{
+		if (!a_ref || !a_tes)
+			return false;
+
+		const auto* refCell = a_ref->GetParentCell();
+		if (!refCell || refCell->cellDetached)
+			return false;
+
+		if (a_tes->interiorCell) {
+			return refCell == a_tes->interiorCell && refCell->IsAttached();
+		}
+
+		if (refCell->IsInteriorCell())
+			return false;
+
+		const auto* activeWS = a_tes->GetRuntimeData2().worldSpace;
+		if (!activeWS && a_player) {
+			if (const auto* playerCell = a_player->GetParentCell(); playerCell && !playerCell->IsInteriorCell()) {
+				activeWS = playerCell->GetRuntimeData().worldSpace;
+			}
+		}
+
+		const auto* refWS = refCell->GetRuntimeData().worldSpace;
+		if (activeWS && refWS != activeWS)
+			return false;
+
+		if (refCell->IsAttached()) {
+			if (const auto* gridCells = a_tes->gridCells; gridCells && gridCells->cells && gridCells->length > 0u) {
+				for (uint32_t x = 0u; x < gridCells->length; ++x) {
+					for (uint32_t y = 0u; y < gridCells->length; ++y) {
+						if (gridCells->GetCell(x, y) == refCell)
+							return true;
+					}
+				}
+			} else {
+				return true;
+			}
+		}
+
+		// Persistent exterior refs can report the worldspace persistent/sky cell as their parentCell;
+		// live scene-graph attachment is verified immediately afterwards via root3D->parent.
+		if (activeWS && (refCell == activeWS->persistentCell || refCell == activeWS->skyCell)) {
+			return true;
+		}
+
+		return false;
+	}
+
+	bool IsNodeChainAttachedAndVisible(const RE::NiAVObject* a_root)
+	{
+		if (!a_root || !a_root->parent)
+			return false;
+
+		int depth = 0;
+		for (const RE::NiAVObject* node = a_root; node != nullptr; node = node->parent) {
+			if (node->GetAppCulled())
+				return false;
+			if (++depth > kMaxParentChainDepth)
+				return false;
+		}
+		return true;
+	}
+
+	struct SceneGraphInspectResult
+	{
+		uint32_t visibleGeometryCount = 0u;
+		bool hasAnyFireNode = false;
+		bool hasUnculledFireNode = false;
+		bool hasUnculledEmissiveGeo = false;
+		bool hasAnyNiLight = false;
+		bool hasUnculledNiLight = false;
+		RE::NiPoint3 fireCenterSum{ 0.0f, 0.0f, 0.0f };
+		uint32_t fireCenterCount = 0u;
+	};
+
+	void InspectSceneGraph(
+		RE::NiAVObject* a_obj,
+		bool a_parentCulled,
+		bool a_underFireNode,
+		const std::vector<std::string>& a_protectedPatterns,
+		SceneGraphInspectResult& o_res,
+		int a_depth = 0)
+	{
+		if (!a_obj || a_depth > kMaxSceneGraphDepth)
+			return;
+
+		const std::string_view nodeName = a_obj->name.empty() ?
+		                                      std::string_view{} :
+		                                      std::string_view(a_obj->name.c_str(), a_obj->name.size());
+		if (ContainsAnyCaseInsensitive(nodeName, kEditorMarkerNodeKeywords))
+			return;
+
+		const bool culled = a_parentCulled || a_obj->GetAppCulled();
+		const bool nameIsFire = IsFireFlameNodeName(nodeName);
+
+		if (auto* niLight = netimmerse_cast<RE::NiLight*>(a_obj)) {
+			o_res.hasAnyNiLight = true;
+			const float fade = niLight->GetLightRuntimeData().fade;
+			if (!culled && std::isfinite(fade) && fade > 0.01f)
+				o_res.hasUnculledNiLight = true;
+			return;
+		}
+
+		if (auto* geom = a_obj->AsGeometry()) {
+			const float geomScale = geom->world.scale;
+			const float boundRadius = geom->worldBound.radius;
+			const RE::NiPoint3& boundCenter = geom->worldBound.center;
+			const bool validGeom =
+				std::isfinite(geomScale) && geomScale >= 0.01f &&
+				std::isfinite(boundRadius) && boundRadius > kMinValidBoundRadius &&
+				std::isfinite(boundCenter.x) && std::isfinite(boundCenter.y) && std::isfinite(boundCenter.z);
+
+			bool shaderIsFire = false;
+			bool shaderIsActiveEmissive = false;
+			bool shaderVisible = true;
+
+			if (auto* shaderProp = geom->GetGeometryRuntimeData().shaderProperty.get()) {
+				using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
+				const auto* rtti = shaderProp->GetRTTI();
+				if (rtti == globals::rtti::BSEffectShaderPropertyRTTI.get()) {
+					auto* effectProp = static_cast<RE::BSEffectShaderProperty*>(shaderProp);
+					auto* mat = effectProp->GetMaterial();
+					std::string_view srcTex;
+					std::string_view grayTex;
+					if (mat) {
+						const bool alphaVisible = std::isfinite(mat->baseColor.alpha) && mat->baseColor.alpha > 0.01f;
+						const bool scaleVisible = std::isfinite(mat->baseColorScale) && mat->baseColorScale > 0.01f;
+						if (!alphaVisible || !scaleVisible)
+							shaderVisible = false;
+						if (!mat->sourceTexturePath.empty())
+							srcTex = std::string_view(mat->sourceTexturePath.c_str(), mat->sourceTexturePath.size());
+						if (!mat->greyscaleTexturePath.empty())
+							grayTex = std::string_view(mat->greyscaleTexturePath.c_str(), mat->greyscaleTexturePath.size());
+					}
+
+					const bool isProtected = ContainsAnyCaseInsensitive(srcTex, a_protectedPatterns) ||
+					                         ContainsAnyCaseInsensitive(grayTex, a_protectedPatterns);
+					if (!isProtected) {
+						shaderIsActiveEmissive = true;
+						const bool texMatchesFire = ContainsAnyCaseInsensitive(srcTex, kFireTextureKeywords) ||
+						                            ContainsAnyCaseInsensitive(grayTex, kFireTextureKeywords);
+						const bool texMatchesSmokeMist = ContainsAnyCaseInsensitive(srcTex, kSmokeMistTextureKeywords) ||
+						                                 ContainsAnyCaseInsensitive(grayTex, kSmokeMistTextureKeywords);
+						const bool isPaletteFireEffect =
+							shaderProp->flags.all(Flag::kSoftEffect, Flag::kGrayscaleToPaletteColor, Flag::kGrayscaleToPaletteAlpha) &&
+							!grayTex.empty();
+						if (texMatchesFire || isPaletteFireEffect || (geom->AsParticlesGeom() != nullptr && !texMatchesSmokeMist)) {
+							shaderIsFire = true;
+						}
+					}
+				} else if (rtti == globals::rtti::BSLightingShaderPropertyRTTI.get()) {
+					if (shaderProp->flags.any(Flag::kOwnEmit, Flag::kGlowMap)) {
+						const auto* lightingProp = static_cast<const RE::BSLightingShaderProperty*>(shaderProp);
+						const float mult = lightingProp->emissiveMult;
+						const bool nonZeroColor = !lightingProp->emissiveColor ||
+						                          (lightingProp->emissiveColor->red > 0.01f ||
+													  lightingProp->emissiveColor->green > 0.01f ||
+													  lightingProp->emissiveColor->blue > 0.01f);
+						if (std::isfinite(mult) && mult > 0.01f && nonZeroColor) {
+							shaderIsActiveEmissive = true;
+						}
+					}
+				}
+			}
+
+			const bool geomIsFire = a_underFireNode || nameIsFire || shaderIsFire;
+			if (geomIsFire)
+				o_res.hasAnyFireNode = true;
+
+			if (!culled && validGeom && shaderVisible) {
+				++o_res.visibleGeometryCount;
+				if (geomIsFire) {
+					o_res.hasUnculledFireNode = true;
+					o_res.fireCenterSum = o_res.fireCenterSum + boundCenter;
+					++o_res.fireCenterCount;
+				}
+				if (shaderIsActiveEmissive)
+					o_res.hasUnculledEmissiveGeo = true;
+			}
+			return;
+		}
+
+		if (auto* node = a_obj->AsNode()) {
+			const bool nextUnderFire = a_underFireNode || nameIsFire;
+			for (const auto& child : node->GetChildren()) {
+				if (child)
+					InspectSceneGraph(child.get(), culled, nextUnderFire, a_protectedPatterns, o_res, a_depth + 1);
+			}
+		}
 	}
 
 	bool ContainsAnySubstring(std::string_view a_haystack, const std::vector<std::string>& a_needles)
@@ -297,7 +653,7 @@ void VolumetricEmitterCatalog::LoadCatalog()
 		textureClassCache.clear();
 	}
 	baseFormRuleCache.clear();
-	trackedStaticEmitters.clear();
+	InvalidateTrackedReferences();
 	catalogDirty = true;
 
 	logger::info("[SparseVolumetrics] Emitter catalog ready ({} rules)", rules.size());
@@ -321,17 +677,27 @@ void VolumetricEmitterCatalog::RegisterEventSinks()
 	}
 }
 
+void VolumetricEmitterCatalog::InvalidateTrackedReferences()
+{
+	trackedStaticEmitters.clear();
+	activeEmitters.clear();
+	lastScanCell = nullptr;
+	lastScanWorldSpace = nullptr;
+	lastScanFrame = UINT32_MAX;
+	lastRejectedStaticCount = 0u;
+	lastEvictedStaticCount = 0u;
+	std::unique_lock lock(suppressionMutex);
+	suppressionZones.clear();
+}
+
 void VolumetricEmitterCatalog::GameReset()
 {
 	baseFormRuleCache.clear();
-	trackedStaticEmitters.clear();
+	InvalidateTrackedReferences();
 	actorPrevPositions.clear();
 	actorSmoothedVel.clear();
-	activeEmitters.clear();
 	activeColliders.clear();
 	activeBursts.clear();
-	lastScanCell = nullptr;
-	lastScanFrame = UINT32_MAX;
 	catalogDirty = true;
 	lastDynamicCount = 0u;
 	lastFrameSuppressedCount = 0u;
@@ -348,7 +714,6 @@ void VolumetricEmitterCatalog::GameReset()
 	}
 	{
 		std::unique_lock lock(suppressionMutex);
-		suppressionZones.clear();
 		textureClassCache.clear();
 	}
 }
@@ -494,6 +859,246 @@ int32_t VolumetricEmitterCatalog::MatchBaseForm(RE::TESBoundObject* a_base)
 	return matchedIndex;
 }
 
+bool VolumetricEmitterCatalog::IsLinkedFireOrLightBase(RE::TESBoundObject* a_base)
+{
+	if (!a_base)
+		return false;
+
+	const auto formType = a_base->GetFormType();
+	if (formType == RE::FormType::Light)
+		return true;
+	if (formType == RE::FormType::Furniture)
+		return false;
+
+	const int32_t matchedRule = MatchBaseForm(a_base);
+	if (matchedRule >= 0 && static_cast<size_t>(matchedRule) < rules.size() &&
+		rules[static_cast<size_t>(matchedRule)].kind == EmitterKind::FireSmoke) {
+		return true;
+	}
+
+	if (const char* edid = a_base->GetFormEditorID(); edid && edid[0] != '\0') {
+		if (ContainsAnyCaseInsensitive(edid, kLinkedFireFormKeywords))
+			return true;
+	}
+	if (auto* model = a_base->As<RE::TESModel>(); model && model->GetModel() && model->GetModel()[0] != '\0') {
+		if (ContainsAnyCaseInsensitive(model->GetModel(), kLinkedFireFormKeywords))
+			return true;
+	}
+	return false;
+}
+
+bool VolumetricEmitterCatalog::EvaluateStaticEmitterRef(
+	RE::TESObjectREFR* a_ref,
+	const RE::TES* a_tes,
+	const RE::PlayerCharacter* a_player,
+	uint32_t a_ruleIndex,
+	TrackedStaticEmitter& o_tracked)
+{
+	if (!a_ref || a_ruleIndex >= rules.size())
+		return false;
+
+	// 1. Disabled / deleted / ignored / preDestroyed / ExtraEnableStateParent chain check
+	if (IsRefEffectivelyDisabled(a_ref))
+		return false;
+
+	auto* base = a_ref->GetBaseObject();
+	if (!base)
+		return false;
+
+	const auto formType = base->GetFormType();
+	const auto& rule = rules[a_ruleIndex];
+
+	// 2. Active parent cell & worldspace check (prevents stale/detached/cross-worldspace refs)
+	if (!IsRefInActiveParentCell(a_ref, a_tes, a_player))
+		return false;
+
+	// 3. Turned-off Light reference check
+	if (formType == RE::FormType::Light) {
+		if ((a_ref->GetFormFlags() & RE::TESObjectREFR::RecordFlags::kTurnOffFire) != 0u)
+			return false;
+		if (const auto* xLight = a_ref->extraList.GetByType<RE::ExtraLight>(); xLight && xLight->lightData) {
+			if (auto* niLight = xLight->lightData->light.get()) {
+				const float fade = niLight->GetLightRuntimeData().fade;
+				if (niLight->GetAppCulled() || !std::isfinite(fade) || fade <= 0.01f)
+					return false;
+			}
+		}
+	}
+
+	// 4. Live 3D scene graph check: must be loaded, attached to scene root, and unculled along entire parent chain
+	auto* root3D = a_ref->Get3D();
+	if (!root3D || !IsNodeChainAttachedAndVisible(root3D))
+		return false;
+
+	// 5. Reject town-overhaul shrunk (e.g. 0.001) or sunk-underground (Z < -10000) vanilla refs
+	const float refScale = a_ref->GetScale();
+	const float worldScale = root3D->world.scale;
+	if (!std::isfinite(refScale) || !std::isfinite(worldScale) ||
+		refScale < kMinValidEmitterScale || worldScale < kMinValidEmitterScale) {
+		return false;
+	}
+
+	const RE::NiPoint3& worldTranslate = root3D->world.translate;
+	const RE::NiPoint3& boundCenter = root3D->worldBound.center;
+	const float boundRadius = root3D->worldBound.radius;
+	if (!std::isfinite(worldTranslate.x) || !std::isfinite(worldTranslate.y) || !std::isfinite(worldTranslate.z) ||
+		!std::isfinite(boundCenter.x) || !std::isfinite(boundCenter.y) || !std::isfinite(boundCenter.z) ||
+		!std::isfinite(boundRadius) || boundRadius <= kMinValidBoundRadius) {
+		return false;
+	}
+
+	if (worldTranslate.z < kMinValidWorldZ || boundCenter.z < kMinValidWorldZ || a_ref->GetPositionZ() < kMinValidWorldZ)
+		return false;
+
+	// 6. Inspect live 3D subtree: reject invisible markers, empty/swapped NIFs, culled fire children, and cold props
+	SceneGraphInspectResult inspect{};
+	InspectSceneGraph(root3D, false, false, protectedTexturePatterns, inspect);
+	if (inspect.visibleGeometryCount == 0u)
+		return false;
+
+	if (rule.kind == EmitterKind::FireSmoke) {
+		// If the NIF contains explicit fire/flame/embers nodes and every one of them is culled or faded off, skip
+		if (inspect.hasAnyFireNode && !inspect.hasUnculledFireNode)
+			return false;
+
+		// If the NIF embeds lights and all of them are culled/off without an unculled fire node, skip
+		if (inspect.hasAnyNiLight && !inspect.hasUnculledNiLight && !inspect.hasUnculledFireNode)
+			return false;
+
+		// Extinguished/replaced smelters, forges, hearths, braziers, campfires, or cold stone meshes without
+		// any live unculled fire/ember node, emissive coal/effect geometry, or active light must not emit flames.
+		if (!inspect.hasUnculledFireNode && !inspect.hasUnculledEmissiveGeo && !inspect.hasUnculledNiLight)
+			return false;
+
+		// Check ExtraLinkedRef fire/light children so disabled linked flames extinguish their parent fixture
+		if (const auto* xLinked = a_ref->extraList.GetByType<RE::ExtraLinkedRef>()) {
+			bool hasFireOrLightLink = false;
+			bool hasEnabledFireOrLightLink = false;
+			for (const auto& entry : xLinked->linkedRefs) {
+				auto* linked = entry.refr;
+				if (!linked || linked == a_ref)
+					continue;
+				auto* linkedBase = linked->GetBaseObject();
+				if (!IsLinkedFireOrLightBase(linkedBase))
+					continue;
+
+				hasFireOrLightLink = true;
+				if (IsRefEffectivelyDisabled(linked))
+					continue;
+
+				if (linkedBase->GetFormType() == RE::FormType::Light) {
+					if ((linked->GetFormFlags() & RE::TESObjectREFR::RecordFlags::kTurnOffFire) != 0u)
+						continue;
+					if (const auto* xLight = linked->extraList.GetByType<RE::ExtraLight>(); xLight && xLight->lightData) {
+						if (auto* niLight = xLight->lightData->light.get()) {
+							const float fade = niLight->GetLightRuntimeData().fade;
+							if (niLight->GetAppCulled() || !std::isfinite(fade) || fade <= 0.01f)
+								continue;
+						}
+					}
+				}
+
+				if (auto* linkedRoot = linked->Get3D()) {
+					if (!IsNodeChainAttachedAndVisible(linkedRoot))
+						continue;
+				} else if (linkedBase->GetFormType() != RE::FormType::Light) {
+					continue;
+				}
+
+				hasEnabledFireOrLightLink = true;
+				break;
+			}
+			if (hasFireOrLightLink && !hasEnabledFireOrLightLink)
+				return false;
+		}
+	}
+
+	// 7. Compute live world position and jet direction from root3D transform (never stale ref->GetPosition())
+	const float clampedScale = std::clamp(worldScale, kMinValidEmitterScale, kMaxValidEmitterScale);
+	RE::NiPoint3 pos = worldTranslate + (root3D->world.rotate * rule.localOffset) * clampedScale;
+
+	// Handle meshes whose geometry worldBound.center is offset far from root3D->world.translate (e.g. world-baked NIFs)
+	const float maxAnchorDrift = std::max(boundRadius * 2.5f, 256.0f);
+	if (worldTranslate.GetSquaredDistance(boundCenter) > maxAnchorDrift * maxAnchorDrift) {
+		if (inspect.fireCenterCount > 0u) {
+			const float invCount = 1.0f / static_cast<float>(inspect.fireCenterCount);
+			pos = {
+				inspect.fireCenterSum.x * invCount,
+				inspect.fireCenterSum.y * invCount,
+				inspect.fireCenterSum.z * invCount
+			};
+		} else {
+			pos = boundCenter;
+		}
+	}
+
+	if (!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z) || pos.z < kMinValidWorldZ)
+		return false;
+
+	const RE::NiPoint3 jetDir = SafeNormalizePoint3(root3D->world.rotate * rule.jetDirection, { 0.0f, 0.0f, 1.0f });
+
+	o_tracked.refID = a_ref->GetFormID();
+	o_tracked.refHandle = a_ref->GetHandle();
+	o_tracked.baseFormID = base->GetFormID();
+	o_tracked.ruleIndex = a_ruleIndex;
+	o_tracked.worldPos = { pos.x, pos.y, pos.z };
+	o_tracked.worldJetDir = { jetDir.x, jetDir.y, jetDir.z };
+	o_tracked.scale = clampedScale;
+	o_tracked.flickerPhase = static_cast<float>(o_tracked.refID & 0xFFFFu) * 0.0173f;
+	return true;
+}
+
+void VolumetricEmitterCatalog::RefreshTrackedStaticEmitters(RE::TES* a_tes, RE::PlayerCharacter* a_player)
+{
+	uint32_t evicted = 0u;
+	if (!a_tes || !a_player || rules.empty()) {
+		evicted = static_cast<uint32_t>(trackedStaticEmitters.size());
+		trackedStaticEmitters.clear();
+		lastEvictedStaticCount = evicted;
+		return;
+	}
+
+	size_t writeIdx = 0u;
+	for (size_t i = 0u; i < trackedStaticEmitters.size(); ++i) {
+		auto& tracked = trackedStaticEmitters[i];
+		auto refPtr = tracked.refHandle.get();
+		RE::TESObjectREFR* ref = refPtr.get();
+		if (!ref && !tracked.refHandle && tracked.refID != 0u)
+			ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(tracked.refID);
+		if (!ref) {
+			++evicted;
+			continue;
+		}
+
+		auto* base = ref->GetBaseObject();
+		if (!base) {
+			++evicted;
+			continue;
+		}
+
+		uint32_t ruleIdx = tracked.ruleIndex;
+		if (base->GetFormID() != tracked.baseFormID) {
+			const int32_t rematched = MatchBaseForm(base);
+			if (rematched < 0 || static_cast<size_t>(rematched) >= rules.size()) {
+				++evicted;
+				continue;
+			}
+			ruleIdx = static_cast<uint32_t>(rematched);
+		}
+
+		TrackedStaticEmitter updated{};
+		if (!EvaluateStaticEmitterRef(ref, a_tes, a_player, ruleIdx, updated)) {
+			++evicted;
+			continue;
+		}
+
+		trackedStaticEmitters[writeIdx++] = updated;
+	}
+
+	trackedStaticEmitters.resize(writeIdx);
+	lastEvictedStaticCount = evicted;
+}
+
 void VolumetricEmitterCatalog::ScanNearbyStaticReferences(
 	RE::TES* a_tes,
 	RE::PlayerCharacter* a_player,
@@ -501,11 +1106,20 @@ void VolumetricEmitterCatalog::ScanNearbyStaticReferences(
 	uint32_t a_frameCount)
 {
 	trackedStaticEmitters.clear();
+	lastRejectedStaticCount = 0u;
+	lastEvictedStaticCount = 0u;
 	if (!a_tes || !a_player || rules.empty())
 		return;
 
+	std::unordered_set<RE::FormID> seenRefIDs;
+	uint32_t rejected = 0u;
+
 	a_tes->ForEachReferenceInRange(a_player, a_maxRange, [&](RE::TESObjectREFR* a_ref) {
-		if (!a_ref || a_ref->IsDisabled() || a_ref->IsDeleted())
+		if (!a_ref)
+			return RE::BSContainer::ForEachResult::kContinue;
+
+		const RE::FormID refID = a_ref->GetFormID();
+		if (refID != 0u && !seenRefIDs.insert(refID).second)
 			return RE::BSContainer::ForEachResult::kContinue;
 
 		auto* base = a_ref->GetBaseObject();
@@ -516,29 +1130,20 @@ void VolumetricEmitterCatalog::ScanNearbyStaticReferences(
 		if (ruleIdx < 0 || static_cast<size_t>(ruleIdx) >= rules.size())
 			return RE::BSContainer::ForEachResult::kContinue;
 
-		auto* root = a_ref->Get3D();
-		if (!root || root->GetFlags().any(RE::NiAVObject::Flag::kHidden))
-			return RE::BSContainer::ForEachResult::kContinue;
-
-		const auto& rule = rules[static_cast<size_t>(ruleIdx)];
-		const float scale = std::clamp(root->world.scale, 0.25f, 4.0f);
-		const RE::NiPoint3 pos = root->world.translate + (root->world.rotate * rule.localOffset) * scale;
-		const RE::NiPoint3 jetDir = SafeNormalizePoint3(root->world.rotate * rule.jetDirection, { 0.0f, 0.0f, 1.0f });
-
 		TrackedStaticEmitter tracked{};
-		tracked.refID = a_ref->GetFormID();
-		tracked.ruleIndex = static_cast<uint32_t>(ruleIdx);
-		tracked.worldPos = { pos.x, pos.y, pos.z };
-		tracked.worldJetDir = { jetDir.x, jetDir.y, jetDir.z };
-		tracked.scale = scale;
-		tracked.flickerPhase = static_cast<float>(tracked.refID & 0xFFFFu) * 0.0173f;
-		trackedStaticEmitters.push_back(tracked);
+		if (!EvaluateStaticEmitterRef(a_ref, a_tes, a_player, static_cast<uint32_t>(ruleIdx), tracked)) {
+			++rejected;
+			return RE::BSContainer::ForEachResult::kContinue;
+		}
 
+		trackedStaticEmitters.push_back(tracked);
 		return RE::BSContainer::ForEachResult::kContinue;
 	});
 
+	lastRejectedStaticCount = rejected;
 	lastScanPos = a_player->GetPosition();
 	lastScanCell = a_tes->interiorCell ? a_tes->interiorCell : a_player->GetParentCell();
+	lastScanWorldSpace = a_tes->interiorCell ? nullptr : a_tes->GetRuntimeData2().worldSpace;
 	lastScanFrame = a_frameCount;
 	catalogDirty = false;
 }
@@ -585,7 +1190,11 @@ void VolumetricEmitterCatalog::GatherDynamicActorAndSpellEmitters(
 	std::unordered_map<RE::FormID, float3> nextActorVel;
 
 	auto processActor = [&](RE::Actor* a_actor, bool a_isPlayer) {
-		if (!a_actor || !a_actor->Is3DLoaded() || a_actor->IsDead())
+		if (!a_actor || !a_actor->Is3DLoaded() || a_actor->IsDead() || IsRefEffectivelyDisabled(a_actor))
+			return;
+
+		auto* actorRoot = a_actor->Get3D();
+		if (!actorRoot || actorRoot->GetAppCulled())
 			return;
 
 		const RE::NiPoint3 p = a_actor->GetPosition();
@@ -749,7 +1358,11 @@ void VolumetricEmitterCatalog::GatherDynamicActorAndSpellEmitters(
 	if (a_scanDynamicSpells && a_tes && a_player) {
 		const float projRange = std::min(a_maxRange, 2048.0f);
 		a_tes->ForEachReferenceInRange(a_player, projRange, [&](RE::TESObjectREFR* a_ref) {
-			if (!a_ref || a_ref->IsDisabled() || a_ref->IsDeleted())
+			if (!a_ref || IsRefEffectivelyDisabled(a_ref) || !IsRefInActiveParentCell(a_ref, a_tes, a_player))
+				return RE::BSContainer::ForEachResult::kContinue;
+
+			auto* projRoot = a_ref->Get3D();
+			if (!projRoot || !IsNodeChainAttachedAndVisible(projRoot))
 				return RE::BSContainer::ForEachResult::kContinue;
 
 			auto* proj = a_ref->As<RE::Projectile>();
@@ -761,7 +1374,9 @@ void VolumetricEmitterCatalog::GatherDynamicActorAndSpellEmitters(
 			if (elem != SpellElement::Fire && elem != SpellElement::Frost)
 				return RE::BSContainer::ForEachResult::kContinue;
 
-			const RE::NiPoint3 pos = proj->GetPosition();
+			const RE::NiPoint3 pos = projRoot->world.translate;
+			if (!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z) || pos.z < kMinValidWorldZ)
+				return RE::BSContainer::ForEachResult::kContinue;
 			ActiveEmitter projEm{};
 			projEm.worldPos = { pos.x, pos.y, pos.z };
 			projEm.velocity = {
@@ -838,8 +1453,7 @@ void VolumetricEmitterCatalog::UpdateFrame(
 	lastDynamicCount = 0u;
 
 	if (globals::state && globals::state->isLoadingMenuOpen) {
-		std::unique_lock lock(suppressionMutex);
-		suppressionZones.clear();
+		InvalidateTrackedReferences();
 		return;
 	}
 
@@ -849,12 +1463,22 @@ void VolumetricEmitterCatalog::UpdateFrame(
 
 	if (tes && player) {
 		auto* currentCell = tes->interiorCell ? tes->interiorCell : player->GetParentCell();
+		auto* currentWorldSpace = tes->interiorCell ? nullptr : tes->GetRuntimeData2().worldSpace;
 		const float movedSq = a_playerPos.GetSquaredDistance(lastScanPos);
-		if (catalogDirty || currentCell != lastScanCell ||
+		const bool cellOrWorldChanged = (currentCell != lastScanCell) || (currentWorldSpace != lastScanWorldSpace);
+
+		if (cellOrWorldChanged)
+			trackedStaticEmitters.clear();
+
+		if (catalogDirty || cellOrWorldChanged ||
 			lastScanFrame == UINT32_MAX || (a_frameCount - lastScanFrame) >= kStaticScanIntervalFrames ||
 			movedSq > (kStaticRescanMoveDist * kStaticRescanMoveDist)) {
 			ScanNearbyStaticReferences(tes, player, scanRange, a_frameCount);
+		} else {
+			RefreshTrackedStaticEmitters(tes, player);
 		}
+	} else {
+		InvalidateTrackedReferences();
 	}
 
 	// 1. Add interactive debug test bonfire first so it is never culled by emitter budget
@@ -1071,6 +1695,8 @@ VolumetricEmitterCatalog::Stats VolumetricEmitterCatalog::GetStats() const
 	Stats s{};
 	s.catalogRuleCount = static_cast<uint32_t>(rules.size());
 	s.trackedStaticCount = static_cast<uint32_t>(trackedStaticEmitters.size());
+	s.rejectedStaticCount = lastRejectedStaticCount;
+	s.evictedStaticCount = lastEvictedStaticCount;
 	s.activeEmitterCount = static_cast<uint32_t>(activeEmitters.size());
 	s.activeDynamicCount = lastDynamicCount;
 	s.activeColliderCount = static_cast<uint32_t>(activeColliders.size());

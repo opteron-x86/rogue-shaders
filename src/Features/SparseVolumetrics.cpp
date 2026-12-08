@@ -220,6 +220,7 @@ void SparseVolumetrics::InjectTestBonfire()
 void SparseVolumetrics::ResetFluidGrid()
 {
 	emitterCatalog.ClearTestBonfire();
+	emitterCatalog.InvalidateTrackedReferences();
 	fluidGrid.ResetGrid();
 }
 
@@ -252,7 +253,11 @@ void SparseVolumetrics::Render()
 	if (!ShadersOK() || !globals::d3d::context || !globals::game::renderer || !compositeCB)
 		return;
 
-	if (globals::state->isLoadingMenuOpen || globals::state->IsFlatWorldMapOpen())
+	if (globals::state->isLoadingMenuOpen) {
+		emitterCatalog.InvalidateTrackedReferences();
+		return;
+	}
+	if (globals::state->IsFlatWorldMapOpen())
 		return;
 
 	auto* context = globals::d3d::context;
@@ -633,6 +638,10 @@ void SparseVolumetrics::DrawDebugSection()
 		catStats.trackedStaticCount,
 		catStats.activeColliderCount,
 		catStats.suppressedPassCount);
+
+	ImGui::Text("Static Ref Filter: %u rejected on scan | %u evicted live",  // i18n-ignore: developer diagnostic counters
+		catStats.rejectedStaticCount,
+		catStats.evictedStaticCount);
 
 	ImGui::Text(T(TKEY("debug_grid_origin"), "Grid Origin WS: (%.0f, %.0f, %.0f) | Raymarch Target: %ux%u"),
 		gridTelemetry.gridOriginWS.x,
