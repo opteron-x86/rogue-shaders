@@ -25,31 +25,40 @@ static const uint NRC_OFFSET_W0 = 0u;
 static const uint NRC_OFFSET_W1 = 512u;
 static const uint NRC_OFFSET_W2 = 1536u;
 static const uint NRC_OFFSET_B2 = 1632u;
-static const float NRC_MAX_RADIANCE = 64.0;
+static const uint NRC_FLAG_LINEAR_LIGHTING = 1u << 0u;
+static const uint NRC_FLAG_ACESCG = 1u << 1u;
+static const uint NRC_FLAG_INTERIOR = 1u << 2u;
+static const float NRC_FIRST_PERSON_Z = 18.0;
+static const float NRC_MAX_OUTPUT_LUM = 0.50;
 static const float NRC_SKY_DEPTH_EPSILON = 1e-6;
 static const float NRC_BASE_VOXEL_SIZES[4] = { 32.0, 96.0, 288.0, 864.0 };
 
-// Mirrors nrc::NRCParamsCB in src/NRC/OnlineNRC.h (224 bytes, 16-byte aligned).
+// Mirrors nrc::NRCParamsCB in src/NRC/OnlineNRC.h (256 bytes, 16-byte aligned).
 cbuffer NRCParamsCB : register(b0)
 {
 	row_major float4x4 CameraViewProjInverse;  // 0..63
 	row_major float4x4 CameraViewInverse;      // 64..127
 	float4 CameraPosAdjust;                    // 128..143
-	float2 FrameDim;                           // 144..151
-	float2 RcpFrameDim;                        // 152..159
-	float2 OutputDim;                          // 160..167
-	float2 RcpOutputDim;                       // 168..175
-	uint2 SampleGridDim;                       // 176..183
-	uint SampleCount;                          // 184..187
-	uint FrameIndex;                           // 188..191
-	uint TrainingStep;                         // 192..195
-	float LearningRate;                        // 196..199
-	float HashScale;                           // 200..203
-	float RcpPreExposure;                      // 204..207
-	uint ReverseZ;                             // 208..211
-	uint EnableErrorHeatmap;                   // 212..215
-	float MultiBounceStrength;                 // 216..219
-	uint Flags;                                // 220..223
+	float4 CameraData;                         // 144..159  (far, near, far-near, far*near)
+	float2 FrameDim;                           // 160..167
+	float2 RcpFrameDim;                        // 168..175
+	float2 OutputDim;                          // 176..183
+	float2 RcpOutputDim;                       // 184..191
+	uint2 SampleGridDim;                       // 192..199
+	uint SampleCount;                          // 200..203
+	uint FrameIndex;                           // 204..207
+	uint TrainingStep;                         // 208..211
+	float LearningRate;                        // 212..215
+	float HashScale;                           // 216..219
+	float RcpPreExposure;                      // 220..223
+	uint ReverseZ;                             // 224..227
+	uint EnableErrorHeatmap;                   // 228..231
+	float MultiBounceStrength;                 // 232..235
+	uint Flags;                                // 236..239
+	float DistanceFadeStart;                   // 240..243
+	float DistanceFadeEnd;                     // 244..247
+	float BounceReflectanceScale;              // 248..251
+	float MaxInputLuminance;                   // 252..255
 };
 
 Texture2D<float4> MainColorTexture : register(t0);
@@ -94,14 +103,34 @@ float3 SafeNormalizeF32(float3 v, float3 fallback)
 	return (lenSq > 1e-12 && IsFiniteF32(lenSq)) ? (v * rsqrt(lenSq)) : fallback;
 }
 
-float ToStandardDepth(float rawDepth)
+bool IsSkyOrInvalidDepth(float rawDepth)
 {
-	return (ReverseZ != 0u) ? (1.0 - rawDepth) : rawDepth;
+	if (!IsFiniteF32(rawDepth)) {
+		return true;
+	}
+	return (rawDepth <= NRC_SKY_DEPTH_EPSILON) || (rawDepth >= 1.0 - NRC_SKY_DEPTH_EPSILON);
 }
 
-float ToNativeDepth(float stdDepth)
+float GetLinearDepth(float rawDepth)
 {
-	return (ReverseZ != 0u) ? (1.0 - stdDepth) : stdDepth;
+	float denom = (ReverseZ != 0u) ? (rawDepth * CameraData.z + CameraData.y) : (-rawDepth * CameraData.z + CameraData.x);
+	float linZ = CameraData.w / max(denom, 1e-5);
+	return IsFiniteF32(linZ) ? max(linZ, 0.0) : 1e9;
+}
+
+bool IsLocalSurface(float rawDepth, out float linZ)
+{
+	linZ = 0.0;
+	if (IsSkyOrInvalidDepth(rawDepth)) {
+		return false;
+	}
+	linZ = GetLinearDepth(rawDepth);
+	return (linZ >= NRC_FIRST_PERSON_Z) && (linZ < DistanceFadeEnd);
+}
+
+float DistanceFade(float camDist)
+{
+	return 1.0 - smoothstep(DistanceFadeStart, DistanceFadeEnd, camDist);
 }
 
 float3 DecodeNormalVS(float2 enc)
@@ -114,25 +143,84 @@ float3 DecodeNormalVS(float2 enc)
 	return -SafeNormalizeF32(n, float3(0.0, 0.0, 1.0));
 }
 
-float3 ReconstructCamRelWS(float2 viewportUV, float stdDepth)
+float3 ReconstructCamRelWS(float2 viewportUV, float rawDepth)
 {
-	float nativeDepth = ToNativeDepth(stdDepth);
-	float4 clipPos = float4(2.0 * float2(viewportUV.x, 1.0 - viewportUV.y) - 1.0, nativeDepth, 1.0);
+	float4 clipPos = float4(2.0 * float2(viewportUV.x, 1.0 - viewportUV.y) - 1.0, rawDepth, 1.0);
 	float4 worldPos = mul(CameraViewProjInverse, clipPos);
 	float denom = max(abs(worldPos.w), 1e-6);
 	float signW = (worldPos.w >= 0.0) ? 1.0 : -1.0;
 	return SanitizeF32x3(worldPos.xyz * (signW / denom));
 }
 
-float3 CompressTargetRadiance(float3 rawMainRGB)
+float3 ComputeHashPos(float3 absPosWS, float3 normalWS)
 {
-	float3 linearRad = max(SanitizeF32x3(rawMainRGB * RcpPreExposure), 0.0);
-	float lum = dot(linearRad, float3(0.2126, 0.7152, 0.0722));
-	if (lum > NRC_MAX_RADIANCE) {
-		float compressed = NRC_MAX_RADIANCE * (1.0 + log2(lum / NRC_MAX_RADIANCE) * 0.25);
-		linearRad *= compressed / max(lum, 1e-5);
+	return absPosWS + normalWS * (4.0 * max(HashScale, 0.05));
+}
+
+float SafePowGamma(float v, float gamma)
+{
+	return (v > 1e-7) ? pow(abs(v), gamma) : 0.0;
+}
+
+float3 SafePowGamma3(float3 v, float gamma)
+{
+	return float3(SafePowGamma(v.x, gamma), SafePowGamma(v.y, gamma), SafePowGamma(v.z, gamma));
+}
+
+float LuminanceRGB(float3 rgb)
+{
+	float3 coeffs = ((Flags & NRC_FLAG_ACESCG) != 0u) ?
+	                    float3(0.2722287168, 0.6740817658, 0.0536895174) :
+	                    float3(0.2126, 0.7152, 0.0722);
+	return max(dot(rgb, coeffs), 0.0);
+}
+
+float3 DecodeLinearAlbedo(float3 rawAlbedoRGB)
+{
+	float3 alb = saturate(SanitizeF32x3(rawAlbedoRGB));
+	if ((Flags & NRC_FLAG_LINEAR_LIGHTING) != 0u) {
+		return alb;
 	}
-	return clamp(linearRad, 0.0, NRC_MAX_RADIANCE * 2.0);
+	return SafePowGamma3(saturate(alb * (1.0 / 0.65)), 1.6);
+}
+
+float3 ComputeBounceTarget(float3 rawMainRGB, float3 linAlbedo, float roughness, float distFade)
+{
+	float3 linearRad = max(SanitizeF32x3(rawMainRGB), 0.0);
+	if ((Flags & NRC_FLAG_LINEAR_LIGHTING) != 0u) {
+		linearRad *= RcpPreExposure;
+	} else {
+		linearRad = SafePowGamma3(linearRad, 1.6);
+	}
+
+	float maxLum = max(MaxInputLuminance, 1.0);
+	float knee = maxLum * 0.5;
+	float lum = LuminanceRGB(linearRad);
+	if (lum > knee) {
+		float excess = lum - knee;
+		float clampedLum = knee + knee * (excess / (excess + knee));
+		linearRad *= clampedLum / max(lum, 1e-5);
+	}
+
+	float r = saturate(roughness);
+	float albedoLum = saturate(LuminanceRGB(linAlbedo));
+	float diffuseWeight = lerp(0.35, 1.0, r);
+	float specSuppress = lerp(saturate(albedoLum * 2.5 + 0.15), 1.0, smoothstep(0.15, 0.65, r));
+
+	float3 bounceRad = linearRad * (BounceReflectanceScale * diffuseWeight * specSuppress * saturate(distFade));
+	return clamp(SanitizeF32x3(bounceRad), 0.0, 1.25);
+}
+
+float3 CapPredictedBounce(float3 predRad)
+{
+	float3 safeRad = max(SanitizeF32x3(predRad), 0.0);
+	float lum = LuminanceRGB(safeRad);
+	if (lum > NRC_MAX_OUTPUT_LUM) {
+		float excess = lum - NRC_MAX_OUTPUT_LUM;
+		float cappedLum = NRC_MAX_OUTPUT_LUM + 0.15 * (excess / (excess + 0.35));
+		safeRad *= cappedLum / max(lum, 1e-5);
+	}
+	return clamp(safeRad, 0.0, 1.25);
 }
 
 float SoftplusF32(float z)
@@ -234,14 +322,73 @@ float3 ErrorColorRamp(float t)
 		return;
 	}
 
-	float2 uv = (float2(dtid.xy) + 0.5) * RcpOutputDim;
 	int2 maxCoord = max(int2(FrameDim) - 1, int2(0, 0));
-	int2 srcPx = clamp(int2(uv * FrameDim), int2(0, 0), maxCoord);
-	float2 pixelUV = (float2(srcPx) + 0.5) * RcpFrameDim;
+	bool isHalfRes = (FrameDim.x > OutputDim.x + 0.5) || (FrameDim.y > OutputDim.y + 0.5);
 
-	float rawDepth = DepthTexture.Load(int3(srcPx, 0)).x;
-	float stdDepth = ToStandardDepth(rawDepth);
-	bool isSurface = (stdDepth > NRC_SKY_DEPTH_EPSILON) && (stdDepth < 1.0 - NRC_SKY_DEPTH_EPSILON) && IsFiniteF32(stdDepth);
+	int2 srcPx = int2(0, 0);
+	float srcRawDepth = 0.0;
+	float edgeWeight = 1.0;
+	bool isSurface = false;
+
+	if (isHalfRes) {
+		// Depth-aware 2x2 foreground selection prevents distant sunlit hills/sky from bleeding across tree & rock silhouettes.
+		int2 basePx = min(int2(dtid.xy) * 2, maxCoord);
+		int2 taps[4] = {
+			basePx,
+			min(basePx + int2(1, 0), maxCoord),
+			min(basePx + int2(0, 1), maxCoord),
+			min(basePx + int2(1, 1), maxCoord)
+		};
+
+		uint validCount = 0u;
+		float minZ = 1e9;
+		float maxZ = 0.0;
+		[unroll] for (uint t = 0u; t < 4u; ++t)
+		{
+			float d = DepthTexture.Load(int3(taps[t], 0)).x;
+			float z = 0.0;
+			if (IsLocalSurface(d, z)) {
+				++validCount;
+				if (z < minZ) {
+					minZ = z;
+					srcPx = taps[t];
+					srcRawDepth = d;
+				}
+				maxZ = max(maxZ, z);
+			}
+		}
+
+		if (validCount > 0u) {
+			isSurface = true;
+			float skyCoverWeight = float(validCount) * 0.25;
+			float relJump = (maxZ - minZ) / max(minZ, 32.0);
+			float depthContinuity = lerp(0.35, 1.0, saturate(1.0 - (relJump - 0.12) * 2.0));
+			edgeWeight = skyCoverWeight * depthContinuity;
+		}
+	} else {
+		srcPx = clamp(int2(dtid.xy), int2(0, 0), maxCoord);
+		srcRawDepth = DepthTexture.Load(int3(srcPx, 0)).x;
+		float centerZ = 0.0;
+		if (IsLocalSurface(srcRawDepth, centerZ)) {
+			isSurface = true;
+			int2 nTaps[4] = {
+				max(srcPx + int2(-1, 0), int2(0, 0)),
+				min(srcPx + int2(1, 0), maxCoord),
+				max(srcPx + int2(0, -1), int2(0, 0)),
+				min(srcPx + int2(0, 1), maxCoord)
+			};
+			uint coherentNeighbors = 0u;
+			float depthTol = max(centerZ * 0.25, 32.0);
+			[unroll] for (uint n = 0u; n < 4u; ++n)
+			{
+				float nZ = 0.0;
+				if (IsLocalSurface(DepthTexture.Load(int3(nTaps[n], 0)).x, nZ) && abs(nZ - centerZ) <= depthTol) {
+					++coherentNeighbors;
+				}
+			}
+			edgeWeight = lerp(0.35, 1.0, float(coherentNeighbors) * 0.25);
+		}
+	}
 
 	if (WaveActiveAllTrue(!isSurface)) {
 		OutPredictedRadiance[dtid.xy] = float4(0.0, 0.0, 0.0, 0.0);
@@ -259,27 +406,39 @@ float3 ErrorColorRamp(float t)
 		return;
 	}
 
-	float3 camRelWS = ReconstructCamRelWS(pixelUV, stdDepth);
+	float2 pixelUV = (float2(srcPx) + 0.5) * RcpFrameDim;
+	float3 camRelWS = ReconstructCamRelWS(pixelUV, srcRawDepth);
+	float camDist = length(camRelWS);
+	float distFade = DistanceFade(camDist);
+
+	if (!IsFiniteF32(camDist) || camDist < NRC_FIRST_PERSON_Z || camDist >= DistanceFadeEnd || distFade <= 1e-4) {
+		OutPredictedRadiance[dtid.xy] = float4(0.0, 0.0, 0.0, 0.0);
+		if (EnableErrorHeatmap != 0u) {
+			OutErrorHeatmap[dtid.xy] = float4(0.0, 0.0, 0.0, 1.0);
+		}
+		return;
+	}
+
 	float3 absPosWS = camRelWS + CameraPosAdjust.xyz;
 
 	float4 nr = NormalRoughnessTexture.Load(int3(srcPx, 0));
 	float3 normalVS = DecodeNormalVS(nr.xy);
 	float3 normalWS = SafeNormalizeF32(mul(CameraViewInverse, float4(normalVS, 0.0)).xyz, float3(0.0, 0.0, 1.0));
-	float3 viewDirWS = SafeNormalizeF32(-camRelWS, float3(0.0, 1.0, 0.0));
+	float3 hashPosWS = ComputeHashPos(absPosWS, normalWS);
 	float roughness = saturate(1.0 - nr.z);
 
-	float3 albedo = saturate(SanitizeF32x3(AlbedoTexture.Load(int3(srcPx, 0)).rgb));
-	float albedoLum = saturate(dot(albedo, float3(0.2126, 0.7152, 0.0722)));
+	float3 linAlbedo = DecodeLinearAlbedo(AlbedoTexture.Load(int3(srcPx, 0)).rgb);
+	float albedoLum = saturate(LuminanceRGB(linAlbedo));
 
-	float2 hL0 = SampleHashLevel(absPosWS, 0u);
-	float2 hL1 = SampleHashLevel(absPosWS, 1u);
-	float2 hL2 = SampleHashLevel(absPosWS, 2u);
-	float2 hL3 = SampleHashLevel(absPosWS, 3u);
+	float2 hL0 = SampleHashLevel(hashPosWS, 0u);
+	float2 hL1 = SampleHashLevel(hashPosWS, 1u);
+	float2 hL2 = SampleHashLevel(hashPosWS, 2u);
+	float2 hL3 = SampleHashLevel(hashPosWS, 3u);
 
 	min16float4 x0 = min16float4(min16float(hL0.x), min16float(hL0.y), min16float(hL1.x), min16float(hL1.y));
 	min16float4 x1 = min16float4(min16float(hL2.x), min16float(hL2.y), min16float(hL3.x), min16float(hL3.y));
-	min16float4 x2 = min16float4(min16float(normalWS.x), min16float(normalWS.y), min16float(normalWS.z), min16float(viewDirWS.x));
-	min16float4 x3 = min16float4(min16float(viewDirWS.y), min16float(viewDirWS.z), min16float(roughness), min16float(albedoLum));
+	min16float4 x2 = min16float4(min16float(normalWS.x), min16float(normalWS.y), min16float(normalWS.z), min16float(normalWS.z * 0.5 + 0.5));
+	min16float4 x3 = min16float4(min16float(normalWS.x * normalWS.x), min16float(normalWS.y * normalWS.y), min16float(roughness), min16float(albedoLum));
 
 	// Layer 0: 16 -> 32 + ReLU (FP16 4-wide cooperative dot4 tiles)
 	min16float4 h0[8];
@@ -344,12 +503,14 @@ float3 ErrorColorRamp(float t)
 		predRad[c] = SoftplusF32(acc);
 	}
 
-	predRad = clamp(SanitizeF32x3(predRad), 0.0, NRC_MAX_RADIANCE * 2.0);
-	OutPredictedRadiance[dtid.xy] = float4(predRad, 1.0);
+	float3 boundedPred = CapPredictedBounce(predRad);
+	float warmup = saturate(float(TrainingStep) * (1.0 / 16.0));
+	float outMask = saturate(distFade * edgeWeight * warmup);
+	OutPredictedRadiance[dtid.xy] = float4(boundedPred * outMask, outMask);
 
 	if (EnableErrorHeatmap != 0u) {
-		float3 targetRad = CompressTargetRadiance(MainColorTexture.Load(int3(srcPx, 0)).rgb);
-		float3 relDiff = (predRad - targetRad) / (predRad + 0.05);
+		float3 targetRad = ComputeBounceTarget(MainColorTexture.Load(int3(srcPx, 0)).rgb, linAlbedo, roughness, distFade);
+		float3 relDiff = (boundedPred - targetRad) / (boundedPred + 0.015);
 		float relErr = sqrt(dot(relDiff, relDiff) * (1.0 / 3.0));
 		OutErrorHeatmap[dtid.xy] = float4(ErrorColorRamp(relErr * 0.75), 1.0);
 	}

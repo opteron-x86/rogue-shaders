@@ -1,8 +1,9 @@
 // Online Neural Radiance Cache — Pass 1: Stratified Sample Gather, Forward & Exact Backprop (DX11 SM 5.0).
 //
 // Samples stratified screen-space pixels from the live lit HDR frame (kMAIN + Depth + NormalRoughness + Albedo),
+// converts them into physically scaled secondary diffuse bounce radiance (rejecting sky, first-person, and far fog),
 // evaluates the 4-level spatial hash grid + 16->32->32->3 tiny MLP using float4-vectorized LDS weights,
-// computes Müller et al. Relative-L2 loss ((pred - target) / (pred.detach() + 0.01))^2, and backpropagates
+// computes Müller et al. Relative-L2 loss ((pred - target) / (pred.detach() + 0.005))^2, and backpropagates
 // exact analytical gradients into fixed-point atomic buffers for both MLP weights (pre-reduced in LDS)
 // and all 4 spatial hash levels.
 //
@@ -92,9 +93,8 @@ void AccumGrad4(uint baseIdx, float4 g4)
 	uint sampleIdx = dtid.x;
 	bool sampleValid = (sampleIdx < SampleCount) && (SampleGridDim.x > 0u) && (SampleGridDim.y > 0u);
 
-	float3 absPosWS = float3(0.0, 0.0, 0.0);
+	float3 hashPosWS = float3(0.0, 0.0, 0.0);
 	float3 normalWS = float3(0.0, 0.0, 1.0);
-	float3 viewDirWS = float3(0.0, 1.0, 0.0);
 	float roughness = 0.5;
 	float albedoLum = 0.5;
 	float3 targetRad = float3(0.0, 0.0, 0.0);
@@ -110,25 +110,31 @@ void AccumGrad4(uint baseIdx, float4 g4)
 		float2 pixelUV = (float2(px) + 0.5) * RcpFrameDim;
 
 		float rawDepth = DepthTexture.Load(int3(px, 0)).x;
-		float stdDepth = NRCToStandardDepth(rawDepth);
-		if (stdDepth <= NRC_SKY_DEPTH_EPSILON || stdDepth >= 1.0 - NRC_SKY_DEPTH_EPSILON || !NRCIsFiniteFloat(stdDepth)) {
+		float linZ = 0.0;
+		if (!NRCIsLocalSurface(rawDepth, linZ)) {
 			sampleValid = false;
 		} else {
-			float3 camRelWS = NRCReconstructCamRelWS(pixelUV, stdDepth);
-			absPosWS = camRelWS + CameraPosAdjust.xyz;
+			float3 camRelWS = NRCReconstructCamRelWS(pixelUV, rawDepth);
+			float camDist = length(camRelWS);
+			float distFade = NRCDistanceFade(camDist);
 
-			float4 nr = NormalRoughnessTexture.Load(int3(px, 0));
-			float3 normalVS = NRCDecodeNormalVS(nr.xy);
-			normalWS = NRCSafeNormalize(mul(CameraViewInverse, float4(normalVS, 0.0)).xyz, float3(0.0, 0.0, 1.0));
-			viewDirWS = NRCSafeNormalize(-camRelWS, float3(0.0, 1.0, 0.0));
-			roughness = saturate(1.0 - nr.z);
-
-			float3 albedo = saturate(NRCSanitizeFloat3(AlbedoTexture.Load(int3(px, 0)).rgb));
-			albedoLum = saturate(dot(albedo, float3(0.2126, 0.7152, 0.0722)));
-			targetRad = NRCCompressTargetRadiance(MainColorTexture.Load(int3(px, 0)).rgb);
-
-			if (!NRCIsFiniteFloat(absPosWS.x) || !NRCIsFiniteFloat(absPosWS.y) || !NRCIsFiniteFloat(absPosWS.z)) {
+			if (!NRCIsFiniteFloat(camDist) || camDist < NRC_FIRST_PERSON_Z || camDist >= DistanceFadeEnd || distFade <= 1e-3) {
 				sampleValid = false;
+			} else {
+				float3 absPosWS = camRelWS + CameraPosAdjust.xyz;
+				float4 nr = NormalRoughnessTexture.Load(int3(px, 0));
+				float3 normalVS = NRCDecodeNormalVS(nr.xy);
+				normalWS = NRCSafeNormalize(mul(CameraViewInverse, float4(normalVS, 0.0)).xyz, float3(0.0, 0.0, 1.0));
+				hashPosWS = NRCComputeHashPos(absPosWS, normalWS);
+				roughness = saturate(1.0 - nr.z);
+
+				float3 linAlbedo = NRCDecodeLinearAlbedo(AlbedoTexture.Load(int3(px, 0)).rgb);
+				albedoLum = saturate(NRCLuminance(linAlbedo));
+				targetRad = NRCComputeBounceTarget(MainColorTexture.Load(int3(px, 0)).rgb, linAlbedo, roughness, distFade);
+
+				if (!NRCIsFiniteFloat(hashPosWS.x) || !NRCIsFiniteFloat(hashPosWS.y) || !NRCIsFiniteFloat(hashPosWS.z)) {
+					sampleValid = false;
+				}
 			}
 		}
 	}
@@ -136,15 +142,16 @@ void AccumGrad4(uint baseIdx, float4 g4)
 	[branch] if (sampleValid)
 	{
 		// 1. Multi-resolution spatial hash lookup (4 levels x 2 features = 8 features)
-		float2 hL0 = NRCSampleHashLevel(HashFeatures, absPosWS, 0u);
-		float2 hL1 = NRCSampleHashLevel(HashFeatures, absPosWS, 1u);
-		float2 hL2 = NRCSampleHashLevel(HashFeatures, absPosWS, 2u);
-		float2 hL3 = NRCSampleHashLevel(HashFeatures, absPosWS, 3u);
+		float2 hL0 = NRCSampleHashLevel(HashFeatures, hashPosWS, 0u);
+		float2 hL1 = NRCSampleHashLevel(HashFeatures, hashPosWS, 1u);
+		float2 hL2 = NRCSampleHashLevel(HashFeatures, hashPosWS, 2u);
+		float2 hL3 = NRCSampleHashLevel(HashFeatures, hashPosWS, 3u);
 
+		// View-independent L1+L2 directional & diffuse surface encoding (zero specular/camera-angle overfitting)
 		float4 x0 = float4(hL0.x, hL0.y, hL1.x, hL1.y);
 		float4 x1 = float4(hL2.x, hL2.y, hL3.x, hL3.y);
-		float4 x2 = float4(normalWS.x, normalWS.y, normalWS.z, viewDirWS.x);
-		float4 x3 = float4(viewDirWS.y, viewDirWS.z, roughness, albedoLum);
+		float4 x2 = float4(normalWS.x, normalWS.y, normalWS.z, normalWS.z * 0.5 + 0.5);
+		float4 x3 = float4(normalWS.x * normalWS.x, normalWS.y * normalWS.y, roughness, albedoLum);
 
 		// 2. Forward Pass — Layer 0: 16 -> 32 + ReLU (8 blocks x 4 neurons)
 		float4 h0[8];
@@ -195,7 +202,7 @@ void AccumGrad4(uint baseIdx, float4 g4)
 			pred[cFwd] = NRCSoftplus(z2[cFwd]);
 		}
 
-		// 3. Relative-L2 Loss: ((pred - target) / (pred.detach() + 0.01))^2
+		// 3. Relative-L2 Loss: ((pred - target) / (pred.detach() + 0.005))^2
 		float targetArr[3] = { targetRad.x, targetRad.y, targetRad.z };
 		float dz2[3];
 		float sampleLoss = 0.0;
@@ -298,7 +305,7 @@ void AccumGrad4(uint baseIdx, float4 g4)
 			if (abs(dFeat.x) > 1e-6 || abs(dFeat.y) > 1e-6) {
 				uint cornerIdx[8];
 				float cornerW[8];
-				NRCComputeTrilinearLevel(absPosWS, lvl, cornerIdx, cornerW);
+				NRCComputeTrilinearLevel(hashPosWS, lvl, cornerIdx, cornerW);
 				[unroll] for (uint hc = 0u; hc < 8u; ++hc)
 				{
 					int qx = NRCQuantizeGrad(dFeat.x * cornerW[hc]);

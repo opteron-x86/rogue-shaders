@@ -80,7 +80,7 @@ void NeuralRadianceCache::ClampSettings()
 
 	ClampFloat(settings.LearningRate, 0.0005f, 0.05f, 0.01f);
 	ClampFloat(settings.HashScale, 0.25f, 4.0f, 1.0f);
-	ClampFloat(settings.MultiBounceStrength, 0.0f, 2.0f, 0.65f);
+	ClampFloat(settings.MultiBounceStrength, 0.0f, nrc::kMaxMultiBounceStrength, nrc::kDefaultMultiBounceStrength);
 }
 
 void NeuralRadianceCache::RestoreDefaultSettings()
@@ -211,7 +211,7 @@ void NeuralRadianceCache::DrawSettings()
 										 "Global scale multiplier on the 4-level spatial hash voxel sizes (base 32 / 96 / 288 / 864 Skyrim units). Smaller values preserve finer interior detail; larger values span wider exteriors."));
 		}
 
-		ImGui::SliderFloat(T(TKEY("multi_bounce_strength"), "Multi-Bounce Blend Strength"), &settings.MultiBounceStrength, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::SliderFloat(T(TKEY("multi_bounce_strength"), "Multi-Bounce Blend Strength"), &settings.MultiBounceStrength, 0.0f, nrc::kMaxMultiBounceStrength, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::TextWrapped("%s", T(TKEY("multi_bounce_strength_tooltip"),
 										 "Strength of the neural multi-bounce indirect radiance injected when coupled into Ray Traced GI and Radiance Cascades GI."));

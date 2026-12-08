@@ -93,7 +93,7 @@ public:
 		uint32_t TrainingSamplesPerFrame = 2048u;
 		float LearningRate = 0.01f;
 		float HashScale = 1.0f;
-		float MultiBounceStrength = 0.65f;
+		float MultiBounceStrength = 0.25f;
 	} settings;
 
 private:

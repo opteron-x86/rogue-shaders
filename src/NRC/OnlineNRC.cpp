@@ -10,6 +10,8 @@
 #include "DX12/DX12ShaderCache.h"
 #include "DX12/DX12SharedResource.h"
 #include "Deferred.h"
+#include "Features/HorizonFix.h"
+#include "Features/LinearLighting.h"
 #include "Features/ReverseZ.h"
 #include "Globals.h"
 #include "Profiler.h"
@@ -67,13 +69,14 @@ namespace nrc
 				a_outMlpWeights[kOffsetW1 + i] = RandUniformSigned(rng, limitW1);
 			}
 
-			// Xavier uniform initialization for output layer + neutral softplus bias (~0.31 initial radiance)
-			const float limitW2 = std::sqrt(6.0f / static_cast<float>(kMlpHiddenDim + kMlpOutputDim)) * 0.35f;
+			// Xavier uniform initialization for output layer + dark softplus bias (~0.022 initial bounce radiance)
+			// so unvisited spatial hash voxels never cast a gray veil before local training converges.
+			const float limitW2 = std::sqrt(6.0f / static_cast<float>(kMlpHiddenDim + kMlpOutputDim)) * 0.25f;
 			for (uint32_t i = 0u; i < kMlpOutputDim * kMlpHiddenDim; ++i) {
 				a_outMlpWeights[kOffsetW2 + i] = RandUniformSigned(rng, limitW2);
 			}
 			for (uint32_t c = 0u; c < kMlpOutputDim; ++c) {
-				a_outMlpWeights[kOffsetB2 + c] = -1.0f;
+				a_outMlpWeights[kOffsetB2 + c] = -3.8f;
 			}
 
 			// Instant-NGP tiny uniform spatial hash initialization [-1e-3, +1e-3]
@@ -1527,11 +1530,46 @@ namespace nrc
 
 		const auto& fb = globals::game::frameBufferCached;
 		const auto& shared = globals::state->GetSharedData();
+		const auto& ll = globals::features::linearLighting;
+		const bool linearLightingActive = ll.IsLinearLightingActive();
+		const bool acesCgActive = ll.IsACEScgActive();
+		const bool isInterior = shared.InInterior != 0u;
+
+		// Clamp far fade distance against HorizonFix far water skirt when present so horizon/fogged silhouettes stay strictly masked.
+		float fadeEnd = kDistanceFadeEnd;
+		if (globals::features::horizonFix.loaded) {
+			const float farWaterDist = globals::features::horizonFix.GetCommonBufferData().farWaterDistance;
+			if (std::isfinite(farWaterDist) && farWaterDist > 0.0f) {
+				fadeEnd = std::min(fadeEnd, std::max(kDistanceFadeStart + 1.0f, farWaterDist * 0.95f));
+			}
+		}
+
+		// Physical secondary diffuse bounce reflectance (average diffuse albedo / PI):
+		// Interiors use enclosed bounce reflectance (~0.28/PI); exteriors use subtle (~0.20/PI) to avoid daylight haze.
+		constexpr float kInvPi = 0.31830988618f;
+		const float bounceReflectanceScale = (isInterior ? 0.28f : 0.20f) * kInvPi;
+
+		float4 camData = shared.CameraData;
+		if (!std::isfinite(camData.w) || camData.w <= 0.0f || !std::isfinite(camData.x) || camData.x <= 0.0f) {
+			camData = float4{ 400000.0f, 15.0f, 399985.0f, 6000000.0f };
+		}
+
+		uint32_t flags = 0u;
+		if (linearLightingActive) {
+			flags |= kFlagLinearLighting;
+		}
+		if (acesCgActive) {
+			flags |= kFlagACEScg;
+		}
+		if (isInterior) {
+			flags |= kFlagInterior;
+		}
 
 		NRCParamsCB cb{};
 		cb.CameraViewProjInverse = fb.GetCameraViewProjInverse();
 		cb.CameraViewInverse = fb.GetCameraViewInverse();
 		cb.CameraPosAdjust = fb.GetCameraPosAdjust();
+		cb.CameraData = camData;
 		cb.FrameDim = dynRes;
 		cb.RcpFrameDim = float2{ 1.0f / dynRes.x, 1.0f / dynRes.y };
 		cb.OutputDim = float2{ static_cast<float>(outputWidth), static_cast<float>(outputHeight) };
@@ -1542,11 +1580,15 @@ namespace nrc
 		cb.TrainingStep = currentStep;
 		cb.LearningRate = std::clamp(a_config.learningRate, 1e-4f, 0.05f);
 		cb.HashScale = std::clamp(a_config.hashScale, 0.25f, 4.0f);
-		cb.RcpPreExposure = (std::isfinite(shared.RcpPreExposure) && shared.RcpPreExposure > 0.0f) ? shared.RcpPreExposure : 1.0f;
+		cb.RcpPreExposure = (linearLightingActive && std::isfinite(shared.RcpPreExposure) && shared.RcpPreExposure > 0.0f) ? shared.RcpPreExposure : 1.0f;
 		cb.ReverseZ = IsReverseZActive() ? 1u : 0u;
 		cb.EnableErrorHeatmap = a_config.generateErrorHeatmap ? 1u : 0u;
-		cb.MultiBounceStrength = std::clamp(a_config.multiBounceStrength, 0.0f, 2.0f);
-		cb.Flags = 0u;
+		cb.MultiBounceStrength = std::clamp(a_config.multiBounceStrength, 0.0f, kMaxMultiBounceStrength);
+		cb.Flags = flags;
+		cb.DistanceFadeStart = kDistanceFadeStart;
+		cb.DistanceFadeEnd = fadeEnd;
+		cb.BounceReflectanceScale = bounceReflectanceScale;
+		cb.MaxInputLuminance = kMaxInputLuminance;
 
 		ZoneScoped;
 		if (globals::state->frameAnnotations) {

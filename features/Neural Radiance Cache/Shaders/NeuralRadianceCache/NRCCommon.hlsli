@@ -17,7 +17,7 @@ static const uint NRC_HASH_FEATURES_PER_LEVEL = 2u;
 static const uint NRC_TOTAL_HASH_BUCKETS = 65536u;  // 4 * 16,384 float2 entries
 static const uint NRC_TOTAL_HASH_FLOATS = 131072u;  // 4 * 16,384 * 2 scalar floats
 
-static const uint NRC_MLP_INPUT_DIM = 16u;  // 8 hash + 3 normalWS + 3 viewDirWS + 1 roughness + 1 albedoLum
+static const uint NRC_MLP_INPUT_DIM = 16u;  // 8 hash + 3 normalWS + 1 skyHemisphere + 2 normalWS^2 + 1 roughness + 1 albedoLum
 static const uint NRC_MLP_HIDDEN_DIM = 32u;
 static const uint NRC_MLP_OUTPUT_DIM = 3u;
 
@@ -27,13 +27,19 @@ static const uint NRC_OFFSET_W2 = 1536u;  //  3 x 32 =   96
 static const uint NRC_OFFSET_B2 = 1632u;  //  3 biases
 static const uint NRC_MLP_WEIGHT_COUNT = 1635u;
 
+// NRCParamsCB::Flags bitmask (mirrored in src/NRC/OnlineNRC.h)
+static const uint NRC_FLAG_LINEAR_LIGHTING = 1u << 0u;
+static const uint NRC_FLAG_ACESCG = 1u << 1u;
+static const uint NRC_FLAG_INTERIOR = 1u << 2u;
+
 // Fixed-point quantization scale for atomic gradient accumulation (int32 overflow-free up to 8192 samples)
 static const float NRC_GRAD_FIXED_SCALE = 8192.0;
 static const float NRC_INV_GRAD_FIXED_SCALE = 1.0 / 8192.0;
 static const float NRC_SAMPLE_GRAD_CLAMP = 4.0;
 static const float NRC_LOSS_FIXED_SCALE = 1024.0;
-static const float NRC_REL_L2_EPSILON = 0.01;
-static const float NRC_MAX_RADIANCE = 64.0;
+static const float NRC_REL_L2_EPSILON = 0.005;
+static const float NRC_FIRST_PERSON_Z = 18.0;
+static const float NRC_MAX_OUTPUT_LUM = 0.50;
 static const float NRC_SKY_DEPTH_EPSILON = 1e-6;
 
 // Adam optimizer hyperparameters
@@ -46,27 +52,32 @@ static const float NRC_ADAM_WEIGHT_DECAY = 1e-5;
 // Base spatial hash voxel sizes in Skyrim world units (~70 units = 1 meter)
 static const float NRC_BASE_VOXEL_SIZES[4] = { 32.0, 96.0, 288.0, 864.0 };
 
-// Mirrors nrc::NRCParamsCB in src/NRC/OnlineNRC.h (224 bytes, 16-byte aligned).
+// Mirrors nrc::NRCParamsCB in src/NRC/OnlineNRC.h (256 bytes, 16-byte aligned).
 cbuffer NRCParamsCB : register(b0)
 {
 	row_major float4x4 CameraViewProjInverse;  // 0..63
 	row_major float4x4 CameraViewInverse;      // 64..127
 	float4 CameraPosAdjust;                    // 128..143
-	float2 FrameDim;                           // 144..151
-	float2 RcpFrameDim;                        // 152..159
-	float2 OutputDim;                          // 160..167
-	float2 RcpOutputDim;                       // 168..175
-	uint2 SampleGridDim;                       // 176..183
-	uint SampleCount;                          // 184..187
-	uint FrameIndex;                           // 188..191
-	uint TrainingStep;                         // 192..195
-	float LearningRate;                        // 196..199
-	float HashScale;                           // 200..203
-	float RcpPreExposure;                      // 204..207
-	uint ReverseZ;                             // 208..211
-	uint EnableErrorHeatmap;                   // 212..215
-	float MultiBounceStrength;                 // 216..219
-	uint Flags;                                // 220..223
+	float4 CameraData;                         // 144..159  (far, near, far-near, far*near)
+	float2 FrameDim;                           // 160..167
+	float2 RcpFrameDim;                        // 168..175
+	float2 OutputDim;                          // 176..183
+	float2 RcpOutputDim;                       // 184..191
+	uint2 SampleGridDim;                       // 192..199
+	uint SampleCount;                          // 200..203
+	uint FrameIndex;                           // 204..207
+	uint TrainingStep;                         // 208..211
+	float LearningRate;                        // 212..215
+	float HashScale;                           // 216..219
+	float RcpPreExposure;                      // 220..223
+	uint ReverseZ;                             // 224..227
+	uint EnableErrorHeatmap;                   // 228..231
+	float MultiBounceStrength;                 // 232..235
+	uint Flags;                                // 236..239
+	float DistanceFadeStart;                   // 240..243
+	float DistanceFadeEnd;                     // 244..247
+	float BounceReflectanceScale;              // 248..251
+	float MaxInputLuminance;                   // 252..255
 };
 
 bool NRCIsFiniteFloat(float v)
@@ -95,14 +106,35 @@ float3 NRCSafeNormalize(float3 v, float3 fallback)
 	return (lenSq > 1e-12 && NRCIsFiniteFloat(lenSq)) ? (v * rsqrt(lenSq)) : fallback;
 }
 
-float NRCToStandardDepth(float rawDepth)
+bool NRCIsSkyOrInvalidDepth(float rawDepth)
 {
-	return (ReverseZ != 0u) ? (1.0 - rawDepth) : rawDepth;
+	if (!NRCIsFiniteFloat(rawDepth)) {
+		return true;
+	}
+	return (rawDepth <= NRC_SKY_DEPTH_EPSILON) || (rawDepth >= 1.0 - NRC_SKY_DEPTH_EPSILON);
 }
 
-float NRCToNativeDepth(float stdDepth)
+// Mirrors SharedData::GetScreenDepth(rawDepth) for both Standard-Z and Reverse-Z.
+float NRCGetLinearDepth(float rawDepth)
 {
-	return (ReverseZ != 0u) ? (1.0 - stdDepth) : stdDepth;
+	float denom = (ReverseZ != 0u) ? (rawDepth * CameraData.z + CameraData.y) : (-rawDepth * CameraData.z + CameraData.x);
+	float linZ = CameraData.w / max(denom, 1e-5);
+	return NRCIsFiniteFloat(linZ) ? max(linZ, 0.0) : 1e9;
+}
+
+bool NRCIsLocalSurface(float rawDepth, out float linZ)
+{
+	linZ = 0.0;
+	if (NRCIsSkyOrInvalidDepth(rawDepth)) {
+		return false;
+	}
+	linZ = NRCGetLinearDepth(rawDepth);
+	return (linZ >= NRC_FIRST_PERSON_Z) && (linZ < DistanceFadeEnd);
+}
+
+float NRCDistanceFade(float camDist)
+{
+	return 1.0 - smoothstep(DistanceFadeStart, DistanceFadeEnd, camDist);
 }
 
 // Mirrors GBuffer::DecodeNormal in package/Shaders/Common/GBuffer.hlsli.
@@ -116,27 +148,95 @@ float3 NRCDecodeNormalVS(float2 enc)
 	return -NRCSafeNormalize(n, float3(0.0, 0.0, 1.0));
 }
 
-// Reconstructs camera-relative world position from viewport UV and standard depth [0..1].
-float3 NRCReconstructCamRelWS(float2 viewportUV, float stdDepth)
+// Reconstructs camera-relative world position directly from viewport UV and native depth (preserves full Reverse-Z precision).
+float3 NRCReconstructCamRelWS(float2 viewportUV, float rawDepth)
 {
-	float nativeDepth = NRCToNativeDepth(stdDepth);
-	float4 clipPos = float4(2.0 * float2(viewportUV.x, 1.0 - viewportUV.y) - 1.0, nativeDepth, 1.0);
+	float4 clipPos = float4(2.0 * float2(viewportUV.x, 1.0 - viewportUV.y) - 1.0, rawDepth, 1.0);
 	float4 worldPos = mul(CameraViewProjInverse, clipPos);
 	float denom = max(abs(worldPos.w), 1e-6);
 	float signW = (worldPos.w >= 0.0) ? 1.0 : -1.0;
 	return NRCSanitizeFloat3(worldPos.xyz * (signW / denom));
 }
 
-// Soft highlight compression for training stability while preserving linear HDR energy.
-float3 NRCCompressTargetRadiance(float3 rawMainRGB)
+// Small normal offset (1/8 of finest voxel) prevents front/back-side spatial hash bleed on thin walls, rocks, and trunks.
+float3 NRCComputeHashPos(float3 absPosWS, float3 normalWS)
 {
-	float3 linearRad = max(NRCSanitizeFloat3(rawMainRGB * RcpPreExposure), 0.0);
-	float lum = dot(linearRad, float3(0.2126, 0.7152, 0.0722));
-	if (lum > NRC_MAX_RADIANCE) {
-		float compressed = NRC_MAX_RADIANCE * (1.0 + log2(lum / NRC_MAX_RADIANCE) * 0.25);
-		linearRad *= compressed / max(lum, 1e-5);
+	return absPosWS + normalWS * (4.0 * max(HashScale, 0.05));
+}
+
+float NRCSafePowGamma(float v, float gamma)
+{
+	return (v > 1e-7) ? pow(abs(v), gamma) : 0.0;
+}
+
+float3 NRCSafePowGamma3(float3 v, float gamma)
+{
+	return float3(
+		NRCSafePowGamma(v.x, gamma),
+		NRCSafePowGamma(v.y, gamma),
+		NRCSafePowGamma(v.z, gamma));
+}
+
+float NRCLuminance(float3 rgb)
+{
+	float3 coeffs = ((Flags & NRC_FLAG_ACESCG) != 0u) ?
+	                    float3(0.2722287168, 0.6740817658, 0.0536895174) :
+	                    float3(0.2126, 0.7152, 0.0722);
+	return max(dot(rgb, coeffs), 0.0);
+}
+
+// Mirrors DeferredCompositeCS: ColorManagement::SceneToLinear(albedo / Color::PBRLightingScale).
+float3 NRCDecodeLinearAlbedo(float3 rawAlbedoRGB)
+{
+	float3 alb = saturate(NRCSanitizeFloat3(rawAlbedoRGB));
+	if ((Flags & NRC_FLAG_LINEAR_LIGHTING) != 0u) {
+		return alb;
 	}
-	return clamp(linearRad, 0.0, NRC_MAX_RADIANCE * 2.0);
+	return NRCSafePowGamma3(saturate(alb * (1.0 / 0.65)), 1.6);
+}
+
+// Converts kMAIN into physically bounded secondary diffuse bounce radiance (never raw sunlit/fogged primary color).
+float3 NRCComputeBounceTarget(float3 rawMainRGB, float3 linAlbedo, float roughness, float distFade)
+{
+	float3 linearRad = max(NRCSanitizeFloat3(rawMainRGB), 0.0);
+	if ((Flags & NRC_FLAG_LINEAR_LIGHTING) != 0u) {
+		linearRad *= RcpPreExposure;
+	} else {
+		// Mirrors ColorManagement::SceneToLinear (TransferFunctions::GameGammaToLinear, gamma 1.6) when Linear Lighting is off.
+		linearRad = NRCSafePowGamma3(linearRad, 1.6);
+	}
+
+	// Smooth knee firefly suppression: linear below half-ceiling, strictly bounded <= MaxInputLuminance (4.0).
+	float maxLum = max(MaxInputLuminance, 1.0);
+	float knee = maxLum * 0.5;
+	float lum = NRCLuminance(linearRad);
+	if (lum > knee) {
+		float excess = lum - knee;
+		float clampedLum = knee + knee * (excess / (excess + knee));
+		linearRad *= clampedLum / max(lum, 1e-5);
+	}
+
+	// Attenuate specular-dominated reflections on glossy/dark surfaces so mirror sky glints never pollute diffuse bounce.
+	float r = saturate(roughness);
+	float albedoLum = saturate(NRCLuminance(linAlbedo));
+	float diffuseWeight = lerp(0.35, 1.0, r);
+	float specSuppress = lerp(saturate(albedoLum * 2.5 + 0.15), 1.0, smoothstep(0.15, 0.65, r));
+
+	float3 bounceRad = linearRad * (BounceReflectanceScale * diffuseWeight * specSuppress * saturate(distFade));
+	return clamp(NRCSanitizeFloat3(bounceRad), 0.0, 1.25);
+}
+
+// Soft luminance ceiling on inferred bounce radiance so transients never create a screen-wide veil.
+float3 NRCCapPredictedBounce(float3 predRad)
+{
+	float3 safeRad = max(NRCSanitizeFloat3(predRad), 0.0);
+	float lum = NRCLuminance(safeRad);
+	if (lum > NRC_MAX_OUTPUT_LUM) {
+		float excess = lum - NRC_MAX_OUTPUT_LUM;
+		float cappedLum = NRC_MAX_OUTPUT_LUM + 0.15 * (excess / (excess + 0.35));
+		safeRad *= cappedLum / max(lum, 1e-5);
+	}
+	return clamp(safeRad, 0.0, 1.25);
 }
 
 // Numerically stable positive Softplus output activation: softplus(z) = max(z,0) + log(1 + exp(-|z|)).

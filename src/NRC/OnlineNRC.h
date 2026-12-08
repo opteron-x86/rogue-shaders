@@ -32,6 +32,18 @@ namespace nrc
 	inline constexpr uint32_t kTelemetryRingSize = 3u;
 	inline constexpr size_t kLossHistorySize = 128u;
 
+	// NRCParamsCB::Flags bitmask (mirrored in NRCCommon.hlsli and DX12 SM 6.6 shaders)
+	inline constexpr uint32_t kFlagLinearLighting = 1u << 0u;
+	inline constexpr uint32_t kFlagACEScg = 1u << 1u;
+	inline constexpr uint32_t kFlagInterior = 1u << 2u;
+
+	// Practical local multi-bounce distance fade bounds in Skyrim world units (~70 units = 1 meter)
+	inline constexpr float kDistanceFadeStart = 4096.0f;
+	inline constexpr float kDistanceFadeEnd = 16384.0f;
+	inline constexpr float kMaxInputLuminance = 4.0f;
+	inline constexpr float kDefaultMultiBounceStrength = 0.25f;
+	inline constexpr float kMaxMultiBounceStrength = 1.5f;
+
 	/** @brief Active compute execution tier for Online Neural Radiance Cache. */
 	enum class BackendTier : uint32_t
 	{
@@ -51,7 +63,7 @@ namespace nrc
 		uint32_t trainingSamplesPerFrame = 2048u;
 		float learningRate = 0.01f;
 		float hashScale = 1.0f;
-		float multiBounceStrength = 0.65f;
+		float multiBounceStrength = kDefaultMultiBounceStrength;
 	};
 
 	/** @brief Thread-safe snapshot of live Online NRC capabilities, training convergence, and hash utilization. */
@@ -94,24 +106,29 @@ namespace nrc
 		Matrix CameraViewProjInverse;    // 0..63
 		Matrix CameraViewInverse;        // 64..127
 		float4 CameraPosAdjust;          // 128..143
-		float2 FrameDim;                 // 144..151
-		float2 RcpFrameDim;              // 152..159
-		float2 OutputDim;                // 160..167
-		float2 RcpOutputDim;             // 168..175
-		DirectX::XMUINT2 SampleGridDim;  // 176..183
-		uint32_t SampleCount;            // 184..187
-		uint32_t FrameIndex;             // 188..191
-		uint32_t TrainingStep;           // 192..195
-		float LearningRate;              // 196..199
-		float HashScale;                 // 200..203
-		float RcpPreExposure;            // 204..207
-		uint32_t ReverseZ;               // 208..211
-		uint32_t EnableErrorHeatmap;     // 212..215
-		float MultiBounceStrength;       // 216..219
-		uint32_t Flags;                  // 220..223
+		float4 CameraData;               // 144..159  (far, near, far-near, far*near)
+		float2 FrameDim;                 // 160..167
+		float2 RcpFrameDim;              // 168..175
+		float2 OutputDim;                // 176..183
+		float2 RcpOutputDim;             // 184..191
+		DirectX::XMUINT2 SampleGridDim;  // 192..199
+		uint32_t SampleCount;            // 200..203
+		uint32_t FrameIndex;             // 204..207
+		uint32_t TrainingStep;           // 208..211
+		float LearningRate;              // 212..215
+		float HashScale;                 // 216..219
+		float RcpPreExposure;            // 220..223
+		uint32_t ReverseZ;               // 224..227
+		uint32_t EnableErrorHeatmap;     // 228..231
+		float MultiBounceStrength;       // 232..235
+		uint32_t Flags;                  // 236..239
+		float DistanceFadeStart;         // 240..243
+		float DistanceFadeEnd;           // 244..247
+		float BounceReflectanceScale;    // 248..251
+		float MaxInputLuminance;         // 252..255
 	};
 	STATIC_ASSERT_ALIGNAS_16(NRCParamsCB);
-	static_assert(sizeof(NRCParamsCB) == 224u);
+	static_assert(sizeof(NRCParamsCB) == 256u);
 
 	/**
 	 * @brief Real-time online-trained Neural Radiance Cache (NRC) GPU compute engine.
