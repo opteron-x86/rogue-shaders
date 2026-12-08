@@ -5,14 +5,15 @@
 //     L_merged = L_near + T_near * L_far
 //     T_merged = T_near * T_far
 // Direction-first atlas layout keeps the 2x2 coarse spatial probes contiguous in cache while
-// depth- and normal-aware bilateral weights prevent foreground/background foliage halo leaks.
+// depth-aware bilateral weights prevent foreground/background halo light leaks without
+// rejecting omnidirectional probes across curved arches or crossed foliage normals.
 
 #include "RadianceCascadesGI/Common.hlsli"
 
 Texture2D<float4> NearCascadeAtlas : register(t0);
 Texture2D<float4> FarCascadeAtlas : register(t1);
-Texture2D<float4> NearProbeDepth : register(t2);  // x = Standard-Z depth, yzw = view-space normal
-Texture2D<float4> FarProbeDepth : register(t3);   // x = Standard-Z depth, yzw = view-space normal
+Texture2D<float> NearProbeDepth : register(t2);
+Texture2D<float> FarProbeDepth : register(t3);
 
 RWTexture2D<float4> OutMergedCascade : register(u0);
 
@@ -33,14 +34,12 @@ RWTexture2D<float4> OutMergedCascade : register(u0);
 	const uint2 dirCoord = dtid / ProbeGridDim;
 	const uint2 probeCoord = dtid - dirCoord * ProbeGridDim;
 
-	const float4 nearMeta = NearProbeDepth.Load(int3(probeCoord, 0));
-	const float nearStdZ = nearMeta.x;
+	const float nearStdZ = NearProbeDepth.Load(int3(probeCoord, 0)).x;
 	if (nearStdZ >= 1.0 - RadianceCascades::kSkyDepthEpsilon) {
 		OutMergedCascade[dtid] = float4(0.0, 0.0, 0.0, 1.0);
 		return;
 	}
 	const float nearLinZ = RadianceCascades::StandardDepthToLinear(nearStdZ);
-	const float3 nearNormalVS = RadianceCascades::SafeNormalize(nearMeta.yzw, float3(0.0, 0.0, -1.0));
 
 	// Map cascade c integer-aligned probe center onto continuous cascade c+1 probe coordinates (2x coarser grid).
 	const uint currSpacing = max(BaseProbeSpacing, 1u) << CascadeIndex;
@@ -75,9 +74,8 @@ RWTexture2D<float4> OutMergedCascade : register(u0);
 		int2 fp = clamp(baseFar + offsets[k], int2(0, 0), maxFarProbe);
 		farProbes[k] = uint2(fp);
 
-		float4 farMeta = FarProbeDepth.Load(int3(fp, 0));
-		float farStdZ = farMeta.x;
-		float matchWeight = 0.0;
+		float farStdZ = FarProbeDepth.Load(int3(fp, 0)).x;
+		float depthWeight = 0.0;
 		if (farStdZ < 1.0 - RadianceCascades::kSkyDepthEpsilon) {
 			float farLinZ = RadianceCascades::StandardDepthToLinear(farStdZ);
 			float relDiff = abs(nearLinZ - farLinZ) / max(nearLinZ, 1.0);
@@ -85,26 +83,20 @@ RWTexture2D<float4> OutMergedCascade : register(u0);
 				bestRelDiff = relDiff;
 				bestValidIdx = int(k);
 			}
-
-			float depthGate = 1.0 - smoothstep(0.20, 0.40, relDiff);
-			float depthWeight = exp(-relDiff * BilateralDepthSigma) * depthGate;
-			float3 farNormalVS = RadianceCascades::SafeNormalize(farMeta.yzw, float3(0.0, 0.0, -1.0));
-			float ndot = dot(nearNormalVS, farNormalVS);
-			float ndotPos = saturate(ndot);
-			float normalWeight = (ndot > -0.15) ? lerp(0.20, 1.0, ndotPos * ndotPos) : 0.0;
-			matchWeight = depthWeight * normalWeight;
+			depthWeight = exp(-relDiff * BilateralDepthSigma);
 		}
-		spatialWeights[k] = bilinearW[k] * matchWeight;
+		spatialWeights[k] = bilinearW[k] * depthWeight;
 		weightSum += spatialWeights[k];
 	}
 
-	// If all 4 coarse probes sit across a silhouette jump, prefer the closest depth-matched non-sky probe
-	// rather than blending sky or unrelated background occlusion onto foreground foliage.
+	// If all 4 coarse probes sit on sky or across a large silhouette jump, prefer the closest
+	// depth-matched non-sky probe when close in depth, or keep the near interval cleanly so
+	// distant background probes never bleed dark halos onto foreground arches or foliage.
 	if (weightSum <= 1e-5) {
-		if (bestValidIdx >= 0 && bestRelDiff < 0.45) {
-			[unroll] for (uint k = 0u; k < 4u; ++k)
+		if (bestValidIdx >= 0 && bestRelDiff < 0.50) {
+			[unroll] for (uint j = 0u; j < 4u; ++j)
 			{
-				spatialWeights[k] = (int(k) == bestValidIdx) ? 1.0 : 0.0;
+				spatialWeights[j] = (int(j) == bestValidIdx) ? 1.0 : 0.0;
 			}
 			weightSum = 1.0;
 		} else {
@@ -116,9 +108,9 @@ RWTexture2D<float4> OutMergedCascade : register(u0);
 	}
 
 	const float invWeightSum = rcp(max(weightSum, 1e-5));
-	[unroll] for (uint k = 0u; k < 4u; ++k)
+	[unroll] for (uint m = 0u; m < 4u; ++m)
 	{
-		spatialWeights[k] *= invWeightSum;
+		spatialWeights[m] *= invWeightSum;
 	}
 
 	// Average across the 2x2 angular child cones of cascade c+1 corresponding to dirCoord.
@@ -133,10 +125,10 @@ RWTexture2D<float4> OutMergedCascade : register(u0);
 			uint2 tileOrigin = farDir * NextProbeGridDim;
 
 			float4 spatialAccum = 0.0;
-			[unroll] for (uint k = 0u; k < 4u; ++k)
+			[unroll] for (uint p = 0u; p < 4u; ++p)
 			{
-				if (spatialWeights[k] > 1e-5) {
-					spatialAccum += FarCascadeAtlas.Load(int3(tileOrigin + farProbes[k], 0)) * spatialWeights[k];
+				if (spatialWeights[p] > 1e-5) {
+					spatialAccum += FarCascadeAtlas.Load(int3(tileOrigin + farProbes[p], 0)) * spatialWeights[p];
 				}
 			}
 			farMerged += spatialAccum * 0.25;

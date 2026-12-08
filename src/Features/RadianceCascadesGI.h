@@ -41,7 +41,7 @@ public:
 			{ T("feature.radiance_cascades_gi.key_feature_1", "Direction-first cascade probe atlases with interval-preserving far-to-near merging"),
 				T("feature.radiance_cascades_gi.key_feature_2", "Near-field Hi-Z ray marching with Reverse-Z and disocclusion handling"),
 				T("feature.radiance_cascades_gi.key_feature_3", "Seamless world-space handoff to Skylighting, Dynamic LOD proxies, and Physical Sky"),
-				T("feature.radiance_cascades_gi.key_feature_4", "Depth- and normal-aware bilateral probe resolve with variance-clamped temporal stabilization"),
+				T("feature.radiance_cascades_gi.key_feature_4", "Depth-aware bilateral probe resolve with variance-clamped temporal stabilization"),
 				T("feature.radiance_cascades_gi.key_feature_5", "Live runtime switching and A/B comparison against Screen Space GI") } };
 	}
 
@@ -306,6 +306,7 @@ private:
 	bool EnsureCascadeAtlases(uint32_t a_fullW, uint32_t a_fullH);
 	void ReleaseWorkingTextures();
 	void ReleaseDX12Resources(bool a_waitForGpu);
+	bool PrepareDX12DepthInterop(uint32_t a_width, uint32_t a_height);
 	WorldSceneProxyBindings QueryWorldSceneProxy() const;
 
 	uint32_t fullWidth = 0u;

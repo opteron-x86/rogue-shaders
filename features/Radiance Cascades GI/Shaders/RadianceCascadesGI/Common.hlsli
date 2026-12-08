@@ -94,10 +94,15 @@ namespace RadianceCascades
 	static const float kSkyDepthEpsilon = 1e-6;
 	static const float kMaxBounceLuminance = 24.0;
 
-	// NaN/Inf guards compatible with FXC SM 5.0 and DXC SM 6.6
+	// IEEE-754 exponent-mask finite check: guaranteed not stripped by FXC without /Gis and matches DXC SM 6.6.
+	bool IsFiniteFloat(float v)
+	{
+		return (asuint(v) & 0x7F800000u) != 0x7F800000u;
+	}
+
 	float SanitizeFloat(float v)
 	{
-		return (isfinite(v)) ? v : 0.0;
+		return IsFiniteFloat(v) ? v : 0.0;
 	}
 
 	float2 SanitizeFloat2(float2 v)
@@ -119,7 +124,7 @@ namespace RadianceCascades
 	float3 SafeNormalize(float3 v, float3 fallback = float3(0.0, 0.0, 1.0))
 	{
 		float lenSq = dot(v, v);
-		return (lenSq > 1e-12 && isfinite(lenSq)) ? (v * rsqrt(lenSq)) : fallback;
+		return (lenSq > 1e-12 && IsFiniteFloat(lenSq)) ? (v * rsqrt(lenSq)) : fallback;
 	}
 
 	// Luma-preserving soft firefly compression for HDR bounce stability.
@@ -174,7 +179,8 @@ namespace RadianceCascades
 
 	float GetDepthFade(float linearDepth)
 	{
-		return saturate((linearDepth - DepthFadeStart) * DepthFadeScaleConst);
+		float t = saturate((linearDepth - DepthFadeStart) * DepthFadeScaleConst);
+		return t * t * (3.0 - 2.0 * t);
 	}
 
 	// Converts Standard-Z depth [0..1] (0 = near, 1 = far) to linear positive view-space Z in Skyrim units.
@@ -190,75 +196,22 @@ namespace RadianceCascades
 		return clamp(center, int2(0, 0), maxFull);
 	}
 
-	// Reads the probe's surface depth and view-space normal, recovering from 1-pixel sky pinholes
-	// inside thin foliage canopies (pine needles / grass) without shifting solid or background probes.
-	void SampleStableProbeSurface(
-		Texture2D<float> depthTex,
-		Texture2D<unorm float3> normalRoughnessTex,
-		int2 probePixel,
-		int2 maxFull,
-		out int2 outSamplePixel,
-		out float outStdDepth,
-		out float3 outNormalVS)
-	{
-		outSamplePixel = probePixel;
-		outStdDepth = FrameBuffer::ToStandardDepth(depthTex.Load(int3(probePixel, 0)).x);
-
-		if (outStdDepth >= 1.0 - kSkyDepthEpsilon) {
-			const int2 kCrossOffsets[4] = {
-				int2(-1, 0),
-				int2(1, 0),
-				int2(0, -1),
-				int2(0, 1)
-			};
-
-			float bestDepth = 1.0;
-			int2 bestPixel = probePixel;
-			[unroll] for (uint k = 0u; k < 4u; ++k)
-			{
-				int2 np = clamp(probePixel + kCrossOffsets[k], int2(0, 0), maxFull);
-				float nd = FrameBuffer::ToStandardDepth(depthTex.Load(int3(np, 0)).x);
-				if (nd < bestDepth) {
-					bestDepth = nd;
-					bestPixel = np;
-				}
-			}
-
-			if (bestDepth < 1.0 - kSkyDepthEpsilon) {
-				outSamplePixel = bestPixel;
-				outStdDepth = bestDepth;
-			}
-		}
-
-		if (outStdDepth < 1.0 - kSkyDepthEpsilon) {
-			outNormalVS = SafeNormalize(GBuffer::DecodeNormal(normalRoughnessTex.Load(int3(outSamplePixel, 0)).xy), float3(0.0, 0.0, -1.0));
-		} else {
-			outNormalVS = float3(0.0, 0.0, -1.0);
-		}
-	}
-
-	// Reconstructs view-space position using unjittered projection so TAA sub-pixel jitter
-	// never shifts cascade ray starts across swaying foliage edges.
-	float3 ReconstructViewPosUnjittered(float2 viewportUV, float stdDepth)
+	// Reconstructs camera-relative world position from viewport UV in [0, 1] and Standard-Z depth in [0, 1].
+	// Uses the exact jittered CameraViewProjInverse that matches Skyrim's rasterized DepthTexture so
+	// world-space positions remain exact at all distances (including distant LOD terrain and objects).
+	float3 ReconstructWorldPos(float2 viewportUV, float stdDepth)
 	{
 		float nativeDepth = FrameBuffer::ToNativeDepth(stdDepth);
 		float4 clipPos = float4(2.0 * float2(viewportUV.x, 1.0 - viewportUV.y) - 1.0, nativeDepth, 1.0);
-		float4 viewPos = mul(FrameBuffer::CameraProjUnjitteredInverse, clipPos);
-		return viewPos.xyz * rcp(max(abs(viewPos.w), 1e-6)) * (viewPos.w >= 0.0 ? 1.0 : -1.0);
-	}
-
-	// Reconstructs camera-relative world position from unjittered projection.
-	float3 ReconstructWorldPosUnjittered(float2 viewportUV, float stdDepth)
-	{
-		float3 viewPos = ReconstructViewPosUnjittered(viewportUV, stdDepth);
-		return mul(FrameBuffer::CameraViewInverse, float4(viewPos, 1.0)).xyz;
+		float4 worldPos = mul(FrameBuffer::CameraViewProjInverse, clipPos);
+		return worldPos.xyz * rcp(max(abs(worldPos.w), 1e-6)) * (worldPos.w >= 0.0 ? 1.0 : -1.0);
 	}
 
 	// Projects a view-space position (positive Z forward) into viewport UV [0, 1]^2 and Standard-Z [0, 1]
-	// using unjittered projection so screen-space cascade marches stay temporally anchored.
-	float3 ProjectViewToScreenUnjittered(float3 posVS)
+	// using the exact jittered CameraProj matching DepthTexture and HiZPyramidTexture.
+	float3 ProjectViewToScreen(float3 posVS)
 	{
-		float4 clipPos = mul(FrameBuffer::CameraProjUnjittered, float4(posVS, 1.0));
+		float4 clipPos = mul(FrameBuffer::CameraProj, float4(posVS, 1.0));
 		float invW = rcp(max(abs(clipPos.w), 1e-6));
 		float2 ndc = clipPos.xy * invW;
 		float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
@@ -266,41 +219,31 @@ namespace RadianceCascades
 		return float3(uv, stdZ);
 	}
 
-	// Reconstructs camera-relative world position from viewport UV in [0, 1] and Standard-Z depth in [0, 1].
-	float3 ReconstructWorldPos(float2 viewportUV, float stdDepth)
-	{
-		return ReconstructWorldPosUnjittered(viewportUV, stdDepth);
-	}
-
-	// Projects a view-space position (positive Z forward) into viewport UV [0, 1]^2 and Standard-Z [0, 1].
-	float3 ProjectViewToScreen(float3 posVS)
-	{
-		return ProjectViewToScreenUnjittered(posVS);
-	}
-
 	// Returns closest Standard-Z depth [0..1] at the given mip level.
 	// Mip 0: full-res DepthTexture; Mip 1: 2x2 closest reduction; Mip >= 2: shared HiZPyramid.y (closest depth).
 	float LoadHiZStandardDepth(Texture2D<float> depthTex, Texture2D<float2> hiZTex, int2 mipCoord, int mip)
 	{
 		const int2 maxFull = max(int2(FrameDim) - 1, int2(0, 0));
+		float nativeDepth = 0.0;
 		if (mip <= 0) {
-			return FrameBuffer::ToStandardDepth(depthTex.Load(int3(clamp(mipCoord, int2(0, 0), maxFull), 0)).x);
-		}
-		if (mip == 1) {
+			nativeDepth = depthTex.Load(int3(clamp(mipCoord, int2(0, 0), maxFull), 0)).x;
+		} else if (mip == 1) {
 			const int2 base = mipCoord << 1;
 			float d0 = depthTex.Load(int3(clamp(base + int2(0, 0), int2(0, 0), maxFull), 0)).x;
 			float d1 = depthTex.Load(int3(clamp(base + int2(1, 0), int2(0, 0), maxFull), 0)).x;
 			float d2 = depthTex.Load(int3(clamp(base + int2(0, 1), int2(0, 0), maxFull), 0)).x;
 			float d3 = depthTex.Load(int3(clamp(base + int2(1, 1), int2(0, 0), maxFull), 0)).x;
 #ifdef REVERSE_Z
-			return FrameBuffer::ToStandardDepth(max(max(d0, d1), max(d2, d3)));
+			nativeDepth = max(max(d0, d1), max(d2, d3));
 #else
-			return FrameBuffer::ToStandardDepth(min(min(d0, d1), min(d2, d3)));
+			nativeDepth = min(min(d0, d1), min(d2, d3));
 #endif
+		} else {
+			const int hizMip = min(mip - 2, max(int(HiZMipCount) - 3, 0));
+			const int2 hizMax = max(int2(HiZTexDim) >> hizMip, int2(1, 1)) - 1;
+			nativeDepth = hiZTex.Load(int3(clamp(mipCoord, int2(0, 0), hizMax), hizMip)).y;
 		}
-		const int hizMip = min(mip - 2, max(int(HiZMipCount) - 3, 0));
-		const int2 hizMax = max(int2(HiZTexDim) >> hizMip, int2(1, 1)) - 1;
-		return FrameBuffer::ToStandardDepth(hiZTex.Load(int3(clamp(mipCoord, int2(0, 0), hizMax), hizMip)).y);
+		return FrameBuffer::ToStandardDepth(nativeDepth);
 	}
 
 	// Mirrors PhysicalSky/Common.hlsli SkyViewLutUv without dragging in PhysicalSky's fixed global registers.
@@ -308,21 +251,22 @@ namespace RadianceCascades
 	{
 		uint2 lutDims;
 		svLut.GetDimensions(lutDims.x, lutDims.y);
-		if (lutDims.x == 0u || lutDims.y == 0u)
-			return 0.0;
+		float3 result = 0.0;
+		if (lutDims.x > 0u && lutDims.y > 0u) {
+			const float radius = max(SharedData::physSkyData.rPlanet, 1.0);
+			const float viewRadius = max(SharedData::physSkyData.zCameraPlanet, radius);
+			const float horizonDist = sqrt(max(0.0, (viewRadius - radius) * (viewRadius + radius)));
+			const float horizonZenith = acos(clamp(-horizonDist / viewRadius, -1.0, 0.0));
 
-		const float radius = max(SharedData::physSkyData.rPlanet, 1.0);
-		const float viewRadius = max(SharedData::physSkyData.zCameraPlanet, radius);
-		const float horizonDist = sqrt(max(0.0, (viewRadius - radius) * (viewRadius + radius)));
-		const float horizonZenith = acos(clamp(-horizonDist / viewRadius, -1.0, 0.0));
-
-		const float u = frac(atan2(rayDirWS.y, rayDirWS.x) * (0.5 * Math::INV_PI));
-		const float zenith = acos(clamp(rayDirWS.z, -1.0, 1.0));
-		const float vRaw = (zenith <= horizonZenith) ?
-		                       0.5 * (1.0 - sqrt(saturate(1.0 - zenith / max(horizonZenith, 1e-4)))) :
-		                       0.5 + 0.5 * sqrt(saturate((zenith - horizonZenith) / max(Math::PI - horizonZenith, 1e-4)));
-		const float v = (0.5 + vRaw * (float(lutDims.y) - 1.0)) / float(lutDims.y);
-		return max(svLut.SampleLevel(sampSky, float2(u, v), 0).rgb, 0.0);
+			const float u = frac(atan2(rayDirWS.y, rayDirWS.x) * (0.5 * Math::INV_PI));
+			const float zenith = acos(clamp(rayDirWS.z, -1.0, 1.0));
+			const float vRaw = (zenith <= horizonZenith) ?
+			                       0.5 * (1.0 - sqrt(saturate(1.0 - zenith / max(horizonZenith, 1e-4)))) :
+			                       0.5 + 0.5 * sqrt(saturate((zenith - horizonZenith) / max(Math::PI - horizonZenith, 1e-4)));
+			const float v = (0.5 + vRaw * (float(lutDims.y) - 1.0)) / float(lutDims.y);
+			result = max(svLut.SampleLevel(sampSky, float2(u, v), 0).rgb, 0.0);
+		}
+		return result;
 	}
 
 	// Converts raw occlusion in [0, 1] into AOPower-shaped occlusion matching ScreenSpaceGI's ResolveAO.

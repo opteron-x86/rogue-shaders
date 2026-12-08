@@ -11,13 +11,18 @@ RWTexture2D<float3> OutRadianceMip1 : register(u1);
 RWTexture2D<float3> OutRadianceMip2 : register(u2);
 RWTexture2D<float3> OutRadianceMip3 : register(u3);
 RWTexture2D<float3> OutRadianceMip4 : register(u4);
+RWTexture2D<float> OutDepthCopy : register(u5);  // Optional R32_FLOAT native depth copy for DX12 SM 6.6 interop
 
 groupshared float3 gsRadiance[16][16];
 
 float3 LoadLinearSurfaceRadiance(int2 fullCoord, int2 maxCoord)
 {
 	int2 clamped = clamp(fullCoord, int2(0, 0), maxCoord);
-	float stdDepth = FrameBuffer::ToStandardDepth(DepthTexture.Load(int3(clamped, 0)).x);
+	float rawDepth = DepthTexture.Load(int3(clamped, 0)).x;
+	if (ActiveBackendMode != 0u && all(fullCoord <= maxCoord)) {
+		OutDepthCopy[fullCoord] = rawDepth;
+	}
+	float stdDepth = FrameBuffer::ToStandardDepth(rawDepth);
 	if (stdDepth >= 1.0 - RadianceCascades::kSkyDepthEpsilon)
 		return 0.0;
 

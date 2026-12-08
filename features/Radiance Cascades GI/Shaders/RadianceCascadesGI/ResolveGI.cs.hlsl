@@ -1,8 +1,8 @@
 // Final Single-Frame Resolve Pass (DX11 SM 5.0).
 //
-// Integrates Cascade 0's merged direction-first octahedral probes into DeferredCompositeCS's
-// unified t10-t13 GI contract using depth- and normal-aware bilateral probe weights with
-// foliage-safe disocclusion fallback (never pulling sky/background probes onto thin leaves):
+// Integrates Cascade 0's merged omnidirectional octahedral probes into DeferredCompositeCS's
+// unified t10-t13 GI contract using depth-weighted bilateral probe interpolation (excluding sky
+// probes without rejecting crossed foliage normals or attenuating fine grass/tree AO):
 //   u0 (t10): Directional Ambient Occlusion (R8_UNORM, 0 = unoccluded, 1 = occluded)
 //   u1 (t11): L1 Spherical Harmonics indirect luminance Y (R16G16B16A16_FLOAT)
 //   u2 (t12): Indirect chrominance CoCg (R16G16_FLOAT)
@@ -12,7 +12,7 @@
 #include "RadianceCascadesGI/Common.hlsli"
 
 Texture2D<float4> Cascade0Merged : register(t0);
-Texture2D<float4> Cascade0ProbeDepth : register(t1);  // x = Standard-Z depth, yzw = view-space normal
+Texture2D<float> Cascade0ProbeDepth : register(t1);
 Texture2D<float> DepthTexture : register(t2);
 Texture2D<unorm float3> NormalRoughnessTexture : register(t3);
 
@@ -21,32 +21,6 @@ RWTexture2D<float4> OutIlY : register(u1);
 RWTexture2D<float2> OutIlCoCg : register(u2);
 RWTexture2D<float4> OutSpecular : register(u3);
 RWTexture2D<float> OutCurrentDepth : register(u4);
-
-float EvaluateProbeMatchWeight(
-	float pixelLinZ,
-	float3 pixelNormalVS,
-	float4 probeMeta,
-	float normalExp)
-{
-	const float pStdZ = probeMeta.x;
-	if (pStdZ >= 1.0 - RadianceCascades::kSkyDepthEpsilon)
-		return 0.0;
-
-	const float pLinZ = RadianceCascades::StandardDepthToLinear(pStdZ);
-	const float relDiff = abs(pixelLinZ - pLinZ) / max(pixelLinZ, 1.0);
-	const float depthGate = 1.0 - smoothstep(0.18, 0.35, relDiff);
-	if (depthGate <= 1e-4)
-		return 0.0;
-
-	const float depthW = exp(-relDiff * BilateralDepthSigma) * depthGate;
-	const float3 pNormalVS = RadianceCascades::SafeNormalize(probeMeta.yzw, float3(0.0, 0.0, -1.0));
-	const float ndot = dot(pixelNormalVS, pNormalVS);
-	if (ndot <= -0.10)
-		return 0.0;
-
-	const float normalW = lerp(0.08, 1.0, (ndot > 0.0) ? pow(max(saturate(ndot), 1e-5), normalExp) : 0.0);
-	return depthW * normalW;
-}
 
 [numthreads(8, 8, 1)] void main(uint2 dtid : SV_DispatchThreadID) {
 	const uint2 activeDim = uint2(FrameDim);
@@ -80,11 +54,14 @@ float EvaluateProbeMatchWeight(
 	const float3 normalWS = RadianceCascades::SafeNormalize(mul(FrameBuffer::CameraViewInverse, float4(normalVS, 0.0)).xyz, float3(0.0, 0.0, 1.0));
 	const float roughness = clamp(1.0 - normalGloss.z, 0.04, 1.0);
 
-	const float3 worldPos = RadianceCascades::ReconstructWorldPosUnjittered(viewportUV, stdDepth);
+	const float3 worldPos = RadianceCascades::ReconstructWorldPos(viewportUV, stdDepth);
 	const float3 viewDirWS = RadianceCascades::SafeNormalize(-worldPos, float3(0.0, 0.0, 1.0));
 	const float3 reflectDirWS = reflect(-viewDirWS, normalWS);
 
-	// Depth- and normal-aware 2x2 Cascade 0 probe gather aligned exactly to ComputeProbePixel centers.
+	// Depth-aware 2x2 Cascade 0 probe gather aligned exactly to ComputeProbePixel centers.
+	// Probes store the full 360-degree octahedral field and are integrated against the pixel's
+	// own normalWS below, so we weight by depth similarity only (preserving full AO contrast on
+	// crossed grass blades, pine fronds, and curved stone arches while blocking sky probe leaks).
 	const uint probeSpacingU = max(BaseProbeSpacing, 1u);
 	const float2 probeF = (float2(dtid) - float(probeSpacingU >> 1u)) / float(probeSpacingU);
 	const int2 baseProbe = int2(floor(probeF));
@@ -104,60 +81,82 @@ float EvaluateProbeMatchWeight(
 		int2(1, 1)
 	};
 
-	const float normalExp = clamp(BilateralNormalPower * 0.25, 1.0, 8.0);
-
 	uint2 probeCoords[4];
 	float probeWeights[4];
 	float weightSum = 0.0;
-	float maxMatchW = 0.0;
+	int bestLocalIdx = -1;
+	float bestLocalRelDiff = 1e6;
 
 	[unroll] for (uint k = 0u; k < 4u; ++k)
 	{
 		int2 pc = clamp(baseProbe + offsets[k], int2(0, 0), maxProbe);
 		probeCoords[k] = uint2(pc);
 
-		float4 pMeta = Cascade0ProbeDepth.Load(int3(pc, 0));
-		float matchW = EvaluateProbeMatchWeight(linZ, normalVS, pMeta, normalExp);
-		maxMatchW = max(maxMatchW, matchW);
-
-		probeWeights[k] = bilinearW[k] * matchW;
+		float pStdZ = Cascade0ProbeDepth.Load(int3(pc, 0)).x;
+		float depthW = 0.0;
+		if (pStdZ < 1.0 - RadianceCascades::kSkyDepthEpsilon) {
+			float pLinZ = RadianceCascades::StandardDepthToLinear(pStdZ);
+			float relDiff = abs(linZ - pLinZ) / max(linZ, 1.0);
+			if (relDiff < bestLocalRelDiff) {
+				bestLocalRelDiff = relDiff;
+				bestLocalIdx = int(k);
+			}
+			depthW = exp(-relDiff * BilateralDepthSigma);
+		}
+		probeWeights[k] = bilinearW[k] * depthW;
 		weightSum += probeWeights[k];
 	}
 
-	float probeConfidence = 1.0;
-
-	// Disocclusion fallback for thin swaying foliage / silhouette pixels whose 4 immediate probes all
-	// landed on sky or background terrain: search the surrounding 4x4 Cascade 0 ring for a depth- and
-	// normal-matched probe, or fall back gracefully to neutral AO instead of contaminating from background.
-	[branch] if (weightSum <= 1e-4)
+	// If all 4 immediate probes landed on sky or across a deep silhouette jump, locate the nearest
+	// depth-matched non-sky probe in the surrounding 4x4 ring so thin grass/tree tips keep full AO
+	// without ever pulling sky background probes onto foreground silhouettes.
+	[branch] if (weightSum <= 1e-5)
 	{
+		bool found = false;
 		uint2 bestCoord = probeCoords[0];
-		float bestScore = 0.0;
-		float bestMatch = 0.0;
+		float bestRelDiff = 1e6;
 
-		[unroll] for (int oy = -1; oy <= 2; ++oy)
-		{
-			[unroll] for (int ox = -1; ox <= 2; ++ox)
+		if (bestLocalIdx >= 0 && bestLocalRelDiff < 0.45) {
+			bestCoord = probeCoords[bestLocalIdx];
+			bestRelDiff = bestLocalRelDiff;
+			found = true;
+		} else {
+			float bestScore = 0.0;
+			[unroll] for (int oy = -1; oy <= 2; ++oy)
 			{
-				if (ox >= 0 && ox <= 1 && oy >= 0 && oy <= 1)
-					continue;
+				[unroll] for (int ox = -1; ox <= 2; ++ox)
+				{
+					if (ox >= 0 && ox <= 1 && oy >= 0 && oy <= 1)
+						continue;
 
-				int2 nc = clamp(baseProbe + int2(ox, oy), int2(0, 0), maxProbe);
-				float4 nMeta = Cascade0ProbeDepth.Load(int3(nc, 0));
-				float matchW = EvaluateProbeMatchWeight(linZ, normalVS, nMeta, normalExp);
-				if (matchW > 1e-4) {
-					float2 d = float2(ox, oy) - fracProbe;
-					float score = matchW * rcp(1.0 + 0.5 * dot(d, d));
-					if (score > bestScore) {
-						bestScore = score;
-						bestMatch = matchW;
-						bestCoord = uint2(nc);
+					int2 nc = clamp(baseProbe + int2(ox, oy), int2(0, 0), maxProbe);
+					float nStdZ = Cascade0ProbeDepth.Load(int3(nc, 0)).x;
+					if (nStdZ >= 1.0 - RadianceCascades::kSkyDepthEpsilon)
+						continue;
+
+					float nLinZ = RadianceCascades::StandardDepthToLinear(nStdZ);
+					float relDiff = abs(linZ - nLinZ) / max(linZ, 1.0);
+					if (relDiff < 0.45) {
+						float2 d = float2(ox, oy) - fracProbe;
+						float score = exp(-relDiff * 6.0) * rcp(1.0 + 0.5 * dot(d, d));
+						if (score > bestScore) {
+							bestScore = score;
+							bestRelDiff = relDiff;
+							bestCoord = uint2(nc);
+							found = true;
+						}
 					}
 				}
 			}
+
+			// Final fallback: reuse the closest non-sky immediate probe rather than zeroing out foliage AO.
+			if (!found && bestLocalIdx >= 0) {
+				bestCoord = probeCoords[bestLocalIdx];
+				found = true;
+			}
 		}
 
-		if (bestMatch <= 1e-4) {
+		if (!found) {
 			OutAo[dtid] = 0.0;
 			OutIlY[dtid] = 0.0;
 			OutIlCoCg[dtid] = 0.0;
@@ -170,7 +169,6 @@ float EvaluateProbeMatchWeight(
 		probeWeights[1] = 0.0;
 		probeWeights[2] = 0.0;
 		probeWeights[3] = 0.0;
-		probeConfidence = saturate(bestMatch * 5.0);
 	}
 	else
 	{
@@ -179,7 +177,6 @@ float EvaluateProbeMatchWeight(
 		{
 			probeWeights[k] *= invWeightSum;
 		}
-		probeConfidence = saturate(maxMatchW * 6.0);
 	}
 
 	// Integrate Cascade 0 angular probes into L1 SH Y, CoCg, Directional AO, and Glossy Specular.
@@ -244,7 +241,7 @@ float EvaluateProbeMatchWeight(
 	RadianceCascades::EnforceL1SHRealizability(shY, coCgSum, normalWS);
 
 	const float rawOcclusion = 1.0 - saturate(aoVisSum / max(aoWeightSum, 1e-4));
-	const float depthFade = (1.0 - RadianceCascades::GetDepthFade(linZ)) * probeConfidence;
+	const float depthFade = 1.0 - RadianceCascades::GetDepthFade(linZ);
 
 	float resolvedAo = RadianceCascades::ApplyAOPower(rawOcclusion * depthFade);
 	float4 resolvedY = shY * depthFade;

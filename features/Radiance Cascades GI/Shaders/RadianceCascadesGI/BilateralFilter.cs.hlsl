@@ -102,7 +102,7 @@ static const float kKernelWeights[3] = { 0.25, 0.5, 0.25 };
 			const float3 tapNormal = RadianceCascades::SafeNormalize(GBuffer::DecodeNormal(NormalRoughnessTexture.Load(int3(tapCoord, 0)).xy), float3(0.0, 0.0, -1.0));
 
 			const float relDepth = abs(centerLinZ - tapLinZ) / max(centerLinZ, 1.0);
-			const float depthGate = 1.0 - smoothstep(0.12, 0.25, relDepth);
+			const float depthGate = 1.0 - smoothstep(0.15, 0.30, relDepth);
 			const float depthW = exp(-relDepth * BilateralDepthSigma) * depthGate;
 			const float ndot = dot(centerNormal, tapNormal);
 
@@ -111,10 +111,9 @@ static const float kKernelWeights[3] = { 0.25, 0.5, 0.25 };
 			const float spatialW = kKernelWeights[ox + 1] * kKernelWeights[oy + 1];
 			const float bilatW = spatialW * (isCenter ? 1.0 : (depthW * normalW));
 
-			// Softer normal weighting for variance envelope lets crossed foliage blades at the same depth
-			// define a stable local AABB while still strictly rejecting sky/background depth jumps.
-			const float statNormalW = isCenter ? 1.0 : ((ndot > -0.10) ? lerp(0.25, 1.0, saturate(ndot)) : 0.0);
-			const float statW = isCenter ? 1.0 : (depthW * statNormalW);
+			// Gentle depth-only neighborhood envelope for temporal AABB clamping preserves crossed grass
+			// and pine-needle AO contrast while rejecting true background/sky depth jumps.
+			const float statW = isCenter ? 1.0 : depthW;
 
 			if (bilatW <= 1e-5 && statW <= 0.05)
 				continue;
@@ -211,11 +210,11 @@ static const float kKernelWeights[3] = { 0.25, 0.5, 0.25 };
 			{
 				const int2 tapPx = clamp(prevBase + histOffsets[k], int2(0, 0), maxCoord);
 				const float prevLinZ = PrevDepthTexture.Load(int3(tapPx, 0)).x;
-				if (!isfinite(prevLinZ) || prevLinZ <= RadianceCascades::kFirstPersonZ)
+				if (!RadianceCascades::IsFiniteFloat(prevLinZ) || prevLinZ <= RadianceCascades::kFirstPersonZ)
 					continue;
 
 				const float relDepthDiff = abs(centerLinZ - prevLinZ) / max(centerLinZ, 1.0);
-				const float depthAccept = 1.0 - smoothstep(0.03, 0.10, relDepthDiff);
+				const float depthAccept = 1.0 - smoothstep(0.05, 0.15, relDepthDiff);
 				const float hw = histBilinW[k] * depthAccept;
 				if (hw > 1e-4) {
 					prevAoSum += PrevAoTexture.Load(int3(tapPx, 0)).x * hw;
