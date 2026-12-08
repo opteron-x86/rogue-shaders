@@ -91,7 +91,7 @@ float2 UpsampleCapsuleOcclusion(uint2 pixel)
 #	include "Skylighting/Skylighting.hlsli"
 #endif
 
-#if defined(SSGI) || defined(RADIANCE_CASCADES_GI)
+#if defined(SSGI) || defined(RADIANCE_CASCADES_GI) || defined(RAY_TRACED_GI)
 Texture2D<float4> SsgiAoTexture : register(t10);
 Texture2D<float4> SsgiYTexture : register(t11);
 Texture2D<float4> SsgiCoCgTexture : register(t12);
@@ -204,7 +204,7 @@ Texture2D<float4> SsrTexture : register(t23);
 	sh2 skylightingSH = Skylighting::Sample(positionMS, normalWS);
 #endif
 
-#if defined(SSGI) || defined(RADIANCE_CASCADES_GI)
+#if defined(SSGI) || defined(RADIANCE_CASCADES_GI) || defined(RAY_TRACED_GI)
 
 	float ssgiAo;
 	float3 ssgiIl;
@@ -471,7 +471,7 @@ Texture2D<float4> SsrTexture : register(t23);
 		}
 #	endif
 
-#	if defined(SSGI) || defined(RADIANCE_CASCADES_GI)
+#	if defined(SSGI) || defined(RADIANCE_CASCADES_GI) || defined(RAY_TRACED_GI)
 		float3 ssgiIlSpecular;
 		SampleSSGISpecular(dispatchID.xy, specularLobe, ssgiAo, ssgiIlSpecular, normalWS, V, roughness);
 

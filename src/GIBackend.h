@@ -46,8 +46,9 @@ struct IGIBackend
  * @brief Resolves the single active GI backend for the current frame, enforcing mutual exclusion.
  *
  * Precedence order:
- *   1. RadianceCascadesGI (when loaded, enabled, and shaders compiled)
- *   2. ScreenSpaceGI (when loaded, enabled, and shaders compiled)
- *   3. nullptr (no GI backend active)
+ *   1. RayTracedGI (when loaded, enabled, and shaders compiled)
+ *   2. RadianceCascadesGI (when loaded, enabled, and shaders compiled)
+ *   3. ScreenSpaceGI (when loaded, enabled, and shaders compiled)
+ *   4. nullptr (no GI backend active)
  */
 IGIBackend* GetActiveGIBackend();

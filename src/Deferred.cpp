@@ -18,6 +18,7 @@
 #include "Features/LightLimitFix.h"
 #include "Features/PhysicalSky.h"
 #include "Features/RadianceCascadesGI.h"
+#include "Features/RayTracedGI.h"
 #include "Features/ScreenSpaceGI.h"
 #include "Features/ScreenSpaceReflections.h"
 #include "Features/Skylighting.h"
@@ -322,6 +323,8 @@ void Deferred::StartDeferred()
 
 IGIBackend* GetActiveGIBackend()
 {
+	if (auto* rtgi = RayTracedGI::GetSingleton(); rtgi && rtgi->IsGIActive())
+		return rtgi;
 	if (globals::features::radianceCascadesGI.IsGIActive())
 		return &globals::features::radianceCascadesGI;
 	if (globals::features::screenSpaceGI.IsGIActive())
@@ -333,10 +336,13 @@ GIOutputs Deferred::DispatchActiveGI()
 {
 	GIOutputs outputs{};
 	auto* activeGI = GetActiveGIBackend();
+	auto* rtgi = RayTracedGI::GetSingleton();
 	auto& ssgi = globals::features::screenSpaceGI;
 	auto& rcgi = globals::features::radianceCascadesGI;
 
 	if (activeGI) {
+		if (rtgi && rtgi->loaded && activeGI != rtgi)
+			rtgi->ClearInactiveOutputs();
 		if (ssgi.loaded && activeGI != &ssgi)
 			ssgi.queuedResetHistory = true;
 		if (rcgi.loaded && activeGI != &rcgi)
@@ -345,6 +351,8 @@ GIOutputs Deferred::DispatchActiveGI()
 		activeGI->RenderGI();
 		outputs = activeGI->GetGIOutputs();
 	} else {
+		if (rtgi && rtgi->loaded)
+			rtgi->ClearInactiveOutputs();
 		if (rcgi.loaded)
 			rcgi.ClearInactiveOutputs();
 		if (ssgi.loaded)
@@ -810,6 +818,9 @@ ID3D11ComputeShader* Deferred::GetComputeMainComposite()
 		if (globals::features::radianceCascadesGI.loaded)
 			defines.push_back({ "RADIANCE_CASCADES_GI", nullptr });
 
+		if (auto* rtgi = RayTracedGI::GetSingleton(); rtgi && rtgi->loaded)
+			defines.push_back({ "RAY_TRACED_GI", nullptr });
+
 		if (globals::features::capsuleShadows.loaded)
 			defines.push_back({ "CAPSULE_SHADOWS", nullptr });
 
@@ -854,6 +865,9 @@ ID3D11ComputeShader* Deferred::GetComputeMainCompositeInterior()
 
 		if (globals::features::radianceCascadesGI.loaded)
 			defines.push_back({ "RADIANCE_CASCADES_GI", nullptr });
+
+		if (auto* rtgi = RayTracedGI::GetSingleton(); rtgi && rtgi->loaded)
+			defines.push_back({ "RAY_TRACED_GI", nullptr });
 
 		if (globals::features::capsuleShadows.loaded)
 			defines.push_back({ "CAPSULE_SHADOWS", nullptr });
