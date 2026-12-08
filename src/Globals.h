@@ -16,6 +16,7 @@ struct IBL;
 struct LightLimitFix;
 struct LinearLighting;
 struct LODBlending;
+struct NeuralTextureCompression;
 struct InteriorSun;
 struct PhysicalSky;
 struct ProceduralSun;
@@ -127,6 +128,7 @@ namespace globals
 		extern LightLimitFix lightLimitFix;
 		extern LinearLighting linearLighting;
 		extern LODBlending lodBlending;
+		extern NeuralTextureCompression neuralTextureCompression;
 		extern InteriorSun interiorSun;
 		extern PhysicalSky physicalSky;
 		extern ProceduralSun proceduralSun;

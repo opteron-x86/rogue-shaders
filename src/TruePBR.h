@@ -1,8 +1,15 @@
 #pragma once
 
+#include <memory>
+
 #include "Feature.h"
 
 class BSLightingShaderMaterialPBR;
+
+namespace ntc
+{
+	struct DecodedMaterialSet;
+}
 
 /** @brief The engine's default land texture, used where a land quad names none. */
 RE::TESLandTexture* GetDefaultLandTexture();
@@ -157,6 +164,16 @@ public:
 
 	/** @brief Set the renderer's textures and samplers for a PBR grass material. */
 	static void SetGrassPBRTextures(const BSLightingShaderMaterialPBR* material);
+
+	/**
+	 * @brief Checks for a sibling .rntc/.ntc neural material archive when NeuralTextureCompression is active.
+	 *
+	 * Uses NTCCodec's O(1) LRU + negative lookup cache so materials without neural archives incur zero
+	 * disk I/O after first probe and seamlessly fall back to standard .dds textures.
+	 */
+	static std::shared_ptr<const ntc::DecodedMaterialSet> TryResolveNeuralMaterial(
+		const RE::NiSourceTexture* diffuseTexture,
+		RE::BSTextureSet* textureSet = nullptr);
 
 	/** @brief Return a PBR grass material's PerMaterial constants. */
 	static GrassPBRConstants GetGrassPBRConstants(const BSLightingShaderMaterialPBR* material);

@@ -27,6 +27,7 @@
 #include "Features/LandscapeSeams.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
+#include "Features/NeuralTextureCompression.h"
 #include "Features/PerformanceOverlay.h"
 #include "Features/PhysicalSky.h"
 #include "Features/PostProcessing.h"
@@ -91,6 +92,7 @@ namespace globals
 		LightLimitFix lightLimitFix{};
 		LinearLighting linearLighting{};
 		LODBlending lodBlending{};
+		NeuralTextureCompression neuralTextureCompression{};
 		HairBacklighting hairBacklighting{};
 		HairSpecular hairSpecular{};
 		HorizonFix horizonFix{};

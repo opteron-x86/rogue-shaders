@@ -5,8 +5,10 @@
 
 #include "Features/InteriorSun.h"
 #include "Features/LinearLighting.h"
+#include "Features/NeuralTextureCompression.h"
 #include "Hooks.h"
 #include "I18n/I18n.h"
+#include "NTC/NTCCodec.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "Util.h"
@@ -632,6 +634,7 @@ void TruePBR::ReloadTextureSetData()
 	if (enableVerboseJsonLogging) {
 		logger::info("[TruePBR] reloading PBR texture set configs");
 	}
+	ntc::NTCCodec::GetSingleton()->ClearNegativeCache();
 
 	PNState::ReadPBRRecordConfigs("Data\\PBRTextureSets", [this](const std::string& editorId, const json& config) {
 		try {
@@ -1106,6 +1109,34 @@ static bool HasFuzzRoughnessTexture(const BSLightingShaderMaterialPBR* material)
 	return texture != nullptr && texture->rendererTexture != nullptr && texture->rendererTexture->resourceView != nullptr;
 }
 
+std::shared_ptr<const ntc::DecodedMaterialSet> TruePBR::TryResolveNeuralMaterial(
+	const RE::NiSourceTexture* diffuseTexture,
+	RE::BSTextureSet* textureSet)
+{
+	const auto& ntcFeature = globals::features::neuralTextureCompression;
+	if (!ntcFeature.IsTruePBRHookActive()) [[likely]] {
+		return nullptr;
+	}
+
+	const char* diffusePath = (diffuseTexture != nullptr && !diffuseTexture->name.empty()) ? diffuseTexture->name.c_str() : nullptr;
+	if ((diffusePath == nullptr || *diffusePath == '\0') && textureSet != nullptr) {
+		diffusePath = textureSet->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse);
+	}
+	if (diffusePath == nullptr || *diffusePath == '\0') {
+		return nullptr;
+	}
+
+	auto* codec = ntc::NTCCodec::GetSingleton();
+	auto decoded = codec->ResolveAndDecodeForTexturePath(
+		diffusePath,
+		ntcFeature.settings.PreferLibNTC,
+		ntcFeature.settings.PreferDX12Compute);
+	if (decoded) {
+		codec->RecordTruePBRInterceptHit();
+	}
+	return decoded;
+}
+
 bool TruePBR::BSLightingShader_SetupMaterial(RE::BSLightingShader* shader, RE::BSLightingShaderMaterialBase const* material)
 {
 	using enum SIE::ShaderCache::LightingShaderTechniques;
@@ -1127,23 +1158,44 @@ bool TruePBR::BSLightingShader_SetupMaterial(RE::BSLightingShader* shader, RE::B
 			auto* pbrMaterial = static_cast<const BSLightingShaderMaterialPBRLandscape*>(material);
 
 			constexpr size_t NormalStartIndex = 7;
+			std::array<bool, BSLightingShaderMaterialPBRLandscape::NumTiles> hasNeuralDisplacement{};
 
 			for (uint32_t textureIndex = 0; textureIndex < BSLightingShaderMaterialPBRLandscape::NumTiles; ++textureIndex) {
-				if (pbrMaterial->landscapeBaseColorTextures[textureIndex] != nullptr) {
+				const auto neuralTile = TryResolveNeuralMaterial(pbrMaterial->landscapeBaseColorTextures[textureIndex].get());
+				const auto* neuralAlbedo = neuralTile ? neuralTile->FindMap(ntc::MapSemantic::Albedo) : nullptr;
+				const auto* neuralNormal = neuralTile ? neuralTile->FindMap(ntc::MapSemantic::Normal) : nullptr;
+				const auto* neuralHeight = neuralTile ? neuralTile->FindMap(ntc::MapSemantic::Height) : nullptr;
+				const auto* neuralRmaos = neuralTile ? neuralTile->FindMap(ntc::MapSemantic::RMAOS) : nullptr;
+
+				if (neuralAlbedo != nullptr) {
+					shadowState->SetPSTexture(textureIndex, const_cast<RE::BSGraphics::Texture*>(&neuralAlbedo->bsTexture));
+					shadowState->SetPSTextureAddressMode(textureIndex, RE::BSGraphics::TextureAddressMode::kWrapSWrapT);
+					shadowState->SetPSTextureFilterMode(textureIndex, RE::BSGraphics::TextureFilterMode::kAnisotropic);
+				} else if (pbrMaterial->landscapeBaseColorTextures[textureIndex] != nullptr) {
 					shadowState->SetPSTexture(textureIndex, pbrMaterial->landscapeBaseColorTextures[textureIndex]->rendererTexture);
 					shadowState->SetPSTextureAddressMode(textureIndex, RE::BSGraphics::TextureAddressMode::kWrapSWrapT);
 					shadowState->SetPSTextureFilterMode(textureIndex, RE::BSGraphics::TextureFilterMode::kAnisotropic);
 				}
-				if (pbrMaterial->landscapeNormalTextures[textureIndex] != nullptr) {
+				if (neuralNormal != nullptr) {
+					const uint32_t normalTextureIndex = NormalStartIndex + textureIndex;
+					shadowState->SetPSTexture(normalTextureIndex, const_cast<RE::BSGraphics::Texture*>(&neuralNormal->bsTexture));
+					shadowState->SetPSTextureAddressMode(normalTextureIndex, RE::BSGraphics::TextureAddressMode::kWrapSWrapT);
+					shadowState->SetPSTextureFilterMode(normalTextureIndex, RE::BSGraphics::TextureFilterMode::kAnisotropic);
+				} else if (pbrMaterial->landscapeNormalTextures[textureIndex] != nullptr) {
 					const uint32_t normalTextureIndex = NormalStartIndex + textureIndex;
 					shadowState->SetPSTexture(normalTextureIndex, pbrMaterial->landscapeNormalTextures[textureIndex]->rendererTexture);
 					shadowState->SetPSTextureAddressMode(normalTextureIndex, RE::BSGraphics::TextureAddressMode::kWrapSWrapT);
 					shadowState->SetPSTextureFilterMode(normalTextureIndex, RE::BSGraphics::TextureFilterMode::kAnisotropic);
 				}
-				if (pbrMaterial->landscapeDisplacementTextures[textureIndex] != nullptr) {
+				if (neuralHeight != nullptr) {
+					extendedRendererState.SetPSTexture(textureIndex, const_cast<RE::BSGraphics::Texture*>(&neuralHeight->bsTexture));
+					hasNeuralDisplacement[textureIndex] = true;
+				} else if (pbrMaterial->landscapeDisplacementTextures[textureIndex] != nullptr) {
 					extendedRendererState.SetPSTexture(textureIndex, pbrMaterial->landscapeDisplacementTextures[textureIndex]->rendererTexture);
 				}
-				if (pbrMaterial->landscapeRMAOSTextures[textureIndex] != nullptr) {
+				if (neuralRmaos != nullptr) {
+					extendedRendererState.SetPSTexture(BSLightingShaderMaterialPBRLandscape::NumTiles + textureIndex, const_cast<RE::BSGraphics::Texture*>(&neuralRmaos->bsTexture));
+				} else if (pbrMaterial->landscapeRMAOSTextures[textureIndex] != nullptr) {
 					extendedRendererState.SetPSTexture(BSLightingShaderMaterialPBRLandscape::NumTiles + textureIndex, pbrMaterial->landscapeRMAOSTextures[textureIndex]->rendererTexture);
 				}
 			}
@@ -1165,7 +1217,8 @@ bool TruePBR::BSLightingShader_SetupMaterial(RE::BSLightingShader* shader, RE::B
 				for (uint32_t textureIndex = 0; textureIndex < BSLightingShaderMaterialPBRLandscape::NumTiles; ++textureIndex) {
 					if (pbrMaterial->isPbr[textureIndex]) {
 						flags |= (1 << textureIndex);
-						if (pbrMaterial->landscapeDisplacementTextures[textureIndex] != nullptr && pbrMaterial->landscapeDisplacementTextures[textureIndex] != graphicsState->GetRuntimeData().defaultTextureBlack) {
+						if (hasNeuralDisplacement[textureIndex] ||
+							(pbrMaterial->landscapeDisplacementTextures[textureIndex] != nullptr && pbrMaterial->landscapeDisplacementTextures[textureIndex] != graphicsState->GetRuntimeData().defaultTextureBlack)) {
 							flags |= (1 << (BSLightingShaderMaterialPBRLandscape::NumTiles + textureIndex));
 						}
 						if (pbrMaterial->glintParameters[textureIndex].enabled) {
@@ -1212,19 +1265,29 @@ bool TruePBR::BSLightingShader_SetupMaterial(RE::BSLightingShader* shader, RE::B
 			CHECK_PBR_TEXTURE(diffuseTexture);
 			CHECK_PBR_TEXTURE(normalTexture);
 			CHECK_PBR_TEXTURE(rmaosTexture);
+
+			const auto neuralSet = TryResolveNeuralMaterial(pbrMaterial->diffuseTexture.get(), pbrMaterial->textureSet.get());
+			const auto* neuralAlbedo = neuralSet ? neuralSet->FindMap(ntc::MapSemantic::Albedo) : nullptr;
+			const auto* neuralNormal = neuralSet ? neuralSet->FindMap(ntc::MapSemantic::Normal) : nullptr;
+			const auto* neuralRmaos = neuralSet ? neuralSet->FindMap(ntc::MapSemantic::RMAOS) : nullptr;
+			const auto* neuralHeight = neuralSet ? neuralSet->FindMap(ntc::MapSemantic::Height) : nullptr;
+			const auto* neuralEmissive = neuralSet ? neuralSet->FindMap(ntc::MapSemantic::Emissive) : nullptr;
+
 			if (pbrMaterial->diffuseRenderTargetSourceIndex != -1) {
 				shadowState->SetPSTexture(0, renderer->GetRuntimeData().renderTargets[pbrMaterial->diffuseRenderTargetSourceIndex]);
+			} else if (neuralAlbedo != nullptr) {
+				shadowState->SetPSTexture(0, const_cast<RE::BSGraphics::Texture*>(&neuralAlbedo->bsTexture));
 			} else {
 				shadowState->SetPSTexture(0, pbrMaterial->diffuseTexture->rendererTexture);
 			}
 			shadowState->SetPSTextureAddressMode(0, static_cast<RE::BSGraphics::TextureAddressMode>(pbrMaterial->textureClampMode));
 			shadowState->SetPSTextureFilterMode(0, RE::BSGraphics::TextureFilterMode::kAnisotropic);
 
-			shadowState->SetPSTexture(1, pbrMaterial->normalTexture->rendererTexture);
+			shadowState->SetPSTexture(1, neuralNormal != nullptr ? const_cast<RE::BSGraphics::Texture*>(&neuralNormal->bsTexture) : pbrMaterial->normalTexture->rendererTexture);
 			shadowState->SetPSTextureAddressMode(1, static_cast<RE::BSGraphics::TextureAddressMode>(pbrMaterial->textureClampMode));
 			shadowState->SetPSTextureFilterMode(1, RE::BSGraphics::TextureFilterMode::kAnisotropic);
 
-			shadowState->SetPSTexture(5, pbrMaterial->rmaosTexture->rendererTexture);
+			shadowState->SetPSTexture(5, neuralRmaos != nullptr ? const_cast<RE::BSGraphics::Texture*>(&neuralRmaos->bsTexture) : pbrMaterial->rmaosTexture->rendererTexture);
 			shadowState->SetPSTextureAddressMode(5, static_cast<RE::BSGraphics::TextureAddressMode>(pbrMaterial->textureClampMode));
 			shadowState->SetPSTextureFilterMode(5, RE::BSGraphics::TextureFilterMode::kAnisotropic);
 
@@ -1323,17 +1386,17 @@ bool TruePBR::BSLightingShader_SetupMaterial(RE::BSLightingShader* shader, RE::B
 				shadowState->SetPSConstant(PBRProjectedUVParams2, RE::BSGraphics::ConstantGroupLevel::PerMaterial, lightingPSConstants.ParallaxOccData);
 			}
 
-			const bool hasEmissive = pbrMaterial->emissiveTexture != nullptr && pbrMaterial->emissiveTexture != graphicsState->GetRuntimeData().defaultTextureBlack;
+			const bool hasEmissive = neuralEmissive != nullptr || (pbrMaterial->emissiveTexture != nullptr && pbrMaterial->emissiveTexture != graphicsState->GetRuntimeData().defaultTextureBlack);
 			if (hasEmissive) {
-				shadowState->SetPSTexture(6, pbrMaterial->emissiveTexture->rendererTexture);
+				shadowState->SetPSTexture(6, neuralEmissive != nullptr ? const_cast<RE::BSGraphics::Texture*>(&neuralEmissive->bsTexture) : pbrMaterial->emissiveTexture->rendererTexture);
 				shadowState->SetPSTextureAddressMode(6, static_cast<RE::BSGraphics::TextureAddressMode>(pbrMaterial->textureClampMode));
 				shadowState->SetPSTextureFilterMode(6, RE::BSGraphics::TextureFilterMode::kAnisotropic);
 
 				shaderFlags.set(PBRShaderFlags::HasEmissive);
 			}
 
-			if (HasDisplacementTexture(pbrMaterial)) {
-				shadowState->SetPSTexture(4, pbrMaterial->displacementTexture->rendererTexture);
+			if (neuralHeight != nullptr || HasDisplacementTexture(pbrMaterial)) {
+				shadowState->SetPSTexture(4, neuralHeight != nullptr ? const_cast<RE::BSGraphics::Texture*>(&neuralHeight->bsTexture) : pbrMaterial->displacementTexture->rendererTexture);
 				shadowState->SetPSTextureAddressMode(4, static_cast<RE::BSGraphics::TextureAddressMode>(pbrMaterial->textureClampMode));
 				shadowState->SetPSTextureFilterMode(4, RE::BSGraphics::TextureFilterMode::kAnisotropic);
 
@@ -1667,10 +1730,21 @@ void TruePBR::SetGrassPBRTextures(const BSLightingShaderMaterialPBR* material)
 	auto* shadowState = globals::game::shadowState;
 	const auto clampMode = static_cast<RE::BSGraphics::TextureAddressMode>(material->textureClampMode);
 
-	shadowState->SetPSTexture(2, material->normalTexture->rendererTexture);
+	const auto neuralSet = TryResolveNeuralMaterial(material->diffuseTexture.get(), material->textureSet.get());
+	const auto* neuralAlbedo = neuralSet ? neuralSet->FindMap(ntc::MapSemantic::Albedo) : nullptr;
+	const auto* neuralNormal = neuralSet ? neuralSet->FindMap(ntc::MapSemantic::Normal) : nullptr;
+	const auto* neuralRmaos = neuralSet ? neuralSet->FindMap(ntc::MapSemantic::RMAOS) : nullptr;
+	const auto* neuralHeight = neuralSet ? neuralSet->FindMap(ntc::MapSemantic::Height) : nullptr;
+	const auto* neuralEmissive = neuralSet ? neuralSet->FindMap(ntc::MapSemantic::Emissive) : nullptr;
+
+	if (neuralAlbedo != nullptr) {
+		shadowState->SetPSTexture(0, const_cast<RE::BSGraphics::Texture*>(&neuralAlbedo->bsTexture));
+	}
+
+	shadowState->SetPSTexture(2, neuralNormal != nullptr ? const_cast<RE::BSGraphics::Texture*>(&neuralNormal->bsTexture) : material->normalTexture->rendererTexture);
 	shadowState->SetPSTextureAddressMode(2, clampMode);
 	shadowState->SetPSTextureFilterMode(2, RE::BSGraphics::TextureFilterMode::kAnisotropic);
-	shadowState->SetPSTexture(3, material->rmaosTexture->rendererTexture);
+	shadowState->SetPSTexture(3, neuralRmaos != nullptr ? const_cast<RE::BSGraphics::Texture*>(&neuralRmaos->bsTexture) : material->rmaosTexture->rendererTexture);
 	shadowState->SetPSTextureAddressMode(3, clampMode);
 	shadowState->SetPSTextureFilterMode(3, RE::BSGraphics::TextureFilterMode::kAnisotropic);
 
@@ -1684,13 +1758,13 @@ void TruePBR::SetGrassPBRTextures(const BSLightingShaderMaterialPBR* material)
 		shadowState->SetPSTextureAddressMode(5, clampMode);
 		shadowState->SetPSTextureFilterMode(5, RE::BSGraphics::TextureFilterMode::kAnisotropic);
 	}
-	if (HasGrassEmissive(material)) {
-		shadowState->SetPSTexture(6, material->emissiveTexture->rendererTexture);
+	if (neuralEmissive != nullptr || HasGrassEmissive(material)) {
+		shadowState->SetPSTexture(6, neuralEmissive != nullptr ? const_cast<RE::BSGraphics::Texture*>(&neuralEmissive->bsTexture) : material->emissiveTexture->rendererTexture);
 		shadowState->SetPSTextureAddressMode(6, clampMode);
 		shadowState->SetPSTextureFilterMode(6, RE::BSGraphics::TextureFilterMode::kAnisotropic);
 	}
-	if (HasDisplacementTexture(material)) {
-		shadowState->SetPSTexture(7, material->displacementTexture->rendererTexture);
+	if (neuralHeight != nullptr || HasDisplacementTexture(material)) {
+		shadowState->SetPSTexture(7, neuralHeight != nullptr ? const_cast<RE::BSGraphics::Texture*>(&neuralHeight->bsTexture) : material->displacementTexture->rendererTexture);
 	}
 }
 

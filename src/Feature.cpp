@@ -27,6 +27,7 @@
 #include "Features/LandscapeSeams.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
+#include "Features/NeuralTextureCompression.h"
 #include "Features/PerformanceOverlay.h"
 #include "Features/PhysicalSky.h"
 #include "Features/PostProcessing.h"
@@ -314,7 +315,8 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::snowDeformation,
 		&globals::features::proceduralLightning,
 		&globals::features::reverseZ,
-		&globals::features::screenSpaceReflections
+		&globals::features::screenSpaceReflections,
+		&globals::features::neuralTextureCompression
 	};
 
 	return features;
