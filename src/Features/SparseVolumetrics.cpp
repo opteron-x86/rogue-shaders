@@ -122,11 +122,14 @@ void SparseVolumetrics::SetupResources()
 void SparseVolumetrics::CompileCompositeShader()
 {
 	compositeCS = nullptr;
-	if (auto* raw = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\SparseVolumetrics\\FluidCompositeCS.hlsl", {}, "cs_5_0"))) {
+	compositeCompileError.clear();
+	constexpr const wchar_t* kCompositePath = L"Data\\Shaders\\SparseVolumetrics\\FluidCompositeCS.hlsl";
+	if (auto* raw = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(kCompositePath, {}, "cs_5_0"))) {
 		compositeCS.attach(raw);
 		Util::SetResourceName(compositeCS.get(), "SparseVolumetrics::FluidCompositeCS");
 	} else {
-		logger::error("[SparseVolumetrics] Failed to compile FluidCompositeCS.hlsl");
+		compositeCompileError = SparseFluidGrid::DescribeDX11CompileFailure(kCompositePath, {});
+		logger::error("[SparseVolumetrics] Failed to compile {}", compositeCompileError);
 	}
 }
 
@@ -153,6 +156,16 @@ void SparseVolumetrics::ClearShaderCache()
 bool SparseVolumetrics::ShadersOK() const
 {
 	return fluidGrid.ShadersOK() && compositeCS != nullptr;
+}
+
+std::string SparseVolumetrics::GetShaderCompileError() const
+{
+	const auto gridTelemetry = fluidGrid.GetTelemetry();
+	if (!gridTelemetry.dx11CompileError.empty() && !compositeCompileError.empty())
+		return gridTelemetry.dx11CompileError + " | " + compositeCompileError;
+	if (!gridTelemetry.dx11CompileError.empty())
+		return gridTelemetry.dx11CompileError;
+	return compositeCompileError;
 }
 
 void SparseVolumetrics::SetExternalWindField(ID3D11ShaderResourceView* a_windSRV, const WindFieldParams& a_params)
@@ -226,16 +239,21 @@ void SparseVolumetrics::Render()
 		return;
 	}
 
-	if (!ShadersOK() || !globals::state || !globals::d3d::context || !globals::game::renderer || !compositeCB)
-		return;
-
-	if (globals::state->isLoadingMenuOpen || globals::state->IsFlatWorldMapOpen())
+	if (!globals::state)
 		return;
 
 	const uint32_t frame = globals::state->frameCount;
 	if (frame == lastRenderedFrame)
 		return;
 	lastRenderedFrame = frame;
+
+	RefreshWindBindingFromTreeWindIfUnset();
+
+	if (!ShadersOK() || !globals::d3d::context || !globals::game::renderer || !compositeCB)
+		return;
+
+	if (globals::state->isLoadingMenuOpen || globals::state->IsFlatWorldMapOpen())
+		return;
 
 	auto* context = globals::d3d::context;
 	auto* renderer = globals::game::renderer;
@@ -276,8 +294,6 @@ void SparseVolumetrics::Render()
 	TracyD3D11Zone(globals::state->tracyCtx, "SparseVolumetrics");
 	if (globals::state->frameAnnotations)
 		globals::state->BeginPerfEvent("SparseVolumetrics");
-
-	RefreshWindBindingFromTreeWindIfUnset();
 
 	// 1. Scan active Skyrim emitters, actors, torches, spells, and projectiles
 	emitterCatalog.UpdateFrame(anchorPos, paused ? 0.0f : dt, settings.EmitterScanRange, settings.EnableDynamicSpells, frame);
@@ -395,6 +411,9 @@ void SparseVolumetrics::DrawSettings()
 
 	if (!ShadersOK()) {
 		Util::Text::Error("%s", T(TKEY("shader_compile_error"), "Sparse Volumetrics compute shaders failed to compile!"));
+		if (const std::string err = GetShaderCompileError(); !err.empty()) {
+			ImGui::TextWrapped("%s", err.c_str());
+		}
 	}
 
 	const auto gridTelemetry = fluidGrid.GetTelemetry();
@@ -553,8 +572,18 @@ void SparseVolumetrics::DrawDebugSection()
 
 	section.Hint(T(TKEY("debug_hint"), "Spawn an interactive test bonfire ahead of the player, reset the sparse 3D brick pool, and inspect live volumetric raymarch buffers."));
 
+	if (settings.Enabled && lastRenderedFrame == UINT32_MAX && !externalWindProvidedThisFrame) {
+		RefreshWindBindingFromTreeWindIfUnset();
+	}
+
 	const auto gridTelemetry = fluidGrid.GetTelemetry();
 	const auto catStats = emitterCatalog.GetStats();
+
+	if (!ShadersOK()) {
+		const std::string err = GetShaderCompileError();
+		Util::Text::Error(T(TKEY("debug_shader_error"), "Shader Compile Error: %s"),
+			err.empty() ? T(TKEY("shader_compile_error"), "Sparse Volumetrics compute shaders failed to compile!") : err.c_str());
+	}
 
 	if (Util::Button(T(TKEY("debug_inject_bonfire"), "Inject Test Bonfire"))) {
 		InjectTestBonfire();
@@ -586,6 +615,10 @@ void SparseVolumetrics::DrawDebugSection()
 		backendLabel,
 		gridTelemetry.externalWindBound ? T(TKEY("state_connected"), "Connected") : T(TKEY("state_disconnected"), "Disconnected"),
 		lastGpuMs);
+
+	if (!gridTelemetry.dx12StatusDetail.empty()) {
+		ImGui::Text(T(TKEY("debug_dx12_status"), "DX12 Status: %s"), gridTelemetry.dx12StatusDetail.c_str());
+	}
 
 	ImGui::Text(T(TKEY("debug_brick_stats"), "Bricks: %u active / %u pool (cleared: %u, LRU evicted: %u) | Brick Size: %.0f units"),
 		gridTelemetry.activeBrickCount,

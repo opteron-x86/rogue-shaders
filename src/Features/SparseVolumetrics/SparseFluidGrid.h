@@ -6,6 +6,8 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <string>
+#include <utility>
 #include <vector>
 #include <winrt/base.h>
 
@@ -106,6 +108,8 @@ public:
 		bool dx12ComputeQueueUsed = false;
 		bool dx11ShadersOk = false;
 		bool externalWindBound = false;
+		std::string dx11CompileError;
+		std::string dx12StatusDetail;
 	};
 
 	/** @brief Mirrors ActiveBrickGPU in Common.hlsli and DX12/FluidStep_SM66.cs.hlsl (16 bytes). */
@@ -224,6 +228,16 @@ public:
 	/** @brief Quantizes a user brick budget into a valid multiple of 64 in [128, 512]. */
 	static uint32_t QuantizeBrickBudget(uint32_t a_requested);
 
+	/**
+	 * @brief Diagnoses why a DX11 SM 5.0 Util::CompileShader call failed (missing file or exact FXC error line).
+	 *
+	 * Intended only for the error path when Util::CompileShader returns nullptr so debug UI can surface
+	 * the failing shader filename and compiler message directly.
+	 */
+	[[nodiscard]] static std::string DescribeDX11CompileFailure(
+		const wchar_t* a_path,
+		const std::vector<std::pair<const char*, const char*>>& a_defines);
+
 private:
 	struct BrickSlot
 	{
@@ -246,7 +260,8 @@ private:
 		uint32_t a_brickCapacity,
 		const std::vector<VolumetricEmitterCatalog::ActiveEmitter>& a_emitters,
 		const float3& a_windWorldVel,
-		uint64_t a_simStep);
+		uint64_t a_simStep,
+		bool a_simWillRun);
 	uint16_t TouchOrAllocateBrick(int32_t a_vx, int32_t a_vy, int32_t a_vz, uint64_t a_simStep, const float3& a_playerBrickCoord);
 	void FreeBrickSlot(uint16_t a_physId);
 	void BuildGPUUploadLists(

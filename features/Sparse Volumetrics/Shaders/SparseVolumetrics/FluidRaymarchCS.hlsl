@@ -1,7 +1,7 @@
 // Sparse active-brick half-resolution volumetric raymarcher + coarse directional self-shadowing (SM 5.0).
 // Supports COPY_DEPTH_ONLY=1 permutation for fast 2x2 conservative depth downsample to plain R32_FLOAT.
 
-#include "Common.hlsli"
+#include "SparseVolumetrics/Common.hlsli"
 
 cbuffer FluidRaymarchCB : register(b0)
 {

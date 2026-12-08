@@ -1,6 +1,6 @@
 // Depth-aware bilateral upsample and energy-conserving composite of half-res sparse volumetrics onto kMAIN (SM 5.0).
 
-#include "Common.hlsli"
+#include "SparseVolumetrics/Common.hlsli"
 
 cbuffer FluidCompositeCB : register(b0)
 {

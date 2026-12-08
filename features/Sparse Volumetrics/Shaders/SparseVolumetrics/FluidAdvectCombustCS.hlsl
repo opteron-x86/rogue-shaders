@@ -1,7 +1,7 @@
 // Sparse active-brick cross-brick MacCormack advection, combustion, buoyancy, and vorticity confinement (SM 5.0).
 // Dispatched via DispatchIndirect strictly over active bricks (groups = activeBricks*2, 2, 4).
 
-#include "Common.hlsli"
+#include "SparseVolumetrics/Common.hlsli"
 
 cbuffer FluidSimCB : register(b0)
 {

@@ -4,7 +4,7 @@
 //   PROJECT_PASS = 1 : Single Jacobi pressure iteration across virtual brick boundaries
 //   PROJECT_PASS = 2 : Subtract pressure gradient from velocity for incompressible swirling flow
 
-#include "Common.hlsli"
+#include "SparseVolumetrics/Common.hlsli"
 
 #ifndef PROJECT_PASS
 #	define PROJECT_PASS 0

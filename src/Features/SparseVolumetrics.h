@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <winrt/base.h>
 
 /**
@@ -131,6 +132,9 @@ public:
 	/** @brief Returns true when all required SM 5.0 simulation, raymarch, and composite shaders compiled. */
 	[[nodiscard]] bool ShadersOK() const;
 
+	/** @brief Returns the exact failing SM 5.0 shader filename and error detail when ShadersOK() is false. */
+	[[nodiscard]] std::string GetShaderCompileError() const;
+
 private:
 	void CompileCompositeShader();
 	void RefreshWindBindingFromTreeWindIfUnset();
@@ -149,4 +153,5 @@ private:
 	float prevTimerSec = 0.0f;
 	uint32_t lastRenderedFrame = UINT32_MAX;
 	float lastGpuMs = 0.0f;
+	std::string compositeCompileError;
 };

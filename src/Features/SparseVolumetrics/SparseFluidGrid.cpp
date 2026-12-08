@@ -13,7 +13,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <d3dcompiler.h>
 #include <directx/d3dx12.h>
+#include <filesystem>
+#include <format>
 
 namespace
 {
@@ -55,6 +58,86 @@ namespace
 			barriers[count++] = CD3DX12_RESOURCE_BARRIER::UAV(a_resB);
 		if (count > 0u)
 			a_cmdList->ResourceBarrier(count, barriers);
+	}
+
+	std::string FormatDefineSummary(const std::vector<std::pair<const char*, const char*>>& a_defines)
+	{
+		std::string summary;
+		for (const auto& [name, value] : a_defines) {
+			if (!name || name[0] == '\0')
+				continue;
+			if (!summary.empty())
+				summary += ", ";
+			summary += name;
+			if (value && value[0] != '\0') {
+				summary += '=';
+				summary += value;
+			}
+		}
+		return summary;
+	}
+
+	std::string ExtractFirstErrorLine(const char* a_text, size_t a_len)
+	{
+		if (!a_text || a_len == 0u)
+			return {};
+
+		std::string_view view(a_text, a_len);
+		while (!view.empty() && view.back() == '\0')
+			view.remove_suffix(1u);
+
+		// Prefer the first line containing "error " so header paths/notes do not hide the root cause.
+		std::string_view chosen;
+		size_t pos = 0u;
+		while (pos < view.size()) {
+			size_t end = view.find('\n', pos);
+			if (end == std::string_view::npos)
+				end = view.size();
+			std::string_view line = view.substr(pos, end - pos);
+			while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t'))
+				line.remove_suffix(1u);
+			while (!line.empty() && (line.front() == ' ' || line.front() == '\t'))
+				line.remove_prefix(1u);
+			if (!line.empty()) {
+				if (chosen.empty())
+					chosen = line;
+				if (line.find("error ") != std::string_view::npos || line.find("error:") != std::string_view::npos) {
+					chosen = line;
+					break;
+				}
+			}
+			pos = (end < view.size()) ? (end + 1u) : view.size();
+		}
+
+		if (chosen.empty())
+			return {};
+
+		// Strip verbose drive/directory prefix before Data\Shaders\ if present
+		if (const size_t dataPos = chosen.find("Data\\Shaders\\"); dataPos != std::string_view::npos) {
+			chosen.remove_prefix(dataPos);
+		} else if (const size_t altPos = chosen.find("SparseVolumetrics\\"); altPos != std::string_view::npos) {
+			chosen.remove_prefix(altPos);
+		}
+
+		std::string out(chosen.substr(0u, std::min<size_t>(chosen.size(), 220u)));
+		if (chosen.size() > 220u)
+			out += "...";
+		return out;
+	}
+
+	std::array<uint16_t, SparseFluidGrid::kVirtualBrickCount> BuildPausedIndirectionCopy(
+		const std::array<uint16_t, SparseFluidGrid::kVirtualBrickCount>& a_base,
+		const std::vector<SparseFluidGrid::ActiveBrickGPU>& a_activeBricks)
+	{
+		auto masked = a_base;
+		for (const auto& b : a_activeBricks) {
+			if ((b.physicalIdAndFlags & SparseFluidGrid::kBrickFlagClear) != 0u) {
+				const size_t idx = IndirectionIndex(b.virtualX, b.virtualY, b.virtualZ);
+				if (idx < masked.size())
+					masked[idx] = SparseFluidGrid::kEmptyBrickId;
+			}
+		}
+		return masked;
 	}
 }
 
@@ -130,7 +213,9 @@ struct SparseFluidGrid::DX12Resources
 	bool pipelineAttempted = false;
 	bool pipelineReady = false;
 	bool interopFailed = false;
+	bool asyncQueueFallback = false;
 	bool descriptorsDirty = true;
+	std::string lastError;
 
 	~DX12Resources()
 	{
@@ -153,7 +238,7 @@ struct SparseFluidGrid::DX12Resources
 		}
 	}
 
-	void Reset(bool a_waitForGpu)
+	void Reset(bool a_waitForGpu, bool a_clearAsyncFallback = true)
 	{
 		if (a_waitForGpu)
 			WaitGpuIdle();
@@ -198,7 +283,10 @@ struct SparseFluidGrid::DX12Resources
 		pipelineAttempted = false;
 		pipelineReady = false;
 		interopFailed = false;
+		if (a_clearAsyncFallback)
+			asyncQueueFallback = false;
 		descriptorsDirty = true;
+		lastError.clear();
 	}
 
 	bool EnsurePipeline(ID3D12Device* a_device)
@@ -208,9 +296,12 @@ struct SparseFluidGrid::DX12Resources
 		if (pipelineAttempted)
 			return false;
 		pipelineAttempted = true;
+		lastError.clear();
 
-		if (!a_device)
+		if (!a_device) {
+			lastError = "DX12 device unavailable";
 			return false;
+		}
 
 		// 1. Step root signature: b0 (CBV), t0..t6 (7 SRVs), u0..u2 (3 UAVs), s0..s1 (static point/linear clamp)
 		{
@@ -233,12 +324,16 @@ struct SparseFluidGrid::DX12Resources
 			winrt::com_ptr<ID3DBlob> errBlob;
 			HRESULT hr = D3DX12SerializeVersionedRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1_1, sigBlob.put(), errBlob.put());
 			if (FAILED(hr) || !sigBlob) {
+				lastError = std::format("Step root signature serialize failed (0x{:08X})", static_cast<uint32_t>(hr));
 				logger::warn("[SparseVolumetrics] Failed to serialize DX12 step root signature (0x{:08X})", static_cast<uint32_t>(hr));
 				return false;
 			}
 			hr = a_device->CreateRootSignature(0u, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(stepRootSig.put()));
-			if (FAILED(hr) || !stepRootSig)
+			if (FAILED(hr) || !stepRootSig) {
+				lastError = std::format("Step CreateRootSignature failed (0x{:08X})", static_cast<uint32_t>(hr));
+				logger::warn("[SparseVolumetrics] {}", lastError);
 				return false;
+			}
 			stepRootSig->SetName(L"SparseVolumetrics::DX12StepRootSignature");
 		}
 
@@ -262,11 +357,17 @@ struct SparseFluidGrid::DX12Resources
 			winrt::com_ptr<ID3DBlob> sigBlob;
 			winrt::com_ptr<ID3DBlob> errBlob;
 			HRESULT hr = D3DX12SerializeVersionedRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1_1, sigBlob.put(), errBlob.put());
-			if (FAILED(hr) || !sigBlob)
+			if (FAILED(hr) || !sigBlob) {
+				lastError = std::format("Raymarch root signature serialize failed (0x{:08X})", static_cast<uint32_t>(hr));
+				logger::warn("[SparseVolumetrics] {}", lastError);
 				return false;
+			}
 			hr = a_device->CreateRootSignature(0u, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(raymarchRootSig.put()));
-			if (FAILED(hr) || !raymarchRootSig)
+			if (FAILED(hr) || !raymarchRootSig) {
+				lastError = std::format("Raymarch CreateRootSignature failed (0x{:08X})", static_cast<uint32_t>(hr));
+				logger::warn("[SparseVolumetrics] {}", lastError);
 				return false;
+			}
 			raymarchRootSig->SetName(L"SparseVolumetrics::DX12RaymarchRootSignature");
 		}
 
@@ -280,8 +381,11 @@ struct SparseFluidGrid::DX12Resources
 			cmdDesc.pArgumentDescs = &argDesc;
 			cmdDesc.NodeMask = 0u;
 			HRESULT hr = a_device->CreateCommandSignature(&cmdDesc, nullptr, IID_PPV_ARGS(dispatchCmdSig.put()));
-			if (FAILED(hr) || !dispatchCmdSig)
+			if (FAILED(hr) || !dispatchCmdSig) {
+				lastError = std::format("CreateCommandSignature failed (0x{:08X})", static_cast<uint32_t>(hr));
+				logger::warn("[SparseVolumetrics] {}", lastError);
 				return false;
+			}
 			dispatchCmdSig->SetName(L"SparseVolumetrics::DX12DispatchCommandSignature");
 		}
 
@@ -306,10 +410,18 @@ struct SparseFluidGrid::DX12Resources
 				"main",
 				"cs_6_6",
 				defs);
-			if (!blob.IsValid())
+			if (!blob.IsValid()) {
+				lastError = std::format("FluidStep_SM66.cs.hlsl (FLUID_PASS={}): {}",
+					a_passVal,
+					shaderCache->HasDXC() ? "DXC compile failed" : "dxcompiler.dll unavailable");
 				return false;
+			}
 			a_outPso = shaderCache->CreateComputePipelineState(stepRootSig.get(), blob, a_name, a_device);
-			return a_outPso != nullptr;
+			if (!a_outPso) {
+				lastError = std::format("FluidStep_SM66.cs.hlsl (FLUID_PASS={}): CreateComputePipelineState failed", a_passVal);
+				return false;
+			}
+			return true;
 		};
 
 		if (!compileStepPso("0", L"SparseVolumetrics::DX12InjectPSO", psoInject) ||
@@ -317,7 +429,7 @@ struct SparseFluidGrid::DX12Resources
 			!compileStepPso("2", L"SparseVolumetrics::DX12DivergencePSO", psoDivergence) ||
 			!compileStepPso("3", L"SparseVolumetrics::DX12JacobiPSO", psoJacobi) ||
 			!compileStepPso("4", L"SparseVolumetrics::DX12ProjectPSO", psoProject)) {
-			logger::info("[SparseVolumetrics] DX12 SM 6.6 FluidStep shaders unavailable; falling back to DX11 SM 5.0");
+			logger::warn("[SparseVolumetrics] DX12 SM 6.6 FluidStep unavailable ({}); falling back to DX11 SM 5.0", lastError);
 			return false;
 		}
 
@@ -327,12 +439,17 @@ struct SparseFluidGrid::DX12Resources
 			"cs_6_6",
 			commonDefines);
 		if (!rayBlob.IsValid()) {
-			logger::info("[SparseVolumetrics] DX12 SM 6.6 FluidRaymarch shader unavailable; falling back to DX11 SM 5.0");
+			lastError = std::format("FluidRaymarch_SM66.cs.hlsl: {}",
+				shaderCache->HasDXC() ? "DXC compile failed" : "dxcompiler.dll unavailable");
+			logger::warn("[SparseVolumetrics] DX12 SM 6.6 FluidRaymarch unavailable ({}); falling back to DX11 SM 5.0", lastError);
 			return false;
 		}
 		psoRaymarch = shaderCache->CreateComputePipelineState(raymarchRootSig.get(), rayBlob, L"SparseVolumetrics::DX12RaymarchPSO", a_device);
-		if (!psoRaymarch)
+		if (!psoRaymarch) {
+			lastError = "FluidRaymarch_SM66.cs.hlsl: CreateComputePipelineState failed";
+			logger::warn("[SparseVolumetrics] {}", lastError);
 			return false;
+		}
 
 		// 5. Create shader-visible CBV/SRV/UAV descriptor heap
 		D3D12_DESCRIPTOR_HEAP_DESC heapDesc{};
@@ -340,8 +457,11 @@ struct SparseFluidGrid::DX12Resources
 		heapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
 		heapDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
 		HRESULT hr = a_device->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(descriptorHeap.put()));
-		if (FAILED(hr) || !descriptorHeap)
+		if (FAILED(hr) || !descriptorHeap) {
+			lastError = std::format("CreateDescriptorHeap failed (0x{:08X})", static_cast<uint32_t>(hr));
+			logger::warn("[SparseVolumetrics] {}", lastError);
 			return false;
+		}
 		descriptorHeap->SetName(L"SparseVolumetrics::DX12DescriptorHeap");
 		descriptorStride = a_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 
@@ -378,8 +498,11 @@ struct SparseFluidGrid::DX12Resources
 			auto createTex3D = [&](uint32_t w, uint32_t h, uint32_t d, DXGI_FORMAT fmt, D3D12_RESOURCE_FLAGS flags, const wchar_t* name, winrt::com_ptr<ID3D12Resource>& out) -> bool {
 				const CD3DX12_RESOURCE_DESC desc = CD3DX12_RESOURCE_DESC::Tex3D(fmt, w, h, static_cast<UINT16>(d), 1u, flags);
 				HRESULT hr = a_device->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(out.put()));
-				if (FAILED(hr) || !out)
+				if (FAILED(hr) || !out) {
+					lastError = std::format("DX12 Tex3D '{}' creation failed (0x{:08X})", Util::WStringToString(name), static_cast<uint32_t>(hr));
+					logger::warn("[SparseVolumetrics] {}", lastError);
 					return false;
+				}
 				out->SetName(name);
 				return true;
 			};
@@ -387,8 +510,11 @@ struct SparseFluidGrid::DX12Resources
 			auto createDefaultBuf = [&](uint64_t bytes, const wchar_t* name, winrt::com_ptr<ID3D12Resource>& out) -> bool {
 				const CD3DX12_RESOURCE_DESC desc = CD3DX12_RESOURCE_DESC::Buffer(bytes);
 				HRESULT hr = a_device->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(out.put()));
-				if (FAILED(hr) || !out)
+				if (FAILED(hr) || !out) {
+					lastError = std::format("DX12 Buffer '{}' creation failed (0x{:08X})", Util::WStringToString(name), static_cast<uint32_t>(hr));
+					logger::warn("[SparseVolumetrics] {}", lastError);
 					return false;
+				}
 				out->SetName(name);
 				return true;
 			};
@@ -433,15 +559,21 @@ struct SparseFluidGrid::DX12Resources
 			const CD3DX12_HEAP_PROPERTIES uploadHeap(D3D12_HEAP_TYPE_UPLOAD);
 			const CD3DX12_RESOURCE_DESC upDesc = CD3DX12_RESOURCE_DESC::Buffer(ringSlotStride * kRingSlots);
 			HRESULT hr = a_device->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &upDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(uploadRing.put()));
-			if (FAILED(hr) || !uploadRing)
+			if (FAILED(hr) || !uploadRing) {
+				lastError = std::format("DX12 upload ring creation failed (0x{:08X})", static_cast<uint32_t>(hr));
+				logger::warn("[SparseVolumetrics] {}", lastError);
 				return false;
+			}
 			uploadRing->SetName(L"SparseVolumetrics::DX12UploadRing");
 
 			const D3D12_RANGE emptyRead{ 0u, 0u };
 			void* mapped = nullptr;
 			hr = uploadRing->Map(0u, &emptyRead, &mapped);
-			if (FAILED(hr) || !mapped)
+			if (FAILED(hr) || !mapped) {
+				lastError = std::format("DX12 upload ring Map failed (0x{:08X})", static_cast<uint32_t>(hr));
+				logger::warn("[SparseVolumetrics] {}", lastError);
 				return false;
+			}
 			uploadMapped = static_cast<uint8_t*>(mapped);
 
 			velStates = { D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COMMON };
@@ -475,6 +607,8 @@ struct SparseFluidGrid::DX12Resources
 
 			if (!sharedHalfDepth.Create(depthDesc, "SparseVolumetrics::DX12SharedHalfDepth") ||
 				!sharedHalfVolOut.Create(volDesc, "SparseVolumetrics::DX12SharedHalfVolumetric")) {
+				lastError = std::format("DX12 shared interop 2D targets ({}x{}) failed", a_halfW, a_halfH);
+				logger::warn("[SparseVolumetrics] {}", lastError);
 				interopFailed = true;
 				return false;
 			}
@@ -687,6 +821,74 @@ void SparseFluidGrid::SetupResources()
 	ResetGrid();
 }
 
+std::string SparseFluidGrid::DescribeDX11CompileFailure(
+	const wchar_t* a_path,
+	const std::vector<std::pair<const char*, const char*>>& a_defines)
+{
+	const std::filesystem::path fsPath = a_path ? std::filesystem::path(a_path) : std::filesystem::path();
+	const std::string shortName = fsPath.filename().empty() ? Util::WStringToString(a_path ? a_path : L"") : fsPath.filename().string();
+	const std::string defSummary = FormatDefineSummary(a_defines);
+	const std::string label = defSummary.empty() ? shortName : std::format("{} [{}]", shortName, defSummary);
+
+	std::error_code ec;
+	if (!a_path || !std::filesystem::exists(fsPath, ec)) {
+		return std::format("{}: file not found ({})", label, Util::WStringToString(a_path ? a_path : L""));
+	}
+
+	Util::CustomInclude include;
+	std::vector<D3D_SHADER_MACRO> macros;
+	for (const auto& [name, value] : a_defines) {
+		if (name && name[0] != '\0')
+			macros.push_back({ name, value });
+	}
+	auto stateDefs = globals::state ? globals::state->GetDefines() : nullptr;
+	if (stateDefs && !stateDefs->empty()) {
+		for (const auto& [name, value] : *stateDefs)
+			macros.push_back({ name.c_str(), value.c_str() });
+	}
+	std::vector<std::pair<std::string, std::string>> featureDefs;
+	for (auto* feature : Feature::GetFeatureList()) {
+		if (!feature || !feature->loaded)
+			continue;
+		for (const auto& [name, value] : feature->GetCommonShaderDefines()) {
+			if (std::ranges::none_of(macros, [&](const D3D_SHADER_MACRO& m) { return m.Name && name == m.Name; }) &&
+				std::ranges::none_of(featureDefs, [&](const auto& d) { return d.first == name; })) {
+				featureDefs.emplace_back(std::string(name), std::string(value));
+			}
+		}
+	}
+	for (const auto& [name, value] : featureDefs) {
+		macros.push_back({ name.c_str(), value.empty() ? nullptr : value.c_str() });
+	}
+	macros.push_back({ "COMPUTESHADER", "" });
+	macros.push_back({ "WINPC", "" });
+	macros.push_back({ "DX11", "" });
+	macros.push_back({ nullptr, nullptr });
+
+	winrt::com_ptr<ID3DBlob> codeBlob;
+	winrt::com_ptr<ID3DBlob> errBlob;
+	const HRESULT hr = D3DCompileFromFile(
+		a_path,
+		macros.data(),
+		&include,
+		"main",
+		"cs_5_0",
+		D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3,
+		0u,
+		codeBlob.put(),
+		errBlob.put());
+	if (FAILED(hr)) {
+		if (errBlob && errBlob->GetBufferPointer() && errBlob->GetBufferSize() > 0u) {
+			const std::string line = ExtractFirstErrorLine(static_cast<const char*>(errBlob->GetBufferPointer()), errBlob->GetBufferSize());
+			if (!line.empty())
+				return std::format("{}: {}", label, line);
+		}
+		return std::format("{}: D3DCompileFromFile failed (0x{:08X})", label, static_cast<uint32_t>(hr));
+	}
+
+	return std::format("{}: D3D11 CreateComputeShader failed (see CommunityShaders.log)", label);
+}
+
 void SparseFluidGrid::CompileDX11Shaders()
 {
 	injectCS = nullptr;
@@ -696,11 +898,21 @@ void SparseFluidGrid::CompileDX11Shaders()
 	projectCS = nullptr;
 	raymarchCS = nullptr;
 	copyDepthCS = nullptr;
+	telemetry.dx11CompileError.clear();
 
-	auto compile = [](const wchar_t* a_path, const std::vector<std::pair<const char*, const char*>>& a_defines, const char* a_name, winrt::com_ptr<ID3D11ComputeShader>& a_out) {
+	uint32_t failedCount = 0u;
+	std::string firstError;
+
+	auto compile = [&](const wchar_t* a_path, const std::vector<std::pair<const char*, const char*>>& a_defines, const char* a_name, winrt::com_ptr<ID3D11ComputeShader>& a_out) {
 		if (auto* raw = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(a_path, a_defines, "cs_5_0"))) {
 			a_out.attach(raw);
 			Util::SetResourceName(a_out.get(), "%s", a_name);
+		} else {
+			const std::string reason = DescribeDX11CompileFailure(a_path, a_defines);
+			logger::error("[SparseVolumetrics] {}", reason);
+			if (firstError.empty())
+				firstError = reason;
+			++failedCount;
 		}
 	};
 
@@ -712,6 +924,11 @@ void SparseFluidGrid::CompileDX11Shaders()
 	compile(L"Data\\Shaders\\SparseVolumetrics\\FluidRaymarchCS.hlsl", {}, "SparseVolumetrics::FluidRaymarchCS", raymarchCS);
 	compile(L"Data\\Shaders\\SparseVolumetrics\\FluidRaymarchCS.hlsl", { { "COPY_DEPTH_ONLY", "1" } }, "SparseVolumetrics::FluidCopyHalfDepthCS", copyDepthCS);
 
+	if (failedCount > 1u) {
+		telemetry.dx11CompileError = std::format("{} (+{} more)", firstError, failedCount - 1u);
+	} else {
+		telemetry.dx11CompileError = firstError;
+	}
 	telemetry.dx11ShadersOk = ShadersOK();
 }
 
@@ -805,6 +1022,7 @@ void SparseFluidGrid::SetExternalWindField(ID3D11ShaderResourceView* a_windSRV, 
 {
 	externalWindSRV = a_windSRV;
 	externalWindParams = a_params;
+	telemetry.externalWindBound = (externalWindSRV != nullptr) || (externalWindParams.invExtentAndEnabled.w > 0.5f);
 }
 
 bool SparseFluidGrid::EnsureDX11PoolResources(uint32_t a_brickCapacity)
@@ -1034,7 +1252,8 @@ void SparseFluidGrid::UpdateBrickAllocation(
 	uint32_t a_brickCapacity,
 	const std::vector<VolumetricEmitterCatalog::ActiveEmitter>& a_emitters,
 	const float3& a_windWorldVel,
-	uint64_t a_simStep)
+	uint64_t a_simStep,
+	bool a_simWillRun)
 {
 	if (brickSlots.size() != a_brickCapacity) {
 		poolCapacity = a_brickCapacity;
@@ -1172,7 +1391,7 @@ void SparseFluidGrid::UpdateBrickAllocation(
 		if (!s.allocated)
 			continue;
 		const bool clearFlag = s.needsClear || forceResetAllBricks;
-		if (clearFlag) {
+		if (clearFlag && a_simWillRun) {
 			s.needsClear = false;
 			++clearedThisStep;
 		}
@@ -1183,7 +1402,8 @@ void SparseFluidGrid::UpdateBrickAllocation(
 		entry.physicalIdAndFlags = i | (clearFlag ? kBrickFlagClear : 0u);
 		activeBricksCPU.push_back(entry);
 	}
-	forceResetAllBricks = false;
+	if (a_simWillRun)
+		forceResetAllBricks = false;
 
 	telemetry.activeBrickCount = static_cast<uint32_t>(activeBricksCPU.size());
 	telemetry.allocatedBrickCount = static_cast<uint32_t>(activeBricksCPU.size());
@@ -1275,11 +1495,17 @@ bool SparseFluidGrid::ExecuteDX11StepAndRaymarch(
 	const uint32_t halfH = static_cast<uint32_t>(a_rayCB.halfDimAndFullDim.y);
 
 	// 1. Upload indirection table, active bricks, emitters, colliders, and indirect dispatch args
+	std::array<uint16_t, kVirtualBrickCount> pausedIndirection{};
+	const uint16_t* indirectionData = indirectionCPU.data();
+	if (a_inputs.paused) {
+		pausedIndirection = BuildPausedIndirectionCopy(indirectionCPU, activeBricksCPU);
+		indirectionData = pausedIndirection.data();
+	}
 	context->UpdateSubresource(
 		texIndirection->resource.get(),
 		0u,
 		nullptr,
-		indirectionCPU.data(),
+		indirectionData,
 		kVirtualBricksX * sizeof(uint16_t),
 		kVirtualBricksX * kVirtualBricksY * sizeof(uint16_t));
 
@@ -1552,70 +1778,76 @@ bool SparseFluidGrid::TryExecuteDX12AsyncStepAndRaymarch(
 	// 1. Populate plain R32_FLOAT shared half-res depth on D3D11 before GPU fence handoff to DX12
 	CopyHalfResDepthDX11(ctx11, a_inputs.depthSRV, dx12->sharedHalfDepth.GetUAV(), a_rayCB);
 
-	// 2. Pack all CPU inputs into the next persistently mapped DX12 upload ring slot
-	const uint32_t slotIdx = dx12->ringIndex;
-	dx12->ringIndex = (dx12->ringIndex + 1u) % DX12Resources::kRingSlots;
-	const uint64_t slotBaseOffset = static_cast<uint64_t>(slotIdx) * dx12->ringSlotStride;
-	uint8_t* dst = dx12->uploadMapped + slotBaseOffset;
-	const D3D12_GPU_VIRTUAL_ADDRESS slotGpuAddr = dx12->uploadRing->GetGPUVirtualAddress() + slotBaseOffset;
-	const uint32_t simCbStride = Align256(sizeof(FluidSimCB));
-
-	const uint32_t jacobiIters = std::clamp(a_simParams.jacobiIterations, 4u, 8u);
-	auto writeSimCB = [&](uint32_t a_subSlot, uint32_t a_passMode, uint32_t a_iterIdx) -> D3D12_GPU_VIRTUAL_ADDRESS {
-		FluidSimCB cb = a_simCB;
-		cb.passParams[0] = a_passMode;
-		cb.passParams[1] = a_iterIdx;
-		const uint64_t off = dx12->offSimCBs + static_cast<uint64_t>(a_subSlot) * simCbStride;
-		std::memcpy(dst + off, &cb, sizeof(FluidSimCB));
-		return slotGpuAddr + off;
-	};
-
-	const D3D12_GPU_VIRTUAL_ADDRESS cbInjectAddr = writeSimCB(0u, 0u, 0u);
-	const D3D12_GPU_VIRTUAL_ADDRESS cbAdvectAddr = writeSimCB(1u, 1u, 0u);
-	const D3D12_GPU_VIRTUAL_ADDRESS cbDivAddr = writeSimCB(2u, 2u, 0u);
-	std::array<D3D12_GPU_VIRTUAL_ADDRESS, 8> cbJacobiAddrs{};
-	for (uint32_t i = 0u; i < jacobiIters; ++i)
-		cbJacobiAddrs[i] = writeSimCB(3u + i, 3u, i);
-	const D3D12_GPU_VIRTUAL_ADDRESS cbProjectAddr = writeSimCB(11u, 4u, 0u);
-
-	std::memcpy(dst + dx12->offRayCB, &a_rayCB, sizeof(FluidRaymarchCB));
-	const D3D12_GPU_VIRTUAL_ADDRESS cbRayAddr = slotGpuAddr + dx12->offRayCB;
-
-	// Copy 32x32x16 R16_UINT indirection texture respecting exact D3D12 RowPitch alignment
-	const uint32_t rowPitch = dx12->indirectionFootprint.Footprint.RowPitch;
-	const uint32_t rowBytes = kVirtualBricksX * sizeof(uint16_t);
-	uint8_t* indDst = dst + dx12->offIndirection;
-	for (uint32_t z = 0u; z < kVirtualBricksZ; ++z) {
-		for (uint32_t y = 0u; y < kVirtualBricksY; ++y) {
-			const size_t srcIdx = IndirectionIndex(0u, y, z);
-			const size_t dstOff = (static_cast<size_t>(z) * kVirtualBricksY + static_cast<size_t>(y)) * rowPitch;
-			std::memcpy(indDst + dstOff, &indirectionCPU[srcIdx], rowBytes);
-		}
+	std::array<uint16_t, kVirtualBrickCount> pausedIndirection{};
+	const uint16_t* indirectionData = indirectionCPU.data();
+	if (a_inputs.paused) {
+		pausedIndirection = BuildPausedIndirectionCopy(indirectionCPU, activeBricksCPU);
+		indirectionData = pausedIndirection.data();
 	}
 
+	const uint32_t jacobiIters = std::clamp(a_simParams.jacobiIterations, 4u, 8u);
 	const uint32_t activeCount = static_cast<uint32_t>(activeBricksCPU.size());
 	const uint64_t bricksBytes = static_cast<uint64_t>(activeCount) * sizeof(ActiveBrickGPU);
-	if (bricksBytes > 0u)
-		std::memcpy(dst + dx12->offActiveBricks, activeBricksCPU.data(), bricksBytes);
-
 	const uint64_t emittersBytes = static_cast<uint64_t>(emittersCPU.size()) * sizeof(FluidEmitterGPU);
-	if (emittersBytes > 0u)
-		std::memcpy(dst + dx12->offEmitters, emittersCPU.data(), emittersBytes);
-
 	const uint64_t collidersBytes = static_cast<uint64_t>(collidersCPU.size()) * sizeof(FluidColliderGPU);
-	if (collidersBytes > 0u)
-		std::memcpy(dst + dx12->offColliders, collidersCPU.data(), collidersBytes);
+	const bool useAsync = !dx12->asyncQueueFallback && bridge->GetCapabilities().asyncCompute && (bridge->GetComputeQueue() != nullptr);
 
-	const D3D12_DISPATCH_ARGUMENTS args{ activeCount * 2u, 2u, 4u };
-	std::memcpy(dst + dx12->offDispatchArgs, &args, sizeof(args));
-
-	const bool useAsync = bridge->GetCapabilities().asyncCompute && (bridge->GetComputeQueue() != nullptr);
-
-	// 3. Record and submit all fluid simulation passes + half-res raymarch on DX12 Async Compute Queue
+	// 2. Record and submit all fluid simulation passes + half-res raymarch on DX12 Compute Queue.
+	// Packing the persistently mapped upload ring inside recordFn guarantees DX12Bridge::ExecuteComputePass
+	// has already waited on the oldest in-flight ring slot fence before CPU overwrites its bytes.
 	globals::profiler->BeginPass("SparseVolumetrics::DX12AsyncCompute");
 
 	const bool submitted = bridge->ExecuteComputePass(
 		[&](ID3D12GraphicsCommandList4* a_cmdList) {
+			const uint32_t slotIdx = dx12->ringIndex;
+			dx12->ringIndex = (dx12->ringIndex + 1u) % DX12Resources::kRingSlots;
+			const uint64_t slotBaseOffset = static_cast<uint64_t>(slotIdx) * dx12->ringSlotStride;
+			uint8_t* dst = dx12->uploadMapped + slotBaseOffset;
+			const D3D12_GPU_VIRTUAL_ADDRESS slotGpuAddr = dx12->uploadRing->GetGPUVirtualAddress() + slotBaseOffset;
+			const uint32_t simCbStride = Align256(sizeof(FluidSimCB));
+
+			auto writeSimCB = [&](uint32_t a_subSlot, uint32_t a_passMode, uint32_t a_iterIdx) -> D3D12_GPU_VIRTUAL_ADDRESS {
+				FluidSimCB cb = a_simCB;
+				cb.passParams[0] = a_passMode;
+				cb.passParams[1] = a_iterIdx;
+				const uint64_t off = dx12->offSimCBs + static_cast<uint64_t>(a_subSlot) * simCbStride;
+				std::memcpy(dst + off, &cb, sizeof(FluidSimCB));
+				return slotGpuAddr + off;
+			};
+
+			const D3D12_GPU_VIRTUAL_ADDRESS cbInjectAddr = writeSimCB(0u, 0u, 0u);
+			const D3D12_GPU_VIRTUAL_ADDRESS cbAdvectAddr = writeSimCB(1u, 1u, 0u);
+			const D3D12_GPU_VIRTUAL_ADDRESS cbDivAddr = writeSimCB(2u, 2u, 0u);
+			std::array<D3D12_GPU_VIRTUAL_ADDRESS, 8> cbJacobiAddrs{};
+			for (uint32_t i = 0u; i < jacobiIters; ++i)
+				cbJacobiAddrs[i] = writeSimCB(3u + i, 3u, i);
+			const D3D12_GPU_VIRTUAL_ADDRESS cbProjectAddr = writeSimCB(11u, 4u, 0u);
+
+			std::memcpy(dst + dx12->offRayCB, &a_rayCB, sizeof(FluidRaymarchCB));
+			const D3D12_GPU_VIRTUAL_ADDRESS cbRayAddr = slotGpuAddr + dx12->offRayCB;
+
+			// Copy 32x32x16 R16_UINT indirection texture respecting exact D3D12 RowPitch alignment
+			const uint32_t rowPitch = dx12->indirectionFootprint.Footprint.RowPitch;
+			const uint32_t rowBytes = kVirtualBricksX * sizeof(uint16_t);
+			uint8_t* indDst = dst + dx12->offIndirection;
+			for (uint32_t z = 0u; z < kVirtualBricksZ; ++z) {
+				for (uint32_t y = 0u; y < kVirtualBricksY; ++y) {
+					const size_t srcIdx = IndirectionIndex(0u, y, z);
+					const size_t dstOff = (static_cast<size_t>(z) * kVirtualBricksY + static_cast<size_t>(y)) * rowPitch;
+					std::memcpy(indDst + dstOff, &indirectionData[srcIdx], rowBytes);
+				}
+			}
+
+			if (bricksBytes > 0u)
+				std::memcpy(dst + dx12->offActiveBricks, activeBricksCPU.data(), bricksBytes);
+			if (emittersBytes > 0u)
+				std::memcpy(dst + dx12->offEmitters, emittersCPU.data(), emittersBytes);
+			if (collidersBytes > 0u)
+				std::memcpy(dst + dx12->offColliders, collidersCPU.data(), collidersBytes);
+
+			const D3D12_DISPATCH_ARGUMENTS args{ activeCount * 2u, 2u, 4u };
+			std::memcpy(dst + dx12->offDispatchArgs, &args, sizeof(args));
+
 			// Upload indirection 3D texture and structured/indirect buffers
 			TransitionResource(a_cmdList, dx12->texIndirection.get(), dx12->indirectionState, D3D12_RESOURCE_STATE_COPY_DEST);
 			TransitionResource(a_cmdList, dx12->bufActiveBricks.get(), dx12->activeBricksState, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -1740,8 +1972,22 @@ bool SparseFluidGrid::TryExecuteDX12AsyncStepAndRaymarch(
 
 	globals::profiler->EndPass();
 
-	if (!submitted)
+	if (!submitted) {
+		if (useAsync) {
+			logger::warn("[SparseVolumetrics] DX12 Async Compute Queue submission failed; switching to DX12 Direct Queue");
+			dx12->Reset(true, /*a_clearAsyncFallback=*/false);
+			dx12->asyncQueueFallback = true;
+			dx12->lastError = "Async compute queue submission failed; retrying on Direct Queue";
+			forceResetAllBricks = true;
+		} else {
+			logger::warn("[SparseVolumetrics] DX12 Direct Compute submission failed; falling back to DX11 SM 5.0");
+			dx12->Reset(true);
+			dx12->interopFailed = true;
+			dx12->lastError = "DX12 ExecuteComputePass failed";
+		}
+		telemetry.dx12StatusDetail = dx12->lastError;
 		return false;
+	}
 
 	if (texPreview && dx12->sharedHalfVolOut.GetResource11())
 		ctx11->CopyResource(texPreview->resource.get(), dx12->sharedHalfVolOut.GetResource11());
@@ -1750,6 +1996,7 @@ bool SparseFluidGrid::TryExecuteDX12AsyncStepAndRaymarch(
 	activeHalfDepthSRV = dx12->sharedHalfDepth.GetSRV();
 	telemetry.dx12AsyncActive = true;
 	telemetry.dx12ComputeQueueUsed = useAsync;
+	telemetry.dx12StatusDetail = useAsync ? "Ready (SM 6.6 Async Compute Queue)" : "Ready (SM 6.6 Direct Queue)";
 	return true;
 }
 
@@ -1787,11 +2034,32 @@ bool SparseFluidGrid::StepAndRaymarch(
 		externalWindParams.globalWind.z * kSkyrimUnitsPerMeter * windScaleWorld
 	};
 
-	// Determine whether DX12 path will be attempted; cleanly reset bricks on live backend switches
-	const bool dx12Eligible = !dx12 || (!dx12->interopFailed && (!dx12->pipelineAttempted || dx12->pipelineReady));
-	const bool wantDX12 = a_simParams.preferDX12AsyncCompute && !REL::Module::IsVR() &&
-	                      DX12Bridge::GetSingleton()->IsReady() && DX12Bridge::GetSingleton()->GetCapabilities().sm66 &&
-	                      dx12Eligible;
+	// Determine whether DX12 path will be attempted; proactively warm up SM 6.6 PSOs so telemetry
+	// reflects DX12 readiness immediately and there is no first-emitter compilation hitch.
+	auto* bridge = DX12Bridge::GetSingleton();
+	bool wantDX12 = false;
+	if (!a_simParams.preferDX12AsyncCompute) {
+		telemetry.dx12StatusDetail = "Disabled by setting (using DX11 SM 5.0)";
+	} else if (REL::Module::IsVR()) {
+		telemetry.dx12StatusDetail = "VR mode (using DX11 SM 5.0)";
+	} else if (!bridge || !bridge->IsReady()) {
+		telemetry.dx12StatusDetail = "DX12Bridge unavailable (using DX11 SM 5.0)";
+	} else if (!bridge->GetCapabilities().sm66) {
+		telemetry.dx12StatusDetail = "Adapter lacks SM 6.6 (using DX11 SM 5.0)";
+	} else {
+		if (!dx12)
+			dx12 = std::make_unique<DX12Resources>();
+		if (!dx12->interopFailed && !dx12->pipelineAttempted) {
+			dx12->EnsurePipeline(bridge->GetDevice());
+		}
+		if (!dx12->interopFailed && dx12->pipelineReady) {
+			wantDX12 = true;
+			const bool useAsync = !dx12->asyncQueueFallback && bridge->GetCapabilities().asyncCompute && (bridge->GetComputeQueue() != nullptr);
+			telemetry.dx12StatusDetail = useAsync ? "Ready (SM 6.6 Async Compute Queue)" : "Ready (SM 6.6 Direct Queue)";
+		} else {
+			telemetry.dx12StatusDetail = dx12->lastError.empty() ? "DX12 pipeline unavailable (using DX11 SM 5.0)" : dx12->lastError;
+		}
+	}
 
 	if (wantDX12 != lastFrameUsedDX12) {
 		forceResetAllBricks = true;
@@ -1807,7 +2075,7 @@ bool SparseFluidGrid::StepAndRaymarch(
 		ResetGrid();
 	}
 
-	UpdateBrickAllocation(a_inputs.eyePosWS, voxelSize, capacity, a_emitters, windWorldVel, simStepCounter);
+	UpdateBrickAllocation(a_inputs.eyePosWS, voxelSize, capacity, a_emitters, windWorldVel, simStepCounter, !a_inputs.paused);
 	BuildGPUUploadLists(a_emitters, a_colliders);
 
 	const uint32_t activeCount = static_cast<uint32_t>(activeBricksCPU.size());
@@ -1816,7 +2084,8 @@ bool SparseFluidGrid::StepAndRaymarch(
 	// If no bricks are active at all, skip GPU simulation & raymarching completely (zero cost!)
 	if (activeCount == 0u) {
 		telemetry.dx12AsyncActive = wantDX12 && dx12 && dx12->pipelineReady;
-		telemetry.dx12ComputeQueueUsed = telemetry.dx12AsyncActive && DX12Bridge::GetSingleton()->GetCapabilities().asyncCompute;
+		telemetry.dx12ComputeQueueUsed = telemetry.dx12AsyncActive && !dx12->asyncQueueFallback && bridge &&
+		                                 bridge->GetCapabilities().asyncCompute && (bridge->GetComputeQueue() != nullptr);
 		return false;
 	}
 
@@ -1956,6 +2225,9 @@ bool SparseFluidGrid::StepAndRaymarch(
 		lastFrameUsedDX12 = true;
 		return true;
 	}
+	if (wantDX12 && dx12 && !dx12->lastError.empty()) {
+		telemetry.dx12StatusDetail = dx12->lastError;
+	}
 
 	// Seamless fallback to DX11 SM 5.0
 	if (!EnsureDX11PoolResources(capacity))
@@ -1963,6 +2235,8 @@ bool SparseFluidGrid::StepAndRaymarch(
 	if (lastFrameUsedDX12 || wantDX12) {
 		for (auto& b : activeBricksCPU)
 			b.physicalIdAndFlags |= kBrickFlagClear;
+		if (a_inputs.paused)
+			forceResetAllBricks = true;
 		lastFrameUsedDX12 = false;
 	}
 	return ExecuteDX11StepAndRaymarch(a_simParams, a_inputs, simCB, rayCB);
