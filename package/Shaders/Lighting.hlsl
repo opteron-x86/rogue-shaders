@@ -14,6 +14,7 @@
 #include "Common/Shading.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/Skinned.hlsli"
+#include "Common/StochasticAlpha.hlsli"
 #include "Common/Triplanar.hlsli"
 
 #if defined(FACEGEN) || defined(FACEGEN_RGB_TINT)
@@ -1193,7 +1194,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float furFacing = abs(dot(furFacingNormal, viewDirection)) * rsqrt(max(dot(furFacingNormal, furFacingNormal), 1e-12));
 #		endif
 	FurShells::Coverage furCoverage = FurShells::GetCoverage(furSample.w, FurShells::GetThreshold(input.FurShell), uv);
-	if (input.FurShell > 0.0 && (furRootCovered || furCoverage.Value < screenNoise))
+	if (input.FurShell > 0.0 && (furRootCovered || FurShells::ShouldDiscardShell(furCoverage.Value, input.FurShell, input.Position.xy, screenNoise)))
 		discard;
 #	endif
 
@@ -1953,11 +1954,29 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		discard;
 	}
 	alpha = saturate(1.05 * alpha);
-#			endif  // DEPTH_WRITE_DECALS
 	if (alpha - AlphaTestRefRS < 0) {
 		discard;
 	}
-#		endif  // DO_ALPHA_TEST
+#			elif !defined(LANDSCAPE) && !defined(WORLD_MAP) && !defined(EYE) && !defined(SKIN)
+	const uint stochasticFlags = SharedData::extendedTranslucencySettings.StochasticAlphaFlags;
+	if ((stochasticFlags & StochasticAlpha::Flags::HairFoliage) != 0u && !Permutation::RenderToUI && !inReflection) {
+		const uint stochasticFrame = (stochasticFlags & StochasticAlpha::Flags::TemporalJitter) != 0u ? SharedData::FrameCount : 0u;
+		const uint stochasticSalt = frontFace ? 0u : 1u;
+		const float stochasticCoverage = StochasticAlpha::AlphaToStochasticCoverageSoft(
+			alpha, AlphaTestRefRS, SharedData::extendedTranslucencySettings.StochasticEdgeSoftness,
+			input.Position.xy, stochasticFrame, stochasticSalt);
+		if (stochasticCoverage <= 0.0f) {
+			discard;
+		}
+	} else if (alpha - AlphaTestRefRS < 0) {
+		discard;
+	}
+#			else
+	if (alpha - AlphaTestRefRS < 0) {
+		discard;
+	}
+#			endif  // DEPTH_WRITE_DECALS
+#		endif      // DO_ALPHA_TEST
 #	endif
 
 #	if defined(SNOW) && !defined(TRUE_PBR)

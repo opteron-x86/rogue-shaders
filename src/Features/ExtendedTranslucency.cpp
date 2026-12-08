@@ -4,6 +4,7 @@
 #include "../ShaderCache.h"
 #include "../State.h"
 #include "../Util.h"
+#include "../Utils/UI.h"
 
 #define I18N_KEY_PREFIX "feature.extended_translucency."
 
@@ -13,7 +14,12 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	AlphaReduction,
 	AlphaSoftness,
 	AlphaStrength,
-	SkinnedOnly);
+	StochasticEdgeSoftness,
+	SkinnedOnly,
+	StochasticHairFoliage,
+	StochasticGrass,
+	StochasticFurShells,
+	StochasticTemporalJitter);
 
 const RE::BSFixedString ExtendedTranslucency::NiExtraDataName_AnisotropicAlphaMaterial = "AnisotropicAlphaMaterial";
 
@@ -135,15 +141,86 @@ void ExtendedTranslucency::DrawSettings()
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("blend_weight_tooltip"), "Control the blend weight of the effect applied to the final result."));
 	}
+
+	ImGui::SeparatorText(T(TKEY("stochastic_transparency"), "Stochastic Transparency"));
+
+	if (ImGui::Checkbox(T(TKEY("stochastic_hair_foliage"), "Hair & Foliage Blue-Noise Alpha"), &settings.StochasticHairFoliage)) {
+		changed = true;
+	}
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::TextWrapped("%s", T(TKEY("stochastic_hair_foliage_tooltip"), "Replaces harsh binary alpha cutout edges on hair and foliage with MIP-aware blue-noise stochastic coverage for smooth TAA/DLSS/FSR anti-aliasing while keeping solid interiors hole-free."));
+	}
+
+	if (ImGui::Checkbox(T(TKEY("stochastic_grass"), "Grass Blue-Noise Alpha"), &settings.StochasticGrass)) {
+		changed = true;
+	}
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::TextWrapped("%s", T(TKEY("stochastic_grass_tooltip"), "Applies blue-noise stochastic coverage to grass blade edges and distant grass fade-out so blades blend smoothly without harsh cutout aliasing or pop-in lines."));
+	}
+
+	if (ImGui::Checkbox(T(TKEY("stochastic_fur_shells"), "Fur Shells Salted Blue-Noise"), &settings.StochasticFurShells)) {
+		changed = true;
+	}
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::TextWrapped("%s", T(TKEY("stochastic_fur_shells_tooltip"), "Uses per-shell salted spatio-temporal blue noise for Fur Shells so stacked fur layers never share correlated dither masks."));
+	}
+
+	const bool anyStochasticActive = settings.StochasticHairFoliage || settings.StochasticGrass || settings.StochasticFurShells;
+	{
+		auto stochasticDisabled = Util::DisableGuard(!anyStochasticActive);
+		if (ImGui::Checkbox(T(TKEY("stochastic_temporal_jitter"), "Temporal Blue-Noise Jitter"), &settings.StochasticTemporalJitter)) {
+			changed = true;
+		}
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::TextWrapped("%s", T(TKEY("stochastic_temporal_jitter_tooltip"), "Animates the blue-noise dither pattern across frames using an R2 sequence so TAA, DLSS, or FSR resolves smooth transparency. Disable if running without temporal anti-aliasing to avoid shimmer."));
+		}
+	}
+
+	{
+		auto softnessDisabled = Util::DisableGuard(!(settings.StochasticHairFoliage || settings.StochasticGrass));
+		if (ImGui::SliderFloat(T(TKEY("stochastic_edge_softness"), "Cutout Edge Softness"), &settings.StochasticEdgeSoftness, 0.25f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp)) {
+			changed = true;
+		}
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::TextWrapped("%s", T(TKEY("stochastic_edge_softness_tooltip"), "Controls the transition band width around alpha cutout edges for hair, foliage, and grass. Lower values keep sharper silhouettes; higher values soften edges further for temporal upscalers."));
+		}
+	}
+}
+
+ExtendedTranslucency::PerFrame ExtendedTranslucency::GetCommonBufferData() const
+{
+	PerFrame data = settings;
+	data.StochasticEdgeSoftness = Util::ClampFinite(settings.StochasticEdgeSoftness, 1.0f, 0.25f, 2.0f);
+	data.pad0 = 0u;
+	data.pad1 = 0u;
+
+	uint32_t flags = 0u;
+	if (loaded) {
+		if (settings.StochasticHairFoliage)
+			flags |= StochasticHairFoliageBit;
+		if (settings.StochasticGrass)
+			flags |= StochasticGrassBit;
+		if (settings.StochasticFurShells)
+			flags |= StochasticFurShellsBit;
+		if (settings.StochasticTemporalJitter)
+			flags |= StochasticTemporalJitterBit;
+	}
+	data.StochasticAlphaFlags = flags;
+	return data;
 }
 
 void ExtendedTranslucency::LoadSettings(json& o_json)
 {
 	settings = o_json;
 	const Settings defaults{};
+	settings.AlphaMode = std::min(settings.AlphaMode, static_cast<uint32_t>(MaterialModel::AnisotropicFabric));
 	settings.AlphaReduction = Util::ClampFinite(settings.AlphaReduction, defaults.AlphaReduction, 0.0f, 1.0f);
 	settings.AlphaSoftness = Util::ClampFinite(settings.AlphaSoftness, defaults.AlphaSoftness, 0.0f, 1.0f);
 	settings.AlphaStrength = Util::ClampFinite(settings.AlphaStrength, defaults.AlphaStrength, 0.0f, 1.0f);
+	settings.StochasticEdgeSoftness = Util::ClampFinite(settings.StochasticEdgeSoftness, defaults.StochasticEdgeSoftness, 0.25f, 2.0f);
+	settings.StochasticAlphaFlags = 0u;
+	settings.pad0 = 0u;
+	settings.pad1 = 0u;
 }
 
 void ExtendedTranslucency::SaveSettings(json& o_json)

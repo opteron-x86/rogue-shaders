@@ -11,6 +11,7 @@
 #include "Common/Permutation.hlsli"
 #include "Common/Random.hlsli"
 #include "Common/SharedData.hlsli"
+#include "Common/StochasticAlpha.hlsli"
 
 #define DEFERRED
 
@@ -412,6 +413,25 @@ cbuffer AlphaTestRefCB : register(b11)
 	float AlphaTestRefRS : packoffset(c0);
 }
 
+// Identical cutout decision shared by both RENDER_DEPTH and DO_ALPHA_TEST passes so grass depth
+// prepass and color shading stay bit-exact. Tighter softness (0.75x) keeps blade cores solid and
+// shimmer-free when stationary while softening edges and dissolving distant fade-out smoothly.
+void ClipGrassAlpha(float baseAlpha, float fade, float cutoff, float2 pixelPos)
+{
+	const uint flags = SharedData::extendedTranslucencySettings.StochasticAlphaFlags;
+	const bool inReflection = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection) != 0u;
+	if ((flags & StochasticAlpha::Flags::Grass) != 0u && !inReflection && !Permutation::RenderToUI) {
+		const uint frameIndex = (flags & StochasticAlpha::Flags::TemporalJitter) != 0u ? SharedData::FrameCount : 0u;
+		const float softness = SharedData::extendedTranslucencySettings.StochasticEdgeSoftness * 0.75f;
+		const float edgeCoverage = StochasticAlpha::AlphaToStochasticCoverageSoft(baseAlpha, cutoff, softness, pixelPos, frameIndex, 0u);
+		if (edgeCoverage <= 0.0f || !StochasticAlpha::ShouldKeep(fade, pixelPos, frameIndex, 1u)) {
+			discard;
+		}
+	} else if ((fade * baseAlpha - cutoff) < 0.0f) {
+		discard;
+	}
+}
+
 #	if defined(GRASS_OPTIMIZATIONS) && !defined(RENDER_DEPTH)
 float GetLODBrightness(float tier)
 {
@@ -494,15 +514,17 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 {
 	PS_OUTPUT psout = (PS_OUTPUT)0;
 #			if defined(RENDER_DEPTH)
-	float diffuseAlpha = input.Fade * TexBaseSampler.SampleBias(SampBaseSampler, input.TexCoord.xy, SharedData::MipBias).w;
+	const float baseAlpha = TexBaseSampler.SampleBias(SampBaseSampler, input.TexCoord.xy, SharedData::MipBias).w;
+	const float grassFade = input.Fade;
+	const float diffuseAlpha = grassFade * baseAlpha;
 #			elif defined(DO_ALPHA_TEST)
 	// Match the depth pass's UVs and mip selection before applying parallax.
 	float4 baseColor = TexBaseSampler.SampleBias(SampBaseSampler, input.TexCoord.xy, SharedData::MipBias);
-	float diffuseAlpha = input.Color.w * TexBaseSampler.SampleBias(SampBaseSampler, input.TexCoord.xy, SharedData::MipBias).w;
+	const float baseAlpha = baseColor.w;
+	const float grassFade = input.Color.w;
 #			endif
 #			if defined(RENDER_DEPTH) || defined(DO_ALPHA_TEST)
-	if ((diffuseAlpha - AlphaTestRefRS) < 0)
-		discard;
+	ClipGrassAlpha(baseAlpha, grassFade, AlphaTestRefRS, input.HPosition.xy);
 #			endif
 #			if defined(RENDER_DEPTH)
 #				ifdef GRASS_OPTIMIZATIONS
@@ -916,8 +938,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			if defined(RENDER_DEPTH)
 	const float baseAlpha = TexBaseSampler.SampleBias(SampBaseSampler, diffuseUV, SharedData::MipBias).w;
 	const float diffuseAlpha = input.Fade * baseAlpha;
-	if ((diffuseAlpha - AlphaTestRefRS) < 0)
-		discard;
+	ClipGrassAlpha(baseAlpha, input.Fade, AlphaTestRefRS, input.HPosition.xy);
 
 #				ifdef GRASS_OPTIMIZATIONS
 	// SV_POSITION.z already contains rasterized depth.
@@ -928,10 +949,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	psout.PS.w = diffuseAlpha;
 #			else
 #				if defined(DO_ALPHA_TEST)
-	float diffuseAlpha = input.Color.w * TexBaseSampler.SampleBias(SampBaseSampler, diffuseUV, SharedData::MipBias).w;
-	if ((diffuseAlpha - AlphaTestRefRS) < 0) {
-		discard;
-	}
+	const float baseAlpha = TexBaseSampler.SampleBias(SampBaseSampler, diffuseUV, SharedData::MipBias).w;
+	ClipGrassAlpha(baseAlpha, input.Color.w, AlphaTestRefRS, input.HPosition.xy);
 #				endif
 
 	float4 baseColor = TexBaseSampler.SampleBias(SampBaseSampler, diffuseUV, SharedData::MipBias);
@@ -1321,9 +1340,7 @@ PS_OUTPUT main(PS_INPUT input)
 #		if defined(RENDER_DEPTH)
 	const float baseAlpha = TexBaseSampler.SampleBias(SampBaseSampler, input.TexCoord.xy, SharedData::MipBias).w;
 	const float diffuseAlpha = input.Fade * baseAlpha;
-	if ((diffuseAlpha - AlphaTestRefRS) < 0) {
-		discard;
-	}
+	ClipGrassAlpha(baseAlpha, input.Fade, AlphaTestRefRS, input.HPosition.xy);
 
 #			ifdef GRASS_OPTIMIZATIONS
 	psout.PS.xyz = input.HPosition.zzz;
@@ -1333,9 +1350,8 @@ PS_OUTPUT main(PS_INPUT input)
 	psout.PS.w = diffuseAlpha;
 #		else
 #			if defined(DO_ALPHA_TEST)
-	const float diffuseAlpha = input.Color.w * TexBaseSampler.SampleBias(SampBaseSampler, input.TexCoord.xy, SharedData::MipBias).w;
-	if ((diffuseAlpha - AlphaTestRefRS) < 0)
-		discard;
+	const float baseAlpha = TexBaseSampler.SampleBias(SampBaseSampler, input.TexCoord.xy, SharedData::MipBias).w;
+	ClipGrassAlpha(baseAlpha, input.Color.w, AlphaTestRefRS, input.HPosition.xy);
 #			endif
 
 	float4 baseColor = TexBaseSampler.SampleBias(SampBaseSampler, input.TexCoord.xy, SharedData::MipBias);

@@ -1,6 +1,8 @@
 #ifndef __FUR_SHELLS_HLSLI__
 #define __FUR_SHELLS_HLSLI__
 
+#include "Common/StochasticAlpha.hlsli"
+
 namespace FurShells
 {
 	cbuffer FurShellData : register(b13)
@@ -127,6 +129,30 @@ namespace FurShells
 			result = normalize(lerp(worldNormal, normalize(rounded), StrandRoundness));
 		}
 		return result;
+	}
+
+	/**
+	 * Recovers the integer shell index [1..ShellCount] from normalized shell height so stacked shells
+	 * receive independent blue-noise salts without requiring an extra vertex-to-pixel interpolator.
+	 */
+	uint GetShellIndex(float shell)
+	{
+		return uint(saturate(shell) * max(ShellCount, 1.0f) + 0.5f);
+	}
+
+	/**
+	 * Tests shell coverage against per-shell salted spatio-temporal blue noise when enabled,
+	 * falling back to the legacy unsalted screen noise otherwise.
+	 */
+	bool ShouldDiscardShell(float coverage, float shell, float2 pixelPos, float fallbackNoise)
+	{
+		const uint flags = SharedData::extendedTranslucencySettings.StochasticAlphaFlags;
+		if ((flags & StochasticAlpha::Flags::FurShells) != 0u) {
+			const uint frameIndex = (flags & StochasticAlpha::Flags::TemporalJitter) != 0u ? SharedData::FrameCount : 0u;
+			const uint shellIndex = FurShells::GetShellIndex(shell);
+			return !StochasticAlpha::ShouldKeep(coverage, pixelPos, frameIndex, shellIndex);
+		}
+		return coverage < fallbackNoise;
 	}
 #endif
 

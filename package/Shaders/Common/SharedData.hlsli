@@ -253,12 +253,17 @@ namespace SharedData
 		float pad2;
 	};
 
+	// Mirrors ExtendedTranslucency::PerFrame in src/Features/ExtendedTranslucency.h.
 	struct ExtendedTranslucencySettings
 	{
-		uint MaterialModel;  // [0,1,2,3] The MaterialModel
-		float Reduction;     // [0, 1.0] The factor to reduce the transparency to matain the average transparency [0,1]
-		float Softness;      // [0, 2.0] The soft remap upper limit [0,2]
-		float Strength;      // [0, 1.0] The inverse blend weight of the effect
+		uint MaterialModel;            // [0,1,2,3] The MaterialModel
+		float Reduction;               // [0, 1.0] The factor to reduce the transparency to maintain average transparency
+		float Softness;                // [0, 2.0] The soft remap upper limit [0,2]
+		float Strength;                // [0, 1.0] The inverse blend weight of the effect
+		uint StochasticAlphaFlags;     // Bitmask matching StochasticAlpha::Flags
+		float StochasticEdgeSoftness;  // [0.25, 2.0] Edge softness multiplier for stochastic alpha cutouts
+		uint pad0;
+		uint pad1;
 	};
 
 	struct LinearLightingSettings

@@ -55,25 +55,53 @@ struct ExtendedTranslucency final : Feature
 	static constexpr uint32_t ExtraFeatureDescriptorShift = 6;
 	static constexpr uint32_t ExtraFeatureDescriptorMask = 7;
 
-	// Settings in both CPU and GPU constant buffer
+	// Mirrors StochasticAlpha::Flags in package/Shaders/Common/StochasticAlpha.hlsli.
+	enum StochasticAlphaFlag : uint32_t
+	{
+		StochasticHairFoliageBit = 1u << 0,
+		StochasticGrassBit = 1u << 1,
+		StochasticFurShellsBit = 1u << 2,
+		StochasticTemporalJitterBit = 1u << 3,
+	};
+
+	// Settings in both CPU and GPU constant buffer.
+	// Mirrors SharedData::ExtendedTranslucencySettings in package/Shaders/Common/SharedData.hlsli.
 	struct alignas(16) PerFrame
 	{
 		uint32_t AlphaMode = MaterialModel::AnisotropicFabric;
 		float AlphaReduction = 0.15f;
 		float AlphaSoftness = 0.f;
 		float AlphaStrength = 0.f;
+		uint32_t StochasticAlphaFlags = 0u;
+		float StochasticEdgeSoftness = 1.0f;
+		uint32_t pad0 = 0u;
+		uint32_t pad1 = 0u;
 	};
+	STATIC_ASSERT_ALIGNAS_16(PerFrame);
+	static_assert(sizeof(PerFrame) == 32);
+	static_assert(offsetof(PerFrame, AlphaMode) == 0);
+	static_assert(offsetof(PerFrame, AlphaReduction) == 4);
+	static_assert(offsetof(PerFrame, AlphaSoftness) == 8);
+	static_assert(offsetof(PerFrame, AlphaStrength) == 12);
+	static_assert(offsetof(PerFrame, StochasticAlphaFlags) == 16);
+	static_assert(offsetof(PerFrame, StochasticEdgeSoftness) == 20);
+	static_assert(offsetof(PerFrame, pad0) == 24);
+	static_assert(offsetof(PerFrame, pad1) == 28);
 
 	// Settings only in CPU
 	struct Settings : PerFrame
 	{
 		bool SkinnedOnly = true;
+		bool StochasticHairFoliage = false;
+		bool StochasticGrass = false;
+		bool StochasticFurShells = true;
+		bool StochasticTemporalJitter = true;
 	};
 
 	Settings settings;
 
 	/** @brief Returns the per-frame settings data for upload to the GPU constant buffer. */
-	const PerFrame& GetCommonBufferData() { return settings; }
+	PerFrame GetCommonBufferData() const;
 
 	static const RE::BSFixedString NiExtraDataName_AnisotropicAlphaMaterial;
 
