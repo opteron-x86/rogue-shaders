@@ -9,6 +9,7 @@
 #include <functional>
 #include <numbers>
 
+#include "StreamLodNtcHook.h"
 #include "streamlod/OctahedralMath.h"
 #include "streamlod/PathUtf8.h"
 
@@ -3907,13 +3908,23 @@ winrt::com_ptr<ID3D11ShaderResourceView> GpuStaticObjectManager::AcquireOrUpload
 	ID3D11Device* device,
 	const std::string& normPath,
 	std::span<const std::uint8_t> ddsBytes,
-	std::uint32_t maxDim)
+	std::uint32_t maxDim,
+	ntc::MapSemantic semantic)
 {
 	if (normPath.empty()) {
 		return nullptr;
 	}
 	if (auto it = textureCache_.find(normPath); it != textureCache_.end()) {
 		return it->second;
+	}
+
+	if (auto ntcSrv = TryAcquireStreamLodNeuralTexture(normPath, semantic)) {
+		textureCache_.emplace(normPath, ntcSrv);
+		{
+			std::scoped_lock lk(texSeenMutex_);
+			knownTextures_.insert(normPath);
+		}
+		return ntcSrv;
 	}
 
 	std::vector<std::uint8_t> fallbackRead;
@@ -4029,13 +4040,13 @@ bool GpuStaticObjectManager::UploadReadyModel(
 
 		if (i < job.textures.size()) {
 			rs.diffuseSRV = AcquireOrUploadTexture(
-				device, job.textures[i].diffusePath, job.textures[i].diffuseDds, config_.maxTextureDim);
+				device, job.textures[i].diffusePath, job.textures[i].diffuseDds, config_.maxTextureDim, ntc::MapSemantic::Albedo);
 			rs.normalSRV = AcquireOrUploadTexture(
-				device, job.textures[i].normalPath, job.textures[i].normalDds, config_.maxTextureDim);
+				device, job.textures[i].normalPath, job.textures[i].normalDds, config_.maxTextureDim, ntc::MapSemantic::Normal);
 			rs.rmaosSRV = AcquireOrUploadTexture(
-				device, job.textures[i].rmaosPath, job.textures[i].rmaosDds, config_.maxTextureDim);
+				device, job.textures[i].rmaosPath, job.textures[i].rmaosDds, config_.maxTextureDim, ntc::MapSemantic::RMAOS);
 			rs.glowSRV = AcquireOrUploadTexture(
-				device, job.textures[i].glowPath, job.textures[i].glowDds, config_.maxTextureDim);
+				device, job.textures[i].glowPath, job.textures[i].glowDds, config_.maxTextureDim, ntc::MapSemantic::Emissive);
 		}
 		if (!rs.diffuseSRV) {
 			const std::string& missingPath = (i < job.textures.size()) ? job.textures[i].diffusePath : std::string{};

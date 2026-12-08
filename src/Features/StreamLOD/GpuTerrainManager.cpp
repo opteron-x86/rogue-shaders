@@ -9,6 +9,7 @@
 #include <cstring>
 #include <limits>
 
+#include "StreamLodNtcHook.h"
 #include "streamlod/PathUtf8.h"
 
 namespace streamlod::adapter
@@ -1887,13 +1888,23 @@ winrt::com_ptr<ID3D11ShaderResourceView> GpuTerrainManager::AcquireOrUploadTextu
 	ID3D11Device* device,
 	const std::string& normPath,
 	std::span<const std::uint8_t> ddsBytes,
-	std::uint32_t maxDim)
+	std::uint32_t maxDim,
+	ntc::MapSemantic semantic)
 {
 	if (normPath.empty()) {
 		return nullptr;
 	}
 	if (auto it = textureCache_.find(normPath); it != textureCache_.end()) {
 		return it->second;
+	}
+
+	if (auto ntcSrv = TryAcquireStreamLodNeuralTexture(normPath, semantic)) {
+		textureCache_.emplace(normPath, ntcSrv);
+		{
+			std::scoped_lock lk(texSeenMutex_);
+			knownTextures_.insert(normPath);
+		}
+		return ntcSrv;
 	}
 
 	std::vector<std::uint8_t> fallbackRead;
@@ -1937,9 +1948,9 @@ void GpuTerrainManager::DrainReadyMaterialUploads(ID3D11Device* device, std::uin
 		}
 
 		ResidentMaterial& rm = materials_[job.materialIndex];
-		rm.diffuseSRV = AcquireOrUploadTexture(device, job.diffusePath, job.diffuseDds, config_.maxLayerTexDim);
-		rm.normalSRV = AcquireOrUploadTexture(device, job.normalPath, job.normalDds, config_.maxLayerTexDim);
-		rm.rmaosSRV = AcquireOrUploadTexture(device, job.rmaosPath, job.rmaosDds, config_.maxLayerTexDim);
+		rm.diffuseSRV = AcquireOrUploadTexture(device, job.diffusePath, job.diffuseDds, config_.maxLayerTexDim, ntc::MapSemantic::Albedo);
+		rm.normalSRV = AcquireOrUploadTexture(device, job.normalPath, job.normalDds, config_.maxLayerTexDim, ntc::MapSemantic::Normal);
+		rm.rmaosSRV = AcquireOrUploadTexture(device, job.rmaosPath, job.rmaosDds, config_.maxLayerTexDim, ntc::MapSemantic::RMAOS);
 		rm.state = rm.diffuseSRV ? MaterialLoadState::Ready : MaterialLoadState::Failed;
 		anyBecameReady = true;
 		++uploaded;

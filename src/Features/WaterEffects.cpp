@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "Features/TreeWind.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
 #include "State.h"
@@ -98,6 +99,21 @@ void WaterEffects::ReflectionsPrepass()
 void WaterEffects::Prepass()
 {
 	if (simFrameChecker.IsNewFrame()) {
+		if (globals::features::treeWind.loaded) {
+			const auto windCB = globals::features::treeWind.GetWindFieldCBData();
+			if (windCB.InvExtentAndEnabled.w > 0.5f) {
+				const float3 windMPS = globals::features::treeWind.SampleGlobalWindVelocity();
+				// Map TreeWind m/s (1.5..20 m/s) to SWE wind-forcing units (0..2.0)
+				constexpr float kMpsToSweWind = 0.1f;
+				const float2 sweWindVel = {
+					std::clamp(windMPS.x * kMpsToSweWind, -2.0f, 2.0f),
+					std::clamp(windMPS.y * kMpsToSweWind, -2.0f, 2.0f)
+				};
+				const float speedNorm = std::hypot(sweWindVel.x, sweWindVel.y);
+				const float sweTurb = std::clamp(speedNorm * 0.35f + windCB.GlobalWind.w * 0.65f, 0.0f, 2.0f);
+				SetExternalWindField(sweWindVel, sweTurb);
+			}
+		}
 		shallowWaterSim.Simulate(BuildSimConfig());
 	}
 	BindPixelShaderResources();

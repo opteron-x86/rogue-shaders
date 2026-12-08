@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "StreamLodNtcHook.h"
 #include "streamlod/OctahedralMath.h"
 #include "streamlod/PathUtf8.h"
 
@@ -973,13 +974,23 @@ winrt::com_ptr<ID3D11ShaderResourceView> GpuTree3DManager::AcquireOrUploadTextur
 	ID3D11Device* device,
 	const std::string& normPath,
 	std::span<const std::uint8_t> ddsBytes,
-	std::uint32_t maxDim)
+	std::uint32_t maxDim,
+	ntc::MapSemantic semantic)
 {
 	if (normPath.empty()) {
 		return nullptr;
 	}
 	if (auto it = textureCache_.find(normPath); it != textureCache_.end()) {
 		return it->second;
+	}
+
+	if (auto ntcSrv = TryAcquireStreamLodNeuralTexture(normPath, semantic)) {
+		textureCache_.emplace(normPath, ntcSrv);
+		{
+			std::scoped_lock lk(texSeenMutex_);
+			knownTextures_.insert(normPath);
+		}
+		return ntcSrv;
 	}
 
 	std::vector<std::uint8_t> fallbackRead;
@@ -1062,8 +1073,8 @@ bool GpuTree3DManager::UploadReadyModel(
 		const std::uint32_t diffMaxDim = isAlphaTest ? config_.maxFoliageTexDim : config_.maxBarkTexDim;
 
 		if (i < job.textures.size()) {
-			rs.diffuseSRV = AcquireOrUploadTexture(device, job.textures[i].diffusePath, job.textures[i].diffuseDds, diffMaxDim);
-			rs.rmaosSRV = AcquireOrUploadTexture(device, job.textures[i].rmaosPath, job.textures[i].rmaosDds, config_.maxBarkTexDim);
+			rs.diffuseSRV = AcquireOrUploadTexture(device, job.textures[i].diffusePath, job.textures[i].diffuseDds, diffMaxDim, ntc::MapSemantic::Albedo);
+			rs.rmaosSRV = AcquireOrUploadTexture(device, job.textures[i].rmaosPath, job.textures[i].rmaosDds, config_.maxBarkTexDim, ntc::MapSemantic::RMAOS);
 		}
 		if (!rs.diffuseSRV) {
 			rs.diffuseSRV = fallbackWhiteSRV_;

@@ -112,6 +112,9 @@ def ensure_sysroot_and_codegen(sysroot: Path) -> Path:
     short_hash = subprocess.check_output(
         ["git", "-C", str(REPO_ROOT), "rev-parse", "--short=7", "HEAD"], text=True
     ).strip()
+    git_branch = subprocess.check_output(
+        ["git", "-C", str(REPO_ROOT), "rev-parse", "--abbrev-ref", "HEAD"], text=True
+    ).strip() or "main"
     dirty = bool(
         subprocess.check_output(["git", "-C", str(REPO_ROOT), "status", "--porcelain"], text=True).strip()
     )
@@ -122,7 +125,7 @@ def ensure_sysroot_and_codegen(sysroot: Path) -> Path:
         .replace("@PROJECT_VERSION_PATCH@", "3")
         .replace("@PROJECT_NAME@", "CommunityShaders")
         .replace("@GIT_DESCRIBE@", f"v2.0.3-rogue-{short_hash}")
-        .replace("@GIT_BRANCH@", "main")
+        .replace("@GIT_BRANCH@", git_branch)
         .replace("@GIT_HASH@", short_hash)
         .replace("@GIT_DIRTY@", "true" if dirty else "false")
     )
@@ -479,7 +482,7 @@ def compile_dll(sysroot: Path) -> tuple[Path, Path]:
         + " $rel_objs " + " ".join(rel_lib_args) + " " + " ".join(win_sys_libs),
         "  description = LINK $out",
         "",
-        f"build {ninja_escape(str(pch_file))}: pch {ninja_escape(str(local_pch))} | {ninja_escape(str(pch_header))}",
+        f"build {ninja_escape(str(pch_file))}: pch {ninja_escape(str(local_pch))} | {ninja_escape(str(pch_header))} {ninja_escape(str(gen_inc / 'Plugin.h'))} {ninja_escape(str(gen_inc / 'FeatureVersions.h'))}",
         "",
     ]
 

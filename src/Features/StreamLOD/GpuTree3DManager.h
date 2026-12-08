@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "HostBridge.h"
+#include "NTC/NTCFormat.h"
 #include "streamlod/BsaArchive.h"
 #include "streamlod/DiskCache.h"
 #include "streamlod/MeshSimplifier.h"
@@ -305,7 +306,8 @@ private:
 		ID3D11Device* device,
 		const std::string& normPath,
 		std::span<const std::uint8_t> ddsBytes,
-		std::uint32_t maxDim);
+		std::uint32_t maxDim,
+		ntc::MapSemantic semantic = ntc::MapSemantic::Albedo);
 
 	ID3D11ComputeShader* GetFinalizeCS();
 
