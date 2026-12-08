@@ -17,61 +17,8 @@
 #include "Common/Permutation.hlsli"
 #include "Common/Random.hlsli"
 #include "Common/SharedData.hlsli"
+#include "Common/StochasticAlpha.hlsli"
 #include "StreamLOD/Common.hlsli"
-
-// Standalone spatio-temporal blue-noise stochastic alpha hook.
-// Integration can define USE_SHARED_STOCHASTIC_ALPHA (or replace this block)
-// to pull directly from `Common/StochasticAlpha.hlsli` with an identical signature.
-#if defined(USE_SHARED_STOCHASTIC_ALPHA)
-#	include "Common/StochasticAlpha.hlsli"
-#else
-#	ifndef __STOCHASTIC_ALPHA_HLSLI__
-#		define __STOCHASTIC_ALPHA_HLSLI__
-namespace StochasticAlpha
-{
-	float InterleavedGradientNoise(float2 pixelPos, uint frameIndex)
-	{
-		// Spatio-temporal R2-offset Jorge Jimenez IGN in [0, 1).
-		const float2 temporalOffset = float2(0.7548776662466927f, 0.5698402909980532f) * (float)(frameIndex & 255u);
-		const float2 p = pixelPos + temporalOffset * 5.588238f;
-		return frac(52.9829189f * frac(dot(p, float2(0.06711056f, 0.00583715f))));
-	}
-
-	float SampleBlueNoise(float2 pixelPos, uint frameIndex, uint salt = 0u)
-	{
-		// Low-discrepancy per-surfel salt shift prevents correlated holes across overlapping surfels.
-		const float2 saltOffset = float2(
-									  frac((float)(salt * 1664525u + 1013904223u) * 2.3283064365e-10f),
-									  frac((float)((salt ^ 0x9E3779B9u) * 22695477u + 1u) * 2.3283064365e-10f)) *
-		                          64.0f;
-		return InterleavedGradientNoise(pixelPos + saltOffset, frameIndex);
-	}
-
-	bool ShouldKeep(float alpha, float2 pixelPos, uint frameIndex, uint salt = 0u)
-	{
-		if (alpha <= 0.001f) {
-			return false;
-		}
-		if (alpha >= 0.999f) {
-			return true;
-		}
-		return alpha > SampleBlueNoise(pixelPos, frameIndex, salt);
-	}
-
-	void ClipStochastic(float alpha, float2 pixelPos, uint frameIndex, uint salt = 0u)
-	{
-		if (!ShouldKeep(alpha, pixelPos, frameIndex, salt)) {
-			discard;
-		}
-	}
-}  // namespace StochasticAlpha
-#	endif
-#endif
-
-void GaussianStochasticClip(float alpha, float2 pixelPos, uint frameIndex, uint salt)
-{
-	StochasticAlpha::ClipStochastic(alpha, pixelPos, frameIndex, salt);
-}
 
 // Byte-for-byte match with `streamlod::adapter::GpuGaussianSurfel` (32 bytes, 16-byte aligned).
 struct GpuGaussianSurfel
@@ -413,7 +360,7 @@ void main(VS_OUTPUT input)
 	const float gaussian = exp(-0.5f * r2);
 	const float alpha = saturate(gaussian * input.ColorOpacity.a * input.FadeParams.x * AlphaBoost);
 	const uint noiseFrame = ((DrawFlags & kDrawFlagTemporalJitter) != 0u) ? DitherFrameCount : 0u;
-	GaussianStochasticClip(alpha, input.Position.xy, noiseFrame, input.SurfelSalt);
+	StochasticAlpha::ClipStochastic(alpha, input.Position.xy, noiseFrame, input.SurfelSalt);
 }
 
 #	else
@@ -479,7 +426,7 @@ PS_OUTPUT main(VS_OUTPUT input, bool isFrontFace : SV_IsFrontFace)
 	const float gaussian = exp(-0.5f * r2);
 	const float alpha = saturate(gaussian * input.ColorOpacity.a * input.FadeParams.x * AlphaBoost);
 	const uint noiseFrame = ((DrawFlags & kDrawFlagTemporalJitter) != 0u) ? DitherFrameCount : 0u;
-	GaussianStochasticClip(alpha, input.Position.xy, noiseFrame, input.SurfelSalt);
+	StochasticAlpha::ClipStochastic(alpha, input.Position.xy, noiseFrame, input.SurfelSalt);
 
 	const uint eyeIndex = StreamLODGetEyeIndex(RenderFlags);
 	const uint matFlags = asuint(input.MaterialPacked.w);

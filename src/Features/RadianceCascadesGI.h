@@ -3,6 +3,7 @@
 #include <array>
 #include <atomic>
 #include <functional>
+#include <memory>
 
 #include "Buffer.h"
 #include "GIBackend.h"
@@ -19,6 +20,9 @@
 struct RadianceCascadesGI : Feature, IGIBackend
 {
 public:
+	RadianceCascadesGI();
+	~RadianceCascadesGI();
+
 	static constexpr uint32_t kMinCascades = 4u;
 	static constexpr uint32_t kMaxCascades = 6u;
 	static constexpr uint32_t kBaseAngularRes = 4u;  ///< 4x4 = 16 octahedral directions at Cascade 0 (4x per cascade)
@@ -101,11 +105,13 @@ public:
 	/** @brief Registers an external WorldSceneProxy provider (e.g., StreamLOD::GetWorldSceneProxy). */
 	void SetWorldSceneProxyProvider(WorldSceneProxyProvider a_provider) { worldSceneProxyProvider = std::move(a_provider); }
 
+	struct RadianceCascadesCB;
+
 	/**
 	 * @brief Dispatch descriptor handed to the optional DX12 SM 6.6+ wave-ops cascade trace hook.
 	 *
-	 * On Phase 2A integration, DX12Bridge + DX12ShaderCache can fulfill TryExecuteDX12CascadeTrace()
-	 * using Data\\Shaders\\RadianceCascadesGI\\DX12\\RadianceCascadeTrace_SM66.cs.hlsl.
+	 * Uses DX12Bridge + DX12ShaderCache to execute
+	 * Data\\Shaders\\RadianceCascadesGI\\DX12\\RadianceCascadeTrace_SM66.cs.hlsl (cs_6_6).
 	 */
 	struct DX12TraceDispatchDesc
 	{
@@ -113,6 +119,7 @@ public:
 		uint32_t probeGridX = 0u;
 		uint32_t probeGridY = 0u;
 		uint32_t angularRes = 0u;
+		const RadianceCascadesCB* cbData = nullptr;
 		ID3D11Buffer* constantBuffer = nullptr;
 		ID3D11ShaderResourceView* depthSRV = nullptr;
 		ID3D11ShaderResourceView* normalRoughnessSRV = nullptr;
@@ -292,10 +299,13 @@ private:
 		uint32_t atlasH = kBaseAngularRes;
 	};
 
+	struct DX12CascadeResources;
+
 	CascadeDims ComputeCascadeDims(uint32_t a_cascadeIdx, uint32_t a_activeW, uint32_t a_activeH) const;
 	bool EnsureWorkingTextures(uint32_t a_fullW, uint32_t a_fullH);
 	bool EnsureCascadeAtlases(uint32_t a_fullW, uint32_t a_fullH);
 	void ReleaseWorkingTextures();
+	void ReleaseDX12Resources(bool a_waitForGpu);
 	WorldSceneProxyBindings QueryWorldSceneProxy() const;
 
 	uint32_t fullWidth = 0u;
@@ -315,4 +325,5 @@ private:
 	int debugCascadeIndex = 0;
 
 	WorldSceneProxyProvider worldSceneProxyProvider;
+	std::unique_ptr<DX12CascadeResources> dx12Resources;
 };

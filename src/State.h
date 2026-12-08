@@ -552,6 +552,7 @@ public:
 
 	std::unique_ptr<ConstantBuffer> sharedDataCB;
 	std::unique_ptr<ConstantBuffer> featureDataCB;
+	const SharedDataCB& GetSharedData() const { return sharedData; }
 
 	PermutationCB permutationData{};
 	PermutationCB permutationDataPrevious{};

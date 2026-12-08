@@ -2,16 +2,23 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <directx/d3dx12.h>
 
+#include "../DX12/DX12Bridge.h"
+#include "../DX12/DX12ShaderCache.h"
+#include "../DX12/DX12SharedResource.h"
 #include "../I18n/I18n.h"
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
 #include "Deferred.h"
 #include "DynamicCubemaps.h"
+#include "FeatureBuffer.h"
 #include "HiZPyramid.h"
 #include "PhysicalSky.h"
 #include "ScreenSpaceGI.h"
 #include "Skylighting.h"
 #include "State.h"
+#include "StreamLOD.h"
 #include "Util.h"
 #include "Utils/DebugSection.h"
 
@@ -52,6 +59,412 @@ namespace
 	{
 		a_value = std::isfinite(a_value) ? std::clamp(a_value, a_min, a_max) : a_default;
 	}
+
+	constexpr uint32_t Align256(size_t a_bytes)
+	{
+		return static_cast<uint32_t>((a_bytes + 255u) & ~size_t{ 255u });
+	}
+
+	struct TextureKey
+	{
+		uint32_t width = 0u;
+		uint32_t height = 0u;
+		uint32_t mipLevels = 0u;
+		DXGI_FORMAT resourceFormat = DXGI_FORMAT_UNKNOWN;
+		DXGI_FORMAT srvFormat = DXGI_FORMAT_UNKNOWN;
+
+		bool operator==(const TextureKey&) const = default;
+	};
+
+	bool ExtractTexture2DFromSRV(
+		ID3D11ShaderResourceView* a_srv,
+		winrt::com_ptr<ID3D11Texture2D>& a_outTex,
+		D3D11_TEXTURE2D_DESC& a_outDesc,
+		DXGI_FORMAT& a_outSrvFormat)
+	{
+		if (!a_srv)
+			return false;
+
+		winrt::com_ptr<ID3D11Resource> res;
+		a_srv->GetResource(res.put());
+		if (!res)
+			return false;
+
+		if (FAILED(res->QueryInterface(IID_PPV_ARGS(a_outTex.put()))) || !a_outTex)
+			return false;
+
+		a_outTex->GetDesc(&a_outDesc);
+		if (a_outDesc.Width == 0u || a_outDesc.Height == 0u || a_outDesc.ArraySize != 1u || a_outDesc.SampleDesc.Count > 1u)
+			return false;
+
+		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+		a_srv->GetDesc(&srvDesc);
+		a_outSrvFormat = (srvDesc.Format != DXGI_FORMAT_UNKNOWN) ? srvDesc.Format : a_outDesc.Format;
+		return true;
+	}
+}
+
+struct RadianceCascadesGI::DX12CascadeResources
+{
+	static constexpr uint32_t kCbRingSlots = 12u;
+	static constexpr uint32_t kDescriptorCount = 9u;  // t0..t3 (4) + t25..t27 null (3) + u0..u1 (2)
+
+	winrt::com_ptr<ID3D12RootSignature> rootSignature;
+	winrt::com_ptr<ID3D12PipelineState> tracePSO;
+	winrt::com_ptr<ID3D12DescriptorHeap> descriptorHeap;
+	UINT descriptorStride = 0u;
+
+	winrt::com_ptr<ID3D12Resource> cbUploadRing;
+	uint8_t* cbMapped = nullptr;
+	uint32_t cbOffsetB1 = 0u;
+	uint32_t cbOffsetB5 = 0u;
+	uint32_t cbOffsetB6 = 0u;
+	uint32_t cbOffsetB12 = 0u;
+	uint32_t cbSlotStride = 0u;
+	uint32_t cbFeatureCapacity = 0u;
+	uint32_t cbRingIndex = 0u;
+
+	DX12SharedTexture depthTex;
+	DX12SharedTexture normalRoughnessTex;
+	DX12SharedTexture hiZTex;
+	DX12SharedTexture radiancePyramidTex;
+	DX12SharedTexture outAtlasTex;
+	DX12SharedTexture outProbeDepthTex;
+
+	TextureKey depthKey{};
+	TextureKey normalKey{};
+	TextureKey hiZKey{};
+	TextureKey radianceKey{};
+	TextureKey outAtlasKey{};
+	TextureKey outProbeDepthKey{};
+
+	uint32_t lastInputsSyncedFrame = UINT32_MAX;
+	bool pipelineAttempted = false;
+	bool pipelineReady = false;
+	bool interopFailed = false;
+	bool descriptorsDirty = true;
+
+	~DX12CascadeResources()
+	{
+		Reset(false);
+	}
+
+	void Reset(bool a_waitForGpu)
+	{
+		if (a_waitForGpu && !globals::game::quitGame.load(std::memory_order_relaxed)) {
+			if (auto* bridge = DX12Bridge::GetSingleton(); bridge && bridge->IsReady()) {
+				const uint64_t val = bridge->SignalQueue();
+				if (val > 0u)
+					bridge->WaitForFenceOnCPU(val, 2000u);
+			}
+		}
+
+		if (cbUploadRing && cbMapped) {
+			cbUploadRing->Unmap(0u, nullptr);
+		}
+		cbMapped = nullptr;
+		cbUploadRing = nullptr;
+		cbFeatureCapacity = 0u;
+		cbSlotStride = 0u;
+		cbRingIndex = 0u;
+
+		depthTex.Reset();
+		normalRoughnessTex.Reset();
+		hiZTex.Reset();
+		radiancePyramidTex.Reset();
+		outAtlasTex.Reset();
+		outProbeDepthTex.Reset();
+
+		depthKey = {};
+		normalKey = {};
+		hiZKey = {};
+		radianceKey = {};
+		outAtlasKey = {};
+		outProbeDepthKey = {};
+
+		descriptorHeap = nullptr;
+		tracePSO = nullptr;
+		rootSignature = nullptr;
+		descriptorStride = 0u;
+		lastInputsSyncedFrame = UINT32_MAX;
+		pipelineAttempted = false;
+		pipelineReady = false;
+		interopFailed = false;
+		descriptorsDirty = true;
+	}
+
+	bool EnsurePipeline(ID3D12Device* a_device)
+	{
+		if (pipelineReady)
+			return true;
+		if (pipelineAttempted)
+			return false;
+		pipelineAttempted = true;
+
+		if (!a_device)
+			return false;
+
+		// Build root signature matching RadianceCascadeTrace_SM66.cs.hlsl (b1/b5/b6/b12, t0..t3, t25..t27, u0..u1, s0..s2).
+		CD3DX12_DESCRIPTOR_RANGE1 srvRangeNear(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 4u, 0u, 0u, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE);
+		CD3DX12_DESCRIPTOR_RANGE1 srvRangeWorld(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3u, 25u, 0u, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE);
+		CD3DX12_DESCRIPTOR_RANGE1 uavRangeOut(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 2u, 0u, 0u, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE);
+
+		std::array<CD3DX12_ROOT_PARAMETER1, 7> params{};
+		params[0].InitAsConstantBufferView(1u, 0u, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, D3D12_SHADER_VISIBILITY_ALL);
+		params[1].InitAsConstantBufferView(5u, 0u, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, D3D12_SHADER_VISIBILITY_ALL);
+		params[2].InitAsConstantBufferView(6u, 0u, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, D3D12_SHADER_VISIBILITY_ALL);
+		params[3].InitAsConstantBufferView(12u, 0u, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, D3D12_SHADER_VISIBILITY_ALL);
+		params[4].InitAsDescriptorTable(1u, &srvRangeNear, D3D12_SHADER_VISIBILITY_ALL);
+		params[5].InitAsDescriptorTable(1u, &srvRangeWorld, D3D12_SHADER_VISIBILITY_ALL);
+		params[6].InitAsDescriptorTable(1u, &uavRangeOut, D3D12_SHADER_VISIBILITY_ALL);
+
+		std::array<CD3DX12_STATIC_SAMPLER_DESC, 3> samplers{};
+		samplers[0].Init(0u, D3D12_FILTER_MIN_MAG_MIP_POINT, D3D12_TEXTURE_ADDRESS_MODE_CLAMP, D3D12_TEXTURE_ADDRESS_MODE_CLAMP, D3D12_TEXTURE_ADDRESS_MODE_CLAMP);
+		samplers[1].Init(1u, D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_CLAMP, D3D12_TEXTURE_ADDRESS_MODE_CLAMP, D3D12_TEXTURE_ADDRESS_MODE_CLAMP);
+		samplers[2].Init(2u, D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_WRAP, D3D12_TEXTURE_ADDRESS_MODE_CLAMP, D3D12_TEXTURE_ADDRESS_MODE_CLAMP);
+
+		CD3DX12_VERSIONED_ROOT_SIGNATURE_DESC rootDesc{};
+		rootDesc.Init_1_1(
+			static_cast<UINT>(params.size()),
+			params.data(),
+			static_cast<UINT>(samplers.size()),
+			samplers.data(),
+			D3D12_ROOT_SIGNATURE_FLAG_NONE);
+
+		winrt::com_ptr<ID3DBlob> serializedSig;
+		winrt::com_ptr<ID3DBlob> errorBlob;
+		HRESULT hr = D3DX12SerializeVersionedRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1_1, serializedSig.put(), errorBlob.put());
+		if (FAILED(hr) || !serializedSig) {
+			logger::warn("[RadianceCascadesGI] Failed to serialize DX12 root signature (HRESULT: 0x{:08X}); falling back to DX11", static_cast<uint32_t>(hr));
+			return false;
+		}
+
+		hr = a_device->CreateRootSignature(0u, serializedSig->GetBufferPointer(), serializedSig->GetBufferSize(), IID_PPV_ARGS(rootSignature.put()));
+		if (FAILED(hr) || !rootSignature) {
+			logger::warn("[RadianceCascadesGI] CreateRootSignature failed (HRESULT: 0x{:08X}); falling back to DX11", static_cast<uint32_t>(hr));
+			return false;
+		}
+		rootSignature->SetName(L"RadianceCascadesGI::DX12RootSignature");
+
+		// Collect active common feature defines (REVERSE_Z, ENABLE_LL, etc.) matching Util::CompileShader.
+		std::vector<DX12ShaderDefine> defines;
+		for (auto* feature : Feature::GetFeatureList()) {
+			if (!feature || !feature->loaded)
+				continue;
+			for (const auto& [name, value] : feature->GetCommonShaderDefines()) {
+				if (std::ranges::none_of(defines, [&](const DX12ShaderDefine& d) { return d.name == name; })) {
+					defines.push_back({ std::string(name), std::string(value) });
+				}
+			}
+		}
+
+		auto* shaderCache = DX12ShaderCache::GetSingleton();
+		const DX12ShaderBlob dxilBlob = shaderCache->CompileFromFile(
+			L"Data\\Shaders\\RadianceCascadesGI\\DX12\\RadianceCascadeTrace_SM66.cs.hlsl",
+			"main",
+			"cs_6_6",
+			defines);
+		if (!dxilBlob.IsValid()) {
+			logger::info("[RadianceCascadesGI] DX12 SM 6.6 wave-ops shader unavailable (dxcompiler.dll absent or compile failed); using DX11 SM 5.0 compute path");
+			rootSignature = nullptr;
+			return false;
+		}
+
+		tracePSO = shaderCache->CreateComputePipelineState(rootSignature.get(), dxilBlob, L"RadianceCascadesGI::DX12TraceSM66PSO", a_device);
+		if (!tracePSO) {
+			rootSignature = nullptr;
+			return false;
+		}
+
+		D3D12_DESCRIPTOR_HEAP_DESC heapDesc{};
+		heapDesc.NumDescriptors = kDescriptorCount;
+		heapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+		heapDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+		hr = a_device->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(descriptorHeap.put()));
+		if (FAILED(hr) || !descriptorHeap) {
+			tracePSO = nullptr;
+			rootSignature = nullptr;
+			return false;
+		}
+		descriptorHeap->SetName(L"RadianceCascadesGI::DX12DescriptorHeap");
+		descriptorStride = a_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+
+		pipelineReady = true;
+		descriptorsDirty = true;
+		logger::info("[RadianceCascadesGI] DX12 SM 6.6 wave-ops near-field trace pipeline ready (cache={})",
+			dxilBlob.fromDiskCache ? "disk" : "compiled");
+		return true;
+	}
+
+	bool EnsureCbRing(ID3D12Device* a_device, size_t a_featureBytes)
+	{
+		const uint32_t reqFeatureCap = Align256(std::max<size_t>(a_featureBytes, 256u));
+		if (cbUploadRing && cbMapped && cbFeatureCapacity >= reqFeatureCap)
+			return true;
+
+		if (cbUploadRing && cbMapped) {
+			if (auto* bridge = DX12Bridge::GetSingleton(); bridge && bridge->IsReady()) {
+				const uint64_t val = bridge->SignalQueue();
+				if (val > 0u)
+					bridge->WaitForFenceOnCPU(val, 2000u);
+			}
+			cbUploadRing->Unmap(0u, nullptr);
+		}
+		cbMapped = nullptr;
+		cbUploadRing = nullptr;
+
+		cbOffsetB1 = 0u;
+		cbOffsetB5 = cbOffsetB1 + Align256(sizeof(RadianceCascadesCB));
+		cbOffsetB6 = cbOffsetB5 + Align256(sizeof(SharedDataCB));
+		cbOffsetB12 = cbOffsetB6 + reqFeatureCap;
+		cbSlotStride = cbOffsetB12 + Align256(sizeof(globals::FrameBuffer));
+		cbFeatureCapacity = reqFeatureCap;
+		cbRingIndex = 0u;
+
+		const CD3DX12_HEAP_PROPERTIES uploadHeap(D3D12_HEAP_TYPE_UPLOAD);
+		const CD3DX12_RESOURCE_DESC bufDesc = CD3DX12_RESOURCE_DESC::Buffer(static_cast<UINT64>(cbSlotStride) * kCbRingSlots);
+		HRESULT hr = a_device->CreateCommittedResource(
+			&uploadHeap,
+			D3D12_HEAP_FLAG_NONE,
+			&bufDesc,
+			D3D12_RESOURCE_STATE_GENERIC_READ,
+			nullptr,
+			IID_PPV_ARGS(cbUploadRing.put()));
+		if (FAILED(hr) || !cbUploadRing) {
+			cbUploadRing = nullptr;
+			return false;
+		}
+		cbUploadRing->SetName(L"RadianceCascadesGI::DX12CbUploadRing");
+
+		const D3D12_RANGE emptyRead{ 0u, 0u };
+		void* mappedPtr = nullptr;
+		hr = cbUploadRing->Map(0u, &emptyRead, &mappedPtr);
+		if (FAILED(hr) || !mappedPtr) {
+			cbUploadRing = nullptr;
+			return false;
+		}
+		cbMapped = static_cast<uint8_t*>(mappedPtr);
+		return true;
+	}
+
+	bool EnsureSharedTexture(
+		DX12SharedTexture& a_tex,
+		TextureKey& a_cachedKey,
+		const D3D11_TEXTURE2D_DESC& a_srcDesc,
+		DXGI_FORMAT a_srvFormat,
+		UINT a_bindFlags,
+		const char* a_name)
+	{
+		const TextureKey wanted{
+			.width = a_srcDesc.Width,
+			.height = a_srcDesc.Height,
+			.mipLevels = std::max(1u, a_srcDesc.MipLevels),
+			.resourceFormat = a_srcDesc.Format,
+			.srvFormat = a_srvFormat
+		};
+		if (a_tex.IsValid() && a_cachedKey == wanted)
+			return true;
+
+		if (a_tex.IsValid()) {
+			if (auto* bridge = DX12Bridge::GetSingleton(); bridge && bridge->IsReady()) {
+				const uint64_t val = bridge->SignalQueue();
+				if (val > 0u)
+					bridge->WaitForFenceOnCPU(val, 2000u);
+			}
+		}
+
+		D3D11_TEXTURE2D_DESC sharedDesc{};
+		sharedDesc.Width = wanted.width;
+		sharedDesc.Height = wanted.height;
+		sharedDesc.MipLevels = wanted.mipLevels;
+		sharedDesc.ArraySize = 1u;
+		sharedDesc.Format = wanted.resourceFormat;
+		sharedDesc.SampleDesc = { 1u, 0u };
+		sharedDesc.Usage = D3D11_USAGE_DEFAULT;
+		sharedDesc.BindFlags = a_bindFlags;
+		sharedDesc.CPUAccessFlags = 0u;
+		sharedDesc.MiscFlags = 0u;
+
+		if (!a_tex.Create(sharedDesc, a_name))
+			return false;
+
+		a_cachedKey = wanted;
+		descriptorsDirty = true;
+		lastInputsSyncedFrame = UINT32_MAX;
+		return true;
+	}
+
+	void PopulateDescriptors(ID3D12Device* a_device)
+	{
+		if (!descriptorsDirty || !descriptorHeap)
+			return;
+
+		const D3D12_CPU_DESCRIPTOR_HANDLE baseHandle = descriptorHeap->GetCPUDescriptorHandleForHeapStart();
+		auto slotHandle = [&](uint32_t a_slot) {
+			return CD3DX12_CPU_DESCRIPTOR_HANDLE(baseHandle, static_cast<INT>(a_slot), descriptorStride);
+		};
+
+		auto createSrv2D = [&](uint32_t a_slot, ID3D12Resource* a_res, const TextureKey& a_key) {
+			D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+			srvDesc.Format = a_key.srvFormat;
+			srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+			srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+			srvDesc.Texture2D.MostDetailedMip = 0u;
+			srvDesc.Texture2D.MipLevels = a_key.mipLevels;
+			srvDesc.Texture2D.PlaneSlice = 0u;
+			srvDesc.Texture2D.ResourceMinLODClamp = 0.0f;
+			a_device->CreateShaderResourceView(a_res, &srvDesc, slotHandle(a_slot));
+		};
+
+		// t0..t3: near-field inputs
+		createSrv2D(0u, depthTex.GetResource12(), depthKey);
+		createSrv2D(1u, normalRoughnessTex.GetResource12(), normalKey);
+		createSrv2D(2u, hiZTex.GetResource12(), hiZKey);
+		createSrv2D(3u, radiancePyramidTex.GetResource12(), radianceKey);
+
+		// t25..t27: valid null descriptors (far-field world proxy stays on DX11 SM 5.0)
+		{
+			D3D12_SHADER_RESOURCE_VIEW_DESC nullTex2D{};
+			nullTex2D.Format = DXGI_FORMAT_R32_FLOAT;
+			nullTex2D.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+			nullTex2D.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+			nullTex2D.Texture2D.MipLevels = 1u;
+			a_device->CreateShaderResourceView(nullptr, &nullTex2D, slotHandle(4u));
+
+			nullTex2D.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+			a_device->CreateShaderResourceView(nullptr, &nullTex2D, slotHandle(5u));
+
+			D3D12_SHADER_RESOURCE_VIEW_DESC nullBuf{};
+			nullBuf.Format = DXGI_FORMAT_UNKNOWN;
+			nullBuf.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+			nullBuf.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+			nullBuf.Buffer.FirstElement = 0u;
+			nullBuf.Buffer.NumElements = 1u;
+			nullBuf.Buffer.StructureByteStride = 32u;
+			a_device->CreateShaderResourceView(nullptr, &nullBuf, slotHandle(6u));
+		}
+
+		// u0..u1: cascade outputs
+		auto createUav2D = [&](uint32_t a_slot, ID3D12Resource* a_res, DXGI_FORMAT a_fmt) {
+			D3D12_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
+			uavDesc.Format = a_fmt;
+			uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+			uavDesc.Texture2D.MipSlice = 0u;
+			uavDesc.Texture2D.PlaneSlice = 0u;
+			a_device->CreateUnorderedAccessView(a_res, nullptr, &uavDesc, slotHandle(a_slot));
+		};
+		createUav2D(7u, outAtlasTex.GetResource12(), outAtlasKey.resourceFormat);
+		createUav2D(8u, outProbeDepthTex.GetResource12(), outProbeDepthKey.resourceFormat);
+
+		descriptorsDirty = false;
+	}
+};
+
+RadianceCascadesGI::RadianceCascadesGI() = default;
+
+RadianceCascadesGI::~RadianceCascadesGI()
+{
+	ReleaseDX12Resources(false);
 }
 
 void RadianceCascadesGI::RestoreDefaultSettings()
@@ -679,12 +1092,25 @@ void RadianceCascadesGI::ReleaseWorkingTextures()
 	allocatedProbeHeight = 0u;
 	outputReady = false;
 	queuedResetHistory = true;
+	ReleaseDX12Resources(true);
+}
+
+void RadianceCascadesGI::ReleaseDX12Resources(bool a_waitForGpu)
+{
+	if (dx12Resources) {
+		dx12Resources->Reset(a_waitForGpu);
+		dx12Resources.reset();
+	}
 }
 
 void RadianceCascadesGI::SetupResources()
 {
 	auto renderer = globals::game::renderer;
 	auto device = globals::d3d::device;
+
+	if (!DX12Bridge::GetSingleton()->IsReady() && device && globals::d3d::context) {
+		DX12Bridge::GetSingleton()->InitializeFromD3D11(device, globals::d3d::context);
+	}
 
 	logger::debug("[RadianceCascadesGI] Creating constant buffer and samplers");
 	cascadeCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<RadianceCascadesCB>(), "RadianceCascadesGI::CB");
@@ -736,6 +1162,7 @@ void RadianceCascadesGI::ClearShaderCache()
 	mergeCascadeCS = nullptr;
 	resolveGICS = nullptr;
 	bilateralFilterCS = nullptr;
+	ReleaseDX12Resources(true);
 	CompileComputeShaders();
 }
 
@@ -776,8 +1203,6 @@ RadianceCascadesGI::WorldSceneProxyBindings RadianceCascadesGI::QueryWorldSceneP
 	if (worldSceneProxyProvider)
 		return worldSceneProxyProvider();
 
-#if defined(ROGUE_STREAMLOD_WORLD_PROXY_AVAILABLE)
-	// Phase 2A integration connects StreamLOD::GetWorldSceneProxy() here.
 	if (globals::features::streamLOD.loaded) {
 		const auto snap = globals::features::streamLOD.GetWorldSceneProxy();
 		return WorldSceneProxyBindings{
@@ -790,21 +1215,156 @@ RadianceCascadesGI::WorldSceneProxyBindings RadianceCascadesGI::QueryWorldSceneP
 			.proxyPrimitiveCount = snap.proxyPrimitiveCount
 		};
 	}
-#endif
 
 	return {};
 }
 
 bool RadianceCascadesGI::TryExecuteDX12CascadeTrace(const DX12TraceDispatchDesc& a_desc)
 {
-	(void)a_desc;
-#if defined(ROGUE_DX12_BRIDGE_AVAILABLE)
-	// Phase 2A integration hooks DX12Bridge::GetSingleton() + DX12ShaderCache::GetSingleton()
-	// to dispatch Data\Shaders\RadianceCascadesGI\DX12\RadianceCascadeTrace_SM66.cs.hlsl (cs_6_6).
-	if (!settings.PreferDX12Compute)
+	if (!settings.PreferDX12Compute || REL::Module::IsVR() || !a_desc.cbData)
 		return false;
-#endif
-	return false;
+
+	// Run wave-coherent SM 6.6 tracing on near-field cascades (0..NearFieldCascades-1, non-outermost);
+	// mid/far cascades stay on native DX11 SM 5.0 where Skylighting/PhysicalSky/WorldSceneProxy live.
+	if (a_desc.cascadeIndex >= a_desc.cbData->NearFieldCascades ||
+		a_desc.cascadeIndex + 1u >= a_desc.cbData->CascadeCount)
+		return false;
+
+	auto* bridge = DX12Bridge::GetSingleton();
+	if (!bridge || !bridge->IsReady() || !bridge->GetCapabilities().sm66)
+		return false;
+
+	ID3D12Device* dev12 = bridge->GetDevice();
+	auto* ctx11 = globals::d3d::context;
+	if (!dev12 || !ctx11 || !globals::state)
+		return false;
+
+	if (!a_desc.depthSRV || !a_desc.normalRoughnessSRV || !a_desc.hiZSRV || !a_desc.radiancePyramidSRV ||
+		!a_desc.outCascadeAtlasTex || !a_desc.outProbeDepthTex)
+		return false;
+
+	if (!dx12Resources)
+		dx12Resources = std::make_unique<DX12CascadeResources>();
+
+	if (dx12Resources->interopFailed || !dx12Resources->EnsurePipeline(dev12))
+		return false;
+
+	winrt::com_ptr<ID3D11Texture2D> srcDepthTex;
+	winrt::com_ptr<ID3D11Texture2D> srcNormalTex;
+	winrt::com_ptr<ID3D11Texture2D> srcHiZTex;
+	winrt::com_ptr<ID3D11Texture2D> srcRadTex;
+	D3D11_TEXTURE2D_DESC depthDesc{};
+	D3D11_TEXTURE2D_DESC normalDesc{};
+	D3D11_TEXTURE2D_DESC hiZDesc{};
+	D3D11_TEXTURE2D_DESC radDesc{};
+	DXGI_FORMAT depthSrvFmt = DXGI_FORMAT_UNKNOWN;
+	DXGI_FORMAT normalSrvFmt = DXGI_FORMAT_UNKNOWN;
+	DXGI_FORMAT hiZSrvFmt = DXGI_FORMAT_UNKNOWN;
+	DXGI_FORMAT radSrvFmt = DXGI_FORMAT_UNKNOWN;
+
+	if (!ExtractTexture2DFromSRV(a_desc.depthSRV, srcDepthTex, depthDesc, depthSrvFmt) ||
+		!ExtractTexture2DFromSRV(a_desc.normalRoughnessSRV, srcNormalTex, normalDesc, normalSrvFmt) ||
+		!ExtractTexture2DFromSRV(a_desc.hiZSRV, srcHiZTex, hiZDesc, hiZSrvFmt) ||
+		!ExtractTexture2DFromSRV(a_desc.radiancePyramidSRV, srcRadTex, radDesc, radSrvFmt)) {
+		return false;
+	}
+
+	D3D11_TEXTURE2D_DESC outAtlasDesc{};
+	D3D11_TEXTURE2D_DESC outProbeDesc{};
+	a_desc.outCascadeAtlasTex->GetDesc(&outAtlasDesc);
+	a_desc.outProbeDepthTex->GetDesc(&outProbeDesc);
+
+	const auto [featDataPtr, featDataSize] = GetFeatureBufferData(globals::state->inWorld);
+	if (!featDataPtr || featDataSize == 0u)
+		return false;
+
+	if (!dx12Resources->EnsureCbRing(dev12, featDataSize)) {
+		dx12Resources->interopFailed = true;
+		return false;
+	}
+
+	if (!dx12Resources->EnsureSharedTexture(dx12Resources->depthTex, dx12Resources->depthKey, depthDesc, depthSrvFmt, D3D11_BIND_SHADER_RESOURCE, "RadianceCascadesGI::DX12Depth") ||
+		!dx12Resources->EnsureSharedTexture(dx12Resources->normalRoughnessTex, dx12Resources->normalKey, normalDesc, normalSrvFmt, D3D11_BIND_SHADER_RESOURCE, "RadianceCascadesGI::DX12NormalRoughness") ||
+		!dx12Resources->EnsureSharedTexture(dx12Resources->hiZTex, dx12Resources->hiZKey, hiZDesc, hiZSrvFmt, D3D11_BIND_SHADER_RESOURCE, "RadianceCascadesGI::DX12HiZ") ||
+		!dx12Resources->EnsureSharedTexture(dx12Resources->radiancePyramidTex, dx12Resources->radianceKey, radDesc, radSrvFmt, D3D11_BIND_SHADER_RESOURCE, "RadianceCascadesGI::DX12RadiancePyramid") ||
+		!dx12Resources->EnsureSharedTexture(dx12Resources->outAtlasTex, dx12Resources->outAtlasKey, outAtlasDesc, outAtlasDesc.Format, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, "RadianceCascadesGI::DX12OutAtlas") ||
+		!dx12Resources->EnsureSharedTexture(dx12Resources->outProbeDepthTex, dx12Resources->outProbeDepthKey, outProbeDesc, outProbeDesc.Format, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, "RadianceCascadesGI::DX12OutProbeDepth")) {
+		logger::info("[RadianceCascadesGI] Shared D3D11/DX12 texture interop unavailable for active surface formats; using DX11 SM 5.0 compute path");
+		dx12Resources->interopFailed = true;
+		return false;
+	}
+
+	dx12Resources->PopulateDescriptors(dev12);
+
+	// Copy the 4 D3D11 input textures into shared interop textures once per frame.
+	if (dx12Resources->lastInputsSyncedFrame != a_desc.cbData->FrameIndex) {
+		ctx11->CopyResource(dx12Resources->depthTex.GetResource11(), srcDepthTex.get());
+		ctx11->CopyResource(dx12Resources->normalRoughnessTex.GetResource11(), srcNormalTex.get());
+		ctx11->CopyResource(dx12Resources->hiZTex.GetResource11(), srcHiZTex.get());
+		ctx11->CopyResource(dx12Resources->radiancePyramidTex.GetResource11(), srcRadTex.get());
+		dx12Resources->lastInputsSyncedFrame = a_desc.cbData->FrameIndex;
+	}
+
+	// Upload constant buffers (b1, b5, b6, b12) into the next persistently-mapped ring slot.
+	const uint32_t ringSlot = dx12Resources->cbRingIndex;
+	dx12Resources->cbRingIndex = (dx12Resources->cbRingIndex + 1u) % DX12CascadeResources::kCbRingSlots;
+	const uint64_t slotByteOffset = static_cast<uint64_t>(ringSlot) * dx12Resources->cbSlotStride;
+	uint8_t* dst = dx12Resources->cbMapped + slotByteOffset;
+
+	const SharedDataCB& sharedData = globals::state->GetSharedData();
+	std::memcpy(dst + dx12Resources->cbOffsetB1, a_desc.cbData, sizeof(RadianceCascadesCB));
+	std::memcpy(dst + dx12Resources->cbOffsetB5, &sharedData, sizeof(SharedDataCB));
+	std::memcpy(dst + dx12Resources->cbOffsetB6, featDataPtr, featDataSize);
+	std::memcpy(dst + dx12Resources->cbOffsetB12, &globals::game::frameBufferCached.data, sizeof(globals::FrameBuffer));
+
+	const D3D12_GPU_VIRTUAL_ADDRESS baseGpuAddr = dx12Resources->cbUploadRing->GetGPUVirtualAddress() + slotByteOffset;
+	const uint32_t dispatchX = (a_desc.probeGridX * a_desc.angularRes + 7u) / 8u;
+	const uint32_t dispatchY = (a_desc.probeGridY * a_desc.angularRes + 7u) / 8u;
+
+	const bool ok = bridge->ExecuteComputePass(
+		[&](ID3D12GraphicsCommandList4* a_cmdList) {
+			dx12Resources->depthTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			dx12Resources->normalRoughnessTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			dx12Resources->hiZTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			dx12Resources->radiancePyramidTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			dx12Resources->outAtlasTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			dx12Resources->outProbeDepthTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+
+			ID3D12DescriptorHeap* heaps[] = { dx12Resources->descriptorHeap.get() };
+			a_cmdList->SetDescriptorHeaps(1u, heaps);
+			a_cmdList->SetComputeRootSignature(dx12Resources->rootSignature.get());
+			a_cmdList->SetPipelineState(dx12Resources->tracePSO.get());
+
+			a_cmdList->SetComputeRootConstantBufferView(0u, baseGpuAddr + dx12Resources->cbOffsetB1);
+			a_cmdList->SetComputeRootConstantBufferView(1u, baseGpuAddr + dx12Resources->cbOffsetB5);
+			a_cmdList->SetComputeRootConstantBufferView(2u, baseGpuAddr + dx12Resources->cbOffsetB6);
+			a_cmdList->SetComputeRootConstantBufferView(3u, baseGpuAddr + dx12Resources->cbOffsetB12);
+
+			const D3D12_GPU_DESCRIPTOR_HANDLE gpuBase = dx12Resources->descriptorHeap->GetGPUDescriptorHandleForHeapStart();
+			a_cmdList->SetComputeRootDescriptorTable(4u, CD3DX12_GPU_DESCRIPTOR_HANDLE(gpuBase, 0, dx12Resources->descriptorStride));
+			a_cmdList->SetComputeRootDescriptorTable(5u, CD3DX12_GPU_DESCRIPTOR_HANDLE(gpuBase, 4, dx12Resources->descriptorStride));
+			a_cmdList->SetComputeRootDescriptorTable(6u, CD3DX12_GPU_DESCRIPTOR_HANDLE(gpuBase, 7, dx12Resources->descriptorStride));
+
+			a_cmdList->Dispatch(dispatchX, dispatchY, 1u);
+
+			// Return all shared textures to COMMON before handing back to D3D11.
+			dx12Resources->depthTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_COMMON);
+			dx12Resources->normalRoughnessTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_COMMON);
+			dx12Resources->hiZTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_COMMON);
+			dx12Resources->radiancePyramidTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_COMMON);
+			dx12Resources->outAtlasTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_COMMON);
+			dx12Resources->outProbeDepthTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_COMMON);
+		},
+		/*syncFromD3D11=*/true,
+		/*syncBackToD3D11=*/true,
+		/*useAsyncCompute=*/false);
+
+	if (!ok)
+		return false;
+
+	ctx11->CopyResource(a_desc.outCascadeAtlasTex, dx12Resources->outAtlasTex.GetResource11());
+	ctx11->CopyResource(a_desc.outProbeDepthTex, dx12Resources->outProbeDepthTex.GetResource11());
+	return true;
 }
 
 void RadianceCascadesGI::ClearInactiveOutputs()
@@ -1063,6 +1623,7 @@ void RadianceCascadesGI::DrawRadianceCascades()
 				.probeGridX = currDims.probeW,
 				.probeGridY = currDims.probeH,
 				.angularRes = currDims.angularRes,
+				.cbData = &cbData,
 				.constantBuffer = cbPtr,
 				.depthSRV = depthSRV,
 				.normalRoughnessSRV = normalRoughness.SRV,
