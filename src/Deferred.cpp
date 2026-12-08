@@ -26,6 +26,7 @@
 #include "Features/SubsurfaceScattering.h"
 #include "Features/TerrainBlending.h"
 #include "Features/Upscaling.h"
+#include "Features/WaterEffects.h"
 
 #include "Hooks.h"
 
@@ -417,14 +418,18 @@ void Deferred::DeferredPasses()
 
 	auto& physSky = globals::features::physicalSky;
 	auto& lightLimitFix = globals::features::lightLimitFix;
+	auto& waterEffects = globals::features::waterEffects;
 	const bool ltcAreaLightsReady = lightLimitFix.loaded && lightLimitFix.HasLTCLuts() && lightLimitFix.GetAreaLightsSRV() && lightLimitFix.GetAreaLightCB();
+	const bool waterEffectsReady = waterEffects.loaded && waterEffects.GetSWENormalsSRV() && waterEffects.GetSWEParamsSRV();
 
 	// Matches SKYLIGHTING_COVERAGE_REGISTER in DeferredCompositeCS.hlsl; t16-t20 are physical sky, t23 is SSR, t24 is Capsule Shadows,
-	// t29 is LTC AreaLights, t75 is LTC_Mat, t124 is LTC_Amp.
+	// t29 is LTC AreaLights, t58-t59 are WaterEffects SWE, t65 is WaterCaustics, t75 is LTC_Mat, t124 is LTC_Amp.
 	constexpr UINT SKYLIGHTING_COVERAGE_SLOT = 21;
 	constexpr UINT SSR_SLOT = 23;
 	constexpr UINT CAPSULE_SHADOWS_SLOT = 24;
 	constexpr UINT LTC_AREA_LIGHTS_SLOT = 29;
+	constexpr UINT WATER_SWE_NORMALS_SLOT = 58;
+	constexpr UINT WATER_CAUSTICS_SLOT = 65;
 	constexpr UINT LTC_MAT_SLOT = 75;
 	constexpr UINT LTC_AMP_SLOT = 124;
 
@@ -466,9 +471,14 @@ void Deferred::DeferredPasses()
 		ID3D11ShaderResourceView* ltcMatSrv = ltcAreaLightsReady ? lightLimitFix.GetLTCMatSRV() : nullptr;
 		ID3D11ShaderResourceView* ltcAmpSrv = ltcAreaLightsReady ? lightLimitFix.GetLTCAmpSRV() : nullptr;
 		ID3D11Buffer* ltcAreaLightCb = ltcAreaLightsReady ? lightLimitFix.GetAreaLightCB() : nullptr;
+		ID3D11ShaderResourceView* waterSweSrvs[2]{
+			waterEffectsReady ? waterEffects.GetSWENormalsSRV() : nullptr,  // t58 WaterSWENormals
+			waterEffectsReady ? waterEffects.GetSWEParamsSRV() : nullptr,   // t59 WaterSWEParams
+		};
+		ID3D11ShaderResourceView* waterCausticsSrv = waterEffects.loaded ? waterEffects.GetCausticsSRV() : nullptr;
 
 		ID3D11SamplerState* samplers[]{
-			(dynamicCubemaps.loaded || ltcAreaLightsReady) ? linearSampler : nullptr,
+			(dynamicCubemaps.loaded || ltcAreaLightsReady || waterEffectsReady) ? linearSampler : nullptr,
 			physSky.loaded ? physSky.sampSv.get() : nullptr,
 		};
 		context->CSSetSamplers(0, ARRAYSIZE(samplers), samplers);
@@ -478,6 +488,8 @@ void Deferred::DeferredPasses()
 		context->CSSetShaderResources(SSR_SLOT, 1, &ssrOutput);
 		context->CSSetShaderResources(CAPSULE_SHADOWS_SLOT, 1, &capsuleOcclusionSrv);
 		context->CSSetShaderResources(LTC_AREA_LIGHTS_SLOT, 1, &ltcAreaLightsSrv);
+		context->CSSetShaderResources(WATER_SWE_NORMALS_SLOT, ARRAYSIZE(waterSweSrvs), waterSweSrvs);
+		context->CSSetShaderResources(WATER_CAUSTICS_SLOT, 1, &waterCausticsSrv);
 		context->CSSetShaderResources(LTC_MAT_SLOT, 1, &ltcMatSrv);
 		context->CSSetShaderResources(LTC_AMP_SLOT, 1, &ltcAmpSrv);
 		context->CSSetConstantBuffers(0, 1, &ltcAreaLightCb);
@@ -505,6 +517,8 @@ void Deferred::DeferredPasses()
 		context->CSSetShaderResources(SSR_SLOT, 1, views);
 		context->CSSetShaderResources(CAPSULE_SHADOWS_SLOT, 1, views);
 		context->CSSetShaderResources(LTC_AREA_LIGHTS_SLOT, 1, views);
+		context->CSSetShaderResources(WATER_SWE_NORMALS_SLOT, 2, views);
+		context->CSSetShaderResources(WATER_CAUSTICS_SLOT, 1, views);
 		context->CSSetShaderResources(LTC_MAT_SLOT, 1, views);
 		context->CSSetShaderResources(LTC_AMP_SLOT, 1, views);
 
@@ -811,6 +825,9 @@ ID3D11ComputeShader* Deferred::GetComputeMainComposite()
 		if (globals::features::lightLimitFix.loaded)
 			defines.push_back({ "LIGHT_LIMIT_FIX", nullptr });
 
+		if (globals::features::waterEffects.loaded)
+			defines.push_back({ "WATER_EFFECTS", nullptr });
+
 		// TERRAIN_BLENDING flips DepthTexture's HLSL type from `Texture2D<unorm float>`
 		// (R24_UNORM_X8_TYPELESS game depth) to `Texture2D<float>` (R32_FLOAT blendedDepth).
 		if (globals::features::terrainBlending.loaded)
@@ -849,6 +866,9 @@ ID3D11ComputeShader* Deferred::GetComputeMainCompositeInterior()
 
 		if (globals::features::lightLimitFix.loaded)
 			defines.push_back({ "LIGHT_LIMIT_FIX", nullptr });
+
+		if (globals::features::waterEffects.loaded)
+			defines.push_back({ "WATER_EFFECTS", nullptr });
 
 		// TERRAIN_BLENDING flips DepthTexture's HLSL type from `Texture2D<unorm float>`
 		// (R24_UNORM_X8_TYPELESS game depth) to `Texture2D<float>` (R32_FLOAT blendedDepth).

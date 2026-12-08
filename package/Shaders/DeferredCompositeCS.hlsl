@@ -27,6 +27,8 @@ Texture2D<SCENE_DEPTH_FORMAT> DepthTexture : register(t4);
 
 #if defined(DYNAMIC_CUBEMAPS) || defined(LIGHT_LIMIT_FIX)
 Texture2D<float3> ReflectanceTexture : register(t5);
+#endif
+#if defined(DYNAMIC_CUBEMAPS) || defined(LIGHT_LIMIT_FIX) || defined(WATER_EFFECTS)
 SamplerState LinearSampler : register(s0);
 #endif
 
@@ -152,6 +154,11 @@ Texture2D<float4> SsrTexture : register(t23);
 #	include "PhysicalSky/Common.hlsli"
 #endif
 
+#if defined(WATER_EFFECTS)
+// t58 WaterSWENormals, t59 WaterSWEParams, t65 WaterCaustics
+#	include "WaterEffects/WaterCaustics.hlsli"
+#endif
+
 [numthreads(8, 8, 1)] void main(uint3 dispatchID : SV_DispatchThreadID) {
 	// Early exit if dispatch thread is outside screen bounds
 	if (any(dispatchID.xy >= uint2(SharedData::BufferDim.xy)))
@@ -267,6 +274,51 @@ Texture2D<float4> SsrTexture : register(t23);
 	linDiffuseColor += ssgiIl * linAlbedo;
 #elif defined(CAPSULE_SHADOWS)
 	linDiffuseColor *= capsuleVisibility.x * capsuleVisibility.y;
+#endif
+
+#if defined(WATER_EFFECTS) && !defined(INTERIOR)
+	[branch] if (depth != FrameBuffer::FarPlaneDepth())
+	{
+		WaterEffects::SWEParams sweParams = WaterSWEParams[0];
+		if ((sweParams.flags & WaterEffects::SWE_FLAG_CAUSTICS_ENABLED) != 0u &&
+			(sweParams.flags & WaterEffects::SWE_FLAG_CAMERA_UNDERWATER) != 0u &&
+			sweParams.causticsIntensity > 1e-4) {
+			float cellWaterZ = SharedData::GetWaterData(positionWS.xyz).w;
+			float waterSurfaceZ = max(cellWaterZ, sweParams.waterHeightCameraRel);
+			float waterDepth = waterSurfaceZ - positionWS.z;
+			if (waterDepth > 0.25 && waterDepth < sweParams.causticsMaxDepth) {
+				float2 surfAbsXY = positionWS.xy + FrameBuffer::CameraPosAdjust.xy;
+				float3 waterNormalWS = WaterEffects::EvaluateProceduralWaterNormal(surfAbsXY, sweParams.simTime, sweParams.windDirXY, sweParams.windSpeed);
+				float sweFoamUnused = 0.0;
+				float sweHeightUnused = 0.0;
+				float3 sweNormal = WaterEffects::GetSWEPerturbationNormal(float3(positionWS.xy, waterSurfaceZ), LinearSampler, sweFoamUnused, sweHeightUnused);
+				waterNormalWS = normalize(ReorientNormal(sweNormal, waterNormalWS));
+
+				float3 causticRGB = WaterEffects::EvaluateSnellCaustics(
+					positionWS.xyz,
+					normalWS,
+					waterNormalWS,
+					waterDepth,
+					SharedData::DirLightDirection.xyz,
+					LinearSampler);
+
+				if (any(causticRGB > 0.0)) {
+					float3 uwLinAlbedo = ColorManagement::SceneToLinear(albedo / Color::PBRLightingScale);
+					float3 uwDirLightLin = ColorManagement::SceneToLinear(Color::DirectionalLight(SharedData::DirLightColor.xyz));
+					float uwSkyVis = 1.0;
+#	if defined(SKYLIGHTING)
+					uwSkyVis = saturate(Skylighting::EvaluateDiffuse(skylightingSH, float3(0, 0, 1), Skylighting::GetFadeOutFactor(positionMS)) * 1.15 + 0.15);
+#	endif
+#	if defined(CAPSULE_SHADOWS)
+					uwSkyVis *= capsuleVisibility.y;
+#	endif
+					float3 uwAmbientLin = ColorManagement::SceneToLinear(Color::Ambient(max(0, SharedData::GetAmbient(normalWS))) * albedo);
+					float directProxy = saturate((Color::RGBToLuminance(linDiffuseColor) - Color::RGBToLuminance(uwAmbientLin) * 0.65) / max(Color::RGBToLuminance(uwDirLightLin * uwLinAlbedo) * 0.35, 1e-3));
+					linDiffuseColor += uwLinAlbedo * uwDirLightLin * causticRGB * (uwSkyVis * lerp(0.18, 1.0, directProxy) * 0.75);
+				}
+			}
+		}
+	}
 #endif
 
 	float3 color = linDiffuseColor + specularColor;

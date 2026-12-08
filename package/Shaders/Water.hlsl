@@ -719,9 +719,12 @@ FlowmapData GetFlowmapDataWorldSpace(FlowmapData textureSpaceData)
 #				undef WETNESS_EFFECTS
 #			endif
 
-#			if defined(WATER_EFFECTS) && !defined(VC)
-#				define WATER_PARALLAX
-#				include "WaterEffects/WaterParallax.hlsli"
+#			if defined(WATER_EFFECTS)
+#				include "WaterEffects/WaterCaustics.hlsli"
+#				if !defined(VC)
+#					define WATER_PARALLAX
+#					include "WaterEffects/WaterParallax.hlsli"
+#				endif
 #			endif
 
 #			if defined(DYNAMIC_CUBEMAPS)
@@ -737,12 +740,14 @@ struct WaterNormalData
 {
 	float3 normal;
 	float4 rippleInfo;  // xyz = scaled ripple normal (normalized normal * intensity), w = splash effect intensity
+	float sweFoam;      // SWE wave curl/splash foam mask in [0, 1]
 };
 
 WaterNormalData GetWaterNormal(PS_INPUT input, float distanceFactor, float normalsDepthFactor, float3 viewDirection, float depth, float wetnessOcclusion)
 {
 	WaterNormalData result;
 	result.rippleInfo = float4(0, 0, 0, 0);
+	result.sweFoam = 0.0;
 
 	float3 normalScalesRcp = rcp(input.NormalsScale.xyz);
 
@@ -917,6 +922,16 @@ WaterNormalData GetWaterNormal(PS_INPUT input, float distanceFactor, float norma
 	finalNormal = ReorientNormal(rippleNormal, finalNormal);
 #			endif
 
+#			if defined(WATER_EFFECTS)
+	{
+		float sweFoamMask = 0.0;
+		float sweWaveHeight = 0.0;
+		float3 sweNormal = WaterEffects::GetSWEPerturbationNormal(input.WPosition.xyz, LinearSampler, sweFoamMask, sweWaveHeight);
+		finalNormal = normalize(ReorientNormal(sweNormal, finalNormal));
+		result.sweFoam = sweFoamMask;
+	}
+#			endif
+
 	result.normal = finalNormal;
 	return result;
 }
@@ -1027,6 +1042,8 @@ struct DiffuseOutput
 	float depth;
 	float refractionMul;
 	float3 refractedViewDirection;
+	float3 refractionWorldPosition;
+	float waterDepth;
 };
 
 DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDirection, inout float4 distanceMul, float refractionsDepthFactor, float fresnel, float3 viewPosition, float depth)
@@ -1039,6 +1056,7 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 
 	float2 refractionScreenPosition = FrameBuffer::DynamicResolutionParams1.xy * (refractionUvRaw / VPOSOffset.xy);
 	float4 refractionWorldPosition = float4(input.WPosition.xyz * depth / viewPosition.z, 0);
+	float waterDepth = 0.0;
 
 #				if defined(DEPTH) && !defined(VERTEX_ALPHA_DEPTH)
 	float refractionDepth = GetScreenDepthWater(refractionScreenPosition);
@@ -1050,20 +1068,42 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 
 	float refractionPlaneMul = (1 - ReflectPlane[0].w / refractionViewSurfaceAngle);
 
+	float rawBedDepth = DepthTex.Load(float3(refractionScreenPosition, 0)).x;
 	if (refractionPlaneMul < 0.0) {
 		refractionUvRaw = FrameBuffer::DynamicResolutionParams2.xy * input.HPosition.xy * VPOSOffset.xy + VPOSOffset.zw;
+		rawBedDepth = DepthTex.Load(float3(screenPosition, 0)).x;
 	} else {
 		float muddiness = SharedData::enbSettings.EnableWater ? SharedData::enbSettings.WaterMuddiness : 1.0;
 		distanceMul = saturate(float4(1, muddiness, 1, 1) * refractionPlaneMul * float4(length(refractionDepthAdjustedViewDirection).xx, abs(refractionViewSurfaceAngle).xx) / FogParam.z);
-
-		refractionWorldPosition = mul(FrameBuffer::CameraViewProjInverse, float4((refractionUvRaw * 2 - 1) * float2(1, -1), DepthTex.Load(float3(refractionScreenPosition, 0)).x, 1));
-		refractionWorldPosition.xyz /= refractionWorldPosition.w;
 	}
 
+	bool validBedDepth = (rawBedDepth != FrameBuffer::FarPlaneDepth());
 #					if defined(HORIZON_FIX)
-	if (HorizonFix::IsEmptyDepth(DepthTex.Load(float3(refractionScreenPosition, 0)).x))
+	if (HorizonFix::IsEmptyDepth(rawBedDepth)) {
 		distanceMul = 1.0.xxxx;
+		validBedDepth = false;
+	}
 #					endif
+
+	if (validBedDepth) {
+		float4 unprojBed = mul(FrameBuffer::CameraViewProjInverse, float4((refractionUvRaw * 2 - 1) * float2(1, -1), rawBedDepth, 1));
+		if (abs(unprojBed.w) >= 1e-6) {
+			float3 bedPos = unprojBed.xyz / unprojBed.w;
+			if (all(isfinite(bedPos))) {
+				refractionWorldPosition = float4(bedPos, 1.0);
+				waterDepth = max(0.0, input.WPosition.z - bedPos.z);
+			} else {
+				refractionWorldPosition = float4(input.WPosition.xyz, 1.0);
+				waterDepth = 0.0;
+			}
+		} else {
+			refractionWorldPosition = float4(input.WPosition.xyz, 1.0);
+			waterDepth = 0.0;
+		}
+	} else {
+		refractionWorldPosition = float4(input.WPosition.xyz, 1.0);
+		waterDepth = 0.0;
+	}
 #				endif
 
 	float2 refractionUV = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(refractionUvRaw);
@@ -1092,12 +1132,17 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 		refractionDiffuseColor = lerp(ShallowColor.xyz, DeepColor.xyz, distanceMul.y);
 	}
 
+	float3 refrDelta = refractionWorldPosition.xyz - input.WPosition.xyz;
+	float refrDeltaLenSq = dot(refrDelta, refrDelta);
+
 	DiffuseOutput output;
 	output.refractionColor = refractionColor;
 	output.refractionDiffuseColor = refractionDiffuseColor;
 	output.depth = depth;
 	output.refractionMul = refractionMul;
-	output.refractedViewDirection = normalize(refractionWorldPosition.xyz - input.WPosition.xyz);
+	output.refractedViewDirection = (refrDeltaLenSq > 1e-8) ? (refrDelta * rsqrt(refrDeltaLenSq)) : viewDirection;
+	output.refractionWorldPosition = refractionWorldPosition.xyz;
+	output.waterDepth = waterDepth;
 	return output;
 #			else
 	DiffuseOutput output;
@@ -1106,6 +1151,8 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 	output.depth = 1;
 	output.refractionMul = 1;
 	output.refractedViewDirection = viewDirection;
+	output.refractionWorldPosition = input.WPosition.xyz;
+	output.waterDepth = 0.0;
 	return output;
 #			endif
 }
@@ -1302,6 +1349,48 @@ PS_OUTPUT main(PS_INPUT input)
 		float3 dirScatter = normalScatter * viewScatter * ShadowSampling::GetDirectionalLighting();
 		diffuseOutput.refractionDiffuseColor += DeepColor.xyz * dirScatter * surfaceShadow * SharedData::enbSettings.WaterSunLightingMultiplier;
 	}
+#				endif
+
+#				if defined(WATER_EFFECTS) && !defined(UNDERWATER)
+	if (waterData.sweFoam > 0.005) {
+		float3 baseLightLin = ColorManagement::SceneToLinear(dirColor + ambientColor);
+		float baseLightLum = Color::RGBToLuminance(baseLightLin);
+		float3 foamTint = ColorManagement::LinearToScene(baseLightLin * 0.35 + float3(0.65, 0.72, 0.78) * baseLightLum * 0.75);
+		diffuseOutput.refractionDiffuseColor = lerp(diffuseOutput.refractionDiffuseColor, max(diffuseOutput.refractionDiffuseColor, foamTint), saturate(waterData.sweFoam * 0.22));
+	}
+#					if defined(REFRACTIONS) && defined(DEPTH)
+	// Evaluate screen-space bed gradients in uniform 2x2 quad flow before the depth/interior branch.
+	float3 bedDx = ddx_coarse(diffuseOutput.refractionWorldPosition);
+	float3 bedDy = ddy_coarse(diffuseOutput.refractionWorldPosition);
+	if (diffuseOutput.waterDepth > 0.25 && !(Permutation::PixelShaderDescriptor & Permutation::WaterFlags::Interior)) {
+		float3 bedCross = cross(bedDx, bedDy);
+		float bedCrossLenSq = dot(bedCross, bedCross);
+		float3 bedNormalWS = (all(isfinite(bedCross)) && bedCrossLenSq > 1e-8) ? (bedCross * rsqrt(bedCrossLenSq)) : float3(0.0, 0.0, 1.0);
+		if (dot(bedNormalWS, -viewDirection) < 0.0)
+			bedNormalWS = -bedNormalWS;
+
+		float3 causticRGB = WaterEffects::EvaluateSnellCaustics(
+			diffuseOutput.refractionWorldPosition,
+			bedNormalWS,
+			normal,
+			diffuseOutput.waterDepth,
+			SharedData::DirLightDirection.xyz,
+			LinearSampler);
+
+		float3 dirLightLin = ColorManagement::SceneToLinear(ShadowSampling::GetDirectionalLighting());
+		float dirLightLum = Color::RGBToLuminance(dirLightLin);
+		if (dirLightLum > 1e-4 && any(causticRGB > 0.0)) {
+			float3 dirTint = dirLightLin / max(dirLightLum, 1e-4);
+			float causticVis = dirShadow * saturate(dirLightLum * 0.85);
+#						if defined(SKYLIGHTING)
+			causticVis *= saturate(skylightingDiffuse * 1.15 + 0.15);
+#						endif
+			float3 refrLin = ColorManagement::SceneToLinear(diffuseOutput.refractionColor);
+			refrLin += refrLin * (causticRGB * dirTint * causticVis * 0.85);
+			diffuseOutput.refractionColor = ColorManagement::LinearToScene(refrLin);
+		}
+	}
+#					endif
 #				endif
 
 	float3 diffuseColor = lerp(diffuseOutput.refractionColor, diffuseOutput.refractionDiffuseColor, diffuseOutput.refractionMul);
