@@ -173,7 +173,7 @@ public:
 
 	struct Settings
 	{
-		bool Enabled = true;
+		bool Enabled = false;
 		bool PreferDXR = true;
 		bool HalfResolutionTrace = true;
 		bool EnableSpecularGI = true;

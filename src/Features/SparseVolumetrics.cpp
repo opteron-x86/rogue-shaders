@@ -60,6 +60,7 @@ namespace
 void SparseVolumetrics::RestoreDefaultSettings()
 {
 	settings = {};
+	settings.Enabled = false;
 	fluidGrid.ResetGrid();
 }
 

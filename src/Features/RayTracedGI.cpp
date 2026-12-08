@@ -826,6 +826,7 @@ void RayTracedGI::SetNRCRadianceSRV(ID3D11ShaderResourceView* a_srv, float a_ble
 void RayTracedGI::RestoreDefaultSettings()
 {
 	settings = {};
+	settings.Enabled = false;
 	recompileFlag = true;
 	queuedResetHistory = true;
 	queuedResetSharc = true;

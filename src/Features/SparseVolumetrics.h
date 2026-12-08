@@ -43,7 +43,7 @@ public:
 	/** @brief User-configurable settings serialized in Community Shaders settings JSON. */
 	struct Settings
 	{
-		bool Enabled = true;
+		bool Enabled = false;
 		bool PreferDX12AsyncCompute = true;
 		uint32_t BrickBudget = 256u;  ///< 128..512 active 16^3 bricks (quantized to multiples of 64)
 		float VoxelSize = 10.0f;      ///< Game units per voxel (~14.3 cm at 10.0)
