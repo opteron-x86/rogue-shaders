@@ -3176,7 +3176,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	// Hoist per-pixel LTC LUT fetches outside the clustered light loop so every light shares 2 LUT samples.
 	const float ltcRadiusScale = LightLimitFix::GetLTCPointLightRadiusScale();
 	const float ltcSpecBlend = LightLimitFix::GetLTCPointLightStrength();
-	const bool ltcPointEnabled = ltcRadiusScale > 0.0 && totalLightCount > 0;
+	const bool ltcPointEnabled = ltcRadiusScale > 0.0 && ltcSpecBlend > 0.0 && totalLightCount > 0;
 
 #			if defined(TRUE_PBR) || defined(VANILLA_FRESNEL)
 	bool ltcBaseEligible = false;
@@ -3342,8 +3342,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		if (ltcPointEnabled) {
 			ltcEmitterRadius = LightLimitFix::GetPointLightEmitterRadius(light, ltcRadiusScale);
 			float sinTheta = min(ltcEmitterRadius / max(lightDist, 1e-3), 0.95);
-			float cosTheta = sqrt(saturate(1.0 - sinTheta * sinTheta));
-			pointLightContext.lightDisk = float2(sinTheta, cosTheta);
+			// Leave pointLightContext.lightDisk at its zero point-light default: LightDisk::SpecularDirection is
+			// designed for the 0.26 deg solar disk and clamps L -> R (NdotH == 1.0) across wide local-light cones,
+			// creating flat-topped hard-edged specular blotches on Advanced Skin, Eye, Vanilla, and fallback paths.
 			ltcAngularWeight = smoothstep(0.004, 0.014, sinTheta) * ltcSpecBlend;
 		}
 
@@ -3372,7 +3373,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		if (waterRoughnessSpecular < 1) {
 			[branch] if (ltcWetEligible && ltcAngularWeight > 0.0)
 			{
-				float3 wetThroughput = 1.0 - ltcWetTint;
+				float3 wetThroughput = saturate(1.0 - ltcWetTint);
 #				if defined(TRUE_PBR)
 				float3 ltcWetLightColor = pointLightContext.coatLightColor;
 #				else
