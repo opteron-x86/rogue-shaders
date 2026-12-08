@@ -26,37 +26,65 @@
 struct PackedStaticVertex
 {
 	float3 position;
-	uint packedNormal; // Octahedral snorm16x2 (low 16 = octX, high 16 = octY)
-	uint packedUv;     // Unorm16x2 decoded via UvMinAndRange
-	uint packedColor;  // RGBA8_UNORM (rgb = vertex color, a = snow mask)
+	uint packedNormal;  // Octahedral snorm16x2 (low 16 = octX, high 16 = octY)
+	uint packedUv;      // Unorm16x2 decoded via UvMinAndRange
+	uint packedColor;   // RGBA8_UNORM (rgb = vertex color, a = snow mask)
 };
 
 // Byte-for-byte match with `streamlod::GpuStaticInstanceData` (64 bytes, 16-byte aligned).
 // `rotQuat` is precomputed on CPU from exact Skyrim NiMatrix3::SetEulerAnglesXYZ (zero sincos on GPU).
 struct GpuStaticInstanceData
 {
-	float4 posAndScale;  // xyz = absolute world pos, w = uniform scale
-	float4 rotQuat;      // xyzw = unit quaternion matching NiMatrix3::SetEulerAnglesXYZ
-	uint4 meta;          // x = modelIndex, y = flags, z = extraIndex, w = reserved
-	float4 colorAndFade; // rgb = tint, w = fadeParam
+	float4 posAndScale;   // xyz = absolute world pos, w = uniform scale
+	float4 rotQuat;       // xyzw = unit quaternion matching NiMatrix3::SetEulerAnglesXYZ
+	uint4 meta;           // x = modelIndex, y = flags, z = extraIndex, w = reserved
+	float4 colorAndFade;  // rgb = tint, w = fadeParam
 };
 
 // Byte-for-byte match with `StreamLOD::RenderParamsCB` (112 bytes).
 cbuffer RenderParams : register(b0)
 {
-	float4 FogNearColorAndValid; // rgb = near fog color, w = fogValid (0/1)
-	float4 FogFarColorAndDebug;  // rgb = far fog color, w = debugColorByCell (0/1)
-	float4 FogParam;             // x = near/(far-near), y = 1/(far-near), z = fogPower, w = fogMax
+	float4 FogNearColorAndValid;  // rgb = near fog color, w = fogValid (0/1)
+	float4 FogFarColorAndDebug;   // rgb = far fog color, w = debugColorByCell (0/1)
+	float4 FogParam;              // x = near/(far-near), y = 1/(far-near), z = fogPower, w = fogMax
 	int2 ActiveGridOrigin;
 	uint ActiveGridLength;
-	uint RenderFlags;            // bit 0 = reverseZ, bit 1 = inReflection
-	float4 ImpostorTuning;       // x = alphaCutoff, y = parallaxStrength, z = fadeInDuration, w = sheetResolution
-	float4 CrossFadeParams;      // x = fadeStart, y = invFadeWidth, z = fadeEnd, w = unused
+	uint RenderFlags;        // bit 0 = reverseZ, bit 1 = inReflection
+	float4 ImpostorTuning;   // x = alphaCutoff, y = parallaxStrength, z = fadeInDuration, w = sheetResolution
+	float4 CrossFadeParams;  // x = fadeStart, y = invFadeWidth, z = fadeEnd, w = unused
 	float CurrentTimer;
 	uint DitherFrameCount;
 	float2 TimingReserved;
 };
 
+// Byte-for-byte match with `streamlod::adapter::CompactedMeshChunk` (16 bytes).
+struct CompactedMeshChunk
+{
+	uint baseVertex;
+	uint realInstIdx;
+	uint startIndex;
+	uint indexCountAndId;  // low 16 = chunkIndexCount (3..192), high 16 = BatchedStaticMaterial index
+};
+
+// Byte-for-byte match with `streamlod::adapter::BatchedStaticMaterial` (48 bytes).
+struct BatchedStaticMaterial
+{
+	float4 uvMinAndRange;    // xy = uvMin, zw = uvRange for unorm16x2 UV decode
+	float4 colorScale;       // rgb = PBR colorScale, w = specularLevel
+	uint materialFlags;      // StaticMeshMaterialFlags
+	uint diffuseSlice;       // Slice index in TexDiffuseArray
+	uint normalSlice;        // Slice index in TexNormalArray (0xFFFFFFFF = no normal map)
+	float snowCosThreshold;  // Directional snow slope threshold
+};
+
+#if defined(DEPTH_COMPACTED_VS) || defined(BATCHED_ARRAY)
+// Byte-for-byte match with `streamlod::adapter::CompactedGroupDrawCB` (16 bytes).
+cbuffer CompactedDrawParams : register(b1)
+{
+	uint GroupChunkOffset;
+	uint3 CompactPad;
+};
+#else
 // Byte-for-byte match with `streamlod::adapter::StaticDrawParamsCB` (128 bytes, 256-byte D3D11.1 slot stride).
 // 100% static per (submesh, tier) draw slot for zero-Map D3D11.1 VSSetConstantBuffers1/PSSetConstantBuffers1 binding.
 cbuffer StaticDrawParams : register(b1)
@@ -66,17 +94,18 @@ cbuffer StaticDrawParams : register(b1)
 	float ReadyTime;
 	float AlphaTestThreshold;
 
-	float4 ColorScale;           // rgb = PBR colorScale, w = specularLevel (default 0.04)
-	float4 RoughnessParams;      // x = roughnessScale, y = roughnessOffset, z = hasRmaos (0/1), w = snowCosThreshold
-	float4 EmissiveColorAndMult; // rgb = emissiveColor (sRGB), w = emissiveMultiple (>0 enables emissive)
-	float4 UvMinAndRange;        // xy = uvMin, zw = uvRange for unorm16x2 UV decode
-	uint BaseVertex;             // Vertex base offset inside Mega-VB slab
-	uint TierIndex;              // 0 = Near LOD0, 1 = Mid LOD1, 2 = Ultra-Far LOD2
-	float BoundRadius;           // Local framing sphere radius (for smooth pixel-size fade ramp)
-	uint TierAvailFlags;         // bit 0 = hasMidLod, bit 1 = hasUltraFarLod
-	float4 AnimPivotAndSpeed;    // xyz = baked model-space spin pivot, w = angularSpeedRadPerSec (0 = static)
-	float4 AnimAxisAndPad;       // xyz = unit model-space spin axis, w = unused
+	float4 ColorScale;            // rgb = PBR colorScale, w = specularLevel (default 0.04)
+	float4 RoughnessParams;       // x = roughnessScale, y = roughnessOffset, z = hasRmaos (0/1), w = snowCosThreshold
+	float4 EmissiveColorAndMult;  // rgb = emissiveColor (sRGB), w = emissiveMultiple (>0 enables emissive)
+	float4 UvMinAndRange;         // xy = uvMin, zw = uvRange for unorm16x2 UV decode
+	uint BaseVertex;              // Vertex base offset inside Mega-VB slab
+	uint TierIndex;               // 0 = Near LOD0, 1 = Mid LOD1, 2 = Ultra-Far LOD2
+	float BoundRadius;            // Local framing sphere radius (for smooth pixel-size fade ramp)
+	uint TierAvailFlags;          // bit 0 = hasMidLod, bit 1 = hasUltraFarLod
+	float4 AnimPivotAndSpeed;     // xyz = baked model-space spin pivot, w = angularSpeedRadPerSec (0 = static)
+	float4 AnimAxisAndPad;        // xyz = unit model-space spin axis, w = unused
 };
+#endif
 
 // Byte-for-byte match with `StreamLOD::CellFadeCB` (256 bytes).
 cbuffer CellFadeParams : register(b2)
@@ -88,24 +117,24 @@ cbuffer CellFadeParams : register(b2)
 // Updated once per Render() call for directional snow, tier cross-fade, and smooth pixel/horizon fade.
 cbuffer StaticFrameParams : register(b3)
 {
-	float4 SnowTintAndStr;       // rgb = directional snow sRGB albedo, w = directional snow strength (0..1)
-	float4 StaticTierFade;       // x = midDist, y = midHalfBand, z = farDist, w = farHalfBand
-	float4 StaticPixelAndDist;   // x = minPixelSize, y = invPixelFadeWidth, z = projScale, w = maxRenderDist (0=unlimited)
-	float4 LandmarkTierFade;     // x = lmMidDist, y = lmMidHalfBand, z = lmFarDist, w = lmFarHalfBand
-	float4 LandmarkPixelAndDist; // x = lmMinPx, y = lmInvPxFadeWidth, z = projScale, w = lmMaxRenderDist (0=unlimited)
+	float4 SnowTintAndStr;        // rgb = directional snow sRGB albedo, w = directional snow strength (0..1)
+	float4 StaticTierFade;        // x = midDist, y = midHalfBand, z = farDist, w = farHalfBand
+	float4 StaticPixelAndDist;    // x = minPixelSize, y = invPixelFadeWidth, z = projScale, w = maxRenderDist (0=unlimited)
+	float4 LandmarkTierFade;      // x = lmMidDist, y = lmMidHalfBand, z = lmFarDist, w = lmFarHalfBand
+	float4 LandmarkPixelAndDist;  // x = lmMinPx, y = lmInvPxFadeWidth, z = projScale, w = lmMaxRenderDist (0=unlimited)
 };
 
-static const uint kMatFlagAlphaTest         = 1u << 0;
-static const uint kMatFlagVertexColors      = 1u << 1;
-static const uint kMatFlagDoubleSided       = 1u << 2;
-static const uint kMatFlagTruePbr           = 1u << 3;
-static const uint kMatFlagFoliage           = 1u << 4;
-static const uint kMatFlagHasNormalMap      = 1u << 5;
-static const uint kMatFlagDirectionalSnow   = 1u << 6;
-static const uint kMatFlagModelSpaceNorm    = 1u << 7;
-static const uint kMatFlagHasGlowMap        = 1u << 8;
+static const uint kMatFlagAlphaTest = 1u << 0;
+static const uint kMatFlagVertexColors = 1u << 1;
+static const uint kMatFlagDoubleSided = 1u << 2;
+static const uint kMatFlagTruePbr = 1u << 3;
+static const uint kMatFlagFoliage = 1u << 4;
+static const uint kMatFlagHasNormalMap = 1u << 5;
+static const uint kMatFlagDirectionalSnow = 1u << 6;
+static const uint kMatFlagModelSpaceNorm = 1u << 7;
+static const uint kMatFlagHasGlowMap = 1u << 8;
 static const uint kMatFlagExternalEmittance = 1u << 9;
-static const uint kMatFlagHasVertexAlpha    = 1u << 10;
+static const uint kMatFlagHasVertexAlpha = 1u << 10;
 
 // Optional per-instance directional snow bit in GpuStaticInstanceData::meta.y.
 static const uint kStaticInstFlagDirectionalSnow = 1u << 5;
@@ -123,32 +152,37 @@ float3 StreamLODSpinOffset(float3 r, float3 axis, float s, float c)
 	return r * c + cross(axis, r) * s + axis * (dot(axis, r) * (1.0f - c));
 }
 
-#if defined(DEPTH_NULL_VS)
+#if defined(DEPTH_NULL_VS) || defined(DEPTH_COMPACTED_VS)
 struct VS_OUTPUT
 {
-	float4 Position : SV_POSITION0;
+	float4 Position: SV_POSITION0;
 };
 #elif defined(DEPTH_ONLY)
 struct VS_OUTPUT
 {
-	float4 Position : SV_POSITION0;
-	float2 TexCoord : TEXCOORD0;
-	float3 FadeParams : TEXCOORD1; // x = combined fade [0..1], y = vtxAlpha, z = signed tier cross-fade dither
+	float4 Position: SV_POSITION0;
+	float2 TexCoord: TEXCOORD0;
+	float3 FadeParams: TEXCOORD1;  // x = combined fade [0..1], y = vtxAlpha, z = signed tier cross-fade dither
 };
 #else
 struct VS_OUTPUT
 {
-	float4 Position : SV_POSITION0;
-	float4 WorldPosition : POSITION1;         // Camera-relative position this frame
-	float4 PreviousWorldPosition : POSITION2; // Camera-relative position previous frame
-	float3 NormalWS : NORMAL0;
-	float2 TexCoord : TEXCOORD0;
-	float4 VertexColor : COLOR0;              // rgb = tinted vertex color, a = snow vertex mask / vtxAlpha
+	float4 Position: SV_POSITION0;
+	float4 WorldPosition: POSITION1;          // Camera-relative position this frame
+	float4 PreviousWorldPosition: POSITION2;  // Camera-relative position previous frame
+	float3 NormalWS: NORMAL0;
+	float2 TexCoord: TEXCOORD0;
+	float4 VertexColor: COLOR0;  // rgb = tinted vertex color, a = snow vertex mask / vtxAlpha
 #	if !defined(DEFERRED)
-	float4 FogData : TEXCOORD1;               // rgb = raw fog color, a = raw fog factor (forward/reflections only)
+	float4 FogData: TEXCOORD1;  // rgb = raw fog color, a = raw fog factor (forward/reflections only)
 #	endif
-	float2 FadeParams : TEXCOORD2;            // x = combined fade [0..1], y = signed tier cross-fade dither
-	nointerpolation uint InstanceFlags : TEXCOORD3;
+#	if !defined(BATCHED_ARRAY)
+	float2 FadeParams: TEXCOORD2;  // x = combined fade [0..1], y = signed tier cross-fade dither
+#	endif
+	nointerpolation uint InstanceFlags: TEXCOORD3;
+#	if defined(BATCHED_ARRAY)
+	nointerpolation uint BatchMatIndex: TEXCOORD4;
+#	endif
 };
 #endif
 
@@ -156,8 +190,17 @@ struct VS_OUTPUT
 
 StructuredBuffer<PackedStaticVertex> MeshVertices : register(t0);
 StructuredBuffer<GpuStaticInstanceData> StaticInstances : register(t1);
+#	if defined(DEPTH_COMPACTED_VS) || defined(BATCHED_ARRAY)
+Buffer<uint> MegaIndices : register(t2);
+StructuredBuffer<CompactedMeshChunk> CompactedChunks : register(t3);
+#		if defined(BATCHED_ARRAY)
+StructuredBuffer<BatchedStaticMaterial> BatchedMaterials : register(t4);
+#		endif
+#	else
 StructuredBuffer<uint> StaticVisibleIndices : register(t2);
+#	endif
 
+#	if !defined(DEPTH_COMPACTED_VS) && !defined(BATCHED_ARRAY)
 // Shared between DEPTH_ONLY VS and Color VS so Early-Z and Deferred Color produce bit-identical dither masks.
 void ComputeStaticDistanceAndTierFade(
 	float3 instOriginWorld,
@@ -216,8 +259,36 @@ void ComputeStaticDistanceAndTierFade(
 	}
 	outTierDither = tierDither;
 }
+#	endif  // !DEPTH_COMPACTED_VS && !BATCHED_ARRAY
 
-#	if defined(DEPTH_NULL_VS)
+#	if defined(DEPTH_COMPACTED_VS)
+
+VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
+{
+	VS_OUTPUT vsout = (VS_OUTPUT)0;
+
+	const CompactedMeshChunk chunk = CompactedChunks[GroupChunkOffset + instanceID];
+	const uint chunkIndexCount = chunk.indexCountAndId & 0xFFFFu;
+	if (vertexID >= chunkIndexCount) {
+		// Degenerate clipped vertex (z > w in both Standard-Z and Reverse-Z) for trailing chunk slots.
+		vsout.Position = float4(0.0f, 0.0f, 2.0f, 1.0f);
+		return vsout;
+	}
+
+	const uint localVtx = MegaIndices[chunk.startIndex + vertexID];
+	const PackedStaticVertex v = MeshVertices[chunk.baseVertex + localVtx];
+	const GpuStaticInstanceData inst = StaticInstances[chunk.realInstIdx];
+
+	const float scale = max(inst.posAndScale.w, 0.01f);
+	const float3 localPos = StreamLODRotateQuat(v.position * scale, inst.rotQuat);
+	const float3 absWorldPos = inst.posAndScale.xyz + localPos;
+	const float4 worldPos = float4(absWorldPos - StreamLODCameraPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz, 1.0f);
+	precise float4 clipPos = mul(StreamLODCameraViewProj(StreamLODGetEyeIndex(RenderFlags)), worldPos);
+	vsout.Position = clipPos;
+	return vsout;
+}
+
+#	elif defined(DEPTH_NULL_VS)
 
 VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 {
@@ -229,8 +300,8 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 
 	const float scale = max(inst.posAndScale.w, 0.01f);
 	float3 meshPos = v.position;
-	[branch]
-	if (abs(AnimPivotAndSpeed.w) > 1e-4f) {
+	[branch] if (abs(AnimPivotAndSpeed.w) > 1e-4f)
+	{
 		float s, c;
 		sincos(CurrentTimer * AnimPivotAndSpeed.w, s, c);
 		meshPos = AnimPivotAndSpeed.xyz + StreamLODSpinOffset(meshPos - AnimPivotAndSpeed.xyz, AnimAxisAndPad.xyz, s, c);
@@ -255,8 +326,8 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 
 	const float scale = max(inst.posAndScale.w, 0.01f);
 	float3 meshPos = v.position;
-	[branch]
-	if (abs(AnimPivotAndSpeed.w) > 1e-4f) {
+	[branch] if (abs(AnimPivotAndSpeed.w) > 1e-4f)
+	{
 		float s, c;
 		sincos(CurrentTimer * AnimPivotAndSpeed.w, s, c);
 		meshPos = AnimPivotAndSpeed.xyz + StreamLODSpinOffset(meshPos - AnimPivotAndSpeed.xyz, AnimAxisAndPad.xyz, s, c);
@@ -268,7 +339,7 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 	precise float4 clipPos = mul(StreamLODCameraViewProj(StreamLODGetEyeIndex(RenderFlags)), worldPos);
 	vsout.Position = clipPos;
 	vsout.TexCoord = UvMinAndRange.xy +
-		float2((float)(v.packedUv & 0xFFFFu), (float)(v.packedUv >> 16u)) * (1.0f / 65535.0f) * UvMinAndRange.zw;
+	                 float2((float)(v.packedUv & 0xFFFFu), (float)(v.packedUv >> 16u)) * (1.0f / 65535.0f) * UvMinAndRange.zw;
 
 	const float fadeDuration = max(ImpostorTuning.z, 0.01f);
 	const float cellFade = StreamLODLookupCellFade(
@@ -281,9 +352,7 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 	ComputeStaticDistanceAndTierFade(inst.posAndScale.xyz, scale, distFade, tierDither);
 	const float streamFadeIn =
 		saturate(max(0.0f, CurrentTimer - ReadyTime) / fadeDuration) * inst.colorAndFade.w * cellFade * distFade;
-	const float vtxAlpha = ((MaterialFlags & kMatFlagHasVertexAlpha) != 0u)
-		? ((float)((v.packedColor >> 24u) & 0xFFu) * (1.0f / 255.0f))
-		: 1.0f;
+	const float vtxAlpha = ((MaterialFlags & kMatFlagHasVertexAlpha) != 0u) ? ((float)((v.packedColor >> 24u) & 0xFFu) * (1.0f / 255.0f)) : 1.0f;
 	vsout.FadeParams = float3(streamFadeIn, vtxAlpha, tierDither);
 	return vsout;
 }
@@ -305,10 +374,11 @@ float3 DecodeOctNormal(uint packed)
 float4 DecodeRgba8(uint packed)
 {
 	return float4(
-		(float)(packed & 0xFFu),
-		(float)((packed >> 8u) & 0xFFu),
-		(float)((packed >> 16u) & 0xFFu),
-		(float)((packed >> 24u) & 0xFFu)) * (1.0f / 255.0f);
+			   (float)(packed & 0xFFu),
+			   (float)((packed >> 8u) & 0xFFu),
+			   (float)((packed >> 16u) & 0xFFu),
+			   (float)((packed >> 24u) & 0xFFu)) *
+	       (1.0f / 255.0f);
 }
 
 float3 DebugCellColor(int2 cellCoord)
@@ -324,9 +394,28 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 {
 	VS_OUTPUT vsout = (VS_OUTPUT)0;
 
+#		if defined(BATCHED_ARRAY)
+	const CompactedMeshChunk chunk = CompactedChunks[GroupChunkOffset + instanceID];
+	const uint chunkIndexCount = chunk.indexCountAndId & 0xFFFFu;
+	if (vertexID >= chunkIndexCount) {
+		vsout.Position = float4(0.0f, 0.0f, 2.0f, 1.0f);
+		return vsout;
+	}
+
+	const uint matIdx = chunk.indexCountAndId >> 16u;
+	const BatchedStaticMaterial bMat = BatchedMaterials[matIdx];
+	const uint localVtx = MegaIndices[chunk.startIndex + vertexID];
+	const PackedStaticVertex v = MeshVertices[chunk.baseVertex + localVtx];
+	const GpuStaticInstanceData inst = StaticInstances[chunk.realInstIdx];
+	const uint matFlags = bMat.materialFlags;
+	const float4 uvMinRange = bMat.uvMinAndRange;
+#		else
 	const uint realIdx = StaticVisibleIndices[InstanceOffset + instanceID];
 	const GpuStaticInstanceData inst = StaticInstances[realIdx];
 	const PackedStaticVertex v = MeshVertices[BaseVertex + vertexID];
+	const uint matFlags = MaterialFlags;
+	const float4 uvMinRange = UvMinAndRange;
+#		endif
 
 	const float scale = max(inst.posAndScale.w, 0.01f);
 	const float4 q = inst.rotQuat;
@@ -334,8 +423,9 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 	float3 meshPosNow = v.position;
 	float3 meshPosPrev = v.position;
 	float3 localNormal = DecodeOctNormal(v.packedNormal);
-	[branch]
-	if (abs(AnimPivotAndSpeed.w) > 1e-4f) {
+#		if !defined(BATCHED_ARRAY)
+	[branch] if (abs(AnimPivotAndSpeed.w) > 1e-4f)
+	{
 		const float3 pivot = AnimPivotAndSpeed.xyz;
 		const float3 axis = AnimAxisAndPad.xyz;
 		const float3 rel = v.position - pivot;
@@ -349,13 +439,12 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 		sincos(TimingReserved.x * AnimPivotAndSpeed.w, sPrev, cPrev);
 		meshPosPrev = pivot + StreamLODSpinOffset(rel, axis, sPrev, cPrev);
 	}
+#		endif
 
 	const float3 localPos = StreamLODRotateQuat(meshPosNow * scale, q);
 	const float3 prevLocalPos = StreamLODRotateQuat(meshPosPrev * scale, q);
 	const float3 rawNormalWS = StreamLODRotateQuat(localNormal, q);
-	const float3 normalWS = (dot(rawNormalWS, rawNormalWS) > 1e-6f)
-		? normalize(rawNormalWS)
-		: float3(0.0f, 0.0f, 1.0f);
+	const float3 normalWS = (dot(rawNormalWS, rawNormalWS) > 1e-6f) ? normalize(rawNormalWS) : float3(0.0f, 0.0f, 1.0f);
 	const float3 absWorldPos = inst.posAndScale.xyz + localPos;
 	const float3 prevAbsWorldPos = inst.posAndScale.xyz + prevLocalPos;
 
@@ -367,11 +456,11 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 	vsout.WorldPosition = worldPos;
 	vsout.PreviousWorldPosition = prevWorldPos;
 	vsout.NormalWS = normalWS;
-	vsout.TexCoord = UvMinAndRange.xy +
-		float2((float)(v.packedUv & 0xFFFFu), (float)(v.packedUv >> 16u)) * (1.0f / 65535.0f) * UvMinAndRange.zw;
+	vsout.TexCoord = uvMinRange.xy +
+	                 float2((float)(v.packedUv & 0xFFFFu), (float)(v.packedUv >> 16u)) * (1.0f / 65535.0f) * uvMinRange.zw;
 
 	const float4 vtxColor = DecodeRgba8(v.packedColor);
-	const bool useVCol = (MaterialFlags & kMatFlagVertexColors) != 0u;
+	const bool useVCol = (matFlags & kMatFlagVertexColors) != 0u;
 	float3 vcol = useVCol ? vtxColor.rgb : float3(1.0f, 1.0f, 1.0f);
 	vcol *= inst.colorAndFade.rgb;
 	if (FogFarColorAndDebug.w > 0.5f) {
@@ -380,6 +469,7 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 	const float snowVertexMask = useVCol ? saturate(vtxColor.a) : 1.0f;
 	vsout.VertexColor = float4(saturate(vcol), snowVertexMask);
 
+#		if !defined(BATCHED_ARRAY)
 	const float fadeDuration = max(ImpostorTuning.z, 0.01f);
 	const float cellFade = StreamLODLookupCellFade(
 		StreamLODWorldToCell(inst.posAndScale.xy),
@@ -392,6 +482,9 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 	const float streamFadeIn =
 		saturate(max(0.0f, CurrentTimer - ReadyTime) / fadeDuration) * inst.colorAndFade.w * cellFade * distFade;
 	vsout.FadeParams = float2(streamFadeIn, tierDither);
+#		else
+	vsout.BatchMatIndex = matIdx;
+#		endif
 	vsout.InstanceFlags = inst.meta.y;
 
 #		if !defined(DEFERRED)
@@ -413,18 +506,24 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 	return vsout;
 }
 
-#	endif // DEPTH_NULL_VS / DEPTH_ONLY / COLOR
+#	endif  // DEPTH_NULL_VS / DEPTH_ONLY / COLOR
 
-#endif // VSHADER
+#endif  // VSHADER
 
 #ifdef PSHADER
 
 SamplerState AnisoWrapSampler : register(s0);
 SamplerState LinearSampler : register(s1);
+#	if defined(BATCHED_ARRAY)
+Texture2DArray<float4> TexDiffuseArray : register(t0);
+Texture2DArray<float4> TexNormalArray : register(t1);
+StructuredBuffer<BatchedStaticMaterial> BatchedMaterials : register(t2);
+#	else
 Texture2D<float4> TexDiffuse : register(t0);
 Texture2D<float4> TexNormal : register(t1);
 Texture2D<float4> TexRmaos : register(t2);
 Texture2D<float4> TexGlow : register(t3);
+#	endif
 
 #	if defined(DEPTH_ONLY)
 
@@ -435,8 +534,8 @@ void main(VS_OUTPUT input)
 	const float2 duv2 = ddy(input.TexCoord);
 
 	const bool alphaTest = (MaterialFlags & kMatFlagAlphaTest) != 0u;
-	[branch]
-	if (alphaTest) {
+	[branch] if (alphaTest)
+	{
 		float texAlpha = TexDiffuse.SampleGrad(AnisoWrapSampler, input.TexCoord, duv1, duv2).a;
 		if ((MaterialFlags & kMatFlagHasVertexAlpha) != 0u) {
 			texAlpha *= input.FadeParams.y;
@@ -509,308 +608,326 @@ float3 PerturbNormalWS(float3 N, float3 dp1, float3 dp2, float2 duv1, float2 duv
 
 struct PS_OUTPUT
 {
-	float4 Diffuse : SV_Target0;
+	float4 Diffuse: SV_Target0;
 #		if defined(DEFERRED)
-	float2 MotionVector : SV_Target1;
-	float4 NormalRoughness : SV_Target2;
-	float4 Albedo : SV_Target3;
-	float4 Specular : SV_Target4;
-	float4 Reflectance : SV_Target5;
-	float4 Masks : SV_Target6;
-	float4 Masks2 : SV_Target7;
+	float2 MotionVector: SV_Target1;
+	float4 NormalRoughness: SV_Target2;
+	float4 Albedo: SV_Target3;
+	float4 Specular: SV_Target4;
+	float4 Reflectance: SV_Target5;
+	float4 Masks: SV_Target6;
+	float4 Masks2: SV_Target7;
 #		endif
 };
 
-#		if defined(STATIC_NO_DISCARD)
+#		if defined(STATIC_NO_DISCARD) || defined(BATCHED_ARRAY)
 [earlydepthstencil]
 #		endif
-PS_OUTPUT main(VS_OUTPUT input, bool isFrontFace : SV_IsFrontFace)
-{
-	PS_OUTPUT psout = (PS_OUTPUT)0;
+	PS_OUTPUT main(VS_OUTPUT input, bool isFrontFace : SV_IsFrontFace) {
+		PS_OUTPUT psout = (PS_OUTPUT)0;
 
-	// Compute screen-space derivatives unconditionally BEFORE any discard or wave-uniform branch
-	// so SampleGrad has 0 FXC gradient warnings while skipping unused Normal/RMAOS/Glow fetches.
-	const float3 dp1 = ddx(input.WorldPosition.xyz);
-	const float3 dp2 = ddy(input.WorldPosition.xyz);
-	const float2 duv1 = ddx(input.TexCoord);
-	const float2 duv2 = ddy(input.TexCoord);
+		// Compute screen-space derivatives unconditionally BEFORE any discard or wave-uniform branch
+		// so SampleGrad has 0 FXC gradient warnings while skipping unused Normal/RMAOS/Glow fetches.
+		const float3 dp1 = ddx(input.WorldPosition.xyz);
+		const float3 dp2 = ddy(input.WorldPosition.xyz);
+		const float2 duv1 = ddx(input.TexCoord);
+		const float2 duv2 = ddy(input.TexCoord);
 
+#		if defined(BATCHED_ARRAY)
+		const BatchedStaticMaterial bMat = BatchedMaterials[input.BatchMatIndex];
+		const uint matFlags = bMat.materialFlags;
+		const float4 matColorScale = bMat.colorScale;
+		const float matSnowCosThreshold = bMat.snowCosThreshold;
+		const float4 tex = TexDiffuseArray.SampleGrad(AnisoWrapSampler, float3(input.TexCoord, (float)bMat.diffuseSlice), duv1, duv2);
+#		else
+	const uint matFlags = MaterialFlags;
+	const float4 matColorScale = ColorScale;
+	const float matSnowCosThreshold = RoughnessParams.w;
 	const float4 tex = TexDiffuse.SampleGrad(AnisoWrapSampler, input.TexCoord, duv1, duv2);
-
-	const bool alphaTest = (MaterialFlags & kMatFlagAlphaTest) != 0u;
-#		if !defined(STATIC_NO_DISCARD)
-	if (alphaTest) {
-		float alphaVal = tex.a;
-		if ((MaterialFlags & kMatFlagHasVertexAlpha) != 0u) {
-			alphaVal *= input.VertexColor.a;
-		}
-		if (alphaVal < AlphaTestThreshold) {
-			discard;
-		}
-	}
-
-	// Screen-door dither for stream fade-in, active-cell handoff, pixel-size ramp, and complementary tier cross-fade.
-	// Bit-identical to DEPTH_ONLY pass for Early-Z parity.
-	const float streamFadeIn = input.FadeParams.x;
-	const float tierDither = input.FadeParams.y;
-	if (streamFadeIn < 0.995f || abs(tierDither) > 0.001f) {
-		const float noise = Random::InterleavedGradientNoise(input.Position.xy, DitherFrameCount);
-		if (tierDither > 0.001f && noise < tierDither) {
-			discard;
-		} else if (tierDither < -0.001f && noise >= (1.0f + tierDither)) {
-			discard;
-		}
-		if (streamFadeIn < 0.995f && streamFadeIn < noise) {
-			discard;
-		}
-	}
 #		endif
 
-	const float viewDist = length(input.WorldPosition.xyz);
+		const bool alphaTest = (matFlags & kMatFlagAlphaTest) != 0u;
+#		if !defined(STATIC_NO_DISCARD) && !defined(BATCHED_ARRAY)
+		if (alphaTest) {
+			float alphaVal = tex.a;
+			if ((matFlags & kMatFlagHasVertexAlpha) != 0u) {
+				alphaVal *= input.VertexColor.a;
+			}
+			if (alphaVal < AlphaTestThreshold) {
+				discard;
+			}
+		}
 
-	float3 geoNormalWS = (dot(input.NormalWS, input.NormalWS) > 1e-6f)
-		? normalize(input.NormalWS)
-		: float3(0.0f, 0.0f, 1.0f);
-	if ((MaterialFlags & kMatFlagDoubleSided) != 0u && !isFrontFace) {
-		geoNormalWS = -geoNormalWS;
-	}
-	float3 normalWS = geoNormalWS;
+		// Screen-door dither for stream fade-in, active-cell handoff, pixel-size ramp, and complementary tier cross-fade.
+		// Bit-identical to DEPTH_ONLY pass for Early-Z parity.
+		const float streamFadeIn = input.FadeParams.x;
+		const float tierDither = input.FadeParams.y;
+		if (streamFadeIn < 0.995f || abs(tierDither) > 0.001f) {
+			const float noise = Random::InterleavedGradientNoise(input.Position.xy, DitherFrameCount);
+			if (tierDither > 0.001f && noise < tierDither) {
+				discard;
+			} else if (tierDither < -0.001f && noise >= (1.0f + tierDither)) {
+				discard;
+			}
+			if (streamFadeIn < 0.995f && streamFadeIn < noise) {
+				discard;
+			}
+		}
+#		endif
 
-	// Smoothly fade out sub-pixel tangent-space normal & RMAOS detail over 32k..40k units
-	// (~450..570 m) so far-horizon mountains stop sampling at 40k with zero moving seam
-	// across normals, snow slope masks, roughness, metallic, AO, SSGI, or SSR.
-	const float detailFade = 1.0f - smoothstep(32000.0f, 40000.0f, viewDist);
-	const bool withinDetailRange = detailFade > 0.001f;
+		const float viewDist = length(input.WorldPosition.xyz);
+
+		float3 geoNormalWS = (dot(input.NormalWS, input.NormalWS) > 1e-6f) ? normalize(input.NormalWS) : float3(0.0f, 0.0f, 1.0f);
+		if ((matFlags & kMatFlagDoubleSided) != 0u && !isFrontFace) {
+			geoNormalWS = -geoNormalWS;
+		}
+		float3 normalWS = geoNormalWS;
+
+		// Smoothly fade out sub-pixel tangent-space normal & RMAOS detail over 32k..40k units
+		// (~450..570 m) so far-horizon mountains stop sampling at 40k with zero moving seam
+		// across normals, snow slope masks, roughness, metallic, AO, SSGI, or SSR.
+		const float detailFade = 1.0f - smoothstep(32000.0f, 40000.0f, viewDist);
+		const bool withinDetailRange = detailFade > 0.001f;
+#		if defined(BATCHED_ARRAY)
+		const bool hasNormalMap = withinDetailRange &&
+		                          (matFlags & kMatFlagHasNormalMap) != 0u &&
+		                          (matFlags & kMatFlagModelSpaceNorm) == 0u &&
+		                          (bMat.normalSlice != 0xFFFFFFFFu);
+#		else
 	const bool hasNormalMap = withinDetailRange &&
-	                          (MaterialFlags & kMatFlagHasNormalMap) != 0u &&
-	                          (MaterialFlags & kMatFlagModelSpaceNorm) == 0u;
-	float roughness = 0.85f;
-	[branch]
-	if (hasNormalMap) {
-		const float4 normalSample = TexNormal.SampleGrad(AnisoWrapSampler, input.TexCoord, duv1, duv2);
-		// Reconstruct tangent-space Z so both 2-channel BC5 and 3-channel BC1/BC3/BC7 normal maps work cleanly.
-		const float2 nxy = normalSample.rg * 2.0f - 1.0f;
-		const float nz = sqrt(saturate(1.0f - dot(nxy, nxy)));
-		const float3 perturbed = PerturbNormalWS(geoNormalWS, dp1, dp2, duv1, duv2, float3(nxy, nz));
-		if (dot(perturbed, perturbed) > 1e-6f) {
-			const float3 cand = normalize(perturbed);
-			// Guard against degenerate UV derivatives flipping normals behind the surface on distant roofs/ruins.
-			const float3 mappedNormal = (dot(cand, geoNormalWS) > 0.05f) ? cand : geoNormalWS;
-			normalWS = (detailFade < 0.999f)
-				? StreamLODSafeNormalize(lerp(geoNormalWS, mappedNormal, detailFade), geoNormalWS)
-				: mappedNormal;
-		}
-		const float mappedRoughness = lerp(0.90f, 0.58f, saturate(normalSample.a));
-		roughness = lerp(0.85f, mappedRoughness, detailFade);
-	}
-
-	float3 rawAlbedo = saturate(tex.rgb * ColorScale.rgb * input.VertexColor.rgb);
-
-	float metallic = 0.0f;
-	float ao = 1.0f;
-	[branch]
-	if (withinDetailRange && RoughnessParams.z > 0.5f) {
-		const float4 rmaos = TexRmaos.SampleGrad(AnisoWrapSampler, input.TexCoord, duv1, duv2);
-		const float rmaosRoughness = saturate(rmaos.r * RoughnessParams.x + RoughnessParams.y);
-		roughness = lerp(0.85f, rmaosRoughness, detailFade);
-		metallic = saturate(rmaos.g) * detailFade;
-		ao = lerp(1.0f, lerp(0.60f, 1.0f, saturate(rmaos.b)), detailFade);
-	}
-
-	// Directional snow mask for snowy Skyrim mountains, cliffs, rocks, and northern architecture.
-	// Strictly requires genuinely upward-facing normals (matching MATO falloffBias ~ 0.6-0.7) so
-	// vertical walls (normalWS.z <= 0.35) NEVER receive white snow even when STAT DNAM maxAngle is 80-120 deg!
-	float snowMask = 0.0f;
-	const bool hasDirSnow = ((MaterialFlags & kMatFlagDirectionalSnow) != 0u) ||
-	                        ((input.InstanceFlags & kStaticInstFlagDirectionalSnow) != 0u);
-	if (hasDirSnow && SnowTintAndStr.w > 0.001f) {
-		const float snowCosThreshold = clamp(RoughnessParams.w, 0.58f, 0.95f);
-		const float upward = saturate(normalWS.z);
-		const float slopeFactor = upward * saturate(input.VertexColor.a);
-		snowMask =
-			smoothstep(snowCosThreshold - 0.10f, min(0.99f, snowCosThreshold + 0.15f), slopeFactor) *
-			smoothstep(0.35f, 0.55f, upward) *
-			SnowTintAndStr.w;
-	}
-
-	float3 objWorkingAlbedo = StreamLODHost::AlbedoToWorking(rawAlbedo);
-#		if defined(LOD_BLENDING)
-	objWorkingAlbedo = pow(max(abs(objWorkingAlbedo), float3(1e-5f, 1e-5f, 1e-5f)), max(SharedData::lodBlendingSettings.LODObjectGamma, 0.01f)) *
-		SharedData::lodBlendingSettings.LODObjectBrightness;
+	                          (matFlags & kMatFlagHasNormalMap) != 0u &&
+	                          (matFlags & kMatFlagModelSpaceNorm) == 0u;
 #		endif
-	float3 workingAlbedo = objWorkingAlbedo;
-
-	const bool isFoliage = ((MaterialFlags & kMatFlagFoliage) != 0u) || alphaTest;
-	const bool debugCellMode = (FogFarColorAndDebug.w > 0.5f);
-	const float3 absWorldPos = input.WorldPosition.xyz + StreamLODCameraPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz;
-
-	// M6 host parity: upgraded BDS / Simplicity of Snow projected snow + live SnowCover accumulation.
-	if (!debugCellMode) {
-		if (isFoliage && !hasDirSnow) {
-			StreamLODHost::ApplyDistantTreeSnowCover(
-				input.WorldPosition.xyz,
-				normalWS,
-				viewDist,
-				workingAlbedo,
-				roughness,
-			StreamLODGetEyeIndex(RenderFlags));
-		} else {
-			const float appliedSnow = StreamLODHost::ApplyDistantStaticSnowCover(
-				input.WorldPosition.xyz,
-				absWorldPos,
-				normalWS,
-				viewDist,
-				hasDirSnow,
-				snowMask,
-				workingAlbedo,
-				normalWS,
-				roughness,
-				SnowTintAndStr.rgb);
-			metallic = lerp(metallic, 0.0f, appliedSnow);
+		float roughness = 0.85f;
+		[branch] if (hasNormalMap)
+		{
+#		if defined(BATCHED_ARRAY)
+			const float4 normalSample = TexNormalArray.SampleGrad(AnisoWrapSampler, float3(input.TexCoord, (float)bMat.normalSlice), duv1, duv2);
+#		else
+		const float4 normalSample = TexNormal.SampleGrad(AnisoWrapSampler, input.TexCoord, duv1, duv2);
+#		endif
+			// Reconstruct tangent-space Z so both 2-channel BC5 and 3-channel BC1/BC3/BC7 normal maps work cleanly.
+			const float2 nxy = normalSample.rg * 2.0f - 1.0f;
+			const float nz = sqrt(saturate(1.0f - dot(nxy, nxy)));
+			const float3 perturbed = PerturbNormalWS(geoNormalWS, dp1, dp2, duv1, duv2, float3(nxy, nz));
+			if (dot(perturbed, perturbed) > 1e-6f) {
+				const float3 cand = normalize(perturbed);
+				// Guard against degenerate UV derivatives flipping normals behind the surface on distant roofs/ruins.
+				const float3 mappedNormal = (dot(cand, geoNormalWS) > 0.05f) ? cand : geoNormalWS;
+				normalWS = (detailFade < 0.999f) ? StreamLODSafeNormalize(lerp(geoNormalWS, mappedNormal, detailFade), geoNormalWS) : mappedNormal;
+			}
+			const float mappedRoughness = lerp(0.90f, 0.58f, saturate(normalSample.a));
+			roughness = lerp(0.85f, mappedRoughness, detailFade);
 		}
-	}
 
-	workingAlbedo *= ao;
-	float3 baseAlbedo = workingAlbedo * (1.0f - metallic * 0.75f);
-	float3 f0 = lerp(ColorScale.www, workingAlbedo, metallic);
+		float3 rawAlbedo = saturate(tex.rgb * matColorScale.rgb * input.VertexColor.rgb);
 
-	// M6 host parity: open-sky weather rain wetness on roofs, cliffs, roads, bridges, and ruins.
-	if (!debugCellMode && !isFoliage) {
-		StreamLODHost::ApplyDistantWetness(
-			input.WorldPosition.xyz,
-			normalWS,
-			viewDist,
-			baseAlbedo,
-			roughness,
-			f0);
-	}
+		float metallic = 0.0f;
+		float ao = 1.0f;
+#		if !defined(BATCHED_ARRAY)
+		[branch] if (withinDetailRange && RoughnessParams.z > 0.5f)
+		{
+			const float4 rmaos = TexRmaos.SampleGrad(AnisoWrapSampler, input.TexCoord, duv1, duv2);
+			const float rmaosRoughness = saturate(rmaos.r * RoughnessParams.x + RoughnessParams.y);
+			roughness = lerp(0.85f, rmaosRoughness, detailFade);
+			metallic = saturate(rmaos.g) * detailFade;
+			ao = lerp(1.0f, lerp(0.60f, 1.0f, saturate(rmaos.b)), detailFade);
+		}
+#		endif
 
-	const float3 sunDir = StreamLODSafeNormalize(SharedData::DirLightDirection.xyz, float3(0.0f, 0.0f, 1.0f));
-	const float ndotl = isFoliage
-		? saturate((dot(normalWS, sunDir) + 0.25f) / 1.25f)
-		: saturate(dot(normalWS, sunDir));
-	const float3 dirLightColor = StreamLODHost::EvaluateDirectionalLightColor();
+		// Directional snow mask for snowy Skyrim mountains, cliffs, rocks, and northern architecture.
+		// Strictly requires genuinely upward-facing normals (matching MATO falloffBias ~ 0.6-0.7) so
+		// vertical walls (normalWS.z <= 0.35) NEVER receive white snow even when STAT DNAM maxAngle is 80-120 deg!
+		float snowMask = 0.0f;
+		const bool hasDirSnow = ((matFlags & kMatFlagDirectionalSnow) != 0u) ||
+		                        ((input.InstanceFlags & kStaticInstFlagDirectionalSnow) != 0u);
+		if (hasDirSnow && SnowTintAndStr.w > 0.001f) {
+			const float snowCosThreshold = clamp(matSnowCosThreshold, 0.58f, 0.95f);
+			const float upward = saturate(normalWS.z);
+			const float slopeFactor = upward * saturate(input.VertexColor.a);
+			snowMask =
+				smoothstep(snowCosThreshold - 0.10f, min(0.99f, snowCosThreshold + 0.15f), slopeFactor) *
+				smoothstep(0.35f, 0.55f, upward) *
+				SnowTintAndStr.w;
+		}
 
-	float worldShadow = 0.0f;
-	float sunFogAtten = 1.0f;
-	float3 directLight = float3(0.0f, 0.0f, 0.0f);
-	float3 directSpecular = float3(0.0f, 0.0f, 0.0f);
+		float3 objWorkingAlbedo = StreamLODHost::AlbedoToWorking(rawAlbedo);
+#		if defined(LOD_BLENDING)
+		objWorkingAlbedo = pow(max(abs(objWorkingAlbedo), float3(1e-5f, 1e-5f, 1e-5f)), max(SharedData::lodBlendingSettings.LODObjectGamma, 0.01f)) *
+		                   SharedData::lodBlendingSettings.LODObjectBrightness;
+#		endif
+		float3 workingAlbedo = objWorkingAlbedo;
 
-	// Skip world-shadow, sun-fog attenuation, and GGX specular fetches/ALU on back-facing pixels.
-	[branch]
-	if (ndotl > 0.001f) {
-		worldShadow = ShadowSampling::GetWorldShadow(
-			input.WorldPosition.xyz,
-			StreamLODCameraPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz);
-#		if defined(EXP_HEIGHT_FOG)
-		if (worldShadow > 0.001f && SharedData::exponentialHeightFogSettings.enabled) {
-			sunFogAtten = ExponentialHeightFog::GetSunlightFogAttenuation(
+		const bool isFoliage = ((matFlags & kMatFlagFoliage) != 0u) || alphaTest;
+		const bool debugCellMode = (FogFarColorAndDebug.w > 0.5f);
+		const float3 absWorldPos = input.WorldPosition.xyz + StreamLODCameraPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz;
+
+		// M6 host parity: upgraded BDS / Simplicity of Snow projected snow + live SnowCover accumulation.
+		if (!debugCellMode) {
+			if (isFoliage && !hasDirSnow) {
+				StreamLODHost::ApplyDistantTreeSnowCover(
+					input.WorldPosition.xyz,
+					normalWS,
+					viewDist,
+					workingAlbedo,
+					roughness,
+					StreamLODGetEyeIndex(RenderFlags));
+			} else {
+				const float appliedSnow = StreamLODHost::ApplyDistantStaticSnowCover(
+					input.WorldPosition.xyz,
+					absWorldPos,
+					normalWS,
+					viewDist,
+					hasDirSnow,
+					snowMask,
+					workingAlbedo,
+					normalWS,
+					roughness,
+					SnowTintAndStr.rgb);
+				metallic = lerp(metallic, 0.0f, appliedSnow);
+			}
+		}
+
+		workingAlbedo *= ao;
+		float3 baseAlbedo = workingAlbedo * (1.0f - metallic * 0.75f);
+		float3 f0 = lerp(matColorScale.www, workingAlbedo, metallic);
+
+		// M6 host parity: open-sky weather rain wetness on roofs, cliffs, roads, bridges, and ruins.
+		if (!debugCellMode && !isFoliage) {
+			StreamLODHost::ApplyDistantWetness(
+				input.WorldPosition.xyz,
+				normalWS,
+				viewDist,
+				baseAlbedo,
+				roughness,
+				f0);
+		}
+
+		const float3 sunDir = StreamLODSafeNormalize(SharedData::DirLightDirection.xyz, float3(0.0f, 0.0f, 1.0f));
+		const float ndotl = isFoliage ? saturate((dot(normalWS, sunDir) + 0.25f) / 1.25f) : saturate(dot(normalWS, sunDir));
+		const float3 dirLightColor = StreamLODHost::EvaluateDirectionalLightColor();
+
+		float worldShadow = 0.0f;
+		float sunFogAtten = 1.0f;
+		float3 directLight = float3(0.0f, 0.0f, 0.0f);
+		float3 directSpecular = float3(0.0f, 0.0f, 0.0f);
+
+		// Skip world-shadow, sun-fog attenuation, and GGX specular fetches/ALU on back-facing pixels.
+		[branch] if (ndotl > 0.001f)
+		{
+			worldShadow = ShadowSampling::GetWorldShadow(
 				input.WorldPosition.xyz,
 				StreamLODCameraPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz);
+#		if defined(EXP_HEIGHT_FOG)
+			if (worldShadow > 0.001f && SharedData::exponentialHeightFogSettings.enabled) {
+				sunFogAtten = ExponentialHeightFog::GetSunlightFogAttenuation(
+					input.WorldPosition.xyz,
+					StreamLODCameraPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz);
+			}
+#		endif
+			const float3 litDir = dirLightColor * (worldShadow * sunFogAtten);
+			directLight = litDir * ndotl;
+
+			// Lightweight GGX direct sunlight specular so metallic Dwemer domes and roofs catch sunlight naturally.
+			[branch] if (!isFoliage && worldShadow > 0.001f)
+			{
+				const float3 viewDir = StreamLODSafeNormalize(-input.WorldPosition.xyz, float3(0.0f, 0.0f, 1.0f));
+				const float3 halfVec = StreamLODSafeNormalize(sunDir + viewDir, normalWS);
+				const float ndoth = saturate(dot(normalWS, halfVec));
+				const float ndotv = max(dot(normalWS, viewDir), 0.001f);
+				const float vdoth = saturate(dot(viewDir, halfVec));
+				const float r2 = max(roughness * roughness, 0.04f);
+				const float a2 = r2 * r2;
+				const float dDenom = ndoth * ndoth * (a2 - 1.0f) + 1.0f;
+				const float ggxD = a2 / (3.14159265f * max(dDenom * dDenom, 1e-5f));
+				const float kSpec = ((roughness + 1.0f) * (roughness + 1.0f)) * 0.125f;
+				const float ggxVis = 0.25f / max((ndotv * (1.0f - kSpec) + kSpec) * (ndotl * (1.0f - kSpec) + kSpec), 1e-5f);
+				const float3 fresnel = f0 + (1.0f - f0) * pow(saturate(1.0f - vdoth), 5.0f);
+				directSpecular = StreamLODSanitizeColor(litDir * (ggxD * ggxVis * ndotl) * fresnel);
+			}
+		}
+
+		const float3 ambientLight = StreamLODHost::EvaluateAmbientColor(normalWS, input.WorldPosition.xyz);
+		float3 litColor = (directLight + ambientLight) * baseAlbedo;
+
+#		if !defined(BATCHED_ARRAY)
+		// Real opaque GlowMap / OwnEmit window & rune emissive lighting (wave-uniform branch skips TexGlow on ~97% of pixels).
+		[branch] if (EmissiveColorAndMult.w > 0.0001f)
+		{
+			const bool hasGlowMap = (matFlags & kMatFlagHasGlowMap) != 0u;
+			float3 glowSample = float3(1.0f, 1.0f, 1.0f);
+			[branch] if (hasGlowMap)
+			{
+				const float3 glowTex = TexGlow.SampleGrad(AnisoWrapSampler, input.TexCoord, duv1, duv2).rgb;
+				glowSample = StreamLODHost::AlbedoToWorking(glowTex);
+			}
+			const float3 emitTint = StreamLODHost::AlbedoToWorking(saturate(EmissiveColorAndMult.rgb));
+			float emitScale = min(EmissiveColorAndMult.w, 4.0f);
+			if ((matFlags & kMatFlagExternalEmittance) != 0u) {
+				// External-emittance city windows brighten naturally at dusk/night and stay subtle in midday sun.
+				const float sunLum = dot(dirLightColor, float3(0.2126f, 0.7152f, 0.0722f));
+				const float nightFactor = saturate(1.0f - sunLum * 0.45f);
+				emitScale *= lerp(0.20f, 1.0f, nightFactor);
+			}
+			litColor += glowSample * emitTint * emitScale;
 		}
 #		endif
-		const float3 litDir = dirLightColor * (worldShadow * sunFogAtten);
-		directLight = litDir * ndotl;
-
-		// Lightweight GGX direct sunlight specular so metallic Dwemer domes and roofs catch sunlight naturally.
-		[branch]
-		if (!isFoliage && worldShadow > 0.001f) {
-			const float3 viewDir = StreamLODSafeNormalize(-input.WorldPosition.xyz, float3(0.0f, 0.0f, 1.0f));
-			const float3 halfVec = StreamLODSafeNormalize(sunDir + viewDir, normalWS);
-			const float ndoth = saturate(dot(normalWS, halfVec));
-			const float ndotv = max(dot(normalWS, viewDir), 0.001f);
-			const float vdoth = saturate(dot(viewDir, halfVec));
-			const float r2 = max(roughness * roughness, 0.04f);
-			const float a2 = r2 * r2;
-			const float dDenom = ndoth * ndoth * (a2 - 1.0f) + 1.0f;
-			const float ggxD = a2 / (3.14159265f * max(dDenom * dDenom, 1e-5f));
-			const float kSpec = ((roughness + 1.0f) * (roughness + 1.0f)) * 0.125f;
-			const float ggxVis = 0.25f / max((ndotv * (1.0f - kSpec) + kSpec) * (ndotl * (1.0f - kSpec) + kSpec), 1e-5f);
-			const float3 fresnel = f0 + (1.0f - f0) * pow(saturate(1.0f - vdoth), 5.0f);
-			directSpecular = StreamLODSanitizeColor(litDir * (ggxD * ggxVis * ndotl) * fresnel);
-		}
-	}
-
-	const float3 ambientLight = StreamLODHost::EvaluateAmbientColor(normalWS, input.WorldPosition.xyz);
-	float3 litColor = (directLight + ambientLight) * baseAlbedo;
-
-	// Real opaque GlowMap / OwnEmit window & rune emissive lighting (wave-uniform branch skips TexGlow on ~97% of pixels).
-	[branch]
-	if (EmissiveColorAndMult.w > 0.0001f) {
-		const bool hasGlowMap = (MaterialFlags & kMatFlagHasGlowMap) != 0u;
-		float3 glowSample = float3(1.0f, 1.0f, 1.0f);
-		[branch]
-		if (hasGlowMap) {
-			const float3 glowTex = TexGlow.SampleGrad(AnisoWrapSampler, input.TexCoord, duv1, duv2).rgb;
-			glowSample = StreamLODHost::AlbedoToWorking(glowTex);
-		}
-		const float3 emitTint = StreamLODHost::AlbedoToWorking(saturate(EmissiveColorAndMult.rgb));
-		float emitScale = min(EmissiveColorAndMult.w, 4.0f);
-		if ((MaterialFlags & kMatFlagExternalEmittance) != 0u) {
-			// External-emittance city windows brighten naturally at dusk/night and stay subtle in midday sun.
-			const float sunLum = dot(dirLightColor, float3(0.2126f, 0.7152f, 0.0722f));
-			const float nightFactor = saturate(1.0f - sunLum * 0.45f);
-			emitScale *= lerp(0.20f, 1.0f, nightFactor);
-		}
-		litColor += glowSample * emitTint * emitScale;
-	}
 
 #		if !defined(DEFERRED)
-	litColor += directSpecular;
+		litColor += directSpecular;
 
-	// Forward / water-reflection pass applies weather fog + Exponential Height Fog directly.
-	// Deferred passes intentionally omit fog here (matching Lighting.hlsl) because the host's
-	// post-deferred ViewAtmosphere / ISSAOComposite pass applies atmospheric fog once using depth.
-	const float3 fogColor = StreamLODHost::FogColorToWorking(input.FogData.rgb);
-	const float fogFactor = StreamLODHost::FogFactorToWorking(input.FogData.a);
+		// Forward / water-reflection pass applies weather fog + Exponential Height Fog directly.
+		// Deferred passes intentionally omit fog here (matching Lighting.hlsl) because the host's
+		// post-deferred ViewAtmosphere / ISSAOComposite pass applies atmospheric fog once using depth.
+		const float3 fogColor = StreamLODHost::FogColorToWorking(input.FogData.rgb);
+		const float fogFactor = StreamLODHost::FogFactorToWorking(input.FogData.a);
 
 #			if defined(EXP_HEIGHT_FOG)
-	if (SharedData::exponentialHeightFogSettings.enabled) {
-		const bool inReflection = (RenderFlags & 2u) != 0u;
-		const float4 screenPos = float4(
-			input.Position.xy * FrameBuffer::DynamicResolutionParams2.xy,
-			input.Position.z,
-			1.0f);
-		const float4 expFog = inReflection
-			? ExponentialHeightFog::GetExponentialHeightFogNoVolumetric(
-				input.WorldPosition.xyz, StreamLODCameraPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz, fogColor, screenPos)
-			: ExponentialHeightFog::GetExponentialHeightFog(
-				input.WorldPosition.xyz, StreamLODCameraPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz, fogColor, screenPos);
+		if (SharedData::exponentialHeightFogSettings.enabled) {
+			const bool inReflection = (RenderFlags & 2u) != 0u;
+			const float4 screenPos = float4(
+				input.Position.xy * FrameBuffer::DynamicResolutionParams2.xy,
+				input.Position.z,
+				1.0f);
+			const float4 expFog = inReflection ? ExponentialHeightFog::GetExponentialHeightFogNoVolumetric(
+													 input.WorldPosition.xyz, StreamLODCameraPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz, fogColor, screenPos) :
+			                                     ExponentialHeightFog::GetExponentialHeightFog(
+													 input.WorldPosition.xyz, StreamLODCameraPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz, fogColor, screenPos);
 
-		if (!ExponentialHeightFog::ShouldDisableVanillaFog()) {
+			if (!ExponentialHeightFog::ShouldDisableVanillaFog()) {
+				litColor = lerp(litColor, fogColor, fogFactor);
+			}
+			litColor = lerp(litColor, expFog.rgb, expFog.w);
+		} else {
 			litColor = lerp(litColor, fogColor, fogFactor);
 		}
-		litColor = lerp(litColor, expFog.rgb, expFog.w);
-	} else {
-		litColor = lerp(litColor, fogColor, fogFactor);
-	}
 #			else
-	litColor = lerp(litColor, fogColor, fogFactor);
+		litColor = lerp(litColor, fogColor, fogFactor);
 #			endif
 #		endif
 
-	psout.Diffuse = float4(StreamLODSanitizeColor(StreamLODHost::EncodeScene(StreamLODSanitizeColor(litColor))), 1.0f);
+		psout.Diffuse = float4(StreamLODSanitizeColor(StreamLODHost::EncodeScene(StreamLODSanitizeColor(litColor))), 1.0f);
 
 #		if defined(DEFERRED)
-	psout.MotionVector = StreamLODSanitizeFloat2(MotionBlur::GetSSMotionVector(
-		input.WorldPosition,
-		input.PreviousWorldPosition));
+		psout.MotionVector = StreamLODSanitizeFloat2(MotionBlur::GetSSMotionVector(
+			input.WorldPosition,
+			input.PreviousWorldPosition));
 
-	const float3 normalVS = StreamLODSafeNormalize(StreamLODWorldToView(normalWS, false, StreamLODGetEyeIndex(RenderFlags)), float3(0.0f, 0.0f, -1.0f));
-	psout.NormalRoughness = float4(StreamLODSanitizeFloat2(GBuffer::EncodeNormal(normalVS)), saturate(1.0f - roughness), 1.0f);
-	psout.Albedo = float4(StreamLODSanitizeColor(baseAlbedo), 1.0f);
-	psout.Specular = float4(StreamLODSanitizeColor(StreamLODHost::EncodeScene(directSpecular)), 1.0f);
-	psout.Reflectance = float4(StreamLODSanitizeColor(f0), 1.0f);
+		const float3 normalVS = StreamLODSafeNormalize(StreamLODWorldToView(normalWS, false, StreamLODGetEyeIndex(RenderFlags)), float3(0.0f, 0.0f, -1.0f));
+		psout.NormalRoughness = float4(StreamLODSanitizeFloat2(GBuffer::EncodeNormal(normalVS)), saturate(1.0f - roughness), 1.0f);
+		psout.Albedo = float4(StreamLODSanitizeColor(baseAlbedo), 1.0f);
+		psout.Specular = float4(StreamLODSanitizeColor(StreamLODHost::EncodeScene(directSpecular)), 1.0f);
+		psout.Reflectance = float4(StreamLODSanitizeColor(f0), 1.0f);
 
-	const float3 ambientContribution = StreamLODSanitizeColor(ambientLight * baseAlbedo);
-	const float masksZ = StreamLODSanitizeScalar(Color::RGBToYCoCg(ambientContribution).x, 0.0f);
-	psout.Masks = float4(0.0f, 0.0f, masksZ, 1.0f);
-	psout.Masks2 = float4(0.0f, 0.0f, 0.0f, 1.0f);
+		const float3 ambientContribution = StreamLODSanitizeColor(ambientLight * baseAlbedo);
+		const float masksZ = StreamLODSanitizeScalar(Color::RGBToYCoCg(ambientContribution).x, 0.0f);
+		psout.Masks = float4(0.0f, 0.0f, masksZ, 1.0f);
+		psout.Masks2 = float4(0.0f, 0.0f, 0.0f, 1.0f);
 #		endif
 
-	return psout;
-}
+		return psout;
+	}
 
-#	endif // DEPTH_ONLY
+#	endif  // DEPTH_ONLY
 
-#endif // PSHADER
+#endif  // PSHADER

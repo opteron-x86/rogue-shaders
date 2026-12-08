@@ -70,20 +70,18 @@ public:
 		return {
 			T("feature.stream_lod.description",
 				"Runtime GPU-driven streaming LOD engine replacing offline tree, terrain, and object LOD with live on-demand instancing, octahedral impostors, and virtual texturing."),
-			{
-				T("feature.stream_lod.key_feature_1", "Zero offline LOD generation: automatically adapts to your active load order with persistent disk caching"),
+			{ T("feature.stream_lod.key_feature_1", "Zero offline LOD generation: automatically adapts to your active load order with persistent disk caching"),
 				T("feature.stream_lod.key_feature_2", "Seamless distant terrain, 3D + octahedral trees, static architecture/mountains, distant night lights, and waterfalls"),
 				T("feature.stream_lod.key_feature_3", "Automatic VRAM-aware quality presets with GPU frustum, active-cell handoff, and Hi-Z occlusion culling"),
-				T("feature.stream_lod.key_feature_4", "Full lighting, weather fog, snow cover, wetness, Terrain Shadows, Seasons of Skyrim, and water reflection integration")
-			}
+				T("feature.stream_lod.key_feature_4", "Full lighting, weather fog, snow cover, wetness, Terrain Shadows, Seasons of Skyrim, and water reflection integration") }
 		};
 	}
 
 	enum class ImpostorQuality : uint32_t
 	{
-		Performance = 0, // 256x256 sheet, 6x6 grid (~0.21 MB/tree)
-		Balanced = 1,    // 512x512 sheet, 8x8 grid (~0.85 MB/tree) [Default]
-		High = 2         // 1024x1024 sheet, 12x12 grid (~3.33 MB/tree)
+		Performance = 0,  // 256x256 sheet, 6x6 grid (~0.21 MB/tree)
+		Balanced = 1,     // 512x512 sheet, 8x8 grid (~0.85 MB/tree) [Default]
+		High = 2          // 1024x1024 sheet, 12x12 grid (~3.33 MB/tree)
 	};
 
 	enum class TreeLodVisualMode : uint32_t
@@ -103,23 +101,23 @@ public:
 		bool SuppressVanillaTreeLOD = true;
 		bool EnableBosSwaps = true;
 		bool EnableDepthPrepass = true;
-		uint32_t DepthPrepassMode = 2u; // 0 = Off, 1 = Terrain & Trees, 2 = Terrain + Trees + Large Occluders, 3 = Full (All Statics + Early-Z EQUAL; doubles StaticDepth draws)
+		uint32_t DepthPrepassMode = 2u;  // 0 = Off, 1 = Terrain & Trees, 2 = Terrain + Trees + Large Occluders, 3 = Full (All Statics + Early-Z EQUAL; doubles StaticDepth draws)
 		uint32_t ImpostorQualityPreset = static_cast<uint32_t>(ImpostorQuality::Balanced);
-		uint32_t MaxImpostorSlices = 512u; // 0 = Unlimited (up to 2048)
+		uint32_t MaxImpostorSlices = 512u;  // 0 = Unlimited (up to 2048)
 		uint32_t MaxBakesPerFrame = 2u;
 		bool PrewarmCurrentWorldspace = false;
 		float MinTreeSpan = 200.0f;
 		float ImpostorAlphaCutoff = 0.35f;
 		float ImpostorParallaxStrength = 0.65f;
 		float ImpostorFadeInSeconds = 0.35f;
-		float ActiveCellFadeSeconds = 0.35f; // Smooth screen-door fade-out across 5x5 cell handoff (0 = instant)
+		float ActiveCellFadeSeconds = 0.35f;  // Smooth screen-door fade-out across 5x5 cell handoff (0 = instant)
 
 		// Milestone 1b — Tier-0 Near-Ring 3D Tree Mesh LOD (5-12 cells)
 		bool EnableTree3DMeshes = true;
-		float Tree3DMaxDistance = 28000.0f; // 0 = Unlimited (full MaxRenderDistance)
+		float Tree3DMaxDistance = 28000.0f;  // 0 = Unlimited (full MaxRenderDistance)
 		float Tree3DFadeWidth = 4096.0f;
 		float Tree3DTriangleRatio = 0.35f;
-		uint32_t MaxTree3DModels = 96u; // 0 = Unlimited (all unique models in active worldspace)
+		uint32_t MaxTree3DModels = 96u;  // 0 = Unlimited (all unique models in active worldspace)
 		bool RenderTree3DInReflections = false;
 
 		// Phase 2A — Stochastic Deferred 2D Gaussian Surfel Foliage LODs & Shared World Scene Proxy
@@ -136,26 +134,26 @@ public:
 		bool SuppressVanillaTerrainLOD = true;
 		bool EnableTerrainRvt = true;
 		bool EnableNearTerrainRvt = true;
-		bool EnableDistantWater = false; // Keep false while native BSWaterShader distant water is active
-		uint32_t TerrainClipmapGridSize = 256u; // 128 (Compact), 256 (Balanced), 512 (High)
-		uint32_t TerrainMacroAtlasMode = 0u;    // 0 = Auto (4096 large / 2048 small), 1 = 2048, 2 = 4096, 3 = Off
+		bool EnableDistantWater = false;         // Keep false while native BSWaterShader distant water is active
+		uint32_t TerrainClipmapGridSize = 256u;  // 128 (Compact), 256 (Balanced), 512 (High)
+		uint32_t TerrainMacroAtlasMode = 0u;     // 0 = Auto (4096 large / 2048 small), 1 = 2048, 2 = 4096, 3 = Off
 		uint32_t TerrainRvtBakesPerFrame = 6u;
 		uint32_t TerrainRvtPageCount = 256u;
-		uint32_t TerrainNearRvtResolution = 256u; // 256 (Balanced) or 512 (High, 8u/texel)
+		uint32_t TerrainNearRvtResolution = 256u;  // 256 (Balanced) or 512 (High, 8u/texel)
 		uint32_t TerrainNearRvtPageCount = 96u;
 		float TerrainMicroDetailStrength = 0.55f;
 
 		// Milestone 3/4 — GPU-Instanced Static Object LOD (Mountains, Rocks, Architecture)
 		bool EnableStaticObjectLOD = true;
 		bool SuppressVanillaObjectLOD = true;
-		uint32_t MaxStaticModels = 1024u;          // 0 = Unlimited (up to 4096 unique static variants in LRU pool)
-		float StaticTriangleRatio = 0.85f;         // Balanced Near LOD0 triangle budget default
-		float StaticFarLodDistance = 22000.0f;     // Distance beyond which static meshes use Mid LOD1 (0 = Off)
-		float StaticFarLodRatio = 0.30f;           // Triangle budget for Mid LOD1 index buffer (0.10..1.0)
-		float StaticUltraFarLodDistance = 65000.0f;// Distance beyond which static meshes use Ultra-Far LOD2 (0 = Off)
-		float StaticUltraFarLodRatio = 0.12f;      // Triangle budget for Ultra-Far LOD2 index buffer (0.05..0.60)
-		float StaticOccluderMinRadius = 384.0f;    // Min world boundRadius (units) for Occluder-Only StaticDepth (Mode 2)
-		float StaticMaxDistance = 0.0f;            // 0 = Unlimited (full MaxRenderDistance)
+		uint32_t MaxStaticModels = 1024u;            // 0 = Unlimited (up to 4096 unique static variants in LRU pool)
+		float StaticTriangleRatio = 0.85f;           // Balanced Near LOD0 triangle budget default
+		float StaticFarLodDistance = 22000.0f;       // Distance beyond which static meshes use Mid LOD1 (0 = Off)
+		float StaticFarLodRatio = 0.30f;             // Triangle budget for Mid LOD1 index buffer (0.10..1.0)
+		float StaticUltraFarLodDistance = 65000.0f;  // Distance beyond which static meshes use Ultra-Far LOD2 (0 = Off)
+		float StaticUltraFarLodRatio = 0.12f;        // Triangle budget for Ultra-Far LOD2 index buffer (0.05..0.60)
+		float StaticOccluderMinRadius = 384.0f;      // Min world boundRadius (units) for Occluder-Only StaticDepth (Mode 2)
+		float StaticMaxDistance = 0.0f;              // 0 = Unlimited (full MaxRenderDistance)
 		float StaticMinPixelSize = 3.5f;
 		bool PreferAuthoredStaticLod = false;
 		bool RenderStaticsInReflections = false;
@@ -171,19 +169,19 @@ public:
 		float DistantVfxAlpha = 1.0f;
 
 		// Milestone 6 — Cities, Partial-LAND Borderlands, TerrainShadows, Seasons & 3D World Map
-		bool EnableChildWorldspaceParentLOD = true;       // Composite parent worldspace LOD inside walled cities (Solitude/Whiterun/etc.)
-		bool EnableCoverageAwareVanillaSuppression = true;// Preserve borderland .btr/.bto/.btt outside StreamLOD LAND (Beyond Skyrim: Bruma)
-		bool EnableLiveTerrainShadowsFeed = true;         // Feed M2 16-bit heightmap directly into TerrainShadows (zero .dds files!)
-		bool PreferLiveTerrainShadowsOverDisk = false;    // Override existing disk heightmaps with StreamLOD live heightmap
-		bool EnableSeasonsOfSkyrim = true;                // Apply runtime po3_SeasonsOfSkyrim tree/static/terrain swaps
-		uint32_t SeasonOverride = 0u;                     // 0=Auto (Calendar), 1=Spring, 2=Summer, 3=Autumn, 4=Winter
-		bool EnableWorldMapLOD = false;                   // Opt-in: render M2 CDLOD + 4K Macro Atlas in 3D World Map (preserves authored map mods by default)
+		bool EnableChildWorldspaceParentLOD = true;         // Composite parent worldspace LOD inside walled cities (Solitude/Whiterun/etc.)
+		bool EnableCoverageAwareVanillaSuppression = true;  // Preserve borderland .btr/.bto/.btt outside StreamLOD LAND (Beyond Skyrim: Bruma)
+		bool EnableLiveTerrainShadowsFeed = true;           // Feed M2 16-bit heightmap directly into TerrainShadows (zero .dds files!)
+		bool PreferLiveTerrainShadowsOverDisk = false;      // Override existing disk heightmaps with StreamLOD live heightmap
+		bool EnableSeasonsOfSkyrim = true;                  // Apply runtime po3_SeasonsOfSkyrim tree/static/terrain swaps
+		uint32_t SeasonOverride = 0u;                       // 0=Auto (Calendar), 1=Spring, 2=Summer, 3=Autumn, 4=Winter
+		bool EnableWorldMapLOD = false;                     // Opt-in: render M2 CDLOD + 4K Macro Atlas in 3D World Map (preserves authored map mods by default)
 
 		// Experimental — Distant Grass LOD (off by default)
 		bool EnableDistantGrassLOD = false;
-		bool PreferGrassCacheCgid = true;                 // Auto-stream Data/Grass/*.cgid cells when installed, procedural fallback otherwise
+		bool PreferGrassCacheCgid = true;  // Auto-stream Data/Grass/*.cgid cells when installed, procedural fallback otherwise
 		float DistantGrassMaxDistance = 28000.0f;
-		float DistantGrassMinDistanceOverride = 0.0f;     // 0 = Auto-align with GrassOptimizations / INI fGrassStartFadeDistance
+		float DistantGrassMinDistanceOverride = 0.0f;  // 0 = Auto-align with GrassOptimizations / INI fGrassStartFadeDistance
 		float DistantGrassDensity = 1.0f;
 		float DistantGrassHeightScale = 1.0f;
 		float DistantGrassWindStrength = 1.0f;
@@ -203,18 +201,23 @@ public:
 		float MinPixelSize = 1.5f;
 		float OcclusionBias = 0.001f;
 
+		// Native DX11 Multi-Draw Consolidation
+		bool EnableOpaqueDepthCompaction = true;
+		bool EnableZeroInstanceDrawSkip = true;
+		bool EnableMaterialArrayBatching = true;
+
 		// Render pass integration
 		bool EnableReflectionsPass = true;
 
 		// Adaptive LOD (opt-in zero-stutter per-frame quality governor)
 		bool EnableAdaptiveLOD = false;
-		uint32_t AdaptiveLodMode = 0u;      // 0 = Target FPS (with CPU-bound guard), 1 = Target GPU Budget (ms)
-		float AdaptiveTargetFps = 60.0f;    // Target total FPS in mode 0
-		float AdaptiveTargetGpuMs = 3.0f;   // Target Dynamic LOD GPU budget (ms) in mode 1
-		bool AdaptiveLodAggressive = false; // Allow trimming max horizon distances below 40% floor
+		uint32_t AdaptiveLodMode = 0u;       // 0 = Target FPS (with CPU-bound guard), 1 = Target GPU Budget (ms)
+		float AdaptiveTargetFps = 60.0f;     // Target total FPS in mode 0
+		float AdaptiveTargetGpuMs = 3.0f;    // Target Dynamic LOD GPU budget (ms) in mode 1
+		bool AdaptiveLodAggressive = false;  // Allow trimming max horizon distances below 40% floor
 
 		// Disk cache management
-		uint32_t CacheMaxSizeGB = 8u;       // Automatic LRU DDC disk limit in GB (0 = Unlimited)
+		uint32_t CacheMaxSizeGB = 8u;  // Automatic LRU DDC disk limit in GB (0 = Unlimited)
 	};
 
 	Settings settings{};
@@ -319,15 +322,15 @@ private:
 	// Constant buffer shared byte-for-byte with `StreamLODTest.hlsl`, `TreeImpostor.hlsl`, & `Tree3D.hlsl` (`cbuffer RenderParams : register(b0)`).
 	struct alignas(16) RenderParamsCB
 	{
-		float fogNearColor[4]{};    // rgb = near fog color, w = fogValid (0/1)
-		float fogFarColor[4]{};     // rgb = far fog color, w = debugColorByCell (0/1)
-		float fogParam[4]{};        // x = near/(far-near), y = 1/(far-near), z = fogPower, w = fogMax
+		float fogNearColor[4]{};  // rgb = near fog color, w = fogValid (0/1)
+		float fogFarColor[4]{};   // rgb = far fog color, w = debugColorByCell (0/1)
+		float fogParam[4]{};      // x = near/(far-near), y = 1/(far-near), z = fogPower, w = fogMax
 		int32_t activeGridOriginX = 0;
 		int32_t activeGridOriginY = 0;
 		uint32_t activeGridLength = 0u;
-		uint32_t flags = 0u;        // bit 0 = reverseZ, bit 1 = inReflection, bit 2 = eyeRight (VR stereo)
-		float impostorTuning[4]{};  // x = alphaCutoff, y = parallaxStrength, z = fadeInSeconds, w = sheetResolution
-		float crossFadeParams[4]{}; // x = fadeStart, y = invFadeWidth (0=off), z = fadeEnd, w = unused
+		uint32_t flags = 0u;         // bit 0 = reverseZ, bit 1 = inReflection, bit 2 = eyeRight (VR stereo)
+		float impostorTuning[4]{};   // x = alphaCutoff, y = parallaxStrength, z = fadeInSeconds, w = sheetResolution
+		float crossFadeParams[4]{};  // x = fadeStart, y = invFadeWidth (0=off), z = fadeEnd, w = unused
 		float currentTimer = 0.0f;
 		uint32_t ditherFrameCount = 0u;
 		float timingReserved[2]{};
@@ -461,7 +464,7 @@ private:
 	struct CellAttachState
 	{
 		float attachTime = 0.0f;
-		float readyTime = -1.0f; // <0 while waiting for live BSFadeNode 3D models to finish loading & fading in
+		float readyTime = -1.0f;  // <0 while waiting for live BSFadeNode 3D models to finish loading & fading in
 	};
 
 	struct ActiveCellFadeState

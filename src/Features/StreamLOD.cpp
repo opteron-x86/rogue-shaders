@@ -110,6 +110,9 @@ inline void to_json(nlohmann::json& j, const StreamLOD::Settings& s)
 		{ "MaxRenderDistance", s.MaxRenderDistance },
 		{ "MinPixelSize", s.MinPixelSize },
 		{ "OcclusionBias", s.OcclusionBias },
+		{ "EnableOpaqueDepthCompaction", s.EnableOpaqueDepthCompaction },
+		{ "EnableZeroInstanceDrawSkip", s.EnableZeroInstanceDrawSkip },
+		{ "EnableMaterialArrayBatching", s.EnableMaterialArrayBatching },
 		{ "EnableReflectionsPass", s.EnableReflectionsPass },
 		{ "EnableAdaptiveLOD", s.EnableAdaptiveLOD },
 		{ "AdaptiveLodMode", s.AdaptiveLodMode },
@@ -136,13 +139,11 @@ inline void from_json(const nlohmann::json& j, StreamLOD::Settings& s)
 	read("Enabled", s.Enabled, def.Enabled);
 	const bool hasExplicitPreset = j.is_object() && j.contains("QualityPreset") && !j["QualityPreset"].is_null();
 	const bool hasLegacyTuning = j.is_object() &&
-		(j.contains("TerrainClipmapGridSize") || j.contains("MaxStaticModels") || j.contains("Tree3DMaxDistance"));
+	                             (j.contains("TerrainClipmapGridSize") || j.contains("MaxStaticModels") || j.contains("Tree3DMaxDistance"));
 	if (hasExplicitPreset) {
 		read("QualityPreset", s.QualityPreset, def.QualityPreset);
 	} else {
-		s.QualityPreset = hasLegacyTuning
-			? static_cast<uint32_t>(streamlod::QualityPreset::Custom)
-			: def.QualityPreset;
+		s.QualityPreset = hasLegacyTuning ? static_cast<uint32_t>(streamlod::QualityPreset::Custom) : def.QualityPreset;
 	}
 	read("EnableTreeImpostors", s.EnableTreeImpostors, def.EnableTreeImpostors);
 	read("SuppressVanillaTreeLOD", s.SuppressVanillaTreeLOD, def.SuppressVanillaTreeLOD);
@@ -229,6 +230,9 @@ inline void from_json(const nlohmann::json& j, StreamLOD::Settings& s)
 	read("MaxRenderDistance", s.MaxRenderDistance, def.MaxRenderDistance);
 	read("MinPixelSize", s.MinPixelSize, def.MinPixelSize);
 	read("OcclusionBias", s.OcclusionBias, def.OcclusionBias);
+	read("EnableOpaqueDepthCompaction", s.EnableOpaqueDepthCompaction, def.EnableOpaqueDepthCompaction);
+	read("EnableZeroInstanceDrawSkip", s.EnableZeroInstanceDrawSkip, def.EnableZeroInstanceDrawSkip);
+	read("EnableMaterialArrayBatching", s.EnableMaterialArrayBatching, def.EnableMaterialArrayBatching);
 	read("EnableReflectionsPass", s.EnableReflectionsPass, def.EnableReflectionsPass);
 	read("EnableAdaptiveLOD", s.EnableAdaptiveLOD, def.EnableAdaptiveLOD);
 	read("AdaptiveLodMode", s.AdaptiveLodMode, def.AdaptiveLodMode);
@@ -240,192 +244,190 @@ inline void from_json(const nlohmann::json& j, StreamLOD::Settings& s)
 
 namespace
 {
-constexpr uint32_t kRenderFlagReverseZ = 1u << 0;
-constexpr uint32_t kRenderFlagInReflection = 1u << 1;
-constexpr uint32_t kEnableParentPollIntervalFrames = 15u;
-constexpr uint32_t kAutotestPollIntervalFrames = 15u;
+	constexpr uint32_t kRenderFlagReverseZ = 1u << 0;
+	constexpr uint32_t kRenderFlagInReflection = 1u << 1;
+	constexpr uint32_t kEnableParentPollIntervalFrames = 15u;
+	constexpr uint32_t kAutotestPollIntervalFrames = 15u;
 
-void ClampStreamLODSettings(StreamLOD::Settings& s)
-{
-	s.QualityPreset = std::min(s.QualityPreset, static_cast<uint32_t>(streamlod::QualityPreset::Custom));
-	s.TestInstanceCount = std::clamp(s.TestInstanceCount, 100u, 250000u);
-	// 0 = Unlimited on MaxImpostorSlices, Tree3DMaxDistance, MaxTree3DModels, MaxStaticModels, and StaticMaxDistance.
-	if (s.MaxImpostorSlices != 0u) {
-		s.MaxImpostorSlices = std::clamp(s.MaxImpostorSlices, 64u, 2048u);
-	}
-	s.MaxBakesPerFrame = std::clamp(s.MaxBakesPerFrame, 1u, 8u);
-	s.DepthPrepassMode = std::min(s.DepthPrepassMode, 3u);
-	s.ImpostorQualityPreset = std::min(s.ImpostorQualityPreset, 2u);
-	s.ActiveCellFadeSeconds = std::clamp(s.ActiveCellFadeSeconds, 0.0f, 1.5f);
-	if (s.Tree3DMaxDistance > 0.0f) {
-		s.Tree3DMaxDistance = std::clamp(s.Tree3DMaxDistance, 8192.0f, 80000.0f);
-	} else {
-		s.Tree3DMaxDistance = 0.0f;
-	}
-	s.Tree3DFadeWidth = std::clamp(s.Tree3DFadeWidth, 512.0f, 16384.0f);
-	s.Tree3DTriangleRatio = std::clamp(s.Tree3DTriangleRatio, 0.15f, 1.0f);
-	if (s.MaxTree3DModels != 0u) {
-		s.MaxTree3DModels = std::clamp(s.MaxTree3DModels, 16u, 512u);
-	}
-	s.TreeFarLodMode = std::min(s.TreeFarLodMode, static_cast<uint32_t>(StreamLOD::TreeLodVisualMode::HybridMeshPlusSurfels));
-	s.SurfelBudgetPerTree = std::clamp(s.SurfelBudgetPerTree, 64u, 512u);
-	s.SurfelScale = std::clamp(s.SurfelScale, 0.5f, 2.0f);
-	s.SurfelAlphaBoost = std::clamp(s.SurfelAlphaBoost, 0.6f, 2.0f);
-	s.WorldSceneProxyRadius = std::clamp(s.WorldSceneProxyRadius, 16384.0f, 160000.0f);
-	s.TerrainClipmapGridSize = (s.TerrainClipmapGridSize >= 384u)
-		? 512u
-		: ((s.TerrainClipmapGridSize >= 192u) ? 256u : 128u);
-	s.TerrainMacroAtlasMode = std::min(s.TerrainMacroAtlasMode, 3u);
-	s.TerrainRvtBakesPerFrame = std::clamp(s.TerrainRvtBakesPerFrame, 1u, 16u);
-	s.TerrainRvtPageCount = std::clamp(s.TerrainRvtPageCount, 32u, 512u);
-	s.TerrainNearRvtResolution = (s.TerrainNearRvtResolution >= 384u) ? 512u : 256u;
-	s.TerrainNearRvtPageCount = std::clamp(s.TerrainNearRvtPageCount, 32u, 256u);
-	s.TerrainMicroDetailStrength = std::clamp(s.TerrainMicroDetailStrength, 0.0f, 1.5f);
-	if (s.MaxStaticModels != 0u) {
-		s.MaxStaticModels = std::clamp(s.MaxStaticModels, 32u, 4096u);
-	}
-	s.StaticTriangleRatio = std::clamp(s.StaticTriangleRatio, 0.10f, 1.0f);
-	if (s.StaticFarLodDistance > 0.0f) {
-		s.StaticFarLodDistance = std::clamp(s.StaticFarLodDistance, 8192.0f, 160000.0f);
-	} else {
-		s.StaticFarLodDistance = 0.0f;
-	}
-	s.StaticFarLodRatio = std::clamp(s.StaticFarLodRatio, 0.10f, 1.0f);
-	if (s.StaticUltraFarLodDistance > 0.0f) {
-		s.StaticUltraFarLodDistance = std::clamp(s.StaticUltraFarLodDistance, 16384.0f, 262144.0f);
-	} else {
-		s.StaticUltraFarLodDistance = 0.0f;
-	}
-	s.StaticUltraFarLodRatio = std::clamp(s.StaticUltraFarLodRatio, 0.05f, 0.60f);
-	s.StaticOccluderMinRadius = std::clamp(s.StaticOccluderMinRadius, 64.0f, 4096.0f);
-	if (s.StaticMaxDistance > 0.0f) {
-		s.StaticMaxDistance = std::clamp(s.StaticMaxDistance, 8192.0f, 524288.0f);
-	} else {
-		s.StaticMaxDistance = 0.0f;
-	}
-	s.StaticMinPixelSize = std::clamp(s.StaticMinPixelSize, 0.0f, 16.0f);
-	s.DistantLightsMaxDistance = std::clamp(s.DistantLightsMaxDistance, 8192.0f, 524288.0f);
-	s.DistantLightsIntensity = std::clamp(s.DistantLightsIntensity, 0.0f, 4.0f);
-	s.DistantLightsSize = std::clamp(s.DistantLightsSize, 0.25f, 3.0f);
-	s.DistantVfxMaxDistance = std::clamp(s.DistantVfxMaxDistance, 8192.0f, 524288.0f);
-	s.DistantVfxAlpha = std::clamp(s.DistantVfxAlpha, 0.0f, 2.0f);
-	s.SeasonOverride = std::min(s.SeasonOverride, 4u);
-	s.DistantGrassMaxDistance = std::clamp(s.DistantGrassMaxDistance, 8192.0f, 64000.0f);
-	if (s.DistantGrassMinDistanceOverride > 0.0f) {
-		s.DistantGrassMinDistanceOverride = std::clamp(s.DistantGrassMinDistanceOverride, 2048.0f, 24000.0f);
-	} else {
-		s.DistantGrassMinDistanceOverride = 0.0f;
-	}
-	s.DistantGrassDensity = std::clamp(s.DistantGrassDensity, 0.25f, 2.0f);
-	s.DistantGrassHeightScale = std::clamp(s.DistantGrassHeightScale, 0.5f, 2.0f);
-	s.DistantGrassWindStrength = std::clamp(s.DistantGrassWindStrength, 0.0f, 2.0f);
-	s.MaxRenderDistance = std::clamp(s.MaxRenderDistance, 8192.0f, 524288.0f);
-	s.AdaptiveLodMode = std::min(s.AdaptiveLodMode, 1u);
-	s.AdaptiveTargetFps = std::clamp(s.AdaptiveTargetFps, 30.0f, 240.0f);
-	s.AdaptiveTargetGpuMs = std::clamp(s.AdaptiveTargetGpuMs, 0.5f, 12.0f);
-	s.CacheMaxSizeGB = std::min(s.CacheMaxSizeGB, 64u);
-}
-
-std::string ToLowerAsciiStr(std::string_view sv)
-{
-	std::string out(sv);
-	for (char& c : out) {
-		c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-	}
-	return out;
-}
-
-std::string StripEssSuffix(std::string name)
-{
-	if (name.size() >= 4u && ToLowerAsciiStr(std::string_view(name).substr(name.size() - 4u)) == ".ess") {
-		name.resize(name.size() - 4u);
-	}
-	return name;
-}
-
-std::string SanitizeFilenameToken(std::string_view sv)
-{
-	std::string out;
-	out.reserve(sv.size());
-	for (unsigned char c : sv) {
-		if (std::isalnum(c) || c == '_' || c == '-') {
-			out.push_back(static_cast<char>(c));
-		} else {
-			out.push_back('_');
-		}
-	}
-	if (out.empty()) {
-		out = "step";
-	}
-	return out;
-}
-
-bool WriteJsonFileAtomic(const std::filesystem::path& path, const json& doc)
-{
-	std::error_code ec;
-	if (path.has_parent_path()) {
-		std::filesystem::create_directories(path.parent_path(), ec);
-	}
-	std::filesystem::path tmp = path;
-	tmp += ".tmp";
+	void ClampStreamLODSettings(StreamLOD::Settings& s)
 	{
-		std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
-		if (!ofs.is_open()) {
-			return false;
+		s.QualityPreset = std::min(s.QualityPreset, static_cast<uint32_t>(streamlod::QualityPreset::Custom));
+		s.TestInstanceCount = std::clamp(s.TestInstanceCount, 100u, 250000u);
+		// 0 = Unlimited on MaxImpostorSlices, Tree3DMaxDistance, MaxTree3DModels, MaxStaticModels, and StaticMaxDistance.
+		if (s.MaxImpostorSlices != 0u) {
+			s.MaxImpostorSlices = std::clamp(s.MaxImpostorSlices, 64u, 2048u);
 		}
-		const std::string text = doc.dump(2);
-		ofs.write(text.data(), static_cast<std::streamsize>(text.size()));
-		ofs.flush();
-		if (!ofs.good()) {
-			return false;
+		s.MaxBakesPerFrame = std::clamp(s.MaxBakesPerFrame, 1u, 8u);
+		s.DepthPrepassMode = std::min(s.DepthPrepassMode, 3u);
+		s.ImpostorQualityPreset = std::min(s.ImpostorQualityPreset, 2u);
+		s.ActiveCellFadeSeconds = std::clamp(s.ActiveCellFadeSeconds, 0.0f, 1.5f);
+		if (s.Tree3DMaxDistance > 0.0f) {
+			s.Tree3DMaxDistance = std::clamp(s.Tree3DMaxDistance, 8192.0f, 80000.0f);
+		} else {
+			s.Tree3DMaxDistance = 0.0f;
 		}
+		s.Tree3DFadeWidth = std::clamp(s.Tree3DFadeWidth, 512.0f, 16384.0f);
+		s.Tree3DTriangleRatio = std::clamp(s.Tree3DTriangleRatio, 0.15f, 1.0f);
+		if (s.MaxTree3DModels != 0u) {
+			s.MaxTree3DModels = std::clamp(s.MaxTree3DModels, 16u, 512u);
+		}
+		s.TreeFarLodMode = std::min(s.TreeFarLodMode, static_cast<uint32_t>(StreamLOD::TreeLodVisualMode::HybridMeshPlusSurfels));
+		s.SurfelBudgetPerTree = std::clamp(s.SurfelBudgetPerTree, 64u, 512u);
+		s.SurfelScale = std::clamp(s.SurfelScale, 0.5f, 2.0f);
+		s.SurfelAlphaBoost = std::clamp(s.SurfelAlphaBoost, 0.6f, 2.0f);
+		s.WorldSceneProxyRadius = std::clamp(s.WorldSceneProxyRadius, 16384.0f, 160000.0f);
+		s.TerrainClipmapGridSize = (s.TerrainClipmapGridSize >= 384u) ? 512u : ((s.TerrainClipmapGridSize >= 192u) ? 256u : 128u);
+		s.TerrainMacroAtlasMode = std::min(s.TerrainMacroAtlasMode, 3u);
+		s.TerrainRvtBakesPerFrame = std::clamp(s.TerrainRvtBakesPerFrame, 1u, 16u);
+		s.TerrainRvtPageCount = std::clamp(s.TerrainRvtPageCount, 32u, 512u);
+		s.TerrainNearRvtResolution = (s.TerrainNearRvtResolution >= 384u) ? 512u : 256u;
+		s.TerrainNearRvtPageCount = std::clamp(s.TerrainNearRvtPageCount, 32u, 256u);
+		s.TerrainMicroDetailStrength = std::clamp(s.TerrainMicroDetailStrength, 0.0f, 1.5f);
+		if (s.MaxStaticModels != 0u) {
+			s.MaxStaticModels = std::clamp(s.MaxStaticModels, 32u, 4096u);
+		}
+		s.StaticTriangleRatio = std::clamp(s.StaticTriangleRatio, 0.10f, 1.0f);
+		if (s.StaticFarLodDistance > 0.0f) {
+			s.StaticFarLodDistance = std::clamp(s.StaticFarLodDistance, 8192.0f, 160000.0f);
+		} else {
+			s.StaticFarLodDistance = 0.0f;
+		}
+		s.StaticFarLodRatio = std::clamp(s.StaticFarLodRatio, 0.10f, 1.0f);
+		if (s.StaticUltraFarLodDistance > 0.0f) {
+			s.StaticUltraFarLodDistance = std::clamp(s.StaticUltraFarLodDistance, 16384.0f, 262144.0f);
+		} else {
+			s.StaticUltraFarLodDistance = 0.0f;
+		}
+		s.StaticUltraFarLodRatio = std::clamp(s.StaticUltraFarLodRatio, 0.05f, 0.60f);
+		s.StaticOccluderMinRadius = std::clamp(s.StaticOccluderMinRadius, 64.0f, 4096.0f);
+		if (s.StaticMaxDistance > 0.0f) {
+			s.StaticMaxDistance = std::clamp(s.StaticMaxDistance, 8192.0f, 524288.0f);
+		} else {
+			s.StaticMaxDistance = 0.0f;
+		}
+		s.StaticMinPixelSize = std::clamp(s.StaticMinPixelSize, 0.0f, 16.0f);
+		s.DistantLightsMaxDistance = std::clamp(s.DistantLightsMaxDistance, 8192.0f, 524288.0f);
+		s.DistantLightsIntensity = std::clamp(s.DistantLightsIntensity, 0.0f, 4.0f);
+		s.DistantLightsSize = std::clamp(s.DistantLightsSize, 0.25f, 3.0f);
+		s.DistantVfxMaxDistance = std::clamp(s.DistantVfxMaxDistance, 8192.0f, 524288.0f);
+		s.DistantVfxAlpha = std::clamp(s.DistantVfxAlpha, 0.0f, 2.0f);
+		s.SeasonOverride = std::min(s.SeasonOverride, 4u);
+		s.DistantGrassMaxDistance = std::clamp(s.DistantGrassMaxDistance, 8192.0f, 64000.0f);
+		if (s.DistantGrassMinDistanceOverride > 0.0f) {
+			s.DistantGrassMinDistanceOverride = std::clamp(s.DistantGrassMinDistanceOverride, 2048.0f, 24000.0f);
+		} else {
+			s.DistantGrassMinDistanceOverride = 0.0f;
+		}
+		s.DistantGrassDensity = std::clamp(s.DistantGrassDensity, 0.25f, 2.0f);
+		s.DistantGrassHeightScale = std::clamp(s.DistantGrassHeightScale, 0.5f, 2.0f);
+		s.DistantGrassWindStrength = std::clamp(s.DistantGrassWindStrength, 0.0f, 2.0f);
+		s.MaxRenderDistance = std::clamp(s.MaxRenderDistance, 8192.0f, 524288.0f);
+		s.AdaptiveLodMode = std::min(s.AdaptiveLodMode, 1u);
+		s.AdaptiveTargetFps = std::clamp(s.AdaptiveTargetFps, 30.0f, 240.0f);
+		s.AdaptiveTargetGpuMs = std::clamp(s.AdaptiveTargetGpuMs, 0.5f, 12.0f);
+		s.CacheMaxSizeGB = std::min(s.CacheMaxSizeGB, 64u);
 	}
-	std::filesystem::rename(tmp, path, ec);
-	if (ec) {
-		ec.clear();
-		std::filesystem::remove(path, ec);
-		ec.clear();
+
+	std::string ToLowerAsciiStr(std::string_view sv)
+	{
+		std::string out(sv);
+		for (char& c : out) {
+			c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+		}
+		return out;
+	}
+
+	std::string StripEssSuffix(std::string name)
+	{
+		if (name.size() >= 4u && ToLowerAsciiStr(std::string_view(name).substr(name.size() - 4u)) == ".ess") {
+			name.resize(name.size() - 4u);
+		}
+		return name;
+	}
+
+	std::string SanitizeFilenameToken(std::string_view sv)
+	{
+		std::string out;
+		out.reserve(sv.size());
+		for (unsigned char c : sv) {
+			if (std::isalnum(c) || c == '_' || c == '-') {
+				out.push_back(static_cast<char>(c));
+			} else {
+				out.push_back('_');
+			}
+		}
+		if (out.empty()) {
+			out = "step";
+		}
+		return out;
+	}
+
+	bool WriteJsonFileAtomic(const std::filesystem::path& path, const json& doc)
+	{
+		std::error_code ec;
+		if (path.has_parent_path()) {
+			std::filesystem::create_directories(path.parent_path(), ec);
+		}
+		std::filesystem::path tmp = path;
+		tmp += ".tmp";
+		{
+			std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
+			if (!ofs.is_open()) {
+				return false;
+			}
+			const std::string text = doc.dump(2);
+			ofs.write(text.data(), static_cast<std::streamsize>(text.size()));
+			ofs.flush();
+			if (!ofs.good()) {
+				return false;
+			}
+		}
 		std::filesystem::rename(tmp, path, ec);
 		if (ec) {
-			std::filesystem::remove(tmp, ec);
-			return false;
+			ec.clear();
+			std::filesystem::remove(path, ec);
+			ec.clear();
+			std::filesystem::rename(tmp, path, ec);
+			if (ec) {
+				std::filesystem::remove(tmp, ec);
+				return false;
+			}
 		}
+		return true;
 	}
-	return true;
-}
 
-// Finds the call to BSBatchRenderer::RenderPassImmediately inside AE's inlined
-// BSShaderAccumulator::RenderPersistentPassList (same verified scan as LightLimitFix).
-std::uintptr_t FindPersistentPassListDrawCall()
-{
-	constexpr std::size_t scanBytes = 0x200;
-	constexpr std::size_t callSize = 5;
-	const auto function = REL::RelocationID(100840, 107630).address();
-	const auto target = REL::RelocationID(100854, 107644).address();
+	// Finds the call to BSBatchRenderer::RenderPassImmediately inside AE's inlined
+	// BSShaderAccumulator::RenderPersistentPassList (same verified scan as LightLimitFix).
+	std::uintptr_t FindPersistentPassListDrawCall()
+	{
+		constexpr std::size_t scanBytes = 0x200;
+		constexpr std::size_t callSize = 5;
+		const auto function = REL::RelocationID(100840, 107630).address();
+		const auto target = REL::RelocationID(100854, 107644).address();
 
-	std::uintptr_t found = 0;
-	for (auto site = function; site + callSize <= function + scanBytes; ++site) {
-		if (*reinterpret_cast<const std::uint8_t*>(site) != 0xE8)
-			continue;
-		if (site + callSize + *reinterpret_cast<const std::int32_t*>(site + 1) != target)
-			continue;
-		if (found)
-			return 0;
-		found = site;
+		std::uintptr_t found = 0;
+		for (auto site = function; site + callSize <= function + scanBytes; ++site) {
+			if (*reinterpret_cast<const std::uint8_t*>(site) != 0xE8)
+				continue;
+			if (site + callSize + *reinterpret_cast<const std::int32_t*>(site + 1) != target)
+				continue;
+			if (found)
+				return 0;
+			found = site;
+		}
+		return found;
 	}
-	return found;
-}
 
-template <class T>
-bool TryDetourRenderPass(REL::RelocationID a_relId)
-{
-	if constexpr (requires { stl::detour_thunk<T>(a_relId); }) {
-		stl::detour_thunk<T>(a_relId);
-		return T::func.address() != 0;
+	template <class T>
+	bool TryDetourRenderPass(REL::RelocationID a_relId)
+	{
+		if constexpr (requires { stl::detour_thunk<T>(a_relId); }) {
+			stl::detour_thunk<T>(a_relId);
+			return T::func.address() != 0;
+		}
+		return false;
 	}
-	return false;
-}
-} // namespace
+}  // namespace
 
 void StreamLOD::Hooks::Install()
 {
@@ -520,13 +522,13 @@ void StreamLOD::Hooks::BSBatchRenderer__RenderPassImmediately<N>::thunk(
 		constexpr uint32_t kUtilityFlagLodLandscape = 1u << 8;
 		constexpr uint32_t kUtilityFlagLodObject = 1u << 27;
 		constexpr uint32_t kUtilityFlagShadowAny =
-			(1u << 14) | // RenderShadowmap
-			(1u << 15) | // RenderShadowmapClamped
-			(1u << 16) | // RenderShadowmapPb
-			(1u << 21) | // RenderShadowmask
-			(1u << 22) | // RenderShadowmaskSpot
-			(1u << 23) | // RenderShadowmaskPb
-			(1u << 24);  // RenderShadowmaskDpb
+			(1u << 14) |  // RenderShadowmap
+			(1u << 15) |  // RenderShadowmapClamped
+			(1u << 16) |  // RenderShadowmapPb
+			(1u << 21) |  // RenderShadowmask
+			(1u << 22) |  // RenderShadowmaskSpot
+			(1u << 23) |  // RenderShadowmaskPb
+			(1u << 24);   // RenderShadowmaskDpb
 		const bool isUtilityPass = (shaderType == RE::BSShader::Type::Utility) && (a_technique >= kUtilityTechniqueBase);
 		const uint32_t utilFlags = isUtilityPass ? (a_technique - kUtilityTechniqueBase) : 0u;
 		const bool isUtilityShadowPass = isUtilityPass && ((utilFlags & kUtilityFlagShadowAny) != 0u);
@@ -564,7 +566,7 @@ void StreamLOD::Hooks::BSBatchRenderer__RenderPassImmediately<N>::thunk(
 				self.terrainManager_.IsAtlasReady() &&
 				streamlod::host::IsWorldMapPerspectiveActive(RE::Main::WorldRootCamera())) {
 				const bool isTerrainLodProp = a_pass->shaderProperty &&
-					a_pass->shaderProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kLODLandscape);
+				                              a_pass->shaderProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kLODLandscape);
 				bool isMapTerrainLighting = false;
 				if (shaderType == RE::BSShader::Type::Lighting && a_technique >= kLightingTechniqueBase) {
 					const uint32_t rawTech = a_technique - kLightingTechniqueBase;
@@ -605,15 +607,15 @@ void StreamLOD::Hooks::BSBatchRenderer__RenderPassImmediately<N>::thunk(
 				self.settings.SuppressVanillaTerrainLOD &&
 				self.terrainManager_.IsAtlasReady()) {
 				const bool isTerrainLodProp = a_pass->shaderProperty &&
-					a_pass->shaderProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kLODLandscape);
+				                              a_pass->shaderProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kLODLandscape);
 				bool isTerrainLodLighting = false;
 				if (shaderType == RE::BSShader::Type::Lighting && a_technique >= kLightingTechniqueBase) {
 					const uint32_t rawTech = a_technique - kLightingTechniqueBase;
 					const bool isWorldMap = (rawTech & kLightingFlagWorldMap) != 0u;
 					const uint32_t lightingTech = (rawTech >> 24) & 0x3Fu;
 					isTerrainLodLighting = !isWorldMap &&
-						(lightingTech == static_cast<uint32_t>(SIE::ShaderCache::LightingShaderTechniques::LODLand) ||
-						 lightingTech == static_cast<uint32_t>(SIE::ShaderCache::LightingShaderTechniques::LODLandNoise));
+					                       (lightingTech == static_cast<uint32_t>(SIE::ShaderCache::LightingShaderTechniques::LODLand) ||
+											   lightingTech == static_cast<uint32_t>(SIE::ShaderCache::LightingShaderTechniques::LODLandNoise));
 				}
 				const bool isTerrainLodUtil = isUtilityPass && ((utilFlags & kUtilityFlagLodLandscape) != 0u);
 				if (isTerrainLodProp || isTerrainLodLighting || isTerrainLodUtil) {
@@ -622,9 +624,7 @@ void StreamLOD::Hooks::BSBatchRenderer__RenderPassImmediately<N>::thunk(
 						return;
 					}
 					if (cov > 0.001f && globals::d3d::context) {
-						ID3D11RasterizerState* straddleRS = streamlod::host::IsReverseZActive()
-							? self.rsBtrStraddleRevZ_.get()
-							: self.rsBtrStraddleStdZ_.get();
+						ID3D11RasterizerState* straddleRS = streamlod::host::IsReverseZActive() ? self.rsBtrStraddleRevZ_.get() : self.rsBtrStraddleStdZ_.get();
 						if (straddleRS) {
 							ID3D11RasterizerState* prevRS = nullptr;
 							globals::d3d::context->RSGetState(&prevRS);
@@ -647,17 +647,17 @@ void StreamLOD::Hooks::BSBatchRenderer__RenderPassImmediately<N>::thunk(
 				self.staticLodSuppressionReady_ &&
 				!streamlod::host::IsInSkylightingOcclusionPass()) {
 				const bool isObjLodProp = a_pass->shaderProperty &&
-					a_pass->shaderProperty->flags.any(
-						RE::BSShaderProperty::EShaderPropertyFlag::kLODObjects,
-						RE::BSShaderProperty::EShaderPropertyFlag::kHDLODObjects);
+				                          a_pass->shaderProperty->flags.any(
+											  RE::BSShaderProperty::EShaderPropertyFlag::kLODObjects,
+											  RE::BSShaderProperty::EShaderPropertyFlag::kHDLODObjects);
 				bool isObjLodLighting = false;
 				if (shaderType == RE::BSShader::Type::Lighting && a_technique >= kLightingTechniqueBase) {
 					const uint32_t rawTech = a_technique - kLightingTechniqueBase;
 					const bool isWorldMap = (rawTech & kLightingFlagWorldMap) != 0u;
 					const uint32_t lightingTech = (rawTech >> 24) & 0x3Fu;
 					isObjLodLighting = !isWorldMap &&
-						(lightingTech == static_cast<uint32_t>(SIE::ShaderCache::LightingShaderTechniques::LODObjects) ||
-						 lightingTech == static_cast<uint32_t>(SIE::ShaderCache::LightingShaderTechniques::LODObjectHD));
+					                   (lightingTech == static_cast<uint32_t>(SIE::ShaderCache::LightingShaderTechniques::LODObjects) ||
+										   lightingTech == static_cast<uint32_t>(SIE::ShaderCache::LightingShaderTechniques::LODObjectHD));
 				}
 				const bool isObjLodUtil = isUtilityPass && ((utilFlags & kUtilityFlagLodObject) != 0u);
 				if ((isObjLodProp || isObjLodLighting || isObjLodUtil) && getChunkLandCoverage() >= 0.65f) {
@@ -857,10 +857,10 @@ void StreamLOD::StartAsyncCacheInventoryScan()
 void StreamLOD::ClearCacheBucket(std::string_view bucket)
 {
 	constexpr uint32_t kRebuildWorldIndex = 1u << 0;
-	constexpr uint32_t kRebuildTrees      = 1u << 1;
-	constexpr uint32_t kRebuildTrees3D    = 1u << 2;
-	constexpr uint32_t kRebuildTerrain    = 1u << 3;
-	constexpr uint32_t kRebuildStatics    = 1u << 4;
+	constexpr uint32_t kRebuildTrees = 1u << 1;
+	constexpr uint32_t kRebuildTrees3D = 1u << 2;
+	constexpr uint32_t kRebuildTerrain = 1u << 3;
+	constexpr uint32_t kRebuildStatics = 1u << 4;
 	constexpr uint32_t kRebuildSurfels = 1u << 5;
 
 	const bool touchesIndex = (bucket == "world_index" || bucket == "all");
@@ -1061,9 +1061,7 @@ void StreamLOD::UpdateAdaptiveLodForFrame(uint32_t currentFrame)
 
 	streamlod::AdaptiveLodConfig cfg{};
 	cfg.enabled = true;
-	cfg.mode = (settings.AdaptiveLodMode == 1u)
-		? streamlod::AdaptiveLodMode::TargetGpuBudgetMs
-		: streamlod::AdaptiveLodMode::TargetFps;
+	cfg.mode = (settings.AdaptiveLodMode == 1u) ? streamlod::AdaptiveLodMode::TargetGpuBudgetMs : streamlod::AdaptiveLodMode::TargetFps;
 	cfg.targetFps = settings.AdaptiveTargetFps;
 	cfg.targetGpuBudgetMs = settings.AdaptiveTargetGpuMs;
 	cfg.aggressive = settings.AdaptiveLodAggressive;
@@ -1128,9 +1126,7 @@ streamlod::adapter::Tree3DConfig StreamLOD::BuildTree3DConfig() const
 streamlod::adapter::TerrainConfig StreamLOD::BuildTerrainConfig() const
 {
 	streamlod::adapter::TerrainConfig cfg{};
-	cfg.gridSize = (settings.TerrainClipmapGridSize >= 384u)
-		? 512u
-		: ((settings.TerrainClipmapGridSize >= 192u) ? 256u : 128u);
+	cfg.gridSize = (settings.TerrainClipmapGridSize >= 384u) ? 512u : ((settings.TerrainClipmapGridSize >= 192u) ? 256u : 128u);
 	cfg.macroAtlasMode = std::min(settings.TerrainMacroAtlasMode, 3u);
 	cfg.maxMacroChunksPerFrame = settings.PrewarmCurrentWorldspace ? 8u : 4u;
 	cfg.enableNearRvt = settings.EnableNearTerrainRvt;
@@ -1150,13 +1146,9 @@ streamlod::adapter::StaticObjectConfig StreamLOD::BuildStaticObjectConfig() cons
 	cfg.maxModels = (settings.MaxStaticModels == 0u) ? 0u : std::clamp(settings.MaxStaticModels, 32u, 4096u);
 	cfg.maxUploadsPerFrame = settings.PrewarmCurrentWorldspace ? 8u : 4u;
 	cfg.targetTriangleRatio = std::clamp(settings.StaticTriangleRatio, 0.10f, 1.0f);
-	cfg.farLodDistance = (settings.StaticFarLodDistance > 0.0f)
-		? std::clamp(settings.StaticFarLodDistance, 8192.0f, 160000.0f)
-		: 0.0f;
+	cfg.farLodDistance = (settings.StaticFarLodDistance > 0.0f) ? std::clamp(settings.StaticFarLodDistance, 8192.0f, 160000.0f) : 0.0f;
 	cfg.farLodTriangleRatio = std::clamp(settings.StaticFarLodRatio, 0.10f, 1.0f);
-	cfg.ultraFarLodDistance = (settings.StaticUltraFarLodDistance > 0.0f)
-		? std::clamp(settings.StaticUltraFarLodDistance, 16384.0f, 262144.0f)
-		: 0.0f;
+	cfg.ultraFarLodDistance = (settings.StaticUltraFarLodDistance > 0.0f) ? std::clamp(settings.StaticUltraFarLodDistance, 16384.0f, 262144.0f) : 0.0f;
 	cfg.ultraFarLodTriangleRatio = std::clamp(settings.StaticUltraFarLodRatio, 0.05f, 0.60f);
 	cfg.occluderMinRadius = std::clamp(settings.StaticOccluderMinRadius, 64.0f, 4096.0f);
 	cfg.preferAuthoredLodMesh = settings.PreferAuthoredStaticLod;
@@ -1273,9 +1265,7 @@ void StreamLOD::DrawGeneralTab()
 				streamlod::QualityPresetDisplayName(rec).data());
 		}
 
-		const ImVec4 barColor = (frac < 0.75f)
-			? theme.StatusPalette.SuccessColor
-			: ((frac < 0.90f) ? theme.StatusPalette.Warning : theme.StatusPalette.Error);
+		const ImVec4 barColor = (frac < 0.75f) ? theme.StatusPalette.SuccessColor : ((frac < 0.90f) ? theme.StatusPalette.Warning : theme.StatusPalette.Error);
 		ImGui::PushStyleColor(ImGuiCol_PlotHistogram, barColor);
 		char overlay[96]{};
 		std::snprintf(overlay, sizeof(overlay), "VRAM: %.2f / %.2f GB (%.0f%%)", usedGiB, budgetGiB, frac * 100.0f);
@@ -1329,9 +1319,7 @@ void StreamLOD::DrawGeneralTab()
 
 		const auto& theme = Menu::GetSingleton()->GetTheme();
 		const float pct = adaptiveOut_.qualityScale * 100.0f;
-		const ImVec4 col = (pct >= 90.0f)
-			? theme.StatusPalette.SuccessColor
-			: ((pct >= 55.0f) ? theme.StatusPalette.Warning : theme.StatusPalette.Error);
+		const ImVec4 col = (pct >= 90.0f) ? theme.StatusPalette.SuccessColor : ((pct >= 55.0f) ? theme.StatusPalette.Warning : theme.StatusPalette.Error);
 		if (adaptiveOut_.cpuBoundGuarded) {
 			ImGui::TextColored(theme.StatusPalette.SuccessColor, "Adaptive Scale: %.0f%% (CPU-bound guard active — LOD unchanged)", pct);
 		} else if (pct < 99.5f) {
@@ -1422,6 +1410,22 @@ void StreamLOD::DrawGeneralTab()
 								  "Small depth tolerance for mountain occlusion culling. Raise slightly if objects near ridge lines ever flicker."));
 		}
 		ImGui::EndDisabled();
+
+		ImGui::Checkbox(T(TKEY("enable_opaque_depth_compaction"), "Enable Opaque Depth Compaction"), &settings.EnableOpaqueDepthCompaction);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("enable_opaque_depth_compaction_tooltip"),
+								  "Compacts visible opaque Dynamic LOD static and 3D tree depth geometry on the GPU into 1 indirect draw per geometry slab."));
+		}
+		ImGui::Checkbox(T(TKEY("enable_zero_instance_draw_skip"), "Enable Zero-Instance Draw Skip"), &settings.EnableZeroInstanceDrawSkip);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("enable_zero_instance_draw_skip_tooltip"),
+								  "Uses a non-blocking triple-buffered GPU visibility readback with a 6-frame grace window to skip empty Dynamic LOD draws without stalling or pop-in."));
+		}
+		ImGui::Checkbox(T(TKEY("enable_material_array_batching"), "Enable Material Array Batching"), &settings.EnableMaterialArrayBatching);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("enable_material_array_batching_tooltip"),
+								  "Groups compatible opaque Dynamic LOD static textures into Texture2DArray buckets so submeshes sharing a geometry slab render in merged GPU-pulled draws."));
+		}
 
 		ImGui::Checkbox(T(TKEY("reflections"), "Render Distant LOD in Water Reflections"), &settings.EnableReflectionsPass);
 		if (ImGui::Checkbox(T(TKEY("enable_bos"), "Honor Base Object Swapper (*_SWAP.ini)"), &settings.EnableBosSwaps)) {
@@ -1992,12 +1996,24 @@ void StreamLOD::DrawWorldAndEffectsTab()
 			} else if (bundleSnap->seasonConfigFound) {
 				const char* modeDesc = "Calendar";
 				switch (bundleSnap->seasonConfigType) {
-					case 0: modeDesc = "Disabled"; break;
-					case 1: modeDesc = "Permanent Winter"; break;
-					case 2: modeDesc = "Permanent Spring"; break;
-					case 3: modeDesc = "Permanent Summer"; break;
-					case 4: modeDesc = "Permanent Autumn"; break;
-					default: modeDesc = "Calendar"; break;
+				case 0:
+					modeDesc = "Disabled";
+					break;
+				case 1:
+					modeDesc = "Permanent Winter";
+					break;
+				case 2:
+					modeDesc = "Permanent Spring";
+					break;
+				case 3:
+					modeDesc = "Permanent Summer";
+					break;
+				case 4:
+					modeDesc = "Permanent Autumn";
+					break;
+				default:
+					modeDesc = "Calendar";
+					break;
 				}
 				ImGui::TextDisabled("Skyrim Calendar: %s -> %s | po3_SeasonsOfSkyrim.ini: Season Type = %d (%s)",
 					monthLabel,
@@ -2297,9 +2313,7 @@ void StreamLOD::DrawCacheAndStatsTab()
 			return;
 		}
 		const auto& theme = Menu::GetSingleton()->GetTheme();
-		const ImVec4 col = (ms <= 2.0f)
-			? theme.StatusPalette.SuccessColor
-			: ((ms <= 5.0f) ? theme.StatusPalette.Warning : theme.StatusPalette.Error);
+		const ImVec4 col = (ms <= 2.0f) ? theme.StatusPalette.SuccessColor : ((ms <= 5.0f) ? theme.StatusPalette.Warning : theme.StatusPalette.Error);
 		ImGui::TextColored(col, "%.2f ms", ms);
 	};
 
@@ -2499,12 +2513,8 @@ void StreamLOD::DrawCacheAndStatsTab()
 		ImGui::TextDisabled("Pipeline State");
 		ImGui::TableNextColumn();
 		const uint32_t prepassMode = GetEffectiveDepthPrepassMode();
-		const char* prepassModeStr = (prepassMode == 0u)
-			? "Off"
-			: (prepassMode == 1u ? "Terrain+Trees" : (prepassMode == 2u ? "Large Occluders" : "Full"));
-		const char* prepassStateStr = lastDepthPrepassActive_
-			? (lastPrepassUsedFallbackPerFrame_ ? "Active (fallback)" : "Active")
-			: "Idle";
+		const char* prepassModeStr = (prepassMode == 0u) ? "Off" : (prepassMode == 1u ? "Terrain+Trees" : (prepassMode == 2u ? "Large Occluders" : "Full"));
+		const char* prepassStateStr = lastDepthPrepassActive_ ? (lastPrepassUsedFallbackPerFrame_ ? "Active (fallback)" : "Active") : "Idle";
 		ImGui::Text("%s | Prepass: %s (%s) | Hi-Z: %s",
 			lastReverseZ_ ? "Reverse-Z" : "Standard-Z",
 			prepassModeStr,
@@ -2553,7 +2563,40 @@ void StreamLOD::DrawDebugSection()
 
 	const auto proxyStats = worldSceneProxy_.GetStats();
 	const auto surfelStats = surfelBaker_.GetStats();
+	const auto staticStats = staticObjectManager_.GetStats();
+	const auto tree3DStats = tree3DManager_.GetStats();
 
+	ImGui::SeparatorText(T(TKEY("debug_multidraw_header"), "Dynamic LOD Multi-Draw Consolidation"));
+	const uint32_t totalResidentSlots = staticStats.totalResidentDrawSlots + tree3DStats.residentSubmeshes;
+	const uint32_t totalOpaqueDepthDraws = staticStats.lastDepthOpaqueDraws + tree3DStats.lastDepthOpaqueDraws;
+	const uint32_t totalDepthCompactedSlots = staticStats.lastDepthCompactedSlots + tree3DStats.lastDepthCompactedSlots;
+	const uint32_t totalColorDraws = staticStats.lastColorDraws + tree3DStats.lastColorDraws;
+	const uint32_t totalZeroSkipped = staticStats.lastEmptyDrawsSkipped + tree3DStats.lastEmptyDrawsSkipped;
+	ImGui::Text(
+		T(TKEY("debug_multidraw_slots"), "Total Resident Slots: %u (Statics: %u, 3D Trees: %u)"),
+		totalResidentSlots,
+		staticStats.totalResidentDrawSlots,
+		tree3DStats.residentSubmeshes);
+	ImGui::Text(
+		T(TKEY("debug_multidraw_depth"), "Opaque Depth Draws: %u (%u slots compacted | Statics: %u, 3D Trees: %u)"),
+		totalOpaqueDepthDraws,
+		totalDepthCompactedSlots,
+		staticStats.lastDepthOpaqueDraws,
+		tree3DStats.lastDepthOpaqueDraws);
+	ImGui::Text(
+		T(TKEY("debug_multidraw_color"), "Color Draws Issued: %u (Statics: %u, 3D Trees: %u) | Zero-Instance Skipped: %u"),
+		totalColorDraws,
+		staticStats.lastColorDraws,
+		tree3DStats.lastColorDraws,
+		totalZeroSkipped);
+	ImGui::Text(
+		T(TKEY("debug_multidraw_mat_arrays"), "Material Array Batched Draws: %u (%u slots merged | %u arrays, %.1f MB VRAM)"),
+		staticStats.lastColorBatchedDraws,
+		staticStats.lastColorBatchedSlots,
+		staticStats.materialArrayBuckets,
+		static_cast<float>(staticStats.materialArrayVramBytes) / (1024.0f * 1024.0f));
+
+	ImGui::Spacing();
 	ImGui::SeparatorText(T(TKEY("debug_world_proxy_header"), "Shared World Scene Proxy"));
 	ImGui::Text(
 		T(TKEY("debug_world_proxy_status"), "Status: %s | Terrain Atlas: %s | Macro RVT Albedo: %s"),
@@ -2980,7 +3023,7 @@ void StreamLOD::StartAsyncWorldDiscovery(bool forceRescan)
 					bundle->index.models.size(),
 					bundle->index.grassForms.size());
 			}
-			activeWorldspaceId_ = streamlod::kInvalidFormId; // Trigger activation on next exterior frame
+			activeWorldspaceId_ = streamlod::kInvalidFormId;  // Trigger activation on next exterior frame
 
 			logger::info(
 				"[StreamLOD] World discovery complete ({}, {:.1f} ms): {} plugins, {} BSAs, {} PBR rules, {} BOS files ({} rules), {} JSON rules, {} Season files ({} rules), {} worldspaces, {} models, {} GRAS",
@@ -3138,10 +3181,12 @@ void StreamLOD::SyncTerrainShadowsAndGrassAfterAtlasReady(ID3D11Device* device)
 					uint32_t slot = 0u;
 					float weightSum = 0.0f;
 					for (streamlod::FormId gfid : itLt->second.grassFormIds) {
-						if (slot >= 4u) break;
+						if (slot >= 4u)
+							break;
 						if (auto itSp = grassFormToIdx.find(gfid); itSp != grassFormToIdx.end()) {
 							const auto& sp = gi.species[itSp->second];
-							if (sp.underwater) continue;
+							if (sp.underwater)
+								continue;
 							link.speciesIndices[slot] = itSp->second;
 							// Higher GRAS.DATA.density byte = denser species in Skyrim CK (1..100).
 							const float w = std::max(sp.density, 5.0f);
@@ -3355,7 +3400,8 @@ void StreamLOD::PollWorldDataAndActivateWorldspace(ID3D11Device* device, ID3D11D
 			const streamlod::WorldspaceSection* wsPtr = bundle->index.FindWorldspace(activeWorldspaceId_);
 			if (settings.EnableChildWorldspaceParentLOD && bundle->index.NeedsParentCompositing(activeWorldspaceId_)) {
 				compOpt = bundle->index.BuildCompositedWorldspace(activeWorldspaceId_);
-				if (compOpt) wsPtr = &*compOpt;
+				if (compOpt)
+					wsPtr = &*compOpt;
 			}
 			streamlod::BosWorldspaceEvaluator bosEval;
 			if (settings.EnableBosSwaps && bundle->bosCatalog && bundle->bosCatalog->RuleCount() > 0u) {
@@ -3493,9 +3539,9 @@ void StreamLOD::ActivateWorldspace(
 
 	// Optional M6 Seasons of Skyrim swap lookup tables for M1 trees.
 	const bool applySeasons = settings.EnableSeasonsOfSkyrim &&
-		activeSeason_ != streamlod::Season::Default &&
-		bundle->seasonCatalog &&
-		bundle->seasonCatalog->RuleCount() > 0u;
+	                          activeSeason_ != streamlod::Season::Default &&
+	                          bundle->seasonCatalog &&
+	                          bundle->seasonCatalog->RuleCount() > 0u;
 	std::unordered_map<streamlod::FormId, uint32_t> treeModelByForm;
 	std::unordered_map<std::string, uint32_t> treeModelByEdid;
 	if (applySeasons) {
@@ -3612,7 +3658,8 @@ void StreamLOD::ActivateWorldspace(
 		std::sort(activeModelIndices.begin(), activeModelIndices.end(), [&](uint32_t a, uint32_t b) {
 			const uint32_t ca = modelPlacementCounts[a];
 			const uint32_t cb = modelPlacementCounts[b];
-			if (ca != cb) return ca > cb;
+			if (ca != cb)
+				return ca > cb;
 			return a < b;
 		});
 
@@ -3714,12 +3761,17 @@ void StreamLOD::ActivateWorldspace(
 	activeBuildingFootprints_.clear();
 	activeBuildingFootprints_.reserve(std::min<size_t>(ws->staticPlacements.size() / 6u, 16384u));
 	for (const streamlod::WorldPlacement& pl : ws->staticPlacements) {
-		if ((pl.flags & static_cast<uint16_t>(streamlod::PlacementFlags::Deleted)) != 0u) continue;
-		if ((pl.flags & static_cast<uint16_t>(streamlod::PlacementFlags::InitiallyDisabled)) != 0u) continue;
-		if (pl.modelIndex >= bundle->index.models.size()) continue;
+		if ((pl.flags & static_cast<uint16_t>(streamlod::PlacementFlags::Deleted)) != 0u)
+			continue;
+		if ((pl.flags & static_cast<uint16_t>(streamlod::PlacementFlags::InitiallyDisabled)) != 0u)
+			continue;
+		if (pl.modelIndex >= bundle->index.models.size())
+			continue;
 		const auto& bm = bundle->index.models[pl.modelIndex];
-		if (!bm.localBounds.IsValid() || bm.modelPath.empty()) continue;
-		if (bm.kind != streamlod::BaseFormKind::Static && bm.kind != streamlod::BaseFormKind::Door) continue;
+		if (!bm.localBounds.IsValid() || bm.modelPath.empty())
+			continue;
+		if (bm.kind != streamlod::BaseFormKind::Static && bm.kind != streamlod::BaseFormKind::Door)
+			continue;
 
 		const std::string& mp = bm.modelPath;
 		const bool isStructure =
@@ -3741,13 +3793,12 @@ void StreamLOD::ActivateWorldspace(
 		const float extX = (bm.localBounds.max.x - bm.localBounds.min.x) * 0.5f * sc;
 		const float extY = (bm.localBounds.max.y - bm.localBounds.min.y) * 0.5f * sc;
 		const float rXY = std::sqrt(extX * extX + extY * extY);
-		if (rXY < 192.0f || rXY > 2500.0f) continue;
-		activeBuildingFootprints_.push_back({
-			pl.position.x - rXY,
+		if (rXY < 192.0f || rXY > 2500.0f)
+			continue;
+		activeBuildingFootprints_.push_back({ pl.position.x - rXY,
 			pl.position.y - rXY,
 			pl.position.x + rXY,
-			pl.position.y + rXY
-		});
+			pl.position.y + rXY });
 	}
 
 	// 4. Milestone 5A — Distant Point-Light Glow Sprites ("Fake Lights", parent-composited inside walled cities)
@@ -3829,8 +3880,8 @@ void StreamLOD::BuildActiveCellFadeState(
 	}
 
 	const bool bigJump = !cellAttachInitialized_ ||
-		std::abs(liveGrid.originCellX - lastGridOriginX_) > 2 ||
-		std::abs(liveGrid.originCellY - lastGridOriginY_) > 2;
+	                     std::abs(liveGrid.originCellX - lastGridOriginX_) > 2 ||
+	                     std::abs(liveGrid.originCellY - lastGridOriginY_) > 2;
 	if (bigJump) {
 		cellAttachStates_.clear();
 		cellDetachTimes_.clear();
@@ -3932,7 +3983,7 @@ void StreamLOD::BuildActiveCellFadeState(
 					} else if (r.sampled == 0u) {
 						liveReady = (attachAge >= kEmptyCellHoldSec);
 					} else {
-						const bool mostHave3D = (r.with3D * 4u >= r.sampled * 3u); // >= 75% loaded
+						const bool mostHave3D = (r.with3D * 4u >= r.sampled * 3u);  // >= 75% loaded
 						const bool mostSolid = (r.with3D > 0u) && (r.solid3D * 100u >= r.with3D * 85u);
 						if (mostHave3D && r.fadingIn == 0u && (mostSolid || attachAge >= kMinUnfadedHoldSec)) {
 							liveReady = true;
@@ -4133,18 +4184,21 @@ bool StreamLOD::CreatePipelineStates(ID3D11Device* device)
 		ds.DepthEnable = TRUE;
 		ds.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
 		ds.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
-		if (FAILED(device->CreateDepthStencilState(&ds, dsStateStandardZ_.put()))) return false;
+		if (FAILED(device->CreateDepthStencilState(&ds, dsStateStandardZ_.put())))
+			return false;
 		Util::SetResourceName(dsStateStandardZ_.get(), "StreamLOD::DS_StandardZ");
 
 		ds.DepthFunc = D3D11_COMPARISON_GREATER_EQUAL;
-		if (FAILED(device->CreateDepthStencilState(&ds, dsStateReverseZ_.put()))) return false;
+		if (FAILED(device->CreateDepthStencilState(&ds, dsStateReverseZ_.put())))
+			return false;
 		Util::SetResourceName(dsStateReverseZ_.get(), "StreamLOD::DS_ReverseZ");
 
 		D3D11_DEPTH_STENCIL_DESC dsEq{};
 		dsEq.DepthEnable = TRUE;
 		dsEq.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
 		dsEq.DepthFunc = D3D11_COMPARISON_EQUAL;
-		if (FAILED(device->CreateDepthStencilState(&dsEq, dsStateDepthEqual_.put()))) return false;
+		if (FAILED(device->CreateDepthStencilState(&dsEq, dsStateDepthEqual_.put())))
+			return false;
 		Util::SetResourceName(dsStateDepthEqual_.get(), "StreamLOD::DS_DepthEqual");
 	}
 	{
@@ -4153,10 +4207,12 @@ bool StreamLOD::CreatePipelineStates(ID3D11Device* device)
 		rs.CullMode = D3D11_CULL_BACK;
 		rs.FrontCounterClockwise = TRUE;
 		rs.DepthClipEnable = TRUE;
-		if (FAILED(device->CreateRasterizerState(&rs, rsStateSolid_.put()))) return false;
+		if (FAILED(device->CreateRasterizerState(&rs, rsStateSolid_.put())))
+			return false;
 
 		rs.CullMode = D3D11_CULL_NONE;
-		if (FAILED(device->CreateRasterizerState(&rs, rsStateDoubleSided_.put()))) return false;
+		if (FAILED(device->CreateRasterizerState(&rs, rsStateDoubleSided_.put())))
+			return false;
 
 		// Straddling borderland .btr rasterizer states: push partially-covered .btr tiles
 		// (e.g., Beyond Skyrim: Bruma's 46 Y=32 tiles) slightly farther behind StreamLOD M2
@@ -4172,7 +4228,8 @@ bool StreamLOD::CreatePipelineStates(ID3D11Device* device)
 		btrRev.DepthBiasClamp = 0.0002f;
 		btrRev.SlopeScaledDepthBias = 2.0f;
 		btrRev.DepthClipEnable = TRUE;
-		if (FAILED(device->CreateRasterizerState(&btrRev, rsBtrStraddleRevZ_.put()))) return false;
+		if (FAILED(device->CreateRasterizerState(&btrRev, rsBtrStraddleRevZ_.put())))
+			return false;
 		Util::SetResourceName(rsBtrStraddleRevZ_.get(), "StreamLOD::RS_BtrStraddleRevZ");
 
 		D3D11_RASTERIZER_DESC btrStd{};
@@ -4183,14 +4240,16 @@ bool StreamLOD::CreatePipelineStates(ID3D11Device* device)
 		btrStd.DepthBiasClamp = 0.00008f;
 		btrStd.SlopeScaledDepthBias = 2.0f;
 		btrStd.DepthClipEnable = TRUE;
-		if (FAILED(device->CreateRasterizerState(&btrStd, rsBtrStraddleStdZ_.put()))) return false;
+		if (FAILED(device->CreateRasterizerState(&btrStd, rsBtrStraddleStdZ_.put())))
+			return false;
 		Util::SetResourceName(rsBtrStraddleStdZ_.get(), "StreamLOD::RS_BtrStraddleStdZ");
 	}
 	{
 		D3D11_BLEND_DESC bs{};
 		bs.RenderTarget[0].BlendEnable = FALSE;
 		bs.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-		if (FAILED(device->CreateBlendState(&bs, blendStateOpaque_.put()))) return false;
+		if (FAILED(device->CreateBlendState(&bs, blendStateOpaque_.put())))
+			return false;
 	}
 	{
 		D3D11_SAMPLER_DESC sd{};
@@ -4201,7 +4260,8 @@ bool StreamLOD::CreatePipelineStates(ID3D11Device* device)
 		sd.MaxAnisotropy = 1;
 		sd.MinLOD = 0.0f;
 		sd.MaxLOD = D3D11_FLOAT32_MAX;
-		if (FAILED(device->CreateSamplerState(&sd, linearSampler_.put()))) return false;
+		if (FAILED(device->CreateSamplerState(&sd, linearSampler_.put())))
+			return false;
 
 		sd.Filter = D3D11_FILTER_ANISOTROPIC;
 		sd.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
@@ -4210,7 +4270,8 @@ bool StreamLOD::CreatePipelineStates(ID3D11Device* device)
 		sd.MipLODBias = -0.25f;
 		sd.MaxAnisotropy = 4u;
 		sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
-		if (FAILED(device->CreateSamplerState(&sd, anisoWrapSampler_.put()))) return false;
+		if (FAILED(device->CreateSamplerState(&sd, anisoWrapSampler_.put())))
+			return false;
 	}
 	return true;
 }
@@ -4337,7 +4398,7 @@ void StreamLOD::SubmitVisibilityReadback(
 		}
 	}
 	if (!target) {
-		return; // All slots still in flight; skip without stalling.
+		return;  // All slots still in flight; skip without stalling.
 	}
 
 	bool copiedAny = false;
@@ -4766,12 +4827,12 @@ void StreamLOD::RenderWorldMapPass(
 	ti.passKind = streamlod::adapter::TerrainPassKind::DeferredColor;
 	ti.reverseZ = reverseZ;
 	ti.enableRvt = settings.EnableTerrainRvt;
-	ti.enableNearRvt = false; // Macro Atlas + Far RVT cover the entire overhead 3D World Map cleanly
+	ti.enableNearRvt = false;  // Macro Atlas + Far RVT cover the entire overhead 3D World Map cleanly
 	ti.enableDistantWater = settings.EnableDistantWater;
-	ti.enableActiveCellCutout = false; // No 5x5 cutout hole on 3D World Map!
+	ti.enableActiveCellCutout = false;  // No 5x5 cutout hole on 3D World Map!
 	ti.bindTargets = true;
 	ti.hasFrustum = settings.EnableFrustumCulling;
-	ti.maxRenderDistance = 0.0f; // Unlimited map span
+	ti.maxRenderDistance = 0.0f;  // Unlimited map span
 	ti.cameraPos = { p.x, p.y, p.z };
 	ti.frustum = mapFrustum;
 	ti.renderParamsCB = renderParamsCB_->CB();
@@ -4824,9 +4885,9 @@ void StreamLOD::RenderDeferred()
 	if (settings.EnableTestScene) {
 		RenderTestScenePass(device, ctx, cam, true, reverseZ);
 	} else if (settings.EnableTreeImpostors || settings.EnableTree3DMeshes ||
-	           settings.EnableTerrainLOD || settings.EnableStaticObjectLOD ||
-	           settings.EnableDistantLights || settings.EnableDistantVfx ||
-	           settings.EnableDistantGrassLOD) {
+			   settings.EnableTerrainLOD || settings.EnableStaticObjectLOD ||
+			   settings.EnableDistantLights || settings.EnableDistantVfx ||
+			   settings.EnableDistantGrassLOD) {
 		const auto pfCheck = streamlod::host::ValidatePerFrameCamera(*cam, reverseZ);
 		const bool livePerFramePtrValid = (globals::game::perFrame.get() && *globals::game::perFrame.get());
 		const bool shadowCamReady = streamlod::host::IsShadowStateCameraReady(*cam, reverseZ);
@@ -4908,8 +4969,8 @@ void StreamLOD::RenderPostDeferred()
 		return;
 	}
 	if (!globals::shaderCache->IsEnabled() || !globals::state->inWorld ||
-	    Util::IsInterior() || globals::state->isMapMenuOpen ||
-	    streamlod::host::IsFullScreenOrLoadingMenuOpen()) {
+		Util::IsInterior() || globals::state->isMapMenuOpen ||
+		streamlod::host::IsFullScreenOrLoadingMenuOpen()) {
 		postDeferredValidFrame_ = UINT32_MAX;
 		postDeferredPerFrameValid_ = false;
 		return;
@@ -5022,7 +5083,7 @@ void StreamLOD::RenderPostDeferred()
 	// after RenderDeferred(), ReverseZ will not auto-flip `LESS_EQUAL -> GREATER_EQUAL`, so
 	// DistantVfx & DistantLights bind `GREATER_EQUAL` directly against kMAIN depth.
 	const bool forceManualReverseDS = postDeferredReverseZ_ &&
-		(!streamlod::host::HostAutoFlipsDepthStencilState() || !streamlod::host::IsShadowStateProjectionReversed());
+	                                  (!streamlod::host::HostAutoFlipsDepthStencilState() || !streamlod::host::IsShadowStateProjectionReversed());
 
 	{
 		// Full D3D11 pipeline state guard (RTV/DSV/OM/RS/VP/IA/VS/PS/CB/SRV/Sampler) so Skyrim's
@@ -5037,7 +5098,8 @@ void StreamLOD::RenderPostDeferred()
 
 			if (wantVfx) {
 				(void)distantVfxManager_.Tick(device, ctx, postDeferredTimer_, 4u);
-				if (globals::profiler) globals::profiler->BeginPass("StreamLOD::DistantVfx");
+				if (globals::profiler)
+					globals::profiler->BeginPass("StreamLOD::DistantVfx");
 				streamlod::adapter::DistantVfxRenderInput vi{};
 				vi.renderParamsCB = postDeferredRenderParamsCB_->CB();
 				vi.cellFadeCB = postDeferredCellFadeCB_->CB();
@@ -5049,10 +5111,11 @@ void StreamLOD::RenderPostDeferred()
 				vi.reverseZ = postDeferredReverseZ_;
 				vi.forceManualReverseDS = forceManualReverseDS;
 				vi.maxDistance = std::min(settings.DistantVfxMaxDistance, settings.MaxRenderDistance);
-				vi.minDistance = 2048.0f; // WaterSurface river rapids enforce >= 8192u + per-pixel cell cutout in DistantVfx.hlsl
+				vi.minDistance = 2048.0f;  // WaterSurface river rapids enforce >= 8192u + per-pixel cell cutout in DistantVfx.hlsl
 				vi.globalAlphaScale = settings.DistantVfxAlpha;
 				(void)distantVfxManager_.Render(ctx, vi);
-				if (globals::profiler) globals::profiler->EndPass();
+				if (globals::profiler)
+					globals::profiler->EndPass();
 				const uint32_t vDraws = distantVfxManager_.GetStats().lastSubmittedDraws;
 				lastVfxDraws_ = vDraws;
 				lastFrameDrawCalls_ += vDraws;
@@ -5061,7 +5124,8 @@ void StreamLOD::RenderPostDeferred()
 			}
 
 			if (wantLights) {
-				if (globals::profiler) globals::profiler->BeginPass("StreamLOD::DistantLights");
+				if (globals::profiler)
+					globals::profiler->BeginPass("StreamLOD::DistantLights");
 				streamlod::adapter::DistantLightRenderInput li{};
 				li.renderParamsCB = postDeferredRenderParamsCB_->CB();
 				li.cellFadeCB = postDeferredCellFadeCB_->CB();
@@ -5076,7 +5140,8 @@ void StreamLOD::RenderPostDeferred()
 				li.intensityScale = settings.DistantLightsIntensity;
 				li.sizeScale = settings.DistantLightsSize;
 				const bool drewLights = distantLightManager_.Render(ctx, li);
-				if (globals::profiler) globals::profiler->EndPass();
+				if (globals::profiler)
+					globals::profiler->EndPass();
 				if (drewLights) {
 					lastLightDraws_ = 1u;
 					lastFrameDrawCalls_ += 1u;
@@ -5104,7 +5169,7 @@ void StreamLOD::RenderReflections(RE::NiCamera* reflectionCamera)
 		return;
 	}
 	if (!globals::shaderCache->IsEnabled() || Util::IsInterior() || globals::state->isMapMenuOpen ||
-	    streamlod::host::IsFullScreenOrLoadingMenuOpen()) {
+		streamlod::host::IsFullScreenOrLoadingMenuOpen()) {
 		return;
 	}
 
@@ -5119,9 +5184,9 @@ void StreamLOD::RenderReflections(RE::NiCamera* reflectionCamera)
 	if (settings.EnableTestScene) {
 		RenderTestScenePass(device, ctx, cam, false, reverseZ);
 	} else if (settings.EnableTreeImpostors ||
-	           (settings.EnableTree3DMeshes && settings.RenderTree3DInReflections) ||
-	           settings.EnableTerrainLOD ||
-	           (settings.EnableStaticObjectLOD && settings.RenderStaticsInReflections)) {
+			   (settings.EnableTree3DMeshes && settings.RenderTree3DInReflections) ||
+			   settings.EnableTerrainLOD ||
+			   (settings.EnableStaticObjectLOD && settings.RenderStaticsInReflections)) {
 		RenderWorldPass(device, ctx, cam, TreePassKind::Reflections, reverseZ);
 	}
 }
@@ -5210,9 +5275,7 @@ void StreamLOD::RenderWorldPass(
 		if ((settings.EnableStaticObjectLOD || autotest_.phase == AutotestPhase::WaitResident) && staticObjectManager_.IsReady()) {
 			const uint32_t staticUploadsBudget = settings.PrewarmCurrentWorldspace ? 8u : 4u;
 			const auto& p = cam->world.translate;
-			const float staticDist = (settings.StaticMaxDistance <= 0.0f)
-				? settings.MaxRenderDistance
-				: std::min(settings.StaticMaxDistance, settings.MaxRenderDistance);
+			const float staticDist = (settings.StaticMaxDistance <= 0.0f) ? settings.MaxRenderDistance : std::min(settings.StaticMaxDistance, settings.MaxRenderDistance);
 			(void)staticObjectManager_.Tick(device, ctx, { p.x, p.y, p.z }, staticDist, globals::state->timer, staticUploadsBudget);
 		}
 		{
@@ -5222,12 +5285,10 @@ void StreamLOD::RenderWorldPass(
 			staticLodSuppressionReady_ =
 				sStats.totalInstances > 0u &&
 				((minModelsForSuppress > 0u && sStats.residentModels >= minModelsForSuppress) ||
-				 (sStats.residentModels > 0u && sStats.pendingPrepare == 0u && sStats.pendingUpload == 0u));
+					(sStats.residentModels > 0u && sStats.pendingPrepare == 0u && sStats.pendingUpload == 0u));
 		}
 		if (impostorBaker_.IsReady() && !IsSurfelModeActive()) {
-			const uint32_t bakesBudget = settings.PrewarmCurrentWorldspace
-				? std::max(4u, settings.MaxBakesPerFrame)
-				: std::clamp(settings.MaxBakesPerFrame, 1u, 8u);
+			const uint32_t bakesBudget = settings.PrewarmCurrentWorldspace ? std::max(4u, settings.MaxBakesPerFrame) : std::clamp(settings.MaxBakesPerFrame, 1u, 8u);
 			const uint32_t uploadsBudget = settings.PrewarmCurrentWorldspace ? 16u : 8u;
 			impostorBaker_.Tick(device, ctx, globals::state->timer, bakesBudget, uploadsBudget);
 		}
@@ -5302,15 +5363,11 @@ void StreamLOD::RenderWorldPass(
 		(isPrimaryView || settings.RenderTree3DInReflections);
 
 	ID3D11VertexShader* impVS = useImpostors ? GetTreeImpostorVS() : nullptr;
-	ID3D11PixelShader* impPS = useImpostors
-		? (isDepthPrepass ? GetTreeImpostorDepthPS(reverseZ) : GetTreeImpostorPS(isDeferredColor, reverseZ))
-		: nullptr;
+	ID3D11PixelShader* impPS = useImpostors ? (isDepthPrepass ? GetTreeImpostorDepthPS(reverseZ) : GetTreeImpostorPS(isDeferredColor, reverseZ)) : nullptr;
 	ID3D11VertexShader* surfelVS = useSurfels ? GetGaussianSurfelVS() : nullptr;
 	ID3D11PixelShader* surfelPS = useSurfels ? (isDepthPrepass ? GetGaussianSurfelDepthPS(reverseZ) : GetGaussianSurfelPS(isDeferredColor, reverseZ)) : nullptr;
 	ID3D11VertexShader* mesh3DVS = use3DMeshes ? GetTree3DVS() : nullptr;
-	ID3D11PixelShader* mesh3DPS = use3DMeshes
-		? (isDepthPrepass ? GetTree3DDepthPS(reverseZ) : GetTree3DPS(isDeferredColor, reverseZ))
-		: nullptr;
+	ID3D11PixelShader* mesh3DPS = use3DMeshes ? (isDepthPrepass ? GetTree3DDepthPS(reverseZ) : GetTree3DPS(isDeferredColor, reverseZ)) : nullptr;
 
 	bool drawImpostors = useImpostors && impVS && impPS;
 	bool drawSurfels = useSurfels && surfelVS && surfelPS;
@@ -5320,9 +5377,7 @@ void StreamLOD::RenderWorldPass(
 	}
 
 	ZoneScoped;
-	const char* zoneName = isDepthPrepass
-		? "StreamLOD::WorldDepthPrepass"
-		: (isDeferredColor ? "StreamLOD::WorldDeferred" : "StreamLOD::WorldReflections");
+	const char* zoneName = isDepthPrepass ? "StreamLOD::WorldDepthPrepass" : (isDeferredColor ? "StreamLOD::WorldDeferred" : "StreamLOD::WorldReflections");
 	TracyD3D11Zone(globals::state->tracyCtx, zoneName);
 	if (isPrimaryView && globals::state->frameAnnotations) {
 		globals::state->BeginPerfEvent(zoneName);
@@ -5357,12 +5412,8 @@ void StreamLOD::RenderWorldPass(
 		}
 	}
 
-	const streamlod::ActiveCellGrid& cullGrid = isDepthPrepass
-		? fadeState.depthObjectCullGrid
-		: fadeState.colorObjectCullGrid;
-	const CellFadeCB& fadeCB = isDepthPrepass
-		? fadeState.depthObjectFadeCB
-		: fadeState.colorObjectFadeCB;
+	const streamlod::ActiveCellGrid& cullGrid = isDepthPrepass ? fadeState.depthObjectCullGrid : fadeState.colorObjectCullGrid;
+	const CellFadeCB& fadeCB = isDepthPrepass ? fadeState.depthObjectFadeCB : fadeState.colorObjectFadeCB;
 	const streamlod::ActiveCellGrid& terrainCullGrid = fadeState.terrainCullGrid;
 	const CellFadeCB& terrainFadeCB = fadeState.terrainFadeCB;
 
@@ -5393,11 +5444,9 @@ void StreamLOD::RenderWorldPass(
 	streamlod::FrustumPlanes frustum{};
 	streamlod::host::HiZSnapshot hiZ{};
 	const auto& vf = cam->GetRuntimeData2().viewFrustum;
-	const float projScale = isPrimaryView
-		? (screenH / (2.0f * std::max(0.01f, std::abs(vf.fTop))))
-		: 256.0f;
+	const float projScale = isPrimaryView ? (screenH / (2.0f * std::max(0.01f, std::abs(vf.fTop)))) : 256.0f;
 	const bool allowHiZForStatics = isPrimaryView && settings.EnableHiZCulling &&
-		(!hasPrepassDepthThisFrame || (!prepassHasStatics_ && !fadeState.anyObjectInAttachHandoff));
+	                                (!hasPrepassDepthThisFrame || (!prepassHasStatics_ && !fadeState.anyObjectInAttachHandoff));
 	const bool allowHiZForTrees = isPrimaryView && settings.EnableHiZCulling && !hasPrepassDepthThisFrame;
 	const bool needHiZ = (needStaticCull && allowHiZForStatics) || (needTreeCull && allowHiZForTrees);
 	if (isPrimaryView && !settings.EnableHiZCulling) {
@@ -5410,9 +5459,7 @@ void StreamLOD::RenderWorldPass(
 		frustum = streamlod::host::ComputeWorldCameraFrustum(*cam, 256.0f);
 	}
 
-	ID3D11Buffer* activePerFrame = perFrameOverride
-		? perFrameOverride
-		: (globals::game::perFrame.get() ? *globals::game::perFrame.get() : nullptr);
+	ID3D11Buffer* activePerFrame = perFrameOverride ? perFrameOverride : (globals::game::perFrame.get() ? *globals::game::perFrame.get() : nullptr);
 
 	if (isPrimaryView) {
 		UpdateAdaptiveLodForFrame(currentFrame);
@@ -5444,7 +5491,8 @@ void StreamLOD::RenderWorldPass(
 			ctx->IASetInputLayout(nullptr);
 			ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
-			if (isPrimaryView) globals::profiler->BeginPass("StreamLOD::TerrainDepth");
+			if (isPrimaryView)
+				globals::profiler->BeginPass("StreamLOD::TerrainDepth");
 			streamlod::adapter::TerrainRenderInput ti{};
 			ti.passKind = streamlod::adapter::TerrainPassKind::DepthPrepass;
 			ti.reverseZ = reverseZ;
@@ -5480,9 +5528,7 @@ void StreamLOD::RenderWorldPass(
 			ctx->OMSetRenderTargets(0, nullptr, nullptr);
 		}
 
-		hiZ = needHiZ
-			? streamlod::host::AcquireHiZPyramid(localHiZ_, device, ctx, true)
-			: streamlod::host::HiZSnapshot{};
+		hiZ = needHiZ ? streamlod::host::AcquireHiZPyramid(localHiZ_, device, ctx, true) : streamlod::host::HiZSnapshot{};
 		if (needHiZ) {
 			lastHiZValid_ = hiZ.valid;
 		}
@@ -5493,30 +5539,18 @@ void StreamLOD::RenderWorldPass(
 	// always keep the un-scaled base MaxDistance, base Mid/Far switch distances, and gentle MinPixelSize.
 	const auto& adapt = isPrimaryView ? adaptiveOut_ : streamlod::AdaptiveLodOutput{};
 	const float effectiveTreeMaxDist = std::max(8192.0f, settings.MaxRenderDistance * adapt.treeMaxDistScale);
-	const float baseStaticMaxDist = (settings.StaticMaxDistance <= 0.0f)
-		? settings.MaxRenderDistance
-		: std::min(settings.StaticMaxDistance, settings.MaxRenderDistance);
+	const float baseStaticMaxDist = (settings.StaticMaxDistance <= 0.0f) ? settings.MaxRenderDistance : std::min(settings.StaticMaxDistance, settings.MaxRenderDistance);
 	float staticMaxDist = baseStaticMaxDist;
 	if (adapt.staticMaxDistScale < 0.999f) {
-		const float baseStaticCap = (settings.StaticMaxDistance <= 0.0f)
-			? std::min(settings.MaxRenderDistance, 160000.0f)
-			: settings.StaticMaxDistance;
+		const float baseStaticCap = (settings.StaticMaxDistance <= 0.0f) ? std::min(settings.MaxRenderDistance, 160000.0f) : settings.StaticMaxDistance;
 		staticMaxDist = std::max(12288.0f, std::min(staticMaxDist, baseStaticCap * adapt.staticMaxDistScale));
 	}
 	const float baseStaticFarLodDist = std::max(0.0f, settings.StaticFarLodDistance);
 	const float baseStaticUltraFarLodDist = std::max(0.0f, settings.StaticUltraFarLodDistance);
-	const float effectiveStaticFarLodDist = (baseStaticFarLodDist > 0.0f)
-		? std::max(8192.0f, baseStaticFarLodDist * adapt.staticMidDistScale)
-		: ((adapt.staticMidDistScale < 0.999f) ? std::max(8192.0f, 36000.0f * adapt.staticMidDistScale) : 0.0f);
-	const float effectiveStaticUltraFarLodDist = (baseStaticUltraFarLodDist > 0.0f)
-		? std::max(16384.0f, baseStaticUltraFarLodDist * adapt.staticFarDistScale)
-		: ((adapt.staticFarDistScale < 0.999f) ? std::max(16384.0f, 80000.0f * adapt.staticFarDistScale) : 0.0f);
-	const float staticMinPixelSize = isPrimaryView
-		? std::clamp(settings.StaticMinPixelSize + adapt.staticMinPixelAdd, 0.0f, 24.0f)
-		: std::max(3.0f, settings.StaticMinPixelSize);
-	const float landmarkMinPixelSize = isPrimaryView
-		? std::min(settings.StaticMinPixelSize, 2.0f)
-		: std::max(2.0f, std::min(settings.StaticMinPixelSize, 3.0f));
+	const float effectiveStaticFarLodDist = (baseStaticFarLodDist > 0.0f) ? std::max(8192.0f, baseStaticFarLodDist * adapt.staticMidDistScale) : ((adapt.staticMidDistScale < 0.999f) ? std::max(8192.0f, 36000.0f * adapt.staticMidDistScale) : 0.0f);
+	const float effectiveStaticUltraFarLodDist = (baseStaticUltraFarLodDist > 0.0f) ? std::max(16384.0f, baseStaticUltraFarLodDist * adapt.staticFarDistScale) : ((adapt.staticFarDistScale < 0.999f) ? std::max(16384.0f, 80000.0f * adapt.staticFarDistScale) : 0.0f);
+	const float staticMinPixelSize = isPrimaryView ? std::clamp(settings.StaticMinPixelSize + adapt.staticMinPixelAdd, 0.0f, 24.0f) : std::max(3.0f, settings.StaticMinPixelSize);
+	const float landmarkMinPixelSize = isPrimaryView ? std::min(settings.StaticMinPixelSize, 2.0f) : std::max(2.0f, std::min(settings.StaticMinPixelSize, 3.0f));
 
 	// 1. Static Object GPU Culling (Milestone 3/4)
 	bool staticsCulled = false;
@@ -5547,9 +5581,11 @@ void StreamLOD::RenderWorldPass(
 			sc.reverseZ = reverseZ;
 			sc.updateReadback = isPrimaryView;
 
-			if (isPrimaryView) globals::profiler->BeginPass("StreamLOD::StaticCull");
+			if (isPrimaryView)
+				globals::profiler->BeginPass("StreamLOD::StaticCull");
 			staticsCulled = staticObjectManager_.DispatchCullAndFinalize(ctx, sc);
-			if (isPrimaryView) globals::profiler->EndPass();
+			if (isPrimaryView)
+				globals::profiler->EndPass();
 
 			if (isDepthPrepass && staticsCulled) {
 				prepassStaticCullValid_ = true;
@@ -5590,18 +5626,10 @@ void StreamLOD::RenderWorldPass(
 				has3DResident = draw3DMeshes && tree3DManager_.GetResidentModelCount() > 0u;
 				const bool adaptCaps3D = (adapt.tree3DMaxDistScale < 0.999f);
 				const bool unlimited3DDist = (settings.Tree3DMaxDistance <= 0.0f) && !adaptCaps3D;
-				const float base3DDist = (settings.Tree3DMaxDistance <= 0.0f)
-					? 48000.0f
-					: std::clamp(settings.Tree3DMaxDistance, 8192.0f, 80000.0f);
-				mesh3DMaxDist = unlimited3DDist
-					? (effectiveTreeMaxDist + 1024.0f)
-					: std::clamp(base3DDist * adapt.tree3DMaxDistScale, 8192.0f, 80000.0f);
-				mesh3DFadeWidth = unlimited3DDist
-					? 0.0f
-					: std::clamp(settings.Tree3DFadeWidth, 512.0f, mesh3DMaxDist * 0.5f);
-				const float mesh3DFadeStart = unlimited3DDist
-					? mesh3DMaxDist
-					: std::max(0.0f, mesh3DMaxDist - mesh3DFadeWidth);
+				const float base3DDist = (settings.Tree3DMaxDistance <= 0.0f) ? 48000.0f : std::clamp(settings.Tree3DMaxDistance, 8192.0f, 80000.0f);
+				mesh3DMaxDist = unlimited3DDist ? (effectiveTreeMaxDist + 1024.0f) : std::clamp(base3DDist * adapt.tree3DMaxDistScale, 8192.0f, 80000.0f);
+				mesh3DFadeWidth = unlimited3DDist ? 0.0f : std::clamp(settings.Tree3DFadeWidth, 512.0f, mesh3DMaxDist * 0.5f);
+				const float mesh3DFadeStart = unlimited3DDist ? mesh3DMaxDist : std::max(0.0f, mesh3DMaxDist - mesh3DFadeWidth);
 				const bool hasFarTreePass = drawImpostors || drawSurfels;
 				const bool crossFadeActive = !unlimited3DDist && has3DResident && hasFarTreePass && mesh3DFadeWidth >= 1.0f;
 
@@ -5640,12 +5668,26 @@ void StreamLOD::RenderWorldPass(
 			cullInput.reverseZ = reverseZ;
 
 			{
-				if (isPrimaryView) globals::profiler->BeginPass("StreamLOD::TreeCull");
+				if (isPrimaryView)
+					globals::profiler->BeginPass("StreamLOD::TreeCull");
 				treesCulled = treeCullPipeline_.DispatchCull(ctx, cullInput);
 				if (treesCulled && has3DResident) {
 					(void)tree3DManager_.FinalizeIndirectArgs(ctx);
+					if (isPrimaryView) {
+						streamlod::adapter::Tree3DReadbackContext rbCtx{};
+						rbCtx.cameraPos = { cam->world.translate.x, cam->world.translate.y, cam->world.translate.z };
+						rbCtx.frustum = frustum;
+						rbCtx.activeCells = cullGrid;
+						rbCtx.max3DDistance = mesh3DMaxDist;
+						rbCtx.enableFrustumCull = settings.EnableFrustumCulling;
+						rbCtx.enableActiveCellCull = settings.EnableActiveCellCulling;
+						rbCtx.hiZValid = allowHiZForTrees && hiZ.valid;
+						rbCtx.reverseZ = reverseZ;
+						tree3DManager_.UpdateVisibilityReadback(ctx, rbCtx);
+					}
 				}
-				if (isPrimaryView) globals::profiler->EndPass();
+				if (isPrimaryView)
+					globals::profiler->EndPass();
 			}
 
 			if (treesCulled && isPrimaryView) {
@@ -5680,19 +5722,17 @@ void StreamLOD::RenderWorldPass(
 	}
 
 	const bool wantPostDeferred = isDeferredColor &&
-		((settings.EnableDistantLights && distantLightManager_.IsReady()) ||
-		 (settings.EnableDistantVfx && distantVfxManager_.IsReady()));
+	                              ((settings.EnableDistantLights && distantLightManager_.IsReady()) ||
+									  (settings.EnableDistantVfx && distantVfxManager_.IsReady()));
 	const bool drawGrass = isDeferredColor &&
-		!lodVis.terrainHidden &&
-		settings.EnableDistantGrassLOD &&
-		distantGrassManager_.IsReady() &&
-		terrainManager_.IsAtlasReady();
+	                       !lodVis.terrainHidden &&
+	                       settings.EnableDistantGrassLOD &&
+	                       distantGrassManager_.IsReady() &&
+	                       terrainManager_.IsAtlasReady();
 	const bool anythingToDraw = (drawTerrain && !drewTerrainInPrepass) || (staticsCulled && drawStatics) || (treesCulled && (has3DResident || drawImpostors || drawSurfels)) || drawGrass;
 	bool drewSuccessfully = drewTerrainInPrepass;
 	if (anythingToDraw || wantPostDeferred) {
-		const streamlod::host::WeatherFogSnapshot fog = isDepthPrepass
-			? streamlod::host::WeatherFogSnapshot{}
-			: streamlod::host::ReadWeatherFogParams();
+		const streamlod::host::WeatherFogSnapshot fog = isDepthPrepass ? streamlod::host::WeatherFogSnapshot{} : streamlod::host::ReadWeatherFogParams();
 		const auto bakerStats = impostorBaker_.GetStats();
 
 		RenderParamsCB rcb{};
@@ -5765,8 +5805,8 @@ void StreamLOD::RenderWorldPass(
 			drewSuccessfully = true;
 			const float blendFactor[4]{ 0.0f, 0.0f, 0.0f, 0.0f };
 			const bool manualReverseDS = reverseZ &&
-				(!streamlod::host::HostAutoFlipsDepthStencilState() ||
-				 (isPrimaryView && !streamlod::host::IsShadowStateProjectionReversed()));
+			                             (!streamlod::host::HostAutoFlipsDepthStencilState() ||
+											 (isPrimaryView && !streamlod::host::IsShadowStateProjectionReversed()));
 			ctx->OMSetBlendState(blendStateOpaque_.get(), blendFactor, 0xFFFFFFFFu);
 			ctx->OMSetDepthStencilState(manualReverseDS ? dsStateReverseZ_.get() : dsStateStandardZ_.get(), 0u);
 			ctx->IASetInputLayout(nullptr);
@@ -5775,11 +5815,10 @@ void StreamLOD::RenderWorldPass(
 			// Pass 0 (Milestone 2): GPU Terrain Clipmap (+ RVT + optional water) drawn FIRST for maximum Early-Z!
 			// (Skipped here if TerrainDepth already ran before Hi-Z pyramid construction in DepthPrepass.)
 			if (drawTerrain && !drewTerrainInPrepass) {
-				if (isPrimaryView) globals::profiler->BeginPass(isDepthPrepass ? "StreamLOD::TerrainDepth" : "StreamLOD::TerrainDraw");
+				if (isPrimaryView)
+					globals::profiler->BeginPass(isDepthPrepass ? "StreamLOD::TerrainDepth" : "StreamLOD::TerrainDraw");
 				streamlod::adapter::TerrainRenderInput ti{};
-				ti.passKind = isDepthPrepass
-					? streamlod::adapter::TerrainPassKind::DepthPrepass
-					: (isDeferredColor ? streamlod::adapter::TerrainPassKind::DeferredColor : streamlod::adapter::TerrainPassKind::Reflections);
+				ti.passKind = isDepthPrepass ? streamlod::adapter::TerrainPassKind::DepthPrepass : (isDeferredColor ? streamlod::adapter::TerrainPassKind::DeferredColor : streamlod::adapter::TerrainPassKind::Reflections);
 				ti.reverseZ = reverseZ;
 				ti.enableRvt = settings.EnableTerrainRvt;
 				ti.enableNearRvt = settings.EnableNearTerrainRvt;
@@ -5817,11 +5856,10 @@ void StreamLOD::RenderWorldPass(
 
 			// Pass 1 (Milestone 3): GPU-Instanced Static Object 3D LOD (mountains, rocks, forts, architecture).
 			if (staticsCulled && drawStatics) {
-				if (isPrimaryView) globals::profiler->BeginPass(isDepthPrepass ? "StreamLOD::StaticDepth" : "StreamLOD::StaticDraw");
+				if (isPrimaryView)
+					globals::profiler->BeginPass(isDepthPrepass ? "StreamLOD::StaticDepth" : "StreamLOD::StaticDraw");
 				streamlod::adapter::StaticRenderInput sr{};
-				sr.passKind = isDepthPrepass
-					? streamlod::adapter::StaticPassKind::DepthPrepass
-					: (isDeferredColor ? streamlod::adapter::StaticPassKind::DeferredColor : streamlod::adapter::StaticPassKind::Reflections);
+				sr.passKind = isDepthPrepass ? streamlod::adapter::StaticPassKind::DepthPrepass : (isDeferredColor ? streamlod::adapter::StaticPassKind::DeferredColor : streamlod::adapter::StaticPassKind::Reflections);
 				sr.reverseZ = reverseZ;
 				sr.renderParamsCB = renderParamsCB_->CB();
 				sr.cellFadeCB = cellFadeCB_->CB();
@@ -5858,6 +5896,9 @@ void StreamLOD::RenderWorldPass(
 				sr.dsRestore = manualReverseDS ? dsStateReverseZ_.get() : dsStateStandardZ_.get();
 				sr.activeCells = isPrimaryView ? cullGrid : liveGrid;
 				sr.enableActiveCellCull = settings.EnableActiveCellCulling;
+				sr.enableOpaqueDepthCompaction = settings.EnableOpaqueDepthCompaction;
+				sr.enableZeroInstanceSkip = settings.EnableZeroInstanceDrawSkip;
+				sr.enableMaterialArrayBatching = settings.EnableMaterialArrayBatching;
 				const bool staticRendered = staticObjectManager_.Render(ctx, sr);
 				if (isDepthPrepass && !staticRendered) {
 					prepassHasStatics_ = false;
@@ -5883,9 +5924,11 @@ void StreamLOD::RenderWorldPass(
 
 			// Pass 2 (Milestone 1b): Tier-0 near-ring 3D tree meshes (batched CB1 offsets, NullPS trunks, CPU frustum/dist cull).
 			if (treesCulled && has3DResident && tree3DManager_.GetIndirectArgsBuffer()) {
-				if (isPrimaryView) globals::profiler->BeginPass(isDepthPrepass ? "StreamLOD::Tree3DDepth" : "StreamLOD::Tree3DDraw");
+				if (isPrimaryView)
+					globals::profiler->BeginPass(isDepthPrepass ? "StreamLOD::Tree3DDepth" : "StreamLOD::Tree3DDraw");
 				streamlod::adapter::Tree3DRenderInput tr{};
 				tr.isDepthPrepass = isDepthPrepass;
+				tr.isPrimaryView = isPrimaryView;
 				tr.vs = mesh3DVS;
 				tr.ps = mesh3DPS;
 				tr.renderParamsCB = renderParamsCB_->CB();
@@ -5903,9 +5946,12 @@ void StreamLOD::RenderWorldPass(
 				tr.crossFadeActive = (crossFadeInvWidth > 0.0f);
 				tr.frustum = frustum;
 				tr.enableFrustumCull = settings.EnableFrustumCulling;
+				tr.activeCells = isPrimaryView ? cullGrid : liveGrid;
 				tr.cameraPos = { cam->world.translate.x, cam->world.translate.y, cam->world.translate.z };
 				tr.max3DDistance = (crossFadeEnd > 1.0f) ? crossFadeEnd : settings.MaxRenderDistance;
 				tr.skipFoliageSubmeshes = isHybridSurfelMode && drawSurfels;
+				tr.enableOpaqueDepthCompaction = settings.EnableOpaqueDepthCompaction;
+				tr.enableZeroInstanceSkip = settings.EnableZeroInstanceDrawSkip;
 				(void)tree3DManager_.Render(ctx, tr);
 				if (isPrimaryView) {
 					globals::profiler->EndPass();
@@ -6019,7 +6065,8 @@ void StreamLOD::RenderWorldPass(
 				ctx->PSSetSamplers(0, 1, psSamplers);
 
 				{
-					if (isPrimaryView) globals::profiler->BeginPass(isDepthPrepass ? "StreamLOD::TreeDepth" : "StreamLOD::TreeDraw");
+					if (isPrimaryView)
+						globals::profiler->BeginPass(isDepthPrepass ? "StreamLOD::TreeDepth" : "StreamLOD::TreeDraw");
 					ctx->DrawIndexedInstancedIndirect(treeCullPipeline_.GetIndirectArgsBuffer(), 0u);
 					if (isPrimaryView) {
 						globals::profiler->EndPass();
@@ -6076,9 +6123,7 @@ void StreamLOD::RenderWorldPass(
 				// native grass still stops at the 5x5 attached active-cell border (~10240u). Using active-cell
 				// culling + CellFade seamlessly starts distant grass immediately outside attached cells with
 				// zero bare gap and zero double-grass overlap!
-				const float activeGridHalfSpan = (terrainCullGrid.valid && terrainCullGrid.gridLength > 0u)
-					? (static_cast<float>(terrainCullGrid.gridLength) * 0.5f * 4096.0f)
-					: 10240.0f;
+				const float activeGridHalfSpan = (terrainCullGrid.valid && terrainCullGrid.gridLength > 0u) ? (static_cast<float>(terrainCullGrid.gridLength) * 0.5f * 4096.0f) : 10240.0f;
 				const float autoGrassDist = streamlod::host::QueryActiveGrassFadeDistance();
 				if (settings.DistantGrassMinDistanceOverride > 0.0f) {
 					gi.enableActiveCellCull = false;
@@ -6096,9 +6141,11 @@ void StreamLOD::RenderWorldPass(
 				gi.windStrength = settings.DistantGrassWindStrength;
 				gi.fadeWidth = 2048.0f;
 
-				if (globals::profiler) globals::profiler->BeginPass("StreamLOD::DistantGrass");
+				if (globals::profiler)
+					globals::profiler->BeginPass("StreamLOD::DistantGrass");
 				const bool drewGrass = distantGrassManager_.GenerateAndRender(ctx, gi);
-				if (globals::profiler) globals::profiler->EndPass();
+				if (globals::profiler)
+					globals::profiler->EndPass();
 				const uint32_t gDraws = drewGrass ? distantGrassManager_.GetStats().lastDrawCalls : 0u;
 				lastGrassDraws_ = gDraws;
 				lastFrameDrawCalls_ += gDraws;
@@ -6167,13 +6214,9 @@ void StreamLOD::RenderTestScenePass(
 	const streamlod::FrustumPlanes frustum = streamlod::host::ComputeWorldCameraFrustum(*cam, 128.0f);
 	const auto& vf = cam->GetRuntimeData2().viewFrustum;
 	const auto [screenW, screenH] = globals::game::renderer->GetScreenSize();
-	const float projScale = deferredPass
-		? (screenH / (2.0f * std::max(0.01f, std::abs(vf.fTop))))
-		: 256.0f;
+	const float projScale = deferredPass ? (screenH / (2.0f * std::max(0.01f, std::abs(vf.fTop)))) : 256.0f;
 
-	const streamlod::host::HiZSnapshot hiZ = deferredPass
-		? streamlod::host::AcquireHiZPyramid(localHiZ_, device, ctx, settings.EnableHiZCulling)
-		: streamlod::host::HiZSnapshot{};
+	const streamlod::host::HiZSnapshot hiZ = deferredPass ? streamlod::host::AcquireHiZPyramid(localHiZ_, device, ctx, settings.EnableHiZCulling) : streamlod::host::HiZSnapshot{};
 
 	if (deferredPass) {
 		lastActiveGrid_ = activeCells;
@@ -6195,9 +6238,11 @@ void StreamLOD::RenderTestScenePass(
 
 	bool culled = false;
 	{
-		if (deferredPass) globals::profiler->BeginPass("StreamLOD::Cull");
+		if (deferredPass)
+			globals::profiler->BeginPass("StreamLOD::Cull");
 		culled = testCullPipeline_.DispatchCull(ctx, cullInput);
-		if (deferredPass) globals::profiler->EndPass();
+		if (deferredPass)
+			globals::profiler->EndPass();
 	}
 
 	if (culled) {
@@ -6261,9 +6306,11 @@ void StreamLOD::RenderTestScenePass(
 		ctx->PSSetSamplers(0, 1, psSamplers);
 
 		{
-			if (deferredPass) globals::profiler->BeginPass("StreamLOD::Draw");
+			if (deferredPass)
+				globals::profiler->BeginPass("StreamLOD::Draw");
 			ctx->DrawIndexedInstancedIndirect(testCullPipeline_.GetIndirectArgsBuffer(), 0u);
-			if (deferredPass) globals::profiler->EndPass();
+			if (deferredPass)
+				globals::profiler->EndPass();
 		}
 
 		ID3D11ShaderResourceView* nullVSSRVs[3]{ nullptr, nullptr, nullptr };
@@ -6367,9 +6414,7 @@ void StreamLOD::FinishAutotest(const std::string& status, const std::string& err
 		ApplyAutotestSettings(savedJson);
 	}
 
-	const streamlod::WorldspaceId wsId = (activeWorldspaceId_ != streamlod::kInvalidFormId)
-		? activeWorldspaceId_
-		: streamlod::host::GetActiveWorldspaceId();
+	const streamlod::WorldspaceId wsId = (activeWorldspaceId_ != streamlod::kInvalidFormId) ? activeWorldspaceId_ : streamlod::host::GetActiveWorldspaceId();
 	float camX = 0.0f;
 	float camY = 0.0f;
 	float camZ = 0.0f;
@@ -6494,9 +6539,7 @@ void StreamLOD::TickAutotest()
 		autotest_.configPath = cfgPath;
 		autotest_.runId = doc.value("runId", std::string("autotest"));
 		autotest_.loadSave = StripEssSuffix(doc.value("loadSave", std::string()));
-		const std::string defaultOutDir = autotest_.runId.empty()
-			? std::string("StreamLOD_Autotest")
-			: (std::string("StreamLOD_Autotest/") + SanitizeFilenameToken(autotest_.runId));
+		const std::string defaultOutDir = autotest_.runId.empty() ? std::string("StreamLOD_Autotest") : (std::string("StreamLOD_Autotest/") + SanitizeFilenameToken(autotest_.runId));
 		const std::string outDirStr = doc.value("outputDir", defaultOutDir);
 		autotest_.outputDirAbs = streamlod::host::ResolveGameRootPath(streamlod::PathFromBytes(outDirStr));
 		std::filesystem::create_directories(autotest_.outputDirAbs, ec);
@@ -6593,9 +6636,7 @@ void StreamLOD::TickAutotest()
 			autotest_.loadSave,
 			streamlod::PathToUtf8(autotest_.outputDirAbs));
 
-		autotest_.phase = autotest_.loadSave.empty()
-			? AutotestPhase::WaitWorldReady
-			: AutotestPhase::WaitMainMenuAndLoadSave;
+		autotest_.phase = autotest_.loadSave.empty() ? AutotestPhase::WaitWorldReady : AutotestPhase::WaitMainMenuAndLoadSave;
 		return;
 	}
 
@@ -6658,9 +6699,9 @@ void StreamLOD::TickAutotest()
 			!Util::IsInterior() &&
 			streamlod::host::GetActiveWorldspaceId() != streamlod::kInvalidFormId;
 		const bool worldActivated = !settings.Enabled ||
-			(activeWorldspaceId_ != streamlod::kInvalidFormId &&
-				treeCullPipeline_.GetInstanceCount() > 0u &&
-				lastFrameRendered_ != UINT32_MAX);
+		                            (activeWorldspaceId_ != streamlod::kInvalidFormId &&
+										treeCullPipeline_.GetInstanceCount() > 0u &&
+										lastFrameRendered_ != UINT32_MAX);
 
 		if (inExterior && worldActivated) {
 			if (++autotest_.worldReadyFrames >= 10u) {
@@ -6690,8 +6731,8 @@ void StreamLOD::TickAutotest()
 		const bool treesOk = (autotest_.waitResidentMinModels == 0u || residentTotal >= autotest_.waitResidentMinModels);
 		const bool terrainOk = (!autotest_.waitTerrainAtlas || terrainManager_.IsAtlasReady());
 		const bool staticsOk = (autotest_.waitStaticMinModels == 0u ||
-			staticObjectManager_.GetInstanceCount() == 0u ||
-			staticObjectManager_.GetResidentModelCount() >= autotest_.waitStaticMinModels);
+								staticObjectManager_.GetInstanceCount() == 0u ||
+								staticObjectManager_.GetResidentModelCount() >= autotest_.waitStaticMinModels);
 		if (treesOk && terrainOk && staticsOk) {
 			logger::info(
 				"[StreamLOD][Autotest] Resident assets ready (3D={}, impostors={}, terrainAtlas={}, statics={}); beginning steps",
@@ -6846,7 +6887,7 @@ void StreamLOD::TickAutotest()
 
 		const auto& step = autotest_.steps[autotest_.currentStepIndex];
 		const bool wsMatches = step.waitWorldspace.empty() ||
-			ToLowerAsciiStr(activeWorldspaceName_) == ToLowerAsciiStr(step.waitWorldspace);
+		                       ToLowerAsciiStr(activeWorldspaceName_) == ToLowerAsciiStr(step.waitWorldspace);
 		const bool atlasReady = !settings.EnableTerrainLOD || terrainManager_.IsAtlasReady();
 		const bool inExterior =
 			!globals::state->isMainMenuOpen &&
@@ -6920,9 +6961,7 @@ void StreamLOD::TickAutotest()
 			return;
 		}
 
-		const double avgGpuMs = (autotest_.stepGpuMsSamples > 0u)
-			? (autotest_.stepGpuMsSum / static_cast<double>(autotest_.stepGpuMsSamples))
-			: 0.0;
+		const double avgGpuMs = (autotest_.stepGpuMsSamples > 0u) ? (autotest_.stepGpuMsSum / static_cast<double>(autotest_.stepGpuMsSamples)) : 0.0;
 		json passGpuMsJson = json::object();
 		for (const auto& [passName, sumMs] : autotest_.stepPassGpuMsSum) {
 			const uint32_t count = autotest_.stepPassGpuMsSamples[passName];

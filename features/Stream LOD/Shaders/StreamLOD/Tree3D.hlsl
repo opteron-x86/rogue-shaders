@@ -32,14 +32,14 @@ struct Tree3DVertex
 // Byte-for-byte match with `StreamLOD::RenderParamsCB` (112 bytes).
 cbuffer RenderParams : register(b0)
 {
-	float4 FogNearColorAndValid; // rgb = near fog color, w = fogValid (0/1)
-	float4 FogFarColorAndDebug;  // rgb = far fog color, w = debugColorByCell (0/1)
-	float4 FogParam;             // x = near/(far-near), y = 1/(far-near), z = fogPower, w = fogMax
+	float4 FogNearColorAndValid;  // rgb = near fog color, w = fogValid (0/1)
+	float4 FogFarColorAndDebug;   // rgb = far fog color, w = debugColorByCell (0/1)
+	float4 FogParam;              // x = near/(far-near), y = 1/(far-near), z = fogPower, w = fogMax
 	int2 ActiveGridOrigin;
 	uint ActiveGridLength;
-	uint RenderFlags;            // bit 0 = reverseZ, bit 1 = inReflection
-	float4 ImpostorTuning;       // x = alphaCutoff, y = parallaxStrength, z = fadeInDuration, w = sheetResolution
-	float4 CrossFadeParams;      // x = fadeStart, y = invFadeWidth (0 if disabled), z = fadeEnd, w = unused
+	uint RenderFlags;        // bit 0 = reverseZ, bit 1 = inReflection
+	float4 ImpostorTuning;   // x = alphaCutoff, y = parallaxStrength, z = fadeInDuration, w = sheetResolution
+	float4 CrossFadeParams;  // x = fadeStart, y = invFadeWidth (0 if disabled), z = fadeEnd, w = unused
 	float CurrentTimer;
 	uint DitherFrameCount;
 	float2 TimingReserved;
@@ -51,7 +51,24 @@ cbuffer CellFadeParams : register(b2)
 	float4 CellFade[16];
 };
 
-// Byte-for-byte match with `streamlod::adapter::Tree3DDrawParamsCB` (48 bytes).
+// Byte-for-byte match with `streamlod::adapter::CompactedMeshChunk` (16 bytes).
+struct CompactedMeshChunk
+{
+	uint baseVertex;
+	uint realInstIdx;
+	uint startIndex;
+	uint indexCountAndId;  // low 16 = chunkIndexCount (3..192), high 16 = unused
+};
+
+#if defined(DEPTH_COMPACTED)
+// Byte-for-byte match with `streamlod::adapter::CompactedGroupDrawCB` (16 bytes).
+cbuffer CompactedDrawParams : register(b1)
+{
+	uint GroupChunkOffset;
+	uint3 CompactPad;
+};
+#else
+// Byte-for-byte match with `streamlod::adapter::Tree3DDrawParamsCB` (64 bytes).
 cbuffer Tree3DDrawParams : register(b1)
 {
 	uint InstanceOffset;
@@ -59,9 +76,12 @@ cbuffer Tree3DDrawParams : register(b1)
 	float ReadyTime;
 	float AlphaTestThreshold;
 
-	float4 ColorScale;      // rgb = PBR colorScale
-	float4 RoughnessParams; // x = scale, y = offset, z = hasRmaos (0/1), w = unused
+	float4 ColorScale;       // rgb = PBR colorScale
+	float4 RoughnessParams;  // x = scale, y = offset, z = hasRmaos (0/1), w = unused
+	uint BaseVertex;         // Vertex base offset inside Tree3D Mega-VB slab
+	uint3 DrawParamsPad;
 };
+#endif
 
 static const uint kMatFlagAlphaTest = 1u << 0;
 static const uint kMatFlagVertexColors = 1u << 1;
@@ -69,25 +89,98 @@ static const uint kMatFlagDoubleSided = 1u << 2;
 static const uint kMatFlagTruePbr = 1u << 3;
 static const uint kMatFlagFoliage = 1u << 4;
 
+#if defined(DEPTH_COMPACTED) && defined(DEPTH_NULL_VS)
 struct VS_OUTPUT
 {
-	float4 Position : SV_POSITION0;
-	float4 WorldPosition : POSITION1;         // Camera-relative position this frame
-	float4 PreviousWorldPosition : POSITION2; // Camera-relative position previous frame
-	float3 NormalWS : NORMAL0;
-	float2 TexCoord : TEXCOORD0;
-	float4 VertexColor : COLOR0;
-	float4 FogData : TEXCOORD1;               // rgb = raw fog color, a = raw fog factor
-	float2 FadeParams : TEXCOORD2;            // x = streamFadeIn [0..1], y = crossFadeT [0..1] (0=full 3D, 1=full impostor)
+	float4 Position: SV_POSITION0;
 };
+#elif defined(DEPTH_COMPACTED) && defined(DEPTH_ONLY)
+struct VS_OUTPUT
+{
+	float4 Position: SV_POSITION0;
+	float2 FadeParams: TEXCOORD0;  // x = streamFadeIn [0..1], y = crossFadeT [0..1]
+};
+#else
+struct VS_OUTPUT
+{
+	float4 Position: SV_POSITION0;
+	float4 WorldPosition: POSITION1;          // Camera-relative position this frame
+	float4 PreviousWorldPosition: POSITION2;  // Camera-relative position previous frame
+	float3 NormalWS: NORMAL0;
+	float2 TexCoord: TEXCOORD0;
+	float4 VertexColor: COLOR0;
+	float4 FogData: TEXCOORD1;     // rgb = raw fog color, a = raw fog factor
+	float2 FadeParams: TEXCOORD2;  // x = streamFadeIn [0..1], y = crossFadeT [0..1] (0=full 3D, 1=full impostor)
+};
+#endif
 
 #ifdef VSHADER
 
 StructuredBuffer<Tree3DVertex> MeshVertices : register(t0);
 StructuredBuffer<GpuInstanceData> Instances : register(t1);
+#	if defined(DEPTH_COMPACTED)
+Buffer<uint> MegaIndices : register(t2);
+StructuredBuffer<GpuTree3DModelBucket> Tree3DBuckets : register(t3);
+StructuredBuffer<GpuImpostorModelMeta> ModelMeta : register(t4);
+StructuredBuffer<CompactedMeshChunk> CompactedChunks : register(t5);
+#	else
 StructuredBuffer<uint> VisibleIndices : register(t2);
 StructuredBuffer<GpuTree3DModelBucket> Tree3DBuckets : register(t3);
 StructuredBuffer<GpuImpostorModelMeta> ModelMeta : register(t4);
+#	endif
+
+#	if defined(DEPTH_COMPACTED)
+
+VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
+{
+	VS_OUTPUT vsout = (VS_OUTPUT)0;
+
+	const CompactedMeshChunk chunk = CompactedChunks[GroupChunkOffset + instanceID];
+	const uint chunkIndexCount = chunk.indexCountAndId & 0xFFFFu;
+	if (vertexID >= chunkIndexCount) {
+		vsout.Position = float4(0.0f, 0.0f, 2.0f, 1.0f);
+		return vsout;
+	}
+
+	const uint localVtx = MegaIndices[chunk.startIndex + vertexID];
+	const Tree3DVertex v = MeshVertices[chunk.baseVertex + localVtx];
+	const GpuInstanceData inst = Instances[chunk.realInstIdx];
+
+	const float scale = max(inst.posAndScale.w, 0.01f);
+	const float rotZ = inst.rotRadiusIdxFlg.x;
+
+	const float3 localPos = StreamLODRotateZ(v.position * scale, rotZ);
+	const float3 absWorldPos = inst.posAndScale.xyz + localPos;
+	const float4 worldPos = float4(absWorldPos - StreamLODCameraPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz, 1.0f);
+	precise float4 clipPos = mul(StreamLODCameraViewProj(StreamLODGetEyeIndex(RenderFlags)), worldPos);
+	vsout.Position = clipPos;
+
+#		if defined(DEPTH_ONLY) && !defined(DEPTH_NULL_VS)
+	const uint modelIdx = asuint(inst.rotRadiusIdxFlg.z);
+	const GpuTree3DModelBucket bucket = Tree3DBuckets[modelIdx];
+	const GpuImpostorModelMeta meta = ModelMeta[modelIdx];
+	const bool impReady = (meta.flags & STREAMLOD_META_READY) != 0u;
+	const float3 sphereOffset = impReady ? meta.boundCenterAndRadius.xyz : bucket.boundCenterAndRadius.xyz;
+	const float3 centerWorld = inst.posAndScale.xyz + StreamLODRotateZ(sphereOffset * scale, rotZ);
+	const float centerDist = length(centerWorld - StreamLODCameraPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz);
+
+	const float fadeDuration = max(ImpostorTuning.z, 0.01f);
+	const float cellFade = StreamLODLookupCellFade(
+		StreamLODWorldToCell(inst.posAndScale.xy),
+		ActiveGridOrigin,
+		ActiveGridLength,
+		CellFade);
+	const float streamFadeIn =
+		saturate(max(0.0f, CurrentTimer - bucket.readyTime) / fadeDuration) * inst.colorAndFade.w * cellFade;
+	const float rawCrossFade = (CrossFadeParams.y > 0.0f && impReady) ? saturate((centerDist - CrossFadeParams.x) * CrossFadeParams.y) : 0.0f;
+	const float crossFadeT = rawCrossFade * rawCrossFade * (3.0f - 2.0f * rawCrossFade);
+	vsout.FadeParams = float2(streamFadeIn, crossFadeT);
+#		endif
+
+	return vsout;
+}
+
+#	else
 
 float3 DebugCellColor(int2 cellCoord)
 {
@@ -104,7 +197,7 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 
 	const uint realIdx = VisibleIndices[InstanceOffset + instanceID];
 	const GpuInstanceData inst = Instances[realIdx];
-	const Tree3DVertex v = MeshVertices[vertexID];
+	const Tree3DVertex v = MeshVertices[BaseVertex + vertexID];
 	const uint modelIdx = asuint(inst.rotRadiusIdxFlg.z);
 
 	const float scale = max(inst.posAndScale.w, 0.01f);
@@ -112,15 +205,14 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 
 	const float3 localPos = StreamLODRotateZ(v.position * scale, rotZ);
 	const float3 rawNormalWS = StreamLODRotateZ(v.normal, rotZ);
-	const float3 normalWS = (dot(rawNormalWS, rawNormalWS) > 1e-6f)
-		? normalize(rawNormalWS)
-		: float3(0.0f, 0.0f, 1.0f);
+	const float3 normalWS = (dot(rawNormalWS, rawNormalWS) > 1e-6f) ? normalize(rawNormalWS) : float3(0.0f, 0.0f, 1.0f);
 	const float3 absWorldPos = inst.posAndScale.xyz + localPos;
 
 	const float4 worldPos = float4(absWorldPos - StreamLODCameraPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz, 1.0f);
 	const float4 prevWorldPos = float4(absWorldPos - StreamLODCameraPreviousPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz, 1.0f);
 
-	vsout.Position = mul(StreamLODCameraViewProj(StreamLODGetEyeIndex(RenderFlags)), worldPos);
+	precise float4 clipPos = mul(StreamLODCameraViewProj(StreamLODGetEyeIndex(RenderFlags)), worldPos);
+	vsout.Position = clipPos;
 	vsout.WorldPosition = worldPos;
 	vsout.PreviousWorldPosition = prevWorldPos;
 	vsout.NormalWS = normalWS;
@@ -150,9 +242,7 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 		CellFade);
 	const float streamFadeIn =
 		saturate(max(0.0f, CurrentTimer - ReadyTime) / fadeDuration) * inst.colorAndFade.w * cellFade;
-	const float rawCrossFade = (CrossFadeParams.y > 0.0f && impReady)
-		? saturate((centerDist - CrossFadeParams.x) * CrossFadeParams.y)
-		: 0.0f;
+	const float rawCrossFade = (CrossFadeParams.y > 0.0f && impReady) ? saturate((centerDist - CrossFadeParams.x) * CrossFadeParams.y) : 0.0f;
 	const float crossFadeT = rawCrossFade * rawCrossFade * (3.0f - 2.0f * rawCrossFade);
 	vsout.FadeParams = float2(streamFadeIn, crossFadeT);
 
@@ -172,17 +262,38 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 
 	return vsout;
 }
+#	endif  // DEPTH_COMPACTED
 
-#endif // VSHADER
+#endif  // VSHADER
 
 #ifdef PSHADER
+
+#	if defined(DEPTH_COMPACTED) && defined(DEPTH_ONLY)
+
+void main(VS_OUTPUT input)
+{
+	// Opaque trunk compacted depth prepass: zero texture fetches, bit-identical IGN dither mask.
+	const float streamFadeIn = input.FadeParams.x;
+	const float crossFadeT = input.FadeParams.y;
+	if (streamFadeIn < 0.995f || crossFadeT > 0.001f) {
+		const float noise = Random::InterleavedGradientNoise(input.Position.xy, DitherFrameCount);
+		if (crossFadeT > 0.001f && noise < crossFadeT) {
+			discard;
+		}
+		if (streamFadeIn < 0.995f && streamFadeIn < noise) {
+			discard;
+		}
+	}
+}
+
+#	else
 
 SamplerState AnisoWrapSampler : register(s0);
 SamplerState LinearSampler : register(s1);
 Texture2D<float4> TexDiffuse : register(t0);
 Texture2D<float4> TexRmaos : register(t1);
 
-#	if defined(DEPTH_ONLY)
+#		if defined(DEPTH_ONLY)
 
 void main(VS_OUTPUT input)
 {
@@ -192,8 +303,8 @@ void main(VS_OUTPUT input)
 	const float2 duv2 = ddy(input.TexCoord);
 
 	const bool alphaTest = (MaterialFlags & kMatFlagAlphaTest) != 0u;
-	[branch]
-	if (alphaTest) {
+	[branch] if (alphaTest)
+	{
 		const float texAlpha = TexDiffuse.SampleGrad(AnisoWrapSampler, input.TexCoord, duv1, duv2).a;
 		if (texAlpha < AlphaTestThreshold) {
 			discard;
@@ -213,46 +324,46 @@ void main(VS_OUTPUT input)
 	}
 }
 
-#	else
+#		else
 
-#		if !defined(DYNAMIC_CUBEMAPS) && defined(IBL)
-#			undef IBL
-#		endif
+#			if !defined(DYNAMIC_CUBEMAPS) && defined(IBL)
+#				undef IBL
+#			endif
 
-#		if defined(IBL)
-#			include "IBL/IBL.hlsli"
-#		endif
+#			if defined(IBL)
+#				include "IBL/IBL.hlsli"
+#			endif
 
-#		if !defined(SampColorSampler)
-#			define SampColorSampler LinearSampler
-#		endif
+#			if !defined(SampColorSampler)
+#				define SampColorSampler LinearSampler
+#			endif
 
-#		if defined(SNOW_COVER)
-#			define BASIC_SNOW_COVER
-#			include "SnowCover/SnowCover.hlsli"
-#			define STREAMLOD_USE_SNOW_COVER 1
-#		endif
+#			if defined(SNOW_COVER)
+#				define BASIC_SNOW_COVER
+#				include "SnowCover/SnowCover.hlsli"
+#				define STREAMLOD_USE_SNOW_COVER 1
+#			endif
 
-#		include "StreamLOD/HostBridge.hlsli"
+#			include "StreamLOD/HostBridge.hlsli"
 
-#		if defined(EXP_HEIGHT_FOG)
-#			include "ExponentialHeightFog/ExponentialHeightFog.hlsli"
-#		endif
+#			if defined(EXP_HEIGHT_FOG)
+#				include "ExponentialHeightFog/ExponentialHeightFog.hlsli"
+#			endif
 
-#		include "Common/ShadowSampling.hlsli"
+#			include "Common/ShadowSampling.hlsli"
 
 struct PS_OUTPUT
 {
-	float4 Diffuse : SV_Target0;
-#		if defined(DEFERRED)
-	float2 MotionVector : SV_Target1;
-	float4 NormalRoughness : SV_Target2;
-	float4 Albedo : SV_Target3;
-	float4 Specular : SV_Target4;
-	float4 Reflectance : SV_Target5;
-	float4 Masks : SV_Target6;
-	float4 Masks2 : SV_Target7;
-#		endif
+	float4 Diffuse: SV_Target0;
+#			if defined(DEFERRED)
+	float2 MotionVector: SV_Target1;
+	float4 NormalRoughness: SV_Target2;
+	float4 Albedo: SV_Target3;
+	float4 Specular: SV_Target4;
+	float4 Reflectance: SV_Target5;
+	float4 Masks: SV_Target6;
+	float4 Masks2: SV_Target7;
+#			endif
 };
 
 PS_OUTPUT main(VS_OUTPUT input, bool isFrontFace : SV_IsFrontFace)
@@ -291,9 +402,7 @@ PS_OUTPUT main(VS_OUTPUT input, bool isFrontFace : SV_IsFrontFace)
 		ao = lerp(0.65f, 1.0f, saturate(rmaos.b));
 	}
 
-	float3 normalWS = (dot(input.NormalWS, input.NormalWS) > 1e-6f)
-		? normalize(input.NormalWS)
-		: float3(0.0f, 0.0f, 1.0f);
+	float3 normalWS = (dot(input.NormalWS, input.NormalWS) > 1e-6f) ? normalize(input.NormalWS) : float3(0.0f, 0.0f, 1.0f);
 	if ((MaterialFlags & kMatFlagDoubleSided) != 0u && !isFrontFace) {
 		normalWS = -normalWS;
 	}
@@ -315,45 +424,42 @@ PS_OUTPUT main(VS_OUTPUT input, bool isFrontFace : SV_IsFrontFace)
 	// Soft wrapped Lambert for foliage canopies matching M1a impostors seamlessly across the handoff.
 	const float3 sunDir = StreamLODSafeNormalize(SharedData::DirLightDirection.xyz, float3(0.0f, 0.0f, 1.0f));
 	const bool isFoliage = ((MaterialFlags & kMatFlagFoliage) != 0u) || alphaTest;
-	const float ndotl = isFoliage
-		? saturate((dot(normalWS, sunDir) + 0.25f) / 1.25f)
-		: saturate(dot(normalWS, sunDir));
+	const float ndotl = isFoliage ? saturate((dot(normalWS, sunDir) + 0.25f) / 1.25f) : saturate(dot(normalWS, sunDir));
 	const float worldShadow = ShadowSampling::GetWorldShadow(
 		input.WorldPosition.xyz,
 		StreamLODCameraPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz);
 
 	float3 directLight = StreamLODHost::EvaluateDirectionalLightColor() * ndotl * worldShadow;
 
-#		if defined(EXP_HEIGHT_FOG)
+#			if defined(EXP_HEIGHT_FOG)
 	if (SharedData::exponentialHeightFogSettings.enabled) {
 		directLight *= ExponentialHeightFog::GetSunlightFogAttenuation(
 			input.WorldPosition.xyz,
 			StreamLODCameraPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz);
 	}
-#		endif
+#			endif
 
 	const float3 ambientLight = StreamLODHost::EvaluateAmbientColor(normalWS, input.WorldPosition.xyz);
 	float3 litColor = (directLight + ambientLight) * baseAlbedo;
 
-#		if !defined(DEFERRED)
+#			if !defined(DEFERRED)
 	// Forward / water-reflection pass applies weather fog + Exponential Height Fog directly.
 	// Deferred passes intentionally omit fog here (matching Lighting.hlsl) because the host's
 	// post-deferred ViewAtmosphere / ISSAOComposite pass applies atmospheric fog once using depth.
 	const float3 fogColor = StreamLODHost::FogColorToWorking(input.FogData.rgb);
 	const float fogFactor = StreamLODHost::FogFactorToWorking(input.FogData.a);
 
-#			if defined(EXP_HEIGHT_FOG)
+#				if defined(EXP_HEIGHT_FOG)
 	if (SharedData::exponentialHeightFogSettings.enabled) {
 		const bool inReflection = (RenderFlags & 2u) != 0u;
 		const float4 screenPos = float4(
 			input.Position.xy * FrameBuffer::DynamicResolutionParams2.xy,
 			input.Position.z,
 			1.0f);
-		const float4 expFog = inReflection
-			? ExponentialHeightFog::GetExponentialHeightFogNoVolumetric(
-				input.WorldPosition.xyz, StreamLODCameraPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz, fogColor, screenPos)
-			: ExponentialHeightFog::GetExponentialHeightFog(
-				input.WorldPosition.xyz, StreamLODCameraPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz, fogColor, screenPos);
+		const float4 expFog = inReflection ? ExponentialHeightFog::GetExponentialHeightFogNoVolumetric(
+												 input.WorldPosition.xyz, StreamLODCameraPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz, fogColor, screenPos) :
+		                                     ExponentialHeightFog::GetExponentialHeightFog(
+												 input.WorldPosition.xyz, StreamLODCameraPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz, fogColor, screenPos);
 
 		if (!ExponentialHeightFog::ShouldDisableVanillaFog()) {
 			litColor = lerp(litColor, fogColor, fogFactor);
@@ -362,14 +468,14 @@ PS_OUTPUT main(VS_OUTPUT input, bool isFrontFace : SV_IsFrontFace)
 	} else {
 		litColor = lerp(litColor, fogColor, fogFactor);
 	}
-#			else
+#				else
 	litColor = lerp(litColor, fogColor, fogFactor);
+#				endif
 #			endif
-#		endif
 
 	psout.Diffuse = float4(StreamLODSanitizeColor(StreamLODHost::EncodeScene(StreamLODSanitizeColor(litColor))), 1.0f);
 
-#		if defined(DEFERRED)
+#			if defined(DEFERRED)
 	psout.MotionVector = StreamLODSanitizeFloat2(MotionBlur::GetSSMotionVector(
 		input.WorldPosition,
 		input.PreviousWorldPosition));
@@ -384,11 +490,13 @@ PS_OUTPUT main(VS_OUTPUT input, bool isFrontFace : SV_IsFrontFace)
 	const float masksZ = StreamLODSanitizeScalar(Color::RGBToYCoCg(ambientContribution).x, 0.0f);
 	psout.Masks = float4(0.0f, 0.0f, masksZ, 1.0f);
 	psout.Masks2 = float4(0.0f, 0.0f, 0.0f, 1.0f);
-#		endif
+#			endif
 
 	return psout;
 }
 
-#	endif // DEPTH_ONLY
+#		endif  // DEPTH_ONLY
 
-#endif // PSHADER
+#	endif  // DEPTH_COMPACTED && DEPTH_ONLY
+
+#endif  // PSHADER
