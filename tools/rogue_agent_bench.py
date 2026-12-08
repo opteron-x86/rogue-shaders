@@ -709,6 +709,622 @@ def collect_profiler_snapshot(
     return report
 
 
+def _extract_vram_metrics(payload: dict[str, Any]) -> dict[str, float | None]:
+    """Extract optional VRAM telemetry (MB) from profiler or engine state payloads."""
+    vram_obj = payload.get("vram") if isinstance(payload.get("vram"), dict) else {}
+    usage_mb = vram_obj.get("usageMB", payload.get("vramUsageMB"))
+    budget_mb = vram_obj.get("budgetMB", payload.get("vramBudgetMB"))
+    if usage_mb is None and isinstance(vram_obj.get("usageBytes"), (int, float)):
+        usage_mb = float(vram_obj["usageBytes"]) / (1024.0 * 1024.0)
+    if budget_mb is None and isinstance(vram_obj.get("budgetBytes"), (int, float)):
+        budget_mb = float(vram_obj["budgetBytes"]) / (1024.0 * 1024.0)
+    usage_f = round(float(usage_mb), 2) if isinstance(usage_mb, (int, float)) else None
+    budget_f = round(float(budget_mb), 2) if isinstance(budget_mb, (int, float)) else None
+    pct = round((usage_f / budget_f) * 100.0, 2) if (usage_f is not None and budget_f and budget_f > 0.0) else None
+    return {"usageMB": usage_f, "budgetMB": budget_f, "pct": pct}
+
+
+def _extract_draw_calls(payload: dict[str, Any]) -> int | None:
+    """Extract optional per-frame draw call count from profiler or state payloads."""
+    for key in ("drawCalls", "totalDrawCalls", "draw_calls"):
+        val = payload.get(key)
+        if isinstance(val, (int, float)):
+            return int(val)
+    render_stats = payload.get("renderStats")
+    if isinstance(render_stats, dict) and isinstance(render_stats.get("drawCalls"), (int, float)):
+        return int(render_stats["drawCalls"])
+    return None
+
+
+def collect_pass_timings_over_frames(
+    client: RogueClient,
+    num_frames: int = 60,
+    pass_filter: str = "",
+    poll_interval: float = 0.015,
+    timeout_sec: float = 30.0,
+) -> dict[str, Any]:
+    """Sample LoopbackServer GPU/CPU pass timings, VRAM, and draw calls across N frames."""
+    target_frames = max(1, int(num_frames))
+
+    # Prime profiler on first query.
+    snap = client.call_tool("communityshaders.inspect", {"kind": "profiler", "filter": pass_filter})
+    if isinstance(snap, dict) and not snap.get("passes"):
+        client.wait_frames(4)
+        snap = client.call_tool("communityshaders.inspect", {"kind": "profiler", "filter": pass_filter})
+
+    per_pass_gpu: dict[str, list[float]] = {}
+    per_pass_cpu: dict[str, list[float]] = {}
+    total_gpu_samples: list[float] = []
+    total_cpu_samples: list[float] = []
+    frame_ms_samples: list[float] = []
+    vram_usage_samples: list[float] = []
+    vram_budget_mb: float | None = None
+    draw_call_samples: list[float] = []
+
+    seen_frame = -1
+    collected_frames = 0
+    deadline = time.monotonic() + max(timeout_sec, 1.0)
+
+    def ingest_snapshot(data: dict[str, Any], is_final_history_backfill: bool = False) -> bool:
+        nonlocal seen_frame, collected_frames, vram_budget_mb
+        fc = int(data.get("frame_count", seen_frame + 1))
+        if fc == seen_frame and not is_final_history_backfill:
+            return False
+        seen_frame = fc
+        collected_frames += 1
+
+        total_gpu_samples.append(float(data.get("totalGpuMs", 0.0)))
+        total_cpu_samples.append(float(data.get("totalCpuMs", 0.0)))
+
+        fr = data.get("frame")
+        if isinstance(fr, dict):
+            f_ms = fr.get("ms", fr.get("avgMs"))
+            if isinstance(f_ms, (int, float)) and float(f_ms) > 0.0:
+                frame_ms_samples.append(float(f_ms))
+
+        vram = _extract_vram_metrics(data)
+        if vram["usageMB"] is not None:
+            vram_usage_samples.append(float(vram["usageMB"]))
+        if vram["budgetMB"] is not None:
+            vram_budget_mb = float(vram["budgetMB"])
+
+        dc = _extract_draw_calls(data)
+        if dc is not None:
+            draw_call_samples.append(float(dc))
+
+        for entry in data.get("passes") or []:
+            if not isinstance(entry, dict):
+                continue
+            name = str(entry.get("name") or "")
+            if not name:
+                continue
+            gpu_ms = entry.get("gpuMs", entry.get("gpuAvgMs"))
+            if isinstance(gpu_ms, (int, float)):
+                per_pass_gpu.setdefault(name, []).append(float(gpu_ms))
+            cpu_ms = entry.get("cpuMs", entry.get("cpuAvgMs"))
+            if isinstance(cpu_ms, (int, float)):
+                per_pass_cpu.setdefault(name, []).append(float(cpu_ms))
+        return True
+
+    if isinstance(snap, dict):
+        ingest_snapshot(snap)
+
+    while collected_frames < target_frames and time.monotonic() < deadline:
+        if poll_interval > 0.0:
+            time.sleep(poll_interval)
+        nxt = client.call_tool("communityshaders.inspect", {"kind": "profiler", "filter": pass_filter})
+        if isinstance(nxt, dict):
+            ingest_snapshot(nxt)
+            snap = nxt
+
+    # Backfill from gpuHistory if the engine was paused or frame cadence was slower than timeout.
+    if isinstance(snap, dict):
+        for entry in snap.get("passes") or []:
+            if not isinstance(entry, dict):
+                continue
+            name = str(entry.get("name") or "")
+            hist = entry.get("gpuHistory")
+            if name and isinstance(hist, list) and len(hist) > len(per_pass_gpu.get(name, [])):
+                per_pass_gpu[name] = [float(x) for x in hist[-target_frames:]]
+
+    # Also check state endpoint once for VRAM/drawCalls if profiler payload omitted them.
+    if not vram_usage_samples or not draw_call_samples:
+        try:
+            state = client.call_tool("communityshaders.inspect", {"kind": "state"})
+            if isinstance(state, dict):
+                if not vram_usage_samples:
+                    sv = _extract_vram_metrics(state)
+                    if sv["usageMB"] is not None:
+                        vram_usage_samples.append(float(sv["usageMB"]))
+                    if sv["budgetMB"] is not None:
+                        vram_budget_mb = float(sv["budgetMB"])
+                if not draw_call_samples:
+                    sdc = _extract_draw_calls(state)
+                    if sdc is not None:
+                        draw_call_samples.append(float(sdc))
+        except RogueClientError:
+            pass
+
+    pass_summaries: list[dict[str, Any]] = []
+    for name, samples in per_pass_gpu.items():
+        gpu_stats = summarize_series(samples)
+        cpu_stats = summarize_series(per_pass_cpu.get(name, []))
+        pass_summaries.append(
+            {
+                "name": name,
+                "samples": gpu_stats["count"],
+                "p50Ms": gpu_stats["medianMs"],
+                "p95Ms": gpu_stats["p95Ms"],
+                "meanMs": gpu_stats["meanMs"],
+                "minMs": gpu_stats["minMs"],
+                "maxMs": gpu_stats["maxMs"],
+                "cpuP50Ms": cpu_stats["medianMs"],
+                "cpuP95Ms": cpu_stats["p95Ms"],
+            }
+        )
+    pass_summaries.sort(key=lambda item: float(item["p50Ms"]), reverse=True)
+
+    gpu_total_stats = summarize_series(total_gpu_samples)
+    cpu_total_stats = summarize_series(total_cpu_samples)
+    frame_stats = summarize_series(frame_ms_samples)
+    vram_stats = summarize_series(vram_usage_samples) if vram_usage_samples else None
+    dc_stats = summarize_series(draw_call_samples) if draw_call_samples else None
+
+    vram_p50 = round(vram_stats["medianMs"], 2) if vram_stats else None
+    vram_pct = round((vram_p50 / vram_budget_mb) * 100.0, 2) if (vram_p50 is not None and vram_budget_mb and vram_budget_mb > 0.0) else None
+    fps_p50 = round(1000.0 / frame_stats["medianMs"], 2) if frame_stats["medianMs"] > 0.0 else 0.0
+
+    return {
+        "framesSampled": collected_frames,
+        "targetFrames": target_frames,
+        "filter": pass_filter,
+        "totalGpu": {
+            "p50Ms": gpu_total_stats["medianMs"],
+            "p95Ms": gpu_total_stats["p95Ms"],
+            "meanMs": gpu_total_stats["meanMs"],
+        },
+        "totalCpu": {
+            "p50Ms": cpu_total_stats["medianMs"],
+            "p95Ms": cpu_total_stats["p95Ms"],
+        },
+        "frame": {
+            "p50Ms": frame_stats["medianMs"],
+            "p95Ms": frame_stats["p95Ms"],
+            "fpsP50": fps_p50,
+        },
+        "vram": {
+            "usageMB": vram_p50,
+            "budgetMB": round(vram_budget_mb, 2) if vram_budget_mb is not None else None,
+            "pct": vram_pct,
+        },
+        "drawCalls": {
+            "p50": int(round(dc_stats["medianMs"])) if dc_stats else None,
+            "p95": int(round(dc_stats["p95Ms"])) if dc_stats else None,
+        },
+        "passes": pass_summaries,
+    }
+
+
+def build_pass_comparison(
+    before: dict[str, Any],
+    after: dict[str, Any],
+    label_before: str = "Before",
+    label_after: str = "After",
+) -> dict[str, Any]:
+    """Build per-pass and aggregate before/after performance delta report."""
+    before_map = {p["name"]: p for p in before.get("passes", [])}
+    after_map = {p["name"]: p for p in after.get("passes", [])}
+    all_names = sorted(
+        set(before_map.keys()) | set(after_map.keys()),
+        key=lambda n: max(
+            float(before_map.get(n, {}).get("p50Ms", 0.0)),
+            float(after_map.get(n, {}).get("p50Ms", 0.0)),
+        ),
+        reverse=True,
+    )
+
+    compared_passes: list[dict[str, Any]] = []
+    for name in all_names:
+        b = before_map.get(name)
+        a = after_map.get(name)
+        b_p50 = float(b["p50Ms"]) if b else 0.0
+        a_p50 = float(a["p50Ms"]) if a else 0.0
+        b_p95 = float(b["p95Ms"]) if b else 0.0
+        a_p95 = float(a["p95Ms"]) if a else 0.0
+        d_p50 = a_p50 - b_p50
+        d_p95 = a_p95 - b_p95
+        d_pct = ((d_p50 / b_p50) * 100.0) if b_p50 > 1e-6 else (100.0 if a_p50 > 0.0 else 0.0)
+        compared_passes.append(
+            {
+                "name": name,
+                "beforeP50Ms": round(b_p50, 4),
+                "afterP50Ms": round(a_p50, 4),
+                "deltaP50Ms": round(d_p50, 4),
+                "deltaP50Pct": round(d_pct, 2),
+                "beforeP95Ms": round(b_p95, 4),
+                "afterP95Ms": round(a_p95, 4),
+                "deltaP95Ms": round(d_p95, 4),
+            }
+        )
+
+    b_gpu = float((before.get("totalGpu") or {}).get("p50Ms", 0.0))
+    a_gpu = float((after.get("totalGpu") or {}).get("p50Ms", 0.0))
+    b_gpu95 = float((before.get("totalGpu") or {}).get("p95Ms", 0.0))
+    a_gpu95 = float((after.get("totalGpu") or {}).get("p95Ms", 0.0))
+    b_vram = (before.get("vram") or {}).get("usageMB")
+    a_vram = (after.get("vram") or {}).get("usageMB")
+    b_dc = (before.get("drawCalls") or {}).get("p50")
+    a_dc = (after.get("drawCalls") or {}).get("p50")
+
+    return {
+        "labels": {"before": label_before, "after": label_after},
+        "summary": {
+            "totalGpuP50Ms": {
+                "before": round(b_gpu, 4),
+                "after": round(a_gpu, 4),
+                "deltaMs": round(a_gpu - b_gpu, 4),
+                "deltaPct": round(((a_gpu - b_gpu) / b_gpu) * 100.0, 2) if b_gpu > 1e-6 else 0.0,
+            },
+            "totalGpuP95Ms": {
+                "before": round(b_gpu95, 4),
+                "after": round(a_gpu95, 4),
+                "deltaMs": round(a_gpu95 - b_gpu95, 4),
+            },
+            "vramUsageMB": {
+                "before": b_vram,
+                "after": a_vram,
+                "deltaMB": round(a_vram - b_vram, 2) if (b_vram is not None and a_vram is not None) else None,
+                "budgetMB": (after.get("vram") or {}).get("budgetMB") or (before.get("vram") or {}).get("budgetMB"),
+            },
+            "drawCallsP50": {
+                "before": b_dc,
+                "after": a_dc,
+                "delta": (a_dc - b_dc) if (b_dc is not None and a_dc is not None) else None,
+            },
+        },
+        "passes": compared_passes,
+    }
+
+
+def format_pass_report_markdown(report: dict[str, Any]) -> str:
+    """Format standalone or before/after GPU pass profiler results as Markdown."""
+    lines: list[str] = ["# Rogue Shaders GPU Pass Profiler Report", ""]
+    mode = report.get("mode", "live")
+    lines.append(
+        f"- **Mode**: `{mode}` | **Endpoint**: `{report.get('endpoint', 'n/a')}` | "
+        f"**Timestamp**: `{report.get('timestamp', '')}`"
+    )
+    lines.append("")
+
+    comparison = report.get("comparison")
+    if isinstance(comparison, dict):
+        labels = comparison.get("labels") or {}
+        lb = labels.get("before", "Before")
+        la = labels.get("after", "After")
+        summ = comparison.get("summary") or {}
+        g50 = summ.get("totalGpuP50Ms") or {}
+        g95 = summ.get("totalGpuP95Ms") or {}
+        vr = summ.get("vramUsageMB") or {}
+        dc = summ.get("drawCallsP50") or {}
+
+        lines.extend(
+            [
+                "## Summary (Before vs After)",
+                "",
+                f"| Metric | {lb} | {la} | Delta |",
+                "| --- | ---: | ---: | ---: |",
+                f"| Total GPU P50 (ms) | {g50.get('before', 0.0):.3f} | {g50.get('after', 0.0):.3f} | "
+                f"{g50.get('deltaMs', 0.0):+.3f} ({g50.get('deltaPct', 0.0):+.1f}%) |",
+                f"| Total GPU P95 (ms) | {g95.get('before', 0.0):.3f} | {g95.get('after', 0.0):.3f} | "
+                f"{g95.get('deltaMs', 0.0):+.3f} |",
+            ]
+        )
+        if vr.get("before") is not None or vr.get("after") is not None:
+            b_str = f"{vr['before']:.1f} MB" if vr.get("before") is not None else "n/a"
+            a_str = f"{vr['after']:.1f} MB" if vr.get("after") is not None else "n/a"
+            d_str = f"{vr['deltaMB']:+.1f} MB" if vr.get("deltaMB") is not None else "n/a"
+            budget = f" / {vr['budgetMB']:.0f} MB" if vr.get("budgetMB") else ""
+            lines.append(f"| VRAM Usage{budget} | {b_str} | {a_str} | {d_str} |")
+        if dc.get("before") is not None or dc.get("after") is not None:
+            b_dc = str(dc["before"]) if dc.get("before") is not None else "n/a"
+            a_dc = str(dc["after"]) if dc.get("after") is not None else "n/a"
+            d_dc = f"{dc['delta']:+d}" if dc.get("delta") is not None else "n/a"
+            lines.append(f"| Draw Calls (P50) | {b_dc} | {a_dc} | {d_dc} |")
+
+        lines.extend(
+            [
+                "",
+                "## Per-Pass GPU Comparison",
+                "",
+                f"| Pass | {lb} P50 (ms) | {la} P50 (ms) | Delta P50 | {lb} P95 (ms) | {la} P95 (ms) |",
+                "| --- | ---: | ---: | ---: | ---: | ---: |",
+            ]
+        )
+        for p in comparison.get("passes", []):
+            lines.append(
+                f"| {p['name']} | {p['beforeP50Ms']:.3f} | {p['afterP50Ms']:.3f} | "
+                f"{p['deltaP50Ms']:+.3f}ms ({p['deltaP50Pct']:+.1f}%) | "
+                f"{p['beforeP95Ms']:.3f} | {p['afterP95Ms']:.3f} |"
+            )
+        return "\n".join(lines) + "\n"
+
+    cap = report.get("capture") or {}
+    tg = cap.get("totalGpu") or {}
+    tc = cap.get("totalCpu") or {}
+    fr = cap.get("frame") or {}
+    vr = cap.get("vram") or {}
+    dc = cap.get("drawCalls") or {}
+    vram_str = (
+        f"{vr['usageMB']:.1f} / {vr['budgetMB']:.0f} MB ({vr['pct']:.1f}%)"
+        if vr.get("usageMB") is not None and vr.get("budgetMB")
+        else (f"{vr['usageMB']:.1f} MB" if vr.get("usageMB") is not None else "n/a")
+    )
+    dc_str = f"{dc['p50']} (p95 {dc['p95']})" if dc.get("p50") is not None else "n/a"
+
+    lines.extend(
+        [
+            "## Summary",
+            "",
+            "| Metric | Value |",
+            "| --- | ---: |",
+            f"| Frames Sampled | {cap.get('framesSampled', 0)} |",
+            f"| Total GPU P50 / P95 (ms) | {tg.get('p50Ms', 0.0):.3f} / {tg.get('p95Ms', 0.0):.3f} |",
+            f"| Total CPU P50 / P95 (ms) | {tc.get('p50Ms', 0.0):.3f} / {tc.get('p95Ms', 0.0):.3f} |",
+            f"| Frame P50 / P95 (ms) | {fr.get('p50Ms', 0.0):.3f} / {fr.get('p95Ms', 0.0):.3f} ({fr.get('fpsP50', 0.0):.1f} FPS) |",
+            f"| VRAM Usage | {vram_str} |",
+            f"| Draw Calls | {dc_str} |",
+            "",
+            "## Per-Pass GPU Timings",
+            "",
+            "| Pass | Samples | GPU P50 (ms) | GPU P95 (ms) | GPU Mean (ms) | CPU P50 (ms) |",
+            "| --- | ---: | ---: | ---: | ---: | ---: |",
+        ]
+    )
+    for p in cap.get("passes", []):
+        lines.append(
+            f"| {p['name']} | {p['samples']} | {p['p50Ms']:.3f} | {p['p95Ms']:.3f} | "
+            f"{p['meanMs']:.3f} | {p['cpuP50Ms']:.3f} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def _run_profile_passes_dry_run(args: argparse.Namespace) -> dict[str, Any]:
+    """Run an end-to-end --profile-passes verification against an in-process mock LoopbackServer."""
+    state_box: dict[str, Any] = {"frame": 1000, "vrs_enabled": False}
+
+    class MockProfilerHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *a: Any) -> None:  # noqa: A002
+            return
+
+        def _send_json(self, code: int, obj: Any) -> None:
+            raw = json.dumps(obj).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self) -> None:
+            if self.path == "/health":
+                self._send_json(200, {"status": "ok", "service": "MockLoopback", "plugin": "CommunityShaders", "toolCount": 2})
+            else:
+                self._send_json(404, {"error": "not found"})
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+
+            if self.path == "/tools/communityshaders.feature":
+                action = body.get("action")
+                if action == "get":
+                    self._send_json(200, {"Enabled": state_box["vrs_enabled"], "EnableFP16FastPath": state_box["vrs_enabled"]})
+                elif action == "set":
+                    settings = body.get("settings") or {}
+                    state_box["vrs_enabled"] = bool(settings.get("Enabled", state_box["vrs_enabled"]))
+                    self._send_json(200, {"action": "set", "applied": True})
+                elif action == "toggle":
+                    state_box["vrs_enabled"] = bool(body.get("enabled", not state_box["vrs_enabled"]))
+                    self._send_json(200, {"action": "toggle", "queued": True})
+                else:
+                    self._send_json(200, [{"shortName": "AdaptiveVRS", "loaded": True}])
+                return
+
+            if self.path == "/tools/communityshaders.inspect":
+                kind = body.get("kind")
+                state_box["frame"] += 1
+                f = state_box["frame"]
+                vrs = bool(state_box["vrs_enabled"])
+                # Deterministic micro-jitter across frames for realistic p50 vs p95 spread.
+                jitter = ((f % 7) - 3) * 0.015
+                spike = 0.22 if (f % 19 == 0) else 0.0
+
+                if kind == "state":
+                    self._send_json(
+                        200,
+                        {
+                            "plugin": "CommunityShaders",
+                            "frame_count": f,
+                            "vram": {"usageMB": 4824.0 if vrs else 4820.0, "budgetMB": 12288.0},
+                            "drawCalls": 2410,
+                        },
+                    )
+                    return
+
+                if kind == "profiler":
+                    filt = str(body.get("filter") or "")
+                    passes = [
+                        {
+                            "name": "DeferredComposite",
+                            "gpuMs": round((1.58 if vrs else 2.42) + jitter + spike, 4),
+                            "cpuMs": round(0.11 + abs(jitter) * 0.1, 4),
+                        },
+                        {
+                            "name": "RadianceCascadesGI::Trace",
+                            "gpuMs": round((1.42 if vrs else 1.76) + jitter * 0.8 + spike * 0.6, 4),
+                            "cpuMs": round(0.14 + abs(jitter) * 0.1, 4),
+                        },
+                        {
+                            "name": "ShadowMaps",
+                            "gpuMs": round(1.85 + jitter * 0.6, 4),
+                            "cpuMs": round(0.42, 4),
+                        },
+                        {
+                            "name": "ViewAtmosphere::Composite",
+                            "gpuMs": round(0.68 + jitter * 0.3, 4),
+                            "cpuMs": round(0.08, 4),
+                        },
+                        {
+                            "name": "PostProcessing",
+                            "gpuMs": round(0.54 + jitter * 0.2, 4),
+                            "cpuMs": round(0.07, 4),
+                        },
+                    ]
+                    if vrs:
+                        passes.append(
+                            {
+                                "name": "AdaptiveVRS::Classify",
+                                "gpuMs": round(0.11 + abs(jitter) * 0.15, 4),
+                                "cpuMs": 0.03,
+                            }
+                        )
+                    if filt:
+                        passes = [p for p in passes if filt in p["name"]]
+                    total_gpu = round(sum(float(p["gpuMs"]) for p in passes), 4)
+                    total_cpu = round(sum(float(p["cpuMs"]) for p in passes), 4)
+                    self._send_json(
+                        200,
+                        {
+                            "frame": {"ms": round(total_gpu + 2.4, 4), "avgMs": round(total_gpu + 2.4, 4), "frameGeneration": False},
+                            "totalGpuMs": total_gpu,
+                            "totalCpuMs": total_cpu,
+                            "frame_count": f,
+                            "vram": {"usageMB": 4824.0 if vrs else 4820.0, "budgetMB": 12288.0},
+                            "drawCalls": 2410,
+                            "passes": passes,
+                        },
+                    )
+                    return
+
+            self._send_json(404, {"error": "not found"})
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), MockProfilerHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        client = RogueClient("127.0.0.1", port, transport="rest", timeout=5.0)
+        assert client.health()["status"] == "ok"
+
+        num_frames = max(5, int(args.frames))
+        state_box["vrs_enabled"] = False
+        before = collect_pass_timings_over_frames(client, num_frames=num_frames, pass_filter=args.filter, poll_interval=0.0)
+
+        state_box["vrs_enabled"] = True
+        after = collect_pass_timings_over_frames(client, num_frames=num_frames, pass_filter=args.filter, poll_interval=0.0)
+
+        comparison = build_pass_comparison(before, after, label_before="Baseline (OFF)", label_after="AdaptiveVRS+FP16 (ON)")
+
+        # Self-verify computed percentiles and deltas.
+        assert before["framesSampled"] == num_frames and after["framesSampled"] == num_frames
+        for leg in (before, after):
+            assert leg["vram"]["usageMB"] is not None and leg["drawCalls"]["p50"] == 2410
+            for p in leg["passes"]:
+                assert p["p50Ms"] <= p["p95Ms"] + 1e-6
+        if not args.filter or "DeferredComposite" in args.filter:
+            dc_row = next((p for p in comparison["passes"] if p["name"] == "DeferredComposite"), None)
+            assert dc_row is not None and dc_row["deltaP50Ms"] < 0.0
+
+        return {
+            "mode": "dry-run",
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "endpoint": client.base_url,
+            "before": before,
+            "after": after,
+            "comparison": comparison,
+        }
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def cmd_profile_passes(args: argparse.Namespace) -> int:
+    """Profile GPU passes across N frames and emit Markdown/JSON standalone or before/after comparison."""
+    if args.dry_run:
+        report = _run_profile_passes_dry_run(args)
+    else:
+        host, port, _ = resolve_endpoint(args.host, args.port, args.runtime_json)
+        client = RogueClient(host=host, port=port, transport=args.transport, timeout=args.timeout)
+        ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+        if args.compare_feature:
+            feat = args.compare_feature
+            orig_settings = client.call_tool("communityshaders.feature", {"action": "get", "shortName": feat})
+            try:
+                if isinstance(orig_settings, dict) and "Enabled" in orig_settings:
+                    off_blob = dict(orig_settings)
+                    off_blob["Enabled"] = False
+                    client.call_tool("communityshaders.feature", {"action": "set", "shortName": feat, "settings": off_blob})
+                else:
+                    client.call_tool("communityshaders.feature", {"action": "toggle", "shortName": feat, "enabled": False})
+                client.wait_frames(args.settle_frames)
+                before = collect_pass_timings_over_frames(client, num_frames=args.frames, pass_filter=args.filter)
+
+                if isinstance(orig_settings, dict) and "Enabled" in orig_settings:
+                    on_blob = dict(orig_settings)
+                    on_blob["Enabled"] = True
+                    client.call_tool("communityshaders.feature", {"action": "set", "shortName": feat, "settings": on_blob})
+                else:
+                    client.call_tool("communityshaders.feature", {"action": "toggle", "shortName": feat, "enabled": True})
+                client.wait_frames(args.settle_frames)
+                after = collect_pass_timings_over_frames(client, num_frames=args.frames, pass_filter=args.filter)
+            finally:
+                if isinstance(orig_settings, dict) and "error" not in orig_settings:
+                    client.call_tool("communityshaders.feature", {"action": "set", "shortName": feat, "settings": orig_settings})
+
+            report = {
+                "mode": "live-compare",
+                "feature": feat,
+                "timestamp": ts,
+                "endpoint": client.base_url,
+                "before": before,
+                "after": after,
+                "comparison": build_pass_comparison(before, after, label_before=f"{feat} OFF", label_after=f"{feat} ON"),
+            }
+        else:
+            capture = collect_pass_timings_over_frames(client, num_frames=args.frames, pass_filter=args.filter)
+            report = {
+                "mode": "live",
+                "timestamp": ts,
+                "endpoint": client.base_url,
+                "capture": capture,
+            }
+            if args.baseline_report:
+                prior = json.loads(args.baseline_report.read_text(encoding="utf-8"))
+                before_cap = prior.get("capture") or prior.get("after") or prior.get("before") or prior
+                report["before"] = before_cap
+                report["after"] = capture
+                report["comparison"] = build_pass_comparison(
+                    before_cap,
+                    capture,
+                    label_before=args.baseline_report.stem,
+                    label_after="Current",
+                )
+
+    markdown = format_pass_report_markdown(report)
+    if args.out_json:
+        args.out_json.parent.mkdir(parents=True, exist_ok=True)
+        args.out_json.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    if args.out_md:
+        args.out_md.parent.mkdir(parents=True, exist_ok=True)
+        args.out_md.write_text(markdown, encoding="utf-8")
+
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(markdown, end="")
+    return 0
+
+
 # ---------------------------------------------------------------------------
 # Subcommand handlers
 # ---------------------------------------------------------------------------
@@ -1251,7 +1867,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--timeout", type=float, default=15.0, help="HTTP request timeout in seconds")
     parser.add_argument("--json", action="store_true", help="Emit structured JSON output")
 
-    sub = parser.add_subparsers(dest="command", required=True)
+    # Top-level --profile-passes mode for automated before/after GPU pass profiling.
+    parser.add_argument("--profile-passes", action="store_true", help="Run multi-frame GPU pass profiler via LoopbackServer")
+    parser.add_argument("--dry-run", action="store_true", help="Run --profile-passes against an in-process mock LoopbackServer")
+    parser.add_argument("--frames", type=int, default=60, help="Number of frames to sample in --profile-passes mode (default: 60)")
+    parser.add_argument("--filter", default="", help="Optional substring filter for pass names in --profile-passes mode")
+    parser.add_argument("--compare-feature", default=None, help="Toggle/compare a feature (e.g. AdaptiveVRS) OFF vs ON in --profile-passes mode")
+    parser.add_argument("--baseline-report", type=Path, default=None, help="Prior --profile-passes JSON report for before/after comparison")
+    parser.add_argument("--settle-frames", type=int, default=12, help="Frames to settle between OFF/ON legs in --profile-passes mode")
+    parser.add_argument("--out-json", type=Path, default=None, help="Write --profile-passes JSON report to file")
+    parser.add_argument("--out-md", type=Path, default=None, help="Write --profile-passes Markdown report to file")
+
+    sub = parser.add_subparsers(dest="command", required=False)
 
     sub.add_parser("status", help="Inspect server health, shader cache, and current Skyrim scene")
 
@@ -1314,6 +1941,16 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.profile_passes:
+        try:
+            return cmd_profile_passes(args)
+        except RogueClientError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+
+    if not args.command:
+        parser.error("Specify a subcommand (status, tools, profile, capture, ab-diff, benchmark, self-test) or --profile-passes")
 
     if args.command == "self-test":
         return cmd_self_test(args)

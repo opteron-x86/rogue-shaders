@@ -205,7 +205,7 @@ bool DX12Bridge::InitializeFromD3D11(ID3D11Device* a_d3d11Device, ID3D11DeviceCo
 	ready.store(true, std::memory_order_release);
 
 	logger::info(
-		"[DX12Bridge] Initialized on '{}' (LUID {:08X}:{:08X}) | SM {} | SM6.6={} | DXR1.1={} | CoopVec={} | AsyncCompute={} | DXC={}",
+		"[DX12Bridge] Initialized on '{}' (LUID {:08X}:{:08X}) | SM {} | SM6.6={} | DXR1.1={} | CoopVec={} | VRS=Tier{} ({}px) | AsyncCompute={} | DXC={}",
 		capabilities.adapterName,
 		static_cast<uint32_t>(adapterLuid.HighPart),
 		static_cast<uint32_t>(adapterLuid.LowPart),
@@ -213,6 +213,8 @@ bool DX12Bridge::InitializeFromD3D11(ID3D11Device* a_d3d11Device, ID3D11DeviceCo
 		capabilities.sm66,
 		capabilities.dxr11,
 		capabilities.coopVec,
+		capabilities.vrsTier,
+		capabilities.vrsTileSize,
 		capabilities.asyncCompute,
 		capabilities.dxcAvailable);
 
@@ -577,6 +579,18 @@ void DX12Bridge::DrawStatusSection()
 
 		ImGui::TableNextRow();
 		ImGui::TableNextColumn();
+		ImGui::TextUnformatted(T(TKEY("label_vrs_tier"), "Variable Rate Shading (VRS)"));
+		ImGui::TableNextColumn();
+		if (caps.vrsTier >= static_cast<uint32_t>(D3D12_VARIABLE_SHADING_RATE_TIER_2)) {
+			ImGui::TextColored(palette.SuccessColor, T(TKEY("vrs_tier2_value"), "Tier 2 (%upx tile)"), caps.vrsTileSize);
+		} else if (caps.vrsTier == static_cast<uint32_t>(D3D12_VARIABLE_SHADING_RATE_TIER_1)) {
+			ImGui::TextColored(palette.InfoColor, "%s", T(TKEY("vrs_tier1_value"), "Tier 1 (Per-Draw)"));
+		} else {
+			drawBoolBadge(false);
+		}
+
+		ImGui::TableNextRow();
+		ImGui::TableNextColumn();
 		ImGui::TextUnformatted(T(TKEY("label_async_compute"), "Async Compute Queue"));
 		ImGui::TableNextColumn();
 		drawBoolBadge(caps.asyncCompute);
@@ -683,6 +697,12 @@ void DX12Bridge::ProbeCapabilities(IDXGIAdapter* a_adapter)
 	D3D12_FEATURE_DATA_D3D12_OPTIONS5 opts5{};
 	if (SUCCEEDED(d3d12Device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &opts5, sizeof(opts5)))) {
 		capabilities.dxr11 = (d3d12Device5 != nullptr) && (opts5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1);
+	}
+
+	D3D12_FEATURE_DATA_D3D12_OPTIONS6 opts6{};
+	if (SUCCEEDED(d3d12Device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS6, &opts6, sizeof(opts6)))) {
+		capabilities.vrsTier = static_cast<uint32_t>(opts6.VariableShadingRateTier);
+		capabilities.vrsTileSize = static_cast<uint32_t>(opts6.ShadingRateImageTileSize);
 	}
 
 	// Cooperative Vectors require SM 6.9+ and an Agility SDK / driver runtime that advertises the tier.

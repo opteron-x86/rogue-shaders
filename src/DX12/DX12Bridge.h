@@ -37,6 +37,8 @@ public:
 		bool asyncCompute = false;
 		bool dxcAvailable = false;
 		uint32_t maxShaderModel = 0;
+		uint32_t vrsTier = 0;
+		uint32_t vrsTileSize = 0;
 		std::string adapterName;
 	};
 

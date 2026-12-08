@@ -95,15 +95,62 @@ Texture2D<unorm float3> NormalRoughnessTexture : register(t1);
 Texture2D<float2> HiZPyramidTexture : register(t2);
 Texture2D<float3> RadiancePyramidTexture : register(t3);
 
+#if defined(ADAPTIVE_VRS)
+// Optional conservative 16x16 shading-rate mask (0=1x1, 1=2x1, 2=1x2, 3=2x2).
+// Gated behind ADAPTIVE_VRS so the default DX12 root signature (t0..t3) stays exact.
+Texture2D<uint> ShadingRateMask : register(t4);
+#endif
+
 RWTexture2D<float4> OutCascadeAtlas : register(u0);  // rgb = linear radiance, a = transmittance
 RWTexture2D<float> OutProbeDepth : register(u1);     // Standard-Z depth [0..1] per probe
 
 SamplerState SamplerPointClamp : register(s0);
 SamplerState SamplerLinearClamp : register(s1);
 
+#if defined(DXC_NATIVE_FP16)
+typedef float16_t rc_half;
+typedef float16_t3 rc_half3;
+#else
+typedef min16float rc_half;
+typedef min16float3 rc_half3;
+#endif
+
 static const float kFirstPersonZ = 18.0;
 static const float kSkyDepthEpsilon = 1e-6;
 static const float kMaxBounceLuminance = 24.0;
+static const float kMaxFiniteFP16 = 65000.0;
+
+rc_half ToHalf(float v)
+{
+	return rc_half(clamp(v, -kMaxFiniteFP16, kMaxFiniteFP16));
+}
+
+rc_half3 ToHalf3(float3 v)
+{
+	return rc_half3(clamp(v, -kMaxFiniteFP16, kMaxFiniteFP16));
+}
+
+#if defined(ADAPTIVE_VRS)
+uint SampleVrsRate(int2 pixelCoord)
+{
+	uint2 tileDims;
+	ShadingRateMask.GetDimensions(tileDims.x, tileDims.y);
+	if (tileDims.x == 0u || tileDims.y == 0u)
+		return 0u;
+	uint2 tileCoord = min(uint2(max(pixelCoord, int2(0, 0))) >> 4u, tileDims - 1u);
+	return min(ShadingRateMask.Load(int3(tileCoord, 0)), 3u);
+}
+
+uint AdjustRayStepsForVRS(uint baseSteps, uint cascadeIdx, uint waveMinRate)
+{
+	// Keep Cascade 0 contact GI at full step count; conservatively reduce steps only on coarse waves.
+	if (cascadeIdx == 0u || waveMinRate == 0u)
+		return baseSteps;
+	if (waveMinRate == 3u)
+		return max((baseSteps * 3u + 2u) >> 2u, 4u);
+	return max((baseSteps * 7u + 4u) >> 3u, 4u);
+}
+#endif
 
 bool IsFiniteFloat(float v)
 {
@@ -258,12 +305,13 @@ void TraceNearFieldWaveCoherent(
 	float tStart,
 	float tEnd,
 	uint cascadeIdx,
+	uint rayStepBudget,
 	bool laneActive,
-	out float3 outRadiance,
-	out float outTransmittance)
+	out rc_half3 outRadiance,
+	out rc_half outTransmittance)
 {
-	outRadiance = 0.0;
-	outTransmittance = 1.0;
+	outRadiance = rc_half3(0.0, 0.0, 0.0);
+	outTransmittance = rc_half(1.0);
 
 	const float3 originVS = mul(CameraView, float4(originWS, 1.0)).xyz;
 	const float3 dirVS = mul((float3x3)CameraView, dirWS);
@@ -291,7 +339,7 @@ void TraceNearFieldWaveCoherent(
 	const float3 s1 = rayValid ? ProjectViewToScreen(p1VS) : 0.0;
 
 	const float2 frameScale = FrameDim * RcpTexDim;
-	const uint steps = max(RaySteps, 4u);
+	const uint steps = max(rayStepBudget, 4u);
 	const float invSteps = rcp(float(steps));
 
 	const int coarseMip = (HiZMipCount > 2u) ? min(int(cascadeIdx) + 2, int(HiZMipCount) - 1) : 0;
@@ -347,17 +395,18 @@ void TraceNearFieldWaveCoherent(
 				if (depthDiff > minDepthDiff && depthDiff < maxThick) {
 					int2 fullPx = clamp(int2(sampleScreen.xy * FrameDim), int2(0, 0), maxFull);
 					float3 hitNormalVS = DecodeNormal(NormalRoughnessTexture.Load(int3(fullPx, 0)).xy);
-					float frontFacing = saturate(-dot(hitNormalVS, dirVS) * 0.75 + 0.25);
+					rc_half frontFacing = ToHalf(saturate(-dot(hitNormalVS, dirVS) * 0.75 + 0.25));
 
-					float thickConfidence = 1.0 - smoothstep(maxThick * 0.65, maxThick, depthDiff);
+					rc_half thickConfidence = ToHalf(1.0 - smoothstep(maxThick * 0.65, maxThick, depthDiff));
 					float2 edgeDist = min(sampleScreen.xy, 1.0 - sampleScreen.xy);
-					float edgeFade = saturate(min(edgeDist.x, edgeDist.y) * 20.0);
-					float hitWeight = saturate(thickConfidence * edgeFade);
+					rc_half edgeFade = ToHalf(saturate(min(edgeDist.x, edgeDist.y) * 20.0));
+					rc_half hitWeight = saturate(thickConfidence * edgeFade);
 
-					if (hitWeight > 1e-3) {
-						float3 hitRad = RadiancePyramidTexture.SampleLevel(SamplerLinearClamp, sampleScreen.xy * frameScale, radianceMip);
-						outRadiance = CompressRadiance(hitRad * frontFacing * GIStrength) * hitWeight;
-						outTransmittance = 1.0 - hitWeight;
+					if (hitWeight > rc_half(1e-3)) {
+						rc_half3 hitRad = ToHalf3(RadiancePyramidTexture.SampleLevel(SamplerLinearClamp, sampleScreen.xy * frameScale, radianceMip));
+						rc_half3 weightedHit = hitRad * (frontFacing * ToHalf(GIStrength));
+						outRadiance = ToHalf3(CompressRadiance(float3(weightedHit))) * hitWeight;
+						outTransmittance = rc_half(1.0) - hitWeight;
 						laneStillTracing = false;
 					}
 				}
@@ -414,14 +463,22 @@ void TraceNearFieldWaveCoherent(
 	float tStart, tEnd;
 	GetCascadeInterval(CascadeIndex, BaseIntervalLength, tStart, tEnd);
 
-	float3 radiance = 0.0;
-	float transmittance = 1.0;
+	uint rayStepBudget = max(RaySteps, 4u);
+#if defined(ADAPTIVE_VRS)
+	// Conservative wave-uniform VRS rate: if any active lane in the wave sits in a 1x1 tile, keep full steps.
+	const uint laneRate = laneActive ? SampleVrsRate(probePixel) : 3u;
+	const uint waveMinRate = WaveActiveMin(laneRate);
+	rayStepBudget = AdjustRayStepsForVRS(rayStepBudget, CascadeIndex, waveMinRate);
+#endif
 
-	TraceNearFieldWaveCoherent(originWS, dirWS, tStart, tEnd, CascadeIndex, laneActive, radiance, transmittance);
+	rc_half3 radiance = rc_half3(0.0, 0.0, 0.0);
+	rc_half transmittance = rc_half(1.0);
+
+	TraceNearFieldWaveCoherent(originWS, dirWS, tStart, tEnd, CascadeIndex, rayStepBudget, laneActive, radiance, transmittance);
 
 	if (inBounds) {
 		OutCascadeAtlas[dtid] = laneActive ?
-		                            float4(SanitizeFloat3(max(radiance, 0.0)), saturate(SanitizeFloat(transmittance))) :
+		                            float4(SanitizeFloat3(max(float3(radiance), 0.0)), saturate(SanitizeFloat(float(transmittance)))) :
 		                            float4(0.0, 0.0, 0.0, 1.0);
 	}
 }
