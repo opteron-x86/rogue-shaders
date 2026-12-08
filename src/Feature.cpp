@@ -27,6 +27,7 @@
 #include "Features/LandscapeSeams.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
+#include "Features/NeuralRadianceCache.h"
 #include "Features/NeuralTextureCompression.h"
 #include "Features/PerformanceOverlay.h"
 #include "Features/PhysicalSky.h"
@@ -36,6 +37,7 @@
 #include "Features/ProceduralSun.h"
 #include "Features/RadianceCascadesGI.h"
 #include "Features/RainRefraction.h"
+#include "Features/RayTracedGI.h"
 #include "Features/ReverseZ.h"
 #include "Features/ScreenSpaceGI.h"
 #include "Features/ScreenSpaceReflections.h"
@@ -46,6 +48,7 @@
 #include "Features/Skylighting.h"
 #include "Features/SnowCover.h"
 #include "Features/SnowDeformation.h"
+#include "Features/SparseVolumetrics.h"
 #include "Features/StreamLOD.h"
 #include "Features/SubsurfaceScattering.h"
 #include "Features/TerrainBlending.h"
@@ -316,7 +319,10 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::proceduralLightning,
 		&globals::features::reverseZ,
 		&globals::features::screenSpaceReflections,
-		&globals::features::neuralTextureCompression
+		&globals::features::neuralTextureCompression,
+		&globals::features::rayTracedGI,
+		&globals::features::neuralRadianceCache,
+		&globals::features::sparseVolumetrics
 	};
 
 	return features;

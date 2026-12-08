@@ -546,6 +546,13 @@ def deploy_to_mo2(dll_path: Path, pdb_path: Path, deploy_dir: Path, fresh_base: 
                 deploy_dir / "SKSE" / "Plugins" / "CommunityShaders" / "AreaLights",
                 dirs_exist_ok=True,
             )
+        emitters_dir = feat_dir / "Emitters"
+        if emitters_dir.is_dir():
+            shutil.copytree(
+                emitters_dir,
+                deploy_dir / "SKSE" / "Plugins" / "CommunityShaders" / "VolumetricEmitters",
+                dirs_exist_ok=True,
+            )
     detail_pack_shaders = REPO_ROOT / "packs" / "Detail Maps Pack" / "Shaders"
     if detail_pack_shaders.is_dir():
         shutil.copytree(detail_pack_shaders, deploy_dir / "Shaders", dirs_exist_ok=True)

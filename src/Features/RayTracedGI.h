@@ -216,6 +216,11 @@ public:
 		float2 DepthFadeRange = { 3.5e4f, 5.0e4f };
 		float TemporalBlend = 0.75f;
 		float BilateralDepthSigma = 14.0f;
+
+		// Connected Universal Denoiser (Milestone 3.2) controls
+		uint32_t DenoiserTier = 0u;  // 0=Auto, 1=DLSS RR, 2=DX12 SM 6.6 SVGF++, 3=DX11 SM 5.0 SVGF++, 4=NRD
+		float DenoiserTemporalAlpha = 0.12f;
+		uint32_t DenoiserAtrousIterations = 3u;
 	} settings;
 
 	/** @brief GPU constant buffer layout mirrored in RayTracedGI_SM66.hlsli and DX11 shaders (416 bytes, register b1). */

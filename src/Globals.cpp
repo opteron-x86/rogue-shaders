@@ -27,6 +27,7 @@
 #include "Features/LandscapeSeams.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
+#include "Features/NeuralRadianceCache.h"
 #include "Features/NeuralTextureCompression.h"
 #include "Features/PerformanceOverlay.h"
 #include "Features/PhysicalSky.h"
@@ -36,6 +37,7 @@
 #include "Features/ProceduralSun.h"
 #include "Features/RadianceCascadesGI.h"
 #include "Features/RainRefraction.h"
+#include "Features/RayTracedGI.h"
 #include "Features/RemoteControl.h"
 #include "Features/RenderDoc.h"
 #include "Features/ReverseZ.h"
@@ -48,6 +50,7 @@
 #include "Features/Skylighting.h"
 #include "Features/SnowCover.h"
 #include "Features/SnowDeformation.h"
+#include "Features/SparseVolumetrics.h"
 #include "Features/StreamLOD.h"
 #include "Features/SubsurfaceScattering.h"
 #include "Features/TerrainBlending.h"
@@ -143,6 +146,9 @@ namespace globals
 		SnowCover snowCover{};
 		SnowDeformation snowDeformation{};
 		ProceduralLightning proceduralLightning{};
+		NeuralRadianceCache neuralRadianceCache{};
+		RayTracedGI rayTracedGI{};
+		SparseVolumetrics sparseVolumetrics{};
 
 		namespace llf
 		{

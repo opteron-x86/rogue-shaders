@@ -61,6 +61,9 @@ struct LandscapeSeams;
 struct SnowCover;
 struct SnowDeformation;
 struct ProceduralLightning;
+struct NeuralRadianceCache;
+struct RayTracedGI;
+struct SparseVolumetrics;
 
 class State;
 class Deferred;
@@ -177,6 +180,9 @@ namespace globals
 		extern SnowCover snowCover;
 		extern SnowDeformation snowDeformation;
 		extern ProceduralLightning proceduralLightning;
+		extern NeuralRadianceCache neuralRadianceCache;
+		extern RayTracedGI rayTracedGI;
+		extern SparseVolumetrics sparseVolumetrics;
 
 	}
 

@@ -6,6 +6,7 @@
 #include "LightLimitFix/LightAttach.h"
 #include "LinearLighting.h"
 #include "PhysicalSky.h"
+#include "SparseVolumetrics.h"
 #include "Utils/ColorSpace.h"
 
 #include "I18n/I18n.h"
@@ -1766,8 +1767,12 @@ void LightLimitFix::AddParticleLightsToBuffer(eastl::vector<LightData>& a_lights
 template <int N>
 void LightLimitFix::Hooks::BSBatchRenderer_RenderPassImmediately<N>::thunk(RE::BSRenderPass* a_pass, uint32_t a_technique, bool a_alphaTest, uint32_t a_renderFlags)
 {
-	if (globals::features::lightLimitFix.CheckParticleLights(a_pass, a_technique))
+	if (globals::features::lightLimitFix.CheckParticleLights(a_pass, a_technique)) {
+		if (globals::features::sparseVolumetrics.loaded &&
+			globals::features::sparseVolumetrics.ShouldSuppressEffectPass(a_pass))
+			return;
 		func(a_pass, a_technique, a_alphaTest, a_renderFlags);
+	}
 }
 
 void LightLimitFix::Hooks::BSGeometry_Destroy::thunk(RE::BSGeometry* This)

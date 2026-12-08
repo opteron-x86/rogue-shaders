@@ -3,6 +3,7 @@
 
 #include <DDSTextureLoader.h>
 
+#include "DX12/UniversalDenoiser.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "Utils/D3D.h"
@@ -16,6 +17,7 @@
 #include "Features/FurShells.h"
 #include "Features/IBL.h"
 #include "Features/LightLimitFix.h"
+#include "Features/NeuralRadianceCache.h"
 #include "Features/PhysicalSky.h"
 #include "Features/RadianceCascadesGI.h"
 #include "Features/RayTracedGI.h"
@@ -23,6 +25,7 @@
 #include "Features/ScreenSpaceReflections.h"
 #include "Features/Skylighting.h"
 #include "Features/SnowDeformation.h"
+#include "Features/SparseVolumetrics.h"
 #include "Features/StreamLOD.h"
 #include "Features/SubsurfaceScattering.h"
 #include "Features/TerrainBlending.h"
@@ -201,6 +204,39 @@ void Deferred::SetupResources()
 		directionalShadowLights = new Buffer(sbDesc, nullptr, "Deferred::DirectionalShadowLights");
 		directionalShadowLights->CreateSRV(srvDesc);
 	}
+
+	// Phase 3 cross-feature wiring: UniversalDenoiser + Online NRC -> RayTracedGI
+	UniversalDenoiser::GetSingleton()->Initialize(globals::d3d::device, globals::d3d::context);
+
+	globals::features::rayTracedGI.SetDenoiserCallback([](const RayTracedGI::DenoiserDispatchInput& a_in) {
+		DenoiserInputDesc desc{};
+		desc.noisyAO = a_in.noisyAO;
+		desc.noisyDiffuseYSh = a_in.noisyIlY;
+		desc.noisyDiffuseCoCg = a_in.noisyIlCoCg;
+		desc.noisySpecular = a_in.noisySpecular;
+		desc.depthSRV = a_in.depthR32SRV;
+		desc.normalRoughnessSRV = a_in.normalRoughnessSRV;
+		desc.motionVectorSRV = a_in.motionVectorSRV;
+		desc.outAOUAV = a_in.outAOUAV;
+		desc.outDiffuseYShUAV = a_in.outIlYUAV;
+		desc.outDiffuseCoCgUAV = a_in.outIlCoCgUAV;
+		desc.outSpecularUAV = a_in.outSpecularUAV;
+		desc.width = a_in.width;
+		desc.height = a_in.height;
+		desc.frameIndex = a_in.frameIndex;
+		desc.reverseZ = a_in.reverseZ;
+		desc.resetHistory = a_in.resetHistory;
+		desc.temporalAlpha = a_in.temporalAlpha;
+		desc.atrousIterations = a_in.atrousIterations;
+		const auto requestedTier = static_cast<DenoiserTier>(std::min(globals::features::rayTracedGI.settings.DenoiserTier, 4u));
+		return UniversalDenoiser::GetSingleton()->Denoise(desc, requestedTier);
+	});
+
+	globals::features::rayTracedGI.SetNRCRadianceProvider([]() -> std::pair<ID3D11ShaderResourceView*, float> {
+		const auto& nrc = globals::features::neuralRadianceCache;
+		return nrc.loaded ? std::pair{ nrc.GetPredictedRadianceSRV(), nrc.GetMultiBounceStrength() } :
+		                    std::pair<ID3D11ShaderResourceView*, float>{ nullptr, 0.0f };
+	});
 }
 
 void Deferred::ReflectionsPrepasses()
@@ -323,8 +359,8 @@ void Deferred::StartDeferred()
 
 IGIBackend* GetActiveGIBackend()
 {
-	if (auto* rtgi = RayTracedGI::GetSingleton(); rtgi && rtgi->IsGIActive())
-		return rtgi;
+	if (globals::features::rayTracedGI.IsGIActive())
+		return &globals::features::rayTracedGI;
 	if (globals::features::radianceCascadesGI.IsGIActive())
 		return &globals::features::radianceCascadesGI;
 	if (globals::features::screenSpaceGI.IsGIActive())
@@ -336,13 +372,13 @@ GIOutputs Deferred::DispatchActiveGI()
 {
 	GIOutputs outputs{};
 	auto* activeGI = GetActiveGIBackend();
-	auto* rtgi = RayTracedGI::GetSingleton();
+	auto& rtgi = globals::features::rayTracedGI;
 	auto& ssgi = globals::features::screenSpaceGI;
 	auto& rcgi = globals::features::radianceCascadesGI;
 
 	if (activeGI) {
-		if (rtgi && rtgi->loaded && activeGI != rtgi)
-			rtgi->ClearInactiveOutputs();
+		if (rtgi.loaded && activeGI != &rtgi)
+			rtgi.ClearInactiveOutputs();
 		if (ssgi.loaded && activeGI != &ssgi)
 			ssgi.queuedResetHistory = true;
 		if (rcgi.loaded && activeGI != &rcgi)
@@ -351,8 +387,8 @@ GIOutputs Deferred::DispatchActiveGI()
 		activeGI->RenderGI();
 		outputs = activeGI->GetGIOutputs();
 	} else {
-		if (rtgi && rtgi->loaded)
-			rtgi->ClearInactiveOutputs();
+		if (rtgi.loaded)
+			rtgi.ClearInactiveOutputs();
 		if (rcgi.loaded)
 			rcgi.ClearInactiveOutputs();
 		if (ssgi.loaded)
@@ -545,6 +581,12 @@ void Deferred::DeferredPasses()
 
 	if (dynamicCubemaps.loaded)
 		dynamicCubemaps.PostDeferred();
+
+	if (globals::features::neuralRadianceCache.loaded)
+		globals::features::neuralRadianceCache.UpdateAndInfer();
+
+	if (globals::features::sparseVolumetrics.loaded)
+		globals::features::sparseVolumetrics.Render();
 
 	if (globals::features::effects11.loaded) {
 		globals::features::effects11.DrawVolumetricRays();
@@ -753,6 +795,7 @@ void Deferred::ClearShaderCache()
 		mainCompositeInteriorCS->Release();
 		mainCompositeInteriorCS = nullptr;
 	}
+	UniversalDenoiser::GetSingleton()->ClearShaderCache();
 }
 
 void Deferred::Hooks::PostWater_SetCamera::thunk(void* graphicsState, RE::NiCamera* camera, uint32_t flags)
@@ -818,7 +861,7 @@ ID3D11ComputeShader* Deferred::GetComputeMainComposite()
 		if (globals::features::radianceCascadesGI.loaded)
 			defines.push_back({ "RADIANCE_CASCADES_GI", nullptr });
 
-		if (auto* rtgi = RayTracedGI::GetSingleton(); rtgi && rtgi->loaded)
+		if (globals::features::rayTracedGI.loaded)
 			defines.push_back({ "RAY_TRACED_GI", nullptr });
 
 		if (globals::features::capsuleShadows.loaded)
@@ -866,7 +909,7 @@ ID3D11ComputeShader* Deferred::GetComputeMainCompositeInterior()
 		if (globals::features::radianceCascadesGI.loaded)
 			defines.push_back({ "RADIANCE_CASCADES_GI", nullptr });
 
-		if (auto* rtgi = RayTracedGI::GetSingleton(); rtgi && rtgi->loaded)
+		if (globals::features::rayTracedGI.loaded)
 			defines.push_back({ "RAY_TRACED_GI", nullptr });
 
 		if (globals::features::capsuleShadows.loaded)

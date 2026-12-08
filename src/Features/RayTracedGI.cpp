@@ -11,6 +11,7 @@
 #include "../DX12/DX12RayTracing.h"
 #include "../DX12/DX12ShaderCache.h"
 #include "../DX12/DX12SharedResource.h"
+#include "../DX12/UniversalDenoiser.h"
 #include "../I18n/I18n.h"
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
 #include "Deferred.h"
@@ -68,7 +69,10 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	InteriorFallbackWeight,
 	DepthFadeRange,
 	TemporalBlend,
-	BilateralDepthSigma)
+	BilateralDepthSigma,
+	DenoiserTier,
+	DenoiserTemporalAlpha,
+	DenoiserAtrousIterations)
 
 namespace
 {
@@ -1001,6 +1005,11 @@ void RayTracedGI::DrawSettings()
 			if (auto _tt = Util::HoverTooltipWrapper()) {
 				ImGui::Text("%s", T(TKEY("use_external_denoiser_tooltip"), "Route noisy Ray Traced GI outputs through the connected Universal Denoiser stack instead of the built-in filter."));
 			}
+			if (settings.UseExternalDenoiser) {
+				auto selectedTier = static_cast<DenoiserTier>(std::min(settings.DenoiserTier, 4u));
+				UniversalDenoiser::GetSingleton()->DrawControlsUI(selectedTier, settings.DenoiserTemporalAlpha, settings.DenoiserAtrousIterations);
+				settings.DenoiserTier = static_cast<uint32_t>(selectedTier);
+			}
 		}
 
 		if (showAdvanced) {
@@ -1099,6 +1108,9 @@ void RayTracedGI::LoadSettings(json& o_json)
 	ClampFloatSetting(settings.DepthFadeRange.y, settings.DepthFadeRange.x + 1e3f, 1e5f, defaults.DepthFadeRange.y);
 	ClampFloatSetting(settings.TemporalBlend, 0.0f, 0.9f, defaults.TemporalBlend);
 	ClampFloatSetting(settings.BilateralDepthSigma, 1.0f, 40.0f, defaults.BilateralDepthSigma);
+	settings.DenoiserTier = std::min(settings.DenoiserTier, 4u);
+	ClampFloatSetting(settings.DenoiserTemporalAlpha, 0.02f, 1.0f, defaults.DenoiserTemporalAlpha);
+	settings.DenoiserAtrousIterations = std::clamp(settings.DenoiserAtrousIterations, 0u, 5u);
 
 	queuedResetHistory = true;
 	queuedResetSharc = true;
@@ -2228,8 +2240,8 @@ void RayTracedGI::DrawRayTracedGI()
 		denInput.frameIndex = frame;
 		denInput.reverseZ = reverseZ;
 		denInput.resetHistory = resetHistory;
-		denInput.temporalAlpha = std::clamp(1.0f - settings.TemporalBlend, 0.05f, 1.0f);
-		denInput.atrousIterations = 3u;
+		denInput.temporalAlpha = std::clamp(settings.DenoiserTemporalAlpha, 0.02f, 1.0f);
+		denInput.atrousIterations = std::clamp(settings.DenoiserAtrousIterations, 0u, 5u);
 
 		TracyD3D11Zone(globals::state->tracyCtx, "RayTracedGI - UniversalDenoiser");
 		globals::profiler->BeginPass("RayTracedGI::ExternalDenoiser");
