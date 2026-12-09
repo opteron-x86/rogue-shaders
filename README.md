@@ -1,216 +1,240 @@
 <p align="center">
-  <img src="package/Interface/CommunityShaders/Icons/Community%20Shaders%20Logo/cs-logo.png#gh-dark-mode-only" alt="Community Shaders logo" width="160">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="package/Interface/CommunityShaders/Icons/Community%20Shaders%20Logo/cs-logo.png">
+    <source media="(prefers-color-scheme: light)" srcset="package/SKSE/Plugins/CommunityShaders/Themes/Light/cs-logo.png">
+    <img src="package/Interface/CommunityShaders/Icons/Community%20Shaders%20Logo/cs-logo.png" alt="Rogue Shaders logo" width="160">
+  </picture>
 </p>
 
-<h1 align="center">Skyrim Community Shaders</h1>
-
-<p align="center">SKSE core plugin for community-driven advanced graphics modifications.</p>
-
-<p align="center"><a href="https://www.nexusmods.com/skyrimspecialedition/mods/86492"><b>Nexus</b></a> &nbsp;·&nbsp; <a href="https://modding.wiki/en/skyrim/developers/community-shaders"><b>User Wiki</b></a></p>
+<h1 align="center">Rogue Shaders</h1>
 
 <p align="center">
-  <a href="https://github.com/community-shaders/skyrim-community-shaders/releases"><img src="https://img.shields.io/github/v/release/community-shaders/skyrim-community-shaders?style=flat-square" alt="Latest Release"></a>
-  <a href="https://github.com/community-shaders/skyrim-community-shaders/actions"><img src="https://img.shields.io/github/actions/workflow/status/community-shaders/skyrim-community-shaders/release-build.yaml?event=release&style=flat-square" alt="Build Status"></a>
-  <a href="./COPYING.txt"><img src="https://img.shields.io/github/license/community-shaders/skyrim-community-shaders?style=flat-square" alt="License"></a>
-  <a href="https://discord.com/invite/nkrQybAsyy"><img src="https://img.shields.io/discord/1080142797870485606?label=discord&logo=discord&logoColor=white&color=5865F2&style=flat-square" alt="Discord"></a>
-  <a href="https://github.com/community-shaders/skyrim-community-shaders/stargazers"><img src="https://img.shields.io/github/stars/community-shaders/skyrim-community-shaders?logo=github&style=flat-square" alt="Stars"></a>
-  <a href="https://github.com/community-shaders/skyrim-community-shaders/graphs/contributors"><img src="https://img.shields.io/github/contributors/community-shaders/skyrim-community-shaders?style=flat-square" alt="Contributors"></a>
-  <a href="https://github.com/community-shaders/skyrim-community-shaders/issues"><img src="https://img.shields.io/github/issues/community-shaders/skyrim-community-shaders?style=flat-square" alt="Open Issues"></a>
-  <a href="https://github.com/community-shaders/skyrim-community-shaders/commits"><img src="https://img.shields.io/github/last-commit/community-shaders/skyrim-community-shaders?style=flat-square" alt="Last Commit"></a>
-  <a href="https://coderabbit.ai"><img src="https://img.shields.io/coderabbit/prs/github/community-shaders/skyrim-community-shaders?label=CodeRabbit%20reviews&color=FF570A&style=flat-square" alt="CodeRabbit Pull Request Reviews"></a>
-  <a href="https://deepwiki.com/doodlum/skyrim-community-shaders"><img src="https://img.shields.io/badge/DeepWiki-ask-0A66C2?style=flat-square" alt="Ask DeepWiki"></a>
+  DirectX 11 &amp; 12 graphics and shader framework for Skyrim SE/AE.<br>
+  An independent GPL-3.0 fork of <a href="https://github.com/community-shaders/skyrim-community-shaders">Skyrim Community Shaders</a> (not affiliated with or endorsed by the Community Shaders team).
 </p>
 
-## Requirements
+<p align="center">
+  <a href="https://github.com/opteron-x86/rogue-shaders/releases"><b>Releases</b></a> &nbsp;·&nbsp;
+  <a href="https://github.com/opteron-x86/rogue-shaders/issues"><b>Issues</b></a> &nbsp;·&nbsp;
+  <a href="CONTRIBUTING.md"><b>Contributing</b></a>
+  <br>
+  <sub>Nexus Mods link will be added once published.</sub>
+</p>
+
+<p align="center">
+  <a href="https://github.com/opteron-x86/rogue-shaders/releases"><img src="https://img.shields.io/github/v/release/opteron-x86/rogue-shaders?style=flat-square" alt="Latest Release"></a>
+  <a href="./COPYING.txt"><img src="https://img.shields.io/github/license/opteron-x86/rogue-shaders?style=flat-square" alt="License"></a>
+  <a href="https://github.com/opteron-x86/rogue-shaders/issues"><img src="https://img.shields.io/github/issues/opteron-x86/rogue-shaders?style=flat-square" alt="Open Issues"></a>
+  <a href="https://github.com/opteron-x86/rogue-shaders/commits"><img src="https://img.shields.io/github/last-commit/opteron-x86/rogue-shaders?style=flat-square" alt="Last Commit"></a>
+</p>
+
+## Key Features & Release Tiers
+
+### Flagship Additions
+
+- **Dynamic LOD** (`Beta`) — GPU-driven runtime streaming LOD for distant trees (octahedral impostors and near 3D trees with zero-fetch Brightness & Gamma tuning), terrain clipmap with smooth distant valley-water transition, static objects, waterfalls/fires, and night lights.
+- **Radiance Cascades GI** (`Beta`, CORE) — Cascade-based global illumination and ambient occlusion (DX11 default, optional DX12 compute backend).
+- **Upscaling** (`Release`) — Native DX12 bridge supporting AMD FSR 4.x / 3.1 + Frame Generation (via official signed AMD FidelityFX SDK 2.4.0 DLLs fetched with [`tools/fetch_fsr_sdk.py`](tools/fetch_fsr_sdk.py)), NVIDIA DLSS / DLAA / Reflex, and Intel XeSS.
+- **Texture Streaming** (`Beta`, CORE) — VRAM-aware background mip streaming and memory-pressure management.
+- **Shadow Optimizations** (`Release`, CORE) — Active shadow-pass performance optimizations.
+- **Glass Rail UI** — Frosted glass-rail overlay menu with Dual Kawase blur, compact search/filter controls, and Rogue Shaders branding.
+
+### Core Foundation (Inherited from Skyrim Community Shaders)
+
+Light Limit Fix, TruePBR, Linear Lighting, Physical Sky (`Beta`), Sky Sync, Unified Water, Screen-Space Shadows, Screen-Space GI (lightweight fallback), Volumetric Lighting, Grass Lighting & Collision, Water Effects, Post-Processing, and more.
+
+### Opt-In Experimental (`Alpha`, Excluded from Default Shipping Packages)
+
+- **Sparse Volumetrics**
+- **Ray Traced GI**
+- **Adaptive VRS**
+- **Neural Texture Compression**
+
+Experimental `Alpha` features are excluded from default shipping packages and disabled by default (`Enabled = false`); developers can include them locally with `--include-alpha` or individual CMake targets.
+
+## User Requirements & Optional SDKs
+
+- [Address Library for SKSE Plugins](https://www.nexusmods.com/skyrimspecialedition/mods/32444) (SSE/AE)
+- [SSE Engine Fixes](https://www.nexusmods.com/skyrimspecialedition/mods/17230)
+- **Optional — AMD FidelityFX SDK 2.x Signed DLLs (FSR 3.1 / 4.x + Frame Generation):**
+  ```bash
+  python3 tools/fetch_fsr_sdk.py --dest "<ModFolder>" --with-framegen
+  ```
+- **Optional — Microsoft DirectXShaderCompiler (`dxcompiler.dll` + `dxil.dll` for DX12 SM 6.6 compute shaders):**
+  ```bash
+  python3 tools/fetch_dxc.py --dest "<ModFolder>"
+  ```
+
+## Build Requirements
+
+### Windows (Visual Studio / CMake)
 
 - Any terminal of your choice (e.g., PowerShell)
-- [Visual Studio Community 2026](https://visualstudio.microsoft.com/)
-    - Desktop development with C++
-    - CMake Tools for Windows
-    - HLSL Tools
-- [Git](https://git-scm.com/downloads)
-    - Edit the `PATH` environment variable and add the Git.exe install path as a new value
+- [Visual Studio Community 2026](https://visualstudio.microsoft.com/) (or VS 2022 via the `ALL-VS2022` preset)
+  - Desktop development with C++
+  - CMake Tools for Windows
+  - HLSL Tools
+- [Git](https://git-scm.com/downloads) (on `PATH`)
+- Optional standalone tools (included automatically in Visual Studio Developer Command Prompts):
+  - [CMake 4.2+](https://cmake.org/)
+  - [vcpkg](https://github.com/microsoft/vcpkg) with `VCPKG_ROOT` pointing to a checkout matching `builtin-baseline` in [`vcpkg.json`](vcpkg.json)
 
-## Optional Requirements
+### Linux Cross-Compilation
 
-```
-CMake & Vcpkg comes with Visual Studio in Developer Command Prompts already.
-Install them manually only if you want them in everywhere.
-```
-
-- [CMake](https://cmake.org/)
-    - No need to install manually if you have Visual Studio CMake Tools installed
-    - CMake 4.2+ is **required** now
-    - Edit the `PATH` environment variable and add the cmake.exe install path as a new value
-    - Instructions for finding and editing the `PATH` environment variable can be found [here](https://www.java.com/en/download/help/path.html)
-- [Vcpkg](https://github.com/microsoft/vcpkg)
-    - Install vcpkg using the directions in vcpkg's [Quick Start Guide](https://github.com/microsoft/vcpkg#quick-start-windows)
-    - After install, add a new environment variable named `VCPKG_ROOT` with the value as the path to the folder containing vcpkg
-    - Make sure your local vcpkg repo matches the commit id specified in `builtin-baseline` in `vcpkg.json` otherwise you might get another version of a non pinned vcpkg dependency causing undefined behaviour
-
-## User Requirements
-
-- [Address Library for SKSE](https://www.nexusmods.com/skyrimspecialedition/mods/32444)
-    - Needed for SSE/AE
-- [SSE Engine Fixes](https://www.nexusmods.com/skyrimspecialedition/mods/17230)
+- `clang-cl`, `lld-link`, `ninja`, `python3`, `git`, and a local `xwin` Windows SDK / MSVC CRT sysroot (managed automatically by [`tools/build_rogue_local.py`](tools/build_rogue_local.py)).
 
 ## Build Instructions
 
-### Clone the Repository with submodules
-
-To clone the repository with all submodules, run the following command in your terminal:
+### Clone the Repository with Submodules
 
 ```bash
-git clone https://github.com/community-shaders/skyrim-community-shaders.git --recursive
-cd skyrim-community-shaders
+git clone https://github.com/opteron-x86/rogue-shaders.git --recursive
+cd rogue-shaders
 ```
 
-### Visual Studio build
+### Windows — Visual Studio & CMake
 
-To build the project, just open `./skyrim-community-shaders` with Visual Studio's "Open Folder" feature. (Ensure you have `CMake Tools for Windows` selected when installing VS)
+Open `./rogue-shaders` in Visual Studio using **Open Folder** (with `CMake Tools for Windows` installed) and run **Configure** and **Build**. By default this builds the universal SE/AE `ALL` preset into `./build/ALL/aio`.
 
-Follow the prompts to `Configure` and `Build` the project.
-It should generate the AIO package in the `./build/ALL/aio` folder by default.
-
-#### Zip package & Optional targets
-
-If you change the `Solution Explorer` into `CMake Targets View`, you can find optional targets to create zip packages for each feature.
-Right click on the target and select `Build` to create the zip package in `./dist/`.
-
-### Advanced build with CMake in command line
-
-Open the "Developer PowerShell for VS 2026" or the "x64 Native Tools Command Prompt" (these set up the Visual Studio toolchain for you).
-
-Then from the repository root run:
+For command-line builds, open **Developer PowerShell for VS 2026** (or **x64 Native Tools Command Prompt**) and run:
 
 ```pwsh
-# Generate the build files (uses the ALL preset)
+# Configure (universal SE/AE ALL preset)
 cmake --preset ALL
 
-# Build using the preset
+# Build
 cmake --build --preset ALL
 
-# Install an AIO package somewhere, e.g. $MOD_FOLDER
+# Install an AIO package to $MOD_FOLDER
 cmake --install --preset ALL -- --prefix $MOD_FOLDER
 ```
 
-# Notes
-
-- If you prefer to run the VC environment manually, launch Developer PowerShell or the x64 Native Tools prompt instead of calling vcvarsall.bat directly from PowerShell.
-- The convenience wrapper `BuildRelease.bat` also captures these steps.
-
-#### Build a zip package
-
-You can build zip packages for optional cmake targets.
-Currently support `AIO_ZIP_PACKAGE`, `Package-AIO-Manual`, `Package-Core`, and `Package-<Feature>`:
+Convenience wrappers in the repository root capture common presets from [`CMakePresets.json`](CMakePresets.json) (`ALL`, `ALL-VS2022`, `ALL-DEBUG`, `Dev`, `Dev-Fast`, `PR`):
 
 ```pwsh
-# Create a AIO package in ./dist/
+.\BuildRelease.bat   # Shipping build (ALL preset, /O2 /GL /LTCG, full PDB, AIO package)
+.\BuildDevFast.bat   # Fastest iteration (Dev-Fast preset, Ninja, /Od, DLL only)
+```
+
+#### Packaging Targets
+
+Supported packaging targets include `AIO_ZIP_PACKAGE`, `Package-AIO-Manual`, `Package-Core`, `Package-<Feature>`, and `AIO`:
+
+```pwsh
 # Automated AIO zip (requires AIO_ZIP_TO_DIST=ON)
 cmake --build ./build/ALL --config Release --target AIO_ZIP_PACKAGE
 
 # Manual AIO package (install + tar)
 cmake --build ./build/ALL --config Release --target Package-AIO-Manual
 
-# Create a CommunityShaders core package in ./dist/
+# Core package in ./dist/
 cmake --build ./build/ALL --config Release --target Package-Core
 
-# Create a feature package in ./dist/ (example: GrassLighting)
+# Single feature package in ./dist/ (example: GrassLighting)
 cmake --build ./build/ALL --config Release --target Package-GrassLighting
 ```
 
-For more details about packaging targets, options, and the difference between automated and manual packaging, see the "Manual packaging targets (detailed)" section in `.claude/CLAUDE.md`.
+See [`.claude/CLAUDE.md`](.claude/CLAUDE.md) for additional build wrapper and shader validation details.
 
-#### CMAKE Options (optional)
+#### CMake Options (`CMakeUserPresets.json`)
 
-If you want an example CMakeUserPreset to start off with you can copy the `CMakeUserPresets.json.template` -> `CMakeUserPresets.json`
+Copy [`CMakeUserPresets.json.template`](CMakeUserPresets.json.template) to `CMakeUserPresets.json` to override build options locally:
 
-#### AUTO_PLUGIN_DEPLOYMENT
+- `ENABLE_LOOPBACK_SERVER` — Default **`OFF`** in shipping presets (`ALL`, `ALL-VS2022`, `ALL-DEBUG`, `PR`) so `LoopbackServer.cpp` is excluded and zero WinSock (`WS2_32.dll`) imports are linked. Set `ON` (or use `Dev-Fast`) only for opt-in developer tooling.
+- `AUTO_PLUGIN_DEPLOYMENT` — Default `OFF`. Set `ON` and configure `CommunityShadersOutputDir` (semicolon-separated paths supported) for automatic deployment.
+- `ZIP_TO_DIST` / `AIO_ZIP_TO_DIST` — Default `ON`. Controls automatic 7z packaging to `./dist/`.
+- `TRACY_SUPPORT` — Default `OFF`. Enables Tracy profiler integration (clean the build directory when toggling).
 
-- This option is default `"OFF"`
-- Make sure `"AUTO_PLUGIN_DEPLOYMENT"` is set to `"ON"` in `CMakeUserPresets.json`
-- Change the `"CommunityShadersOutputDir"` value to match your desired outputs, if you want multiple folders you can separate them by `;` is shown in the template example
-
-#### TRACY_SUPPORT
-
-- This option is default `"OFF"`
-- This will enable tracy support, might need to delete build folder when this option is changed
-
-When using custom preset you can call BuildRelease.bat with an parameter to specify which preset to configure eg:
-`.\BuildRelease.bat ALL-WITH-AUTO-DEPLOYMENT`
-
-When switching between different presets you might need to remove the build folder
-
-### Build with Docker
-
-For those who prefer to not install Visual Studio or other build dependencies on their machine, this encapsulates it. This uses Windows Containers, so no WSL for now.
-
-1. Install [Docker](https://www.docker.com/products/docker-desktop/) first if not already there.
-2. In a shell of your choice run to switch to Windows containers and create the build container:
+When using a custom preset, pass it to `BuildRelease.bat`:
 
 ```pwsh
-& 'C:\Program Files\Docker\Docker\DockerCli.exe' -SwitchWindowsEngine; `
-docker build -t skyrim-community-shaders .
+.\BuildRelease.bat ALL-WITH-AUTO-DEPLOYMENT
 ```
 
-3. Then run the build:
+### Linux Cross-Compile & MO2 Deployment
+
+Build and deploy the universal SE/AE DLL and AIO shaders directly from Linux using [`tools/build_rogue_local.py`](tools/build_rogue_local.py):
+
+```bash
+# Default shipping build (ENABLE_LOOPBACK_SERVER=OFF, Alpha/Unreleased features excluded)
+python3 tools/build_rogue_local.py --deploy "<MO2 Mod Path>"
+
+# Compile only without modifying MO2
+python3 tools/build_rogue_local.py --no-deploy
+
+# Opt-in developer flags
+python3 tools/build_rogue_local.py --include-alpha --enable-loopback-server --deploy "<MO2 Mod Path>"
+```
+
+Fetched AMD FidelityFX SDK 2.x DLLs already present in the target MO2 folder are preserved automatically across deploys. Fetch or verify optional SDK binaries with:
+
+```bash
+python3 tools/fetch_fsr_sdk.py --dest "<MO2 Mod Path>" --with-framegen
+python3 tools/fetch_dxc.py --dest "<MO2 Mod Path>"
+```
+
+### Build with Docker (Windows Containers)
 
 ```pwsh
-docker run -it --rm -v .:C:/skyrim-community-shaders skyrim-community-shaders:latest
+& 'C:\Program Files\Docker\Docker\DockerCli.exe' -SwitchWindowsEngine
+docker build -t rogue-shaders .
+docker run -it --rm -v .:C:/rogue-shaders rogue-shaders:latest
 ```
 
-4. Retrieve the generated build files from the `build/aio` folder.
-5. In subsequent builds only run the build step (3.)
-
-#### Troubleshooting Build with Docker
-
-If you run into `Access violation` build errors during step 3, you can try adding [`--isolation=process`](https://learn.microsoft.com/en-us/virtualization/windowscontainers/manage-containers/hyperv-container):
+If you encounter `Access violation` errors during the container build, add `--isolation=process`:
 
 ```pwsh
-docker run -it --rm --isolation=process -v .:C:/skyrim-community-shaders skyrim-community-shaders:latest
+docker run -it --rm --isolation=process -v .:C:/rogue-shaders rogue-shaders:latest
 ```
+
+## Repository Tooling (`tools/`)
+
+| Category | Tools | Purpose |
+| --- | --- | --- |
+| **Build & SDK Helpers** | `build_rogue_local.py`, `fetch_fsr_sdk.py`, `fetch_dxc.py`, `new-worktree.ps1`, `install-worktree-alias.ps1`, `update-cmake-version.ps1` | Linux cross-compilation & MO2 deployment, signed FidelityFX SDK 2.x & DXC fetch/verification, git worktree helpers |
+| **CI, i18n & Shader Validation** | `extract-i18n.py`, `sort-i18n.py`, `check-hardcoded-ui-strings.py`, `check-debug-sections.py`, `feature_version_audit.py`, `verify-shader-refactor.ps1`, `verify-shader-refactor.sh`, `taa-renderdoc-ab.py` | Translation extraction/sorting, UI string & Debug section lints, feature INI version audits, DXBC & RenderDoc shader verification |
+| **Dev & Experimental Utilities** | `rogue_agent_bench.py`, `rntc_encode.py`, `train_neural_cloud_mlp.py`, `analyze-cloud-lighting.py`, `generate-aerosol-data.py`, `test-local-ndf-composition.py`, `validate-local-ndf.py` | Optional loopback/devbench automation client, offline neural texture & cloud training/analysis scripts |
 
 ## Debugging
 
-### Launching MO2-SKSE-Skyrim from commandline
+### Launching MO2-SKSE-Skyrim from Command Line
 
-1. Open Steam
-2. Close ModOrganizer GUI
-3. Add `ModOrganizer.exe` (MO2 Folder) to your PATH, or use the path of it
-4. Run the commands:
+1. Open Steam and close the Mod Organizer 2 GUI.
+2. Add your MO2 folder (`ModOrganizer.exe`) to `PATH` or reference its full path.
+3. Run:
 
 ```pwsh
-# Change Working Directory
 cd "C:/Program Files (x86)/Steam/steamapps/common/Skyrim Special Edition"
-# Launch SKSE with MO2
 ModOrganizer.exe --log run "C:\Program Files (x86)\Steam\steamapps\common\Skyrim Special Edition\skse64_loader.exe"
 ```
 
 ### Capture with RenderDoc
 
-In Launch Application Menu, use the following settings:
+- **Executable Path:** `PATH/TO/ModOrganizer.exe`
+- **Working Directory:** `C:/Program Files (x86)/Steam/steamapps/common/Skyrim Special Edition`
+- **Command-line Arguments:** `--log run "C:\Program Files (x86)\Steam\steamapps\common\Skyrim Special Edition\skse64_loader.exe"`
+- Enable **Capture Child Process**.
 
-- Executable Path: `PATH/TO/ModOrganizer.exe`
-- Working Directory: `C:/Program Files (x86)/Steam/steamapps/common/Skyrim Special Edition`
-- Command-line Arguments: `--log run "C:\Program Files (x86)\Steam\steamapps\common\Skyrim Special Edition\skse64_loader.exe"`
-- [x] **Capture Child Process**
+## License, Attribution, Icons & Trademarks
 
-## License
-
-### Default
+### Default License
 
 [GPL-3.0](COPYING.txt) WITH [Modding Exception AND GPL-3.0 Linking Exception (with Corresponding Source)](EXCEPTIONS.md).  
 Specifically, the Modded Code includes:
 
 - Skyrim (and its variants)
-- Hardware drivers to enable additional functionality provided via proprietary SDKs, such as [Nvidia DLSS](https://developer.nvidia.com/rtx/dlss/get-started) and [AMD FidelityFX FSR3](https://gpuopen.com/fidelityfx-super-resolution-3/)
+- Hardware drivers to enable additional functionality provided via proprietary SDKs, such as [NVIDIA DLSS / Streamline](https://developer.nvidia.com/rtx/dlss/get-started) and [AMD FidelityFX SDK (FSR 3/4)](https://gpuopen.com/fidelityfx-sdk/)
 
 The Modding Libraries include:
 
 - [SKSE](https://skse.silverlock.org/)
-- Commonlib (and variants).
+- [CommonLibSSE-NG](https://github.com/CharmedBaryon/CommonLibSSE-NG) (and variants)
 
-### AI use and attribution
+### Upstream Attribution
+
+Rogue Shaders is built upon the open-source foundation of [Skyrim Community Shaders](https://github.com/community-shaders/skyrim-community-shaders) under GPL-3.0 with [`EXCEPTIONS.md`](EXCEPTIONS.md). Full upstream and third-party notices are maintained in [`package/SKSE/Plugins/CommunityShaders/Licenses/THIRD_PARTY.md`](package/SKSE/Plugins/CommunityShaders/Licenses/THIRD_PARTY.md) and ship with every build in `SKSE/Plugins/CommunityShaders/Licenses`.
+
+### AI Use and Attribution
 
 AI-based training, scraping, and other automated or human reuse do not waive the licence terms that apply to Community Shaders code. Copying, modifying, incorporating, or distributing protected code without complying with [GPL-3.0](COPYING.txt) and any applicable terms in [EXCEPTIONS.md](EXCEPTIONS.md) is not authorised by this project and is STRICTLY PROHIBITED.
 
@@ -218,15 +242,17 @@ AI-based training, scraping, and other automated or human reuse do not waive the
 
 ### Shaders
 
-Shaders are [GPL-3.0 with exceptions](#default) unless a file carries its own license header or is listed in [THIRD_PARTY.md](package/SKSE/Plugins/CommunityShaders/Licenses/THIRD_PARTY.md). A license file only applies to the third-party code it names, not to a whole directory or to later modifications, which are GPL. All license files and credits ship with every build in `SKSE/Plugins/CommunityShaders/Licenses`.
+Shaders are [GPL-3.0 with exceptions](#default-license) unless a file carries its own license header or is listed in [THIRD_PARTY.md](package/SKSE/Plugins/CommunityShaders/Licenses/THIRD_PARTY.md). A license file only applies to the third-party code it names, not to a whole directory or to later modifications, which are GPL. All license files and credits ship with every build in `SKSE/Plugins/CommunityShaders/Licenses`.
 
 - [Features Shaders](features)
 - [Package Shaders](package/Shaders/)
 
 ### Icons
 
-- [Community Shaders Logo](package/Interface/CommunityShaders/Icons/Community%20Shaders%20Logo/) is not covered by the GPL-3.0 license. It is provided solely for personal use (e.g., building from source) and may only be used in unmodified form. There is no license for any other purpose or to distribute the logo. No trademark license is granted for the logo. Any use not expressly permitted is prohibited without the express written consent of the Community Shaders team.
+- The Rogue Shaders faceted aperture logo (`cs-logo.png`, Monochrome, and Light theme variants) is original artwork created for Rogue Shaders.
+- In-menu UI glyphs are provided by [Tabler Icons](https://tabler.io/icons), [Font Awesome](https://fontawesome.com/), and [Game Icons](https://game-icons.net/).
+- Upstream "Community Shaders" trademarks and brand artwork remain the property of their respective owners per [`TRADEMARKS.md`](TRADEMARKS.md).
 
 ### Trademarks
 
-The "Community Shaders" name and logo are not licensed under the GPL-3.0. See the [Trademark Policy](TRADEMARKS.md) for what you may do without asking, what needs permission, and how to name forks. The policy does not limit your rights to the code.
+The "Community Shaders" and "Skyrim Community Shaders" names and upstream logos are not licensed under the GPL-3.0 and remain trademarks of the Community Shaders team. See [`TRADEMARKS.md`](TRADEMARKS.md) for the upstream trademark policy. Rogue Shaders is an independent fork and is not affiliated with or endorsed by the Community Shaders team.

@@ -1,31 +1,14 @@
-# Translating Community Shaders
+# Translating Rogue Shaders
 
-Community Shaders supports multiple languages through a JSON-based translation system.
+Rogue Shaders supports multiple languages through a JSON-based translation system inherited from Community Shaders.
 This document explains how to contribute translations.
 
 ## For Translators (No Coding Required)
 
-### Option A: Via Weblate (Recommended)
+### Submitting Translations via GitHub Pull Request
 
-The easiest way to contribute translations is through our hosted Weblate instance:
-
-1. Visit: **[hosted.weblate.org/projects/community-shaders](https://hosted.weblate.org/projects/community-shaders/)** _(link will be active once configured)_
-2. Create an account or log in with GitHub
-3. Select your language
-4. Translate strings in the web interface
-5. Your translations are automatically submitted as PRs
-
-Weblate provides:
-
-- Translation memory and suggestions
-- Consistency checks
-- Placeholder validation (`{name}` must be preserved)
-- Progress tracking per language
-
-### Option B: Direct PR on GitHub
-
-1. Fork the repository
-2. Copy `package/SKSE/Plugins/CommunityShaders/Translations/en.json` to a new file named with your locale code (e.g., `zh_CN.json`, `ja.json`, `de.json`)
+1. Fork [github.com/opteron-x86/rogue-shaders](https://github.com/opteron-x86/rogue-shaders)
+2. Copy `package/SKSE/Plugins/CommunityShaders/Translations/en.json` to a new file named with your locale code (e.g., `zh_CN.json`, `ja.json`, `de.json`), or edit an existing locale file
 3. Translate the string values (NOT the keys)
 4. Submit a Pull Request
 
@@ -39,8 +22,8 @@ Weblate provides:
         "version": "1.0.0",
         "authors": ["Your Name"]
     },
-    "menu.home.welcome": "欢迎使用 Community Shaders {version}",
-    "menu.faq.q1": "什么是 Community Shaders？",
+    "menu.home.welcome": "欢迎使用 Rogue Shaders {version}",
+    "menu.faq.q1": "什么是 Rogue Shaders？",
     ...
 }
 ```
@@ -88,18 +71,19 @@ ImGui::Text("%s", T("menu.faq.q10", "My new FAQ question?"));
 ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &settings.enabled);
 #undef I18N_KEY_PREFIX
 
-// 3. Regenerate en.json
+// 3. Regenerate en.json and sort locales
 //    Run: python tools/extract-i18n.py --write
+//    Run: python tools/sort-i18n.py --write --prune-extra
 ```
 
 ### CI Validation
 
-pre-commit.ci fixes these on PRs by pushing an autofix commit, except for commits made by bots (the same hooks run locally under `pre-commit`):
+Local pre-commit hooks and CI workflows validate translation files automatically:
 
 - Regenerates `en.json` from source (`extract-i18n.py --write`)
-- Reorders translation files to match `en.json` (`sort-i18n.py --write`)
+- Reorders translation files to match `en.json` (`sort-i18n.py --write --prune-extra`)
 
-The `pr-i18n.yaml` workflow then checks:
+The `pr-i18n.yaml` workflow checks:
 
 - `en.json` is in sync with source code (`--check`)
 - Translation files have valid JSON format and no keys missing from `en.json`
@@ -138,4 +122,4 @@ weather_editor.<item>           — Weather editor
 ## CJK Font Support
 
 CJK languages (Chinese, Japanese, Korean) require fonts with appropriate glyph coverage.
-Community Shaders uses system CJK fonts by default.
+Rogue Shaders uses system CJK fonts by default.

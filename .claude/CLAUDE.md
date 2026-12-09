@@ -22,6 +22,8 @@ Generic form: `./BuildRelease.bat [BUILD_PRESET] [CONFIGURE_PRESET]` (configure 
 
 When asked to check that a C++ change compiles, use `./BuildDevFast.bat`.
 
+**Linux cross-compilation & shipping flags**: On Linux hosts, cross-compile and deploy to MO2 via `python3 tools/build_rogue_local.py --deploy "<MO2 Mod Path>"` (or `--no-deploy`). Shipping builds default to `ENABLE_LOOPBACK_SERVER=OFF` (zero `WS2_32.dll` imports; opt in with `--enable-loopback-server` or `Dev-Fast`) and exclude non-CORE `Alpha`/`Unreleased` features unless `--include-alpha` is passed.
+
 Formatting: `pre-commit run --all-files` (clang-format, prettier, gersemi), or `cmake --build ./build/ALL --target FORMAT_CODE` for C++/HLSL only.
 
 ## Shader validation
@@ -102,6 +104,7 @@ Versioning (enforced by `tools/feature_version_audit.py`):
 - Minimize D3D state changes and restore state after modifying it. Respect the split between Skyrim's rendering thread and game logic thread.
 - Validate `.ini` files and user settings: malformed configs can crash Skyrim.
 - Features must disable cleanly on shader compilation failure.
+- Always refer to the streaming LOD feature as **"Dynamic LOD"** in user-facing UI strings, tooltips, and docs (the internal C++ class/file/INI identifier remains `StreamLOD`).
 - No TODO/FIXME placeholders unless explicitly asked for planning.
 
 ## Dear ImGui conventions
@@ -169,4 +172,4 @@ Do not, without explicit user direction:
 - PR a feature branch into `main`.
 - Run `Release: Semantic Version` on `hotfix/X.Y.x` for the current line; it fails as out of range. Use `ff_target` into `main` instead.
 
-Release process: [Developers wiki: Patch Release Process](https://github.com/community-shaders/skyrim-community-shaders/wiki/Developers#patch-release-process-any-line).
+Contribution guidelines: [`CONTRIBUTING.md`](../CONTRIBUTING.md) (upstream Community Shaders release process reference: [Developers wiki: Patch Release Process](https://github.com/community-shaders/skyrim-community-shaders/wiki/Developers#patch-release-process-any-line)).

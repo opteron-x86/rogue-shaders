@@ -1,28 +1,31 @@
 # AI Development Instructions
 
-This file provides guidance for AI assistants working with the Skyrim Community Shaders codebase.
+This file provides guidance for AI assistants working with the Rogue Shaders codebase (an independent GPL-3.0 fork of Skyrim Community Shaders).
 
 ## Primary Documentation
 
 **For development guidance, see `.claude/CLAUDE.md`** which covers:
 
-- Build wrappers and shader validation
+- Build wrappers, Linux cross-compilation, and shader validation
 - Feature layout and SE/AE runtime targeting (CommonLibSSE-NG)
 - Feature release stages (Alpha / Beta / Unreleased) and versioning
-- Project conventions (D3D11 resource naming, UI constants, i18n)
+- Project conventions (D3D11 resource naming, UI constants, i18n, `"Dynamic LOD"` user-facing naming)
 - Commit and branch rules
 
 ## Quick Reference
 
 ### Project Type
 
-SKSE plugin providing advanced DirectX 11 graphics modifications for Skyrim SE/AE.
+SKSE plugin providing advanced DirectX 11 and DirectX 12 graphics modifications for Skyrim SE/AE.
 
 ### Essential Commands
 
-- **Build**: `./BuildRelease.bat [PRESET]` (WSL: use `powershell.exe -Command`)
+- **Windows Build**: `./BuildRelease.bat [PRESET]` (WSL: use `powershell.exe -Command`)
+- **Linux Cross-Compile & MO2 Deploy**: `python3 tools/build_rogue_local.py --deploy "<MO2 Mod Path>"` (or `--no-deploy`; `--include-alpha` and `--enable-loopback-server` are OFF by default)
+- **Optional SDK Helpers**: `python3 tools/fetch_fsr_sdk.py --dest "<ModFolder>" --with-framegen` and `python3 tools/fetch_dxc.py --dest "<ModFolder>"`
 - **Shader Test**: `hlslkit-compile --shader-dir [target]` (install via pip first)
 - **Feature Access**: `globals::features::*` namespace
+- **Naming Convention**: Always refer to the streaming LOD feature as **"Dynamic LOD"** in user-facing UI strings and prose (internal C++/INI identifier: `StreamLOD`).
 
 ### Build Options
 
@@ -30,6 +33,7 @@ SKSE plugin providing advanced DirectX 11 graphics modifications for Skyrim SE/A
 
 **CMake Options** (set in user preset):
 
+- `ENABLE_LOOPBACK_SERVER=OFF` (default in shipping presets; excludes `LoopbackServer.cpp` and `ws2_32.lib` — opt-in via `ON` / `Dev-Fast` / `--enable-loopback-server`)
 - `AUTO_PLUGIN_DEPLOYMENT=ON` - Auto-copy to `CommunityShadersOutputDir`
 - `ZIP_TO_DIST=ON` (default) - Create individual feature 7z packages
 - `AIO_ZIP_TO_DIST=ON` (default) - Create all-in-one 7z package

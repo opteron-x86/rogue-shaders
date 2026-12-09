@@ -7,26 +7,26 @@
 **For comprehensive development guidance, architecture details, and complete build instructions, see:**
 
 - **`.claude/CLAUDE.md`** - Concise guide to build tooling, project conventions, and release rules
-- **`AI-INSTRUCTIONS.md`** - Quick reference that also points to .claude/CLAUDE.md
+- **`AGENTS.md`** - Quick reference that also points to `.claude/CLAUDE.md`
 
 This file provides Copilot-specific guidance while avoiding duplication of the comprehensive documentation above.
 
 ## Project Overview
 
-SKSE64 plugin providing modular DirectX 11 graphics enhancements for Skyrim SE/AE. Features runtime shader compilation, 25+ graphics features, and cross-platform Skyrim variant support.
+Rogue Shaders (an independent GPL-3.0 fork of Skyrim Community Shaders): SKSE64 plugin providing modular DirectX 11 and DirectX 12 graphics enhancements for Skyrim SE/AE. Features runtime shader compilation, 25+ graphics features, and cross-platform Skyrim variant support.
 
 ## Environment and Build Essentials
 
-### Windows-Only Requirements
+### Windows Build Requirements
 
 - Visual Studio Community 2026 with "Desktop development with C++" workload (VS 2022 via the `ALL-VS2022` preset)
 - CMake 4.2+, Git, vcpkg with VCPKG_ROOT environment variable, Windows SDK
 - **NEVER CANCEL BUILDS**: 45-60 minutes build time, 15-30 minutes shader validation
 
-### Linux/WSL Limitations
+### Linux Cross-Compilation
 
-- **Cannot build or validate shaders** - requires Windows fxc.exe compiler
-- **Limited to**: Code review, documentation, Python tooling only
+- Cross-compile the universal SE/AE DLL and deploy AIO shaders to MO2 using `python3 tools/build_rogue_local.py --deploy "<MO2 Mod Path>"` (or `--no-deploy`; defaults to `ENABLE_LOOPBACK_SERVER=OFF` and excludes non-CORE Alpha/Unreleased features).
+- Fetch/verify optional SDK binaries via `tools/fetch_fsr_sdk.py` and `tools/fetch_dxc.py`.
 
 ### Primary Build Command (Windows)
 
@@ -38,8 +38,8 @@ SKSE64 plugin providing modular DirectX 11 graphics enhancements for Skyrim SE/A
 ### Essential Repository Setup
 
 ```bash
-git clone https://github.com/community-shaders/skyrim-community-shaders.git --recursive
-cd skyrim-community-shaders
+git clone https://github.com/opteron-x86/rogue-shaders.git --recursive
+cd rogue-shaders
 git submodule update --init --recursive  # If not cloned with --recursive
 ```
 

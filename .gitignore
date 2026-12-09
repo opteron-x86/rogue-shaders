@@ -14,3 +14,21 @@ shadertoolsconfig.json
 
 **/__pycache__/
 .local-sysroot/
+
+# Local SDK downloads & fetch manifests
+/DXC/
+/Data/
+fsr_sdk_manifest.json
+dxc_manifest.json
+
+# Python / tooling / IDE / runtime artifacts
+*.pyc
+.pytest_cache/
+.venv/
+.cache/
+compile_commands.json
+*.log
+*.dmp
+Thumbs.db
+*.user
+*.suo

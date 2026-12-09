@@ -29,6 +29,13 @@
 
 See `CMakePresets.json` for all available presets.
 
+## Linux Cross-Compile & SDK Helpers
+
+- **Cross-compile & MO2 deploy:** `python3 tools/build_rogue_local.py --deploy "<MO2 Mod Path>"` (pass `--no-deploy` to compile only; `--include-alpha` and `--enable-loopback-server` are OFF by default so shipping builds exclude experimental Alpha features and link zero `WS2_32.dll` imports).
+- **AMD FidelityFX SDK 2.x (FSR 3.1 / 4.x + Frame Generation):** `python3 tools/fetch_fsr_sdk.py --dest "<MO2 Mod Path>" --with-framegen` (verify existing install with `--verify`).
+- **Microsoft DXC (`dxcompiler.dll` + `dxil.dll`):** `python3 tools/fetch_dxc.py --dest "<MO2 Mod Path>"` (verify existing install with `--verify`).
+- **CMake loopback gate:** `ENABLE_LOOPBACK_SERVER` defaults to `OFF` on shipping presets (`ALL`, `ALL-VS2022`, `ALL-DEBUG`, `PR`) and `ON` on `Dev-Fast`.
+
 ## Worktrees
 
 Use `tools/new-worktree.ps1` when creating a new worktree for development. The script:
