@@ -18,7 +18,6 @@
 #include "Menu.h"
 #include "Menu/ThemeManager.h"
 #include "RE/A/ArchiveStream.h"
-#include "RE/A/AsyncStream.h"
 #include "RE/B/BGSTextureSet.h"
 #include "RE/B/BSShaderTextureSet.h"
 #include "RE/B/BSTextureSet.h"
@@ -59,9 +58,8 @@ namespace
 	constexpr std::array<uint32_t, 5> kResolutionCaps = { 512u, 1024u, 2048u, 4096u, 8192u };
 	constexpr uint64_t kThreadDdsPathStaleMs = 1500ull;
 	constexpr uint64_t kHashFingerprintStaleMs = 30000ull;
-	constexpr uint64_t kHeaderOrSizeStaleMs = 4000ull;
+	constexpr uint64_t kHeaderFallbackStaleMs = 4000ull;
 	constexpr size_t kFingerprintRingSize = 1024u;
-	constexpr size_t kAsyncOpenRingSize = 256u;
 	constexpr size_t kMaxActiveStreams = 4096u;
 	constexpr double kBytesPerMB = 1024.0 * 1024.0;
 	constexpr double kBytesPerGB = 1024.0 * 1024.0 * 1024.0;
@@ -102,6 +100,7 @@ namespace
 	std::atomic<bool> g_deviceHooksInstalled{ false };
 	std::atomic<bool> g_engineHooksInstalled{ false };
 	std::atomic<bool> g_shutdownStarted{ false };
+	std::atomic<ID3D11Device*> g_gameDevice{ nullptr };
 	std::mutex g_hookInstallMutex;
 
 	thread_local bool t_inCreateTexture2DHook = false;
@@ -113,6 +112,7 @@ namespace
 	thread_local bool t_lastDdsHeaderValid = false;
 	thread_local uint32_t t_lastDdsWidth = 0u;
 	thread_local uint32_t t_lastDdsHeight = 0u;
+	thread_local uint32_t t_lastDdsEffectiveMips = 0u;
 	thread_local texture_streaming::BcFormatFamily t_lastDdsBcFamily = texture_streaming::BcFormatFamily::Unknown;
 
 	struct ScopedBoolGuard
@@ -193,19 +193,14 @@ namespace
 		return a_candidate.size() > a_existing.size();
 	}
 
-	void SetThreadDdsPathHint(std::string_view a_normPath)
+	void SetThreadDdsHeaderHint(
+		std::string_view a_normPath,
+		uint32_t a_width,
+		uint32_t a_height,
+		uint32_t a_effectiveMips,
+		texture_streaming::BcFormatFamily a_bcFamily)
 	{
-		if (a_normPath.empty()) {
-			return;
-		}
-		t_lastDdsPath.assign(a_normPath);
-		t_lastDdsPathTickMs = GetTickCount64();
-		t_lastDdsHeaderValid = false;
-	}
-
-	void SetThreadDdsHeaderHint(std::string_view a_normPath, uint32_t a_width, uint32_t a_height, texture_streaming::BcFormatFamily a_bcFamily)
-	{
-		if (a_normPath.empty()) {
+		if (a_normPath.empty() || a_width == 0u || a_height == 0u || a_effectiveMips == 0u || a_bcFamily == texture_streaming::BcFormatFamily::Unknown) {
 			return;
 		}
 		t_lastDdsPath.assign(a_normPath);
@@ -213,6 +208,7 @@ namespace
 		t_lastDdsHeaderValid = true;
 		t_lastDdsWidth = a_width;
 		t_lastDdsHeight = a_height;
+		t_lastDdsEffectiveMips = a_effectiveMips;
 		t_lastDdsBcFamily = a_bcFamily;
 	}
 
@@ -223,6 +219,7 @@ namespace
 		t_lastDdsHeaderValid = false;
 		t_lastDdsWidth = 0u;
 		t_lastDdsHeight = 0u;
+		t_lastDdsEffectiveMips = 0u;
 		t_lastDdsBcFamily = texture_streaming::BcFormatFamily::Unknown;
 	}
 
@@ -289,10 +286,14 @@ namespace
 			family = texture_streaming::BcFormatFamily::BC2;
 		} else if (fourCC == MakeFourCC('D', 'X', 'T', '4') || fourCC == MakeFourCC('D', 'X', 'T', '5')) {
 			family = texture_streaming::BcFormatFamily::BC3;
-		} else if (fourCC == MakeFourCC('A', 'T', 'I', '1') || fourCC == MakeFourCC('B', 'C', '4', 'U') || fourCC == MakeFourCC('B', 'C', '4', 'S')) {
-			family = texture_streaming::BcFormatFamily::BC4;
-		} else if (fourCC == MakeFourCC('A', 'T', 'I', '2') || fourCC == MakeFourCC('B', 'C', '5', 'U') || fourCC == MakeFourCC('B', 'C', '5', 'S')) {
-			family = texture_streaming::BcFormatFamily::BC5;
+		} else if (fourCC == MakeFourCC('A', 'T', 'I', '1') || fourCC == MakeFourCC('B', 'C', '4', 'U')) {
+			family = texture_streaming::BcFormatFamily::BC4_UNORM;
+		} else if (fourCC == MakeFourCC('B', 'C', '4', 'S')) {
+			family = texture_streaming::BcFormatFamily::BC4_SNORM;
+		} else if (fourCC == MakeFourCC('A', 'T', 'I', '2') || fourCC == MakeFourCC('B', 'C', '5', 'U')) {
+			family = texture_streaming::BcFormatFamily::BC5_UNORM;
+		} else if (fourCC == MakeFourCC('B', 'C', '5', 'S')) {
+			family = texture_streaming::BcFormatFamily::BC5_SNORM;
 		}
 
 		if (family == texture_streaming::BcFormatFamily::Unknown) {
@@ -399,53 +400,30 @@ namespace
 			std::string normalizedPath;
 		};
 
-		struct AsyncOpenEntry
-		{
-			uint64_t tickMs = 0;
-			uint32_t threadId = 0;
-			uint32_t totalSize = 0;
-			std::string normalizedPath;
-			bool consumed = false;
-		};
-
-		void RegisterStream(const RE::BSResource::StreamBase* a_stream, std::string_view a_normPath, uint32_t a_totalSize, bool a_isAsync)
+		void RegisterStream(const RE::BSResource::StreamBase* a_stream, std::string_view a_normPath, uint32_t a_totalSize)
 		{
 			if (a_stream == nullptr || a_normPath.empty() || g_shutdownStarted.load(std::memory_order_acquire)) {
 				return;
 			}
-			const uint64_t nowMs = GetTickCount64();
-			const uint32_t tid = GetCurrentThreadId();
 
 			std::scoped_lock lock(mutex_);
-			if (!a_isAsync) {
-				if (const auto it = activeStreams_.find(a_stream); it != activeStreams_.end()) {
-					if (IsMoreSpecificPath(a_normPath, it->second.normalizedPath)) {
-						it->second.normalizedPath.assign(a_normPath);
-						UpdatePublishedPathLocked(it->second);
-					}
-					if (a_totalSize != 0u && it->second.totalSize == 0u) {
-						it->second.totalSize = a_totalSize;
-					}
-				} else {
-					ActiveStreamState st{};
-					st.streamSeq = ++nextStreamSeq_;
-					st.normalizedPath.assign(a_normPath);
-					st.totalSize = a_totalSize;
-					const uint64_t seq = st.streamSeq;
-					activeStreams_.emplace(a_stream, std::move(st));
-					activeOrder_.emplace_back(a_stream, seq);
-					EvictOverflowStreamsLocked();
+			if (const auto it = activeStreams_.find(a_stream); it != activeStreams_.end()) {
+				if (IsMoreSpecificPath(a_normPath, it->second.normalizedPath)) {
+					it->second.normalizedPath.assign(a_normPath);
+					UpdatePublishedPathLocked(it->second);
 				}
-			}
-
-			if (a_isAsync && a_totalSize >= kDdsHeaderSize) {
-				auto& slot = asyncRing_[asyncWriteIdx_ % kAsyncOpenRingSize];
-				++asyncWriteIdx_;
-				slot.tickMs = nowMs;
-				slot.threadId = tid;
-				slot.totalSize = a_totalSize;
-				slot.normalizedPath.assign(a_normPath);
-				slot.consumed = false;
+				if (a_totalSize != 0u && it->second.totalSize == 0u) {
+					it->second.totalSize = a_totalSize;
+				}
+			} else {
+				ActiveStreamState st{};
+				st.streamSeq = ++nextStreamSeq_;
+				st.normalizedPath.assign(a_normPath);
+				st.totalSize = a_totalSize;
+				const uint64_t seq = st.streamSeq;
+				activeStreams_.emplace(a_stream, std::move(st));
+				activeOrder_.emplace_back(a_stream, seq);
+				EvictOverflowStreamsLocked();
 			}
 		}
 
@@ -625,7 +603,6 @@ namespace
 			}
 
 			const uint64_t nowMs = GetTickCount64();
-			const uint8_t familyByte = static_cast<uint8_t>(a_bcFamily);
 
 			std::scoped_lock lock(mutex_);
 
@@ -642,8 +619,8 @@ namespace
 				if (key.hashHead != a_hashHead ||
 					key.width != a_width ||
 					key.height != a_height ||
-					key.bcFamily != familyByte ||
-					key.effectiveMips != static_cast<uint16_t>(a_effectiveMips)) {
+					key.effectiveMips != static_cast<uint16_t>(a_effectiveMips) ||
+					!texture_streaming::AreBcFamiliesCompatible(static_cast<texture_streaming::BcFormatFamily>(key.bcFamily), a_bcFamily)) {
 					continue;
 				}
 				const auto& meta = metas_[i];
@@ -683,79 +660,47 @@ namespace
 			return {};
 		}
 
-		std::string ResolveHeaderOrSizeFallback(
+		std::string ResolveHeaderFallback(
 			uint32_t a_width,
 			uint32_t a_height,
 			uint32_t a_effectiveMips,
-			texture_streaming::BcFormatFamily a_bcFamily,
-			uint64_t a_origBytes)
+			texture_streaming::BcFormatFamily a_bcFamily)
 		{
-			if (g_shutdownStarted.load(std::memory_order_acquire)) {
+			if (g_shutdownStarted.load(std::memory_order_acquire) || a_bcFamily == texture_streaming::BcFormatFamily::Unknown) {
 				return {};
 			}
 
 			const uint64_t nowMs = GetTickCount64();
-			const uint8_t familyByte = static_cast<uint8_t>(a_bcFamily);
 
 			std::scoped_lock lock(mutex_);
 
-			// Tier 4: Unambiguous cross-thread DDS header match (only when exactly one recent unconsumed header matches).
-			{
-				size_t uniqueSlot = kFingerprintRingSize;
-				bool ambiguous = false;
-				for (size_t i = 0u; i < kFingerprintRingSize; ++i) {
-					const auto& key = hotKeys_[i];
-					if (key.consumed != 0u ||
-						key.hashHead != 0u ||
-						key.width != a_width ||
-						key.height != a_height ||
-						key.bcFamily != familyByte ||
-						key.effectiveMips != static_cast<uint16_t>(a_effectiveMips)) {
-						continue;
-					}
-					const auto& meta = metas_[i];
-					if (meta.seq == 0u || (nowMs - meta.tickMs) > kHeaderOrSizeStaleMs || meta.normalizedPath.empty()) {
-						continue;
-					}
-					if (uniqueSlot == kFingerprintRingSize) {
-						uniqueSlot = i;
-					} else if (metas_[uniqueSlot].normalizedPath != meta.normalizedPath) {
-						ambiguous = true;
-						break;
-					}
+			// Tier 4: Unambiguous cross-thread parsed DDS_HEADER match confirming exact (width, height, effectiveMips, BC family).
+			size_t uniqueSlot = kFingerprintRingSize;
+			bool ambiguous = false;
+			for (size_t i = 0u; i < kFingerprintRingSize; ++i) {
+				const auto& key = hotKeys_[i];
+				if (key.consumed != 0u ||
+					key.hashHead != 0u ||
+					key.width != a_width ||
+					key.height != a_height ||
+					key.effectiveMips != static_cast<uint16_t>(a_effectiveMips) ||
+					!texture_streaming::AreBcFamiliesCompatible(static_cast<texture_streaming::BcFormatFamily>(key.bcFamily), a_bcFamily)) {
+					continue;
 				}
-				if (!ambiguous && uniqueSlot < kFingerprintRingSize) {
-					hotKeys_[uniqueSlot].consumed = 1u;
-					return metas_[uniqueSlot].normalizedPath;
+				const auto& meta = metas_[i];
+				if (meta.seq == 0u || (nowMs - meta.tickMs) > kHeaderFallbackStaleMs || meta.normalizedPath.empty()) {
+					continue;
+				}
+				if (uniqueSlot == kFingerprintRingSize) {
+					uniqueSlot = i;
+				} else if (metas_[uniqueSlot].normalizedPath != meta.normalizedPath) {
+					ambiguous = true;
+					break;
 				}
 			}
-
-			// Tier 5: Unambiguous AsyncStream totalSize match (128 + origBytes or 148 + origBytes).
-			if (a_origBytes > 0u) {
-				const uint64_t expectedStd = kDdsHeaderSize + a_origBytes;
-				const uint64_t expectedDx10 = kDdsDx10HeaderSize + a_origBytes;
-				size_t uniqueAsync = kAsyncOpenRingSize;
-				bool ambiguous = false;
-				for (size_t i = 0u; i < kAsyncOpenRingSize; ++i) {
-					const auto& entry = asyncRing_[i];
-					if (entry.consumed || entry.normalizedPath.empty() || (nowMs - entry.tickMs) > kHeaderOrSizeStaleMs) {
-						continue;
-					}
-					const uint64_t sz = entry.totalSize;
-					if (sz != expectedStd && sz != expectedDx10) {
-						continue;
-					}
-					if (uniqueAsync == kAsyncOpenRingSize) {
-						uniqueAsync = i;
-					} else if (asyncRing_[uniqueAsync].normalizedPath != entry.normalizedPath) {
-						ambiguous = true;
-						break;
-					}
-				}
-				if (!ambiguous && uniqueAsync < kAsyncOpenRingSize) {
-					asyncRing_[uniqueAsync].consumed = true;
-					return asyncRing_[uniqueAsync].normalizedPath;
-				}
+			if (!ambiguous && uniqueSlot < kFingerprintRingSize) {
+				hotKeys_[uniqueSlot].consumed = 1u;
+				return metas_[uniqueSlot].normalizedPath;
 			}
 
 			return {};
@@ -817,9 +762,6 @@ namespace
 		std::array<FingerprintMeta, kFingerprintRingSize> metas_{};
 		size_t fingerprintWriteIdx_ = 0u;
 		uint64_t nextSeq_ = 0u;
-
-		std::array<AsyncOpenEntry, kAsyncOpenRingSize> asyncRing_{};
-		size_t asyncWriteIdx_ = 0u;
 	};
 
 	StreamPathTracker& GetStreamTracker()
@@ -876,16 +818,19 @@ namespace
 		uint32_t a_height,
 		uint32_t a_effectiveMips,
 		texture_streaming::BcFormatFamily a_bcFamily,
-		uint64_t a_origBytes,
 		uint64_t a_hashHead,
 		uint64_t a_hashMid,
 		texture_streaming::PathMatchSource& a_outSource)
 	{
 		a_outSource = texture_streaming::PathMatchSource::None;
+		if (a_bcFamily == texture_streaming::BcFormatFamily::Unknown) {
+			return {};
+		}
+
 		const uint32_t tid = GetCurrentThreadId();
 		auto& tracker = GetStreamTracker();
 
-		// Tier 1 & 2: Exact cross-thread Mip 0 pixel hash match.
+		// Tier 1 & 2: Exact cross-thread Mip 0 pixel hash match (backed by a parsed DDS_HEADER).
 		if (std::string matched = tracker.ResolveHashMatch(
 				a_width, a_height, a_effectiveMips, a_bcFamily, a_hashHead, a_hashMid, tid);
 			!matched.empty()) {
@@ -893,13 +838,15 @@ namespace
 			return matched;
 		}
 
-		// Tier 3: Fresh same-thread path hint (checked before Tier 4/5 so we never consume an unrelated fallback slot).
+		// Tier 3: Fresh same-thread parsed DDS_HEADER match confirming exact (width, height, effectiveMips, BC family).
 		if (!t_lastDdsPath.empty()) {
 			const uint64_t nowMs = GetTickCount64();
 			if ((nowMs - t_lastDdsPathTickMs) <= kThreadDdsPathStaleMs) {
-				const bool headerMatches = !t_lastDdsHeaderValid ||
-				                           (t_lastDdsWidth == a_width && t_lastDdsHeight == a_height && t_lastDdsBcFamily == a_bcFamily);
-				if (headerMatches) {
+				if (t_lastDdsHeaderValid &&
+					t_lastDdsWidth == a_width &&
+					t_lastDdsHeight == a_height &&
+					t_lastDdsEffectiveMips == a_effectiveMips &&
+					texture_streaming::AreBcFamiliesCompatible(t_lastDdsBcFamily, a_bcFamily)) {
 					a_outSource = texture_streaming::PathMatchSource::ThreadLocal;
 					return t_lastDdsPath;
 				}
@@ -908,11 +855,11 @@ namespace
 			}
 		}
 
-		// Tier 4 & 5: Unambiguous cross-thread DDS header or AsyncStream totalSize fallback.
-		if (std::string fallback = tracker.ResolveHeaderOrSizeFallback(
-				a_width, a_height, a_effectiveMips, a_bcFamily, a_origBytes);
+		// Tier 4: Unambiguous cross-thread parsed DDS_HEADER match.
+		if (std::string fallback = tracker.ResolveHeaderFallback(
+				a_width, a_height, a_effectiveMips, a_bcFamily);
 			!fallback.empty()) {
-			a_outSource = texture_streaming::PathMatchSource::HeaderOrSize;
+			a_outSource = texture_streaming::PathMatchSource::HeaderMatch;
 			return fallback;
 		}
 
@@ -942,46 +889,11 @@ namespace
 			}
 
 			ScopedPendingOpenPath pendingGuard(normPath);
-			SetThreadDdsPathHint(normPath);
 
 			const auto result = func(a_this, a_path, a_stream, a_location, a_readOnly);
 			if (result == RE::BSResource::ErrorCode::kNone && a_stream != nullptr) {
 				if (auto* createdStream = a_stream->get(); createdStream != nullptr) {
-					GetStreamTracker().RegisterStream(createdStream, normPath, createdStream->totalSize, false);
-				}
-			}
-			return result;
-		}
-		static inline REL::Relocation<decltype(thunk)> func;
-	};
-
-	template <int LocationKind>
-	struct BSResourceLocation_DoCreateAsyncStream
-	{
-		static RE::BSResource::ErrorCode thunk(
-			RE::BSResource::Location* a_this,
-			const char* a_path,
-			RE::BSTSmartPointer<RE::BSResource::AsyncStream>* a_out,
-			RE::BSResource::Location** a_location,
-			bool a_readOnly)
-		{
-			if (a_this == nullptr ||
-				a_path == nullptr ||
-				texture_streaming::ScopedInternalCallGuard::IsActive() ||
-				g_shutdownStarted.load(std::memory_order_acquire)) {
-				return func(a_this, a_path, a_out, a_location, a_readOnly);
-			}
-
-			const std::string normPath = BuildLocationNormalizedPath(a_this, LocationKind, a_path);
-			if (normPath.empty()) {
-				return func(a_this, a_path, a_out, a_location, a_readOnly);
-			}
-
-			SetThreadDdsPathHint(normPath);
-			const auto result = func(a_this, a_path, a_out, a_location, a_readOnly);
-			if (result == RE::BSResource::ErrorCode::kNone && a_out != nullptr) {
-				if (auto* createdAsync = a_out->get(); createdAsync != nullptr) {
-					GetStreamTracker().RegisterStream(createdAsync, normPath, createdAsync->totalSize, true);
+					GetStreamTracker().RegisterStream(createdStream, normPath, createdStream->totalSize);
 				}
 			}
 			return result;
@@ -1005,9 +917,6 @@ namespace
 					fallbackPath = TryFallbackStreamDdsPath(a_this);
 				}
 				tracker.OnStreamOpen(a_this, fallbackPath, a_this->totalSize);
-				if (!fallbackPath.empty()) {
-					SetThreadDdsPathHint(fallbackPath);
-				}
 			}
 			return result;
 		}
@@ -1050,7 +959,7 @@ namespace
 					ParsedDdsHeader parsedHeader{};
 					tracker.OnStreamRead(a_this, static_cast<const uint8_t*>(a_buffer), bytesRead, fallbackPath, parsedPath, parsedHeader);
 					if (!parsedPath.empty() && parsedHeader.valid) {
-						SetThreadDdsHeaderHint(parsedPath, parsedHeader.width, parsedHeader.height, parsedHeader.bcFamily);
+						SetThreadDdsHeaderHint(parsedPath, parsedHeader.width, parsedHeader.height, parsedHeader.effectiveMips, parsedHeader.bcFamily);
 					}
 				}
 			}
@@ -1097,7 +1006,6 @@ namespace
 			if (static_cast<uint32_t>(a_texture) < maxSlot) {
 				if (const char* rawPath = a_this->GetTexturePath(a_texture); rawPath != nullptr && rawPath[0] != '\0' && EndsWithDdsInsensitive(rawPath)) {
 					normHint = texture_streaming::NormalizeResourcePath(rawPath);
-					SetThreadDdsPathHint(normHint);
 				}
 			}
 
@@ -1121,7 +1029,7 @@ namespace
 
 				if (!bestPath.empty()) {
 					if (auto* stream = srcTex->resourceStream; stream != nullptr) {
-						GetStreamTracker().RegisterStream(stream, bestPath, 0u, false);
+						GetStreamTracker().RegisterStream(stream, bestPath, 0u);
 					}
 				}
 
@@ -1169,9 +1077,13 @@ namespace
 			const D3D11_SUBRESOURCE_DATA* a_initialData,
 			ID3D11Texture2D** a_outTexture)
 		{
+			// Scope D3D11 vtable interception strictly to Skyrim's game device so overlays/helper devices are untouched.
+			if (a_this == nullptr || a_this != g_gameDevice.load(std::memory_order_acquire)) {
+				return func(a_this, a_desc, a_initialData, a_outTexture);
+			}
+
 			auto* instance = TextureStreaming::GetSingleton();
-			if (a_this == nullptr ||
-				instance == nullptr ||
+			if (instance == nullptr ||
 				!instance->IsActive() ||
 				!instance->GetBudgetManager().IsEnabledFast() ||
 				g_shutdownStarted.load(std::memory_order_acquire) ||
@@ -1207,7 +1119,7 @@ namespace
 
 			texture_streaming::PathMatchSource matchSource = texture_streaming::PathMatchSource::None;
 			const std::string resolvedPath = ResolveDdsPathForTexture(
-				a_desc->Width, a_desc->Height, origMips, bcFamily, origBytes, hashHead, hashMid, matchSource);
+				a_desc->Width, a_desc->Height, origMips, bcFamily, hashHead, hashMid, matchSource);
 			instance->GetStreamWorker().RecordLoadTimePathMatch(matchSource);
 
 			texture_streaming::TextureCategory category = texture_streaming::TextureCategory::Other;
@@ -1295,9 +1207,14 @@ namespace
 			const D3D11_SHADER_RESOURCE_VIEW_DESC* a_desc,
 			ID3D11ShaderResourceView** a_outSRV)
 		{
+			// Scope D3D11 vtable interception strictly to Skyrim's game device so overlays/helper devices are untouched.
+			if (a_this == nullptr || a_this != g_gameDevice.load(std::memory_order_acquire)) {
+				return func(a_this, a_resource, a_desc, a_outSRV);
+			}
+
 			auto* instance = TextureStreaming::GetSingleton();
-			if (a_this == nullptr ||
-				instance == nullptr ||
+			if (instance == nullptr ||
+				g_shutdownStarted.load(std::memory_order_acquire) ||
 				a_resource == nullptr ||
 				a_desc == nullptr ||
 				a_desc->ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D ||
@@ -1439,18 +1356,11 @@ void TextureStreaming::InstallEngineHooks()
 	}
 
 	logger::info("[TextureStreaming] Installing BSResource location/stream, BSTextureSet, and NiSourceTexture hooks");
-	// BSResource::Location: 0x03 = DoCreateStream, 0x04 = DoCreateAsyncStream.
+	// BSResource::Location: 0x03 = DoCreateStream.
 	stl::write_vfunc<0x03, BSResourceLocation_DoCreateStream<0>>(RE::VTABLE_BSResource____GlobalLocations[0]);
-	stl::write_vfunc<0x04, BSResourceLocation_DoCreateAsyncStream<0>>(RE::VTABLE_BSResource____GlobalLocations[0]);
-
 	stl::write_vfunc<0x03, BSResourceLocation_DoCreateStream<1>>(RE::VTABLE_BSResource____GlobalPaths[0]);
-	stl::write_vfunc<0x04, BSResourceLocation_DoCreateAsyncStream<1>>(RE::VTABLE_BSResource____GlobalPaths[0]);
-
 	stl::write_vfunc<0x03, BSResourceLocation_DoCreateStream<2>>(RE::VTABLE_BSResource__LooseFileLocation[0]);
-	stl::write_vfunc<0x04, BSResourceLocation_DoCreateAsyncStream<2>>(RE::VTABLE_BSResource__LooseFileLocation[0]);
-
 	stl::write_vfunc<0x03, BSResourceLocation_DoCreateStream<3>>(RE::VTABLE_BSResource____LocationTree[0]);
-	stl::write_vfunc<0x04, BSResourceLocation_DoCreateAsyncStream<3>>(RE::VTABLE_BSResource____LocationTree[0]);
 
 	// BSResource::Stream: 0x01 = DoOpen, 0x02 = DoClose, 0x06 = DoRead, 0x08 = DoSeek.
 	// On AE 1.6+, LooseFileStreamBase gained a virtual destructor so LooseFileStream[0] is its 1-slot vtable
@@ -1490,6 +1400,7 @@ void TextureStreaming::InstallDeviceHooks(ID3D11Device* a_device)
 	InstallEngineHooks();
 
 	std::scoped_lock lock(g_hookInstallMutex);
+	g_gameDevice.store(a_device, std::memory_order_release);
 	if (g_deviceHooksInstalled.load(std::memory_order_acquire)) {
 		return;
 	}

@@ -18,11 +18,71 @@ namespace texture_streaming
 		constexpr uint32_t kMinTrimmedDimension = 512u;
 		constexpr uint32_t kMaxAutoLoadTimeSkip = 3u;
 
-		bool ContainsAny(std::string_view a_haystack, const std::initializer_list<std::string_view>& a_needles) noexcept
+		bool IsPathSeparator(char a_ch) noexcept
 		{
-			for (const auto needle : a_needles) {
-				if (a_haystack.find(needle) != std::string_view::npos) {
-					return true;
+			return a_ch == '\\' || a_ch == '/';
+		}
+
+		bool IsTokenDelimiter(char a_ch) noexcept
+		{
+			return a_ch == '\\' || a_ch == '/' || a_ch == '_' || a_ch == '-' || a_ch == '.' || a_ch == ' ';
+		}
+
+		bool IsAsciiDigit(char a_ch) noexcept
+		{
+			return a_ch >= '0' && a_ch <= '9';
+		}
+
+		bool ContainsPathSegment(std::string_view a_path, const std::initializer_list<std::string_view>& a_segments) noexcept
+		{
+			for (const auto segment : a_segments) {
+				if (segment.empty() || segment.size() > a_path.size()) {
+					continue;
+				}
+				size_t pos = 0u;
+				while ((pos = a_path.find(segment, pos)) != std::string_view::npos) {
+					const bool leftOk = (pos == 0u) || IsPathSeparator(a_path[pos - 1u]);
+					const size_t endPos = pos + segment.size();
+					const bool rightOk = (endPos == a_path.size()) || IsPathSeparator(a_path[endPos]);
+					if (leftOk && rightOk) {
+						return true;
+					}
+					++pos;
+				}
+			}
+			return false;
+		}
+
+		bool ContainsToken(std::string_view a_path, const std::initializer_list<std::string_view>& a_tokens) noexcept
+		{
+			size_t i = 0u;
+			const size_t n = a_path.size();
+			while (i < n) {
+				while (i < n && IsTokenDelimiter(a_path[i])) {
+					++i;
+				}
+				const size_t start = i;
+				while (i < n && !IsTokenDelimiter(a_path[i])) {
+					++i;
+				}
+				if (start == i) {
+					break;
+				}
+				const std::string_view token = a_path.substr(start, i - start);
+				for (const auto needle : a_tokens) {
+					if (needle.empty() || token.size() < needle.size() || !token.starts_with(needle)) {
+						continue;
+					}
+					bool restAllDigits = true;
+					for (size_t k = needle.size(); k < token.size(); ++k) {
+						if (!IsAsciiDigit(token[k])) {
+							restAllDigits = false;
+							break;
+						}
+					}
+					if (restAllDigits) {
+						return true;
+					}
 				}
 			}
 			return false;
@@ -99,17 +159,23 @@ namespace texture_streaming
 		case DXGI_FORMAT_BC3_UNORM_SRGB:
 			return BcFormatFamily::BC3;
 		case DXGI_FORMAT_BC4_TYPELESS:
+			return BcFormatFamily::BC4_TYPELESS;
 		case DXGI_FORMAT_BC4_UNORM:
+			return BcFormatFamily::BC4_UNORM;
 		case DXGI_FORMAT_BC4_SNORM:
-			return BcFormatFamily::BC4;
+			return BcFormatFamily::BC4_SNORM;
 		case DXGI_FORMAT_BC5_TYPELESS:
+			return BcFormatFamily::BC5_TYPELESS;
 		case DXGI_FORMAT_BC5_UNORM:
+			return BcFormatFamily::BC5_UNORM;
 		case DXGI_FORMAT_BC5_SNORM:
-			return BcFormatFamily::BC5;
+			return BcFormatFamily::BC5_SNORM;
 		case DXGI_FORMAT_BC6H_TYPELESS:
+			return BcFormatFamily::BC6H_TYPELESS;
 		case DXGI_FORMAT_BC6H_UF16:
+			return BcFormatFamily::BC6H_UF16;
 		case DXGI_FORMAT_BC6H_SF16:
-			return BcFormatFamily::BC6H;
+			return BcFormatFamily::BC6H_SF16;
 		case DXGI_FORMAT_BC7_TYPELESS:
 		case DXGI_FORMAT_BC7_UNORM:
 		case DXGI_FORMAT_BC7_UNORM_SRGB:
@@ -119,16 +185,72 @@ namespace texture_streaming
 		}
 	}
 
+	bool IsTypelessBcFormat(DXGI_FORMAT a_format) noexcept
+	{
+		switch (a_format) {
+		case DXGI_FORMAT_BC1_TYPELESS:
+		case DXGI_FORMAT_BC2_TYPELESS:
+		case DXGI_FORMAT_BC3_TYPELESS:
+		case DXGI_FORMAT_BC4_TYPELESS:
+		case DXGI_FORMAT_BC5_TYPELESS:
+		case DXGI_FORMAT_BC6H_TYPELESS:
+		case DXGI_FORMAT_BC7_TYPELESS:
+			return true;
+		default:
+			return false;
+		}
+	}
+
+	bool AreBcFamiliesCompatible(BcFormatFamily a_lhs, BcFormatFamily a_rhs) noexcept
+	{
+		if (a_lhs == BcFormatFamily::Unknown || a_rhs == BcFormatFamily::Unknown) {
+			return false;
+		}
+		if (a_lhs == a_rhs) {
+			return true;
+		}
+		switch (a_lhs) {
+		case BcFormatFamily::BC4_TYPELESS:
+			return a_rhs == BcFormatFamily::BC4_UNORM || a_rhs == BcFormatFamily::BC4_SNORM;
+		case BcFormatFamily::BC4_UNORM:
+		case BcFormatFamily::BC4_SNORM:
+			return a_rhs == BcFormatFamily::BC4_TYPELESS;
+		case BcFormatFamily::BC5_TYPELESS:
+			return a_rhs == BcFormatFamily::BC5_UNORM || a_rhs == BcFormatFamily::BC5_SNORM;
+		case BcFormatFamily::BC5_UNORM:
+		case BcFormatFamily::BC5_SNORM:
+			return a_rhs == BcFormatFamily::BC5_TYPELESS;
+		case BcFormatFamily::BC6H_TYPELESS:
+			return a_rhs == BcFormatFamily::BC6H_UF16 || a_rhs == BcFormatFamily::BC6H_SF16;
+		case BcFormatFamily::BC6H_UF16:
+		case BcFormatFamily::BC6H_SF16:
+			return a_rhs == BcFormatFamily::BC6H_TYPELESS;
+		default:
+			return false;
+		}
+	}
+
+	bool AreBcFormatsCompatible(DXGI_FORMAT a_ddsFormat, DXGI_FORMAT a_targetFormat) noexcept
+	{
+		return AreBcFamiliesCompatible(GetBcFormatFamily(a_ddsFormat), GetBcFormatFamily(a_targetFormat));
+	}
+
 	uint32_t GetBcFamilyBytesPerBlock(BcFormatFamily a_family) noexcept
 	{
 		switch (a_family) {
 		case BcFormatFamily::BC1:
-		case BcFormatFamily::BC4:
+		case BcFormatFamily::BC4_TYPELESS:
+		case BcFormatFamily::BC4_UNORM:
+		case BcFormatFamily::BC4_SNORM:
 			return 8u;
 		case BcFormatFamily::BC2:
 		case BcFormatFamily::BC3:
-		case BcFormatFamily::BC5:
-		case BcFormatFamily::BC6H:
+		case BcFormatFamily::BC5_TYPELESS:
+		case BcFormatFamily::BC5_UNORM:
+		case BcFormatFamily::BC5_SNORM:
+		case BcFormatFamily::BC6H_TYPELESS:
+		case BcFormatFamily::BC6H_UF16:
+		case BcFormatFamily::BC6H_SF16:
 		case BcFormatFamily::BC7:
 			return 16u;
 		case BcFormatFamily::Unknown:
@@ -277,38 +399,58 @@ namespace texture_streaming
 		}
 
 		// Strict Protection Pinning: UI / HUD / Fonts
-		if (ContainsAny(a_normalizedPath, { "interface\\", "hud", "font", "menus\\", "loadscreen" })) {
+		if (ContainsPathSegment(a_normalizedPath, { "interface", "menus", "hud", "fonts", "font", "loadscreen", "loadscreenart", "loadingscreens" }) ||
+			ContainsToken(a_normalizedPath, { "hud", "hudmenu", "font", "fonts", "loadscreen", "loadingscreen" })) {
 			a_outPinned = a_config.protectUIAndFonts;
 			return a_outPinned ? TextureCategory::Pinned : TextureCategory::Other;
 		}
 
 		// Strict Protection Pinning: Characters, Skin, FaceGen, Hair, Eyes, Weapons, 1st-Person
-		if (ContainsAny(a_normalizedPath, {
-											  "actors\\character",
-											  "facegendata",
-											  "facetint",
-											  "tintmasks",
-											  "eyes",
-											  "hair",
-											  "brows",
-											  "beards",
-											  "warpaint",
-											  "scars",
-											  "weapons\\",
-											  "1stperson",
-											  "firstperson",
-											  "hands\\",
-											  "femalebody",
-											  "malebody",
-											  "femalehead",
-											  "malehead",
-										  })) {
+		if (ContainsPathSegment(a_normalizedPath, {
+													  "actors\\character",
+													  "facegendata",
+													  "facetint",
+													  "tintmasks",
+													  "weapons",
+													  "hands",
+													  "1stperson",
+													  "firstperson",
+												  }) ||
+			ContainsToken(a_normalizedPath, {
+												"facegendata",
+												"facetint",
+												"tintmasks",
+												"tintmask",
+												"skin",
+												"eyes",
+												"eye",
+												"hair",
+												"hairs",
+												"brows",
+												"brow",
+												"eyebrows",
+												"eyebrow",
+												"beards",
+												"beard",
+												"warpaint",
+												"scars",
+												"scar",
+												"1stperson",
+												"firstperson",
+												"femalebody",
+												"malebody",
+												"femalehead",
+												"malehead",
+												"femalehands",
+												"malehands",
+											})) {
 			a_outPinned = a_config.protectCharactersAndWeapons;
 			return a_outPinned ? TextureCategory::Pinned : TextureCategory::Other;
 		}
 
 		// Strict Protection Pinning: Cubemaps, LUTs, Sky, Water
-		if (ContainsAny(a_normalizedPath, { "cubemaps\\", "lut", "sky\\", "water\\" })) {
+		if (ContainsPathSegment(a_normalizedPath, { "cubemaps", "cubemap", "lut", "luts", "sky", "water" }) ||
+			ContainsToken(a_normalizedPath, { "cubemap", "cubemaps", "lut", "luts", "sky", "water" })) {
 			a_outPinned = a_config.protectSkyWaterAndLUTs;
 			return a_outPinned ? TextureCategory::Pinned : TextureCategory::Other;
 		}
@@ -320,23 +462,27 @@ namespace texture_streaming
 		}
 
 		// Semantic world texture categories
-		if (ContainsAny(a_normalizedPath, { "landscape\\", "terrain\\", "roads\\", "mountains\\", "rocks\\", "snow\\" })) {
+		if (ContainsPathSegment(a_normalizedPath, { "landscape", "terrain", "roads", "mountains", "rocks", "snow" })) {
 			return TextureCategory::Landscape;
 		}
 
-		if (ContainsAny(a_normalizedPath, { "architecture\\", "dungeons\\", "mines\\", "forts\\", "castles\\", "farmhouse", "nordic", "dwemer", "imperial", "stockade", "whiterun", "solitude", "windhelm", "riften", "markarth" })) {
+		if (ContainsPathSegment(a_normalizedPath, { "architecture", "dungeons", "mines", "forts", "castles", "farmhouse", "nordic", "dwemer", "imperial", "stockade", "whiterun", "solitude", "windhelm", "riften", "markarth" }) ||
+			ContainsToken(a_normalizedPath, { "farmhouse", "nordic", "dwemer", "imperial", "stockade", "whiterun", "solitude", "windhelm", "riften", "markarth" })) {
 			return TextureCategory::Architecture;
 		}
 
-		if (ContainsAny(a_normalizedPath, { "plants\\", "trees\\", "foliage\\", "flora\\", "grass\\", "shrubs\\", "vines\\", "leaves", "bark" })) {
+		if (ContainsPathSegment(a_normalizedPath, { "plants", "trees", "foliage", "flora", "grass", "shrubs", "vines" }) ||
+			ContainsToken(a_normalizedPath, { "leaves", "leaf", "bark", "foliage", "flora", "grass" })) {
 			return TextureCategory::Foliage;
 		}
 
-		if (ContainsAny(a_normalizedPath, { "effects\\", "magic\\", "particles\\", "decals\\", "blood\\", "smoke", "fire", "sparks", "spells\\" })) {
+		if (ContainsPathSegment(a_normalizedPath, { "effects", "magic", "particles", "decals", "blood", "spells" }) ||
+			ContainsToken(a_normalizedPath, { "smoke", "fire", "sparks", "decal", "decals", "blood", "particle", "particles" })) {
 			return TextureCategory::Effects;
 		}
 
-		if (ContainsAny(a_normalizedPath, { "clutter\\", "furniture\\", "props\\", "food\\", "potions\\", "books\\", "dishes", "barrels", "crates", "baskets", "jewelry", "armor\\", "clothes\\" })) {
+		if (ContainsPathSegment(a_normalizedPath, { "clutter", "furniture", "props", "food", "potions", "books", "dishes", "barrels", "crates", "baskets", "jewelry", "armor", "clothes" }) ||
+			ContainsToken(a_normalizedPath, { "dishes", "dish", "barrels", "barrel", "crates", "crate", "baskets", "basket", "jewelry", "furniture", "chair", "chairs", "table", "tables" })) {
 			return TextureCategory::Clutter;
 		}
 

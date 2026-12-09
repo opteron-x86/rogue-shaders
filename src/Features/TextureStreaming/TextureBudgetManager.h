@@ -70,24 +70,39 @@ namespace texture_streaming
 		bool protectSkyWaterAndLUTs = true;
 	};
 
-	/** @brief Canonical BCn compression family ignoring UNORM/SRGB/SNORM/TYPELESS view variants. */
+	/** @brief Canonical BCn compression family distinguishing exact block codec and component signedness. */
 	enum class BcFormatFamily : uint8_t
 	{
 		Unknown = 0,
 		BC1,
 		BC2,
 		BC3,
-		BC4,
-		BC5,
-		BC6H,
+		BC4_TYPELESS,
+		BC4_UNORM,
+		BC4_SNORM,
+		BC5_TYPELESS,
+		BC5_UNORM,
+		BC5_SNORM,
+		BC6H_TYPELESS,
+		BC6H_UF16,
+		BC6H_SF16,
 		BC7
 	};
 
 	/** @brief Normalizes a Skyrim texture path to lowercase, backslash-separated, Data-relative form. */
 	std::string NormalizeResourcePath(std::string_view a_rawPath);
 
-	/** @brief Maps a DXGI_FORMAT to its canonical BCn family, or BcFormatFamily::Unknown for non-BCn formats. */
+	/** @brief Maps a DXGI_FORMAT to its exact BCn family and signedness, or BcFormatFamily::Unknown for non-BCn formats. */
 	BcFormatFamily GetBcFormatFamily(DXGI_FORMAT a_format) noexcept;
+
+	/** @brief Returns true if a_format is a typeless BCn format (BC1..BC7 _TYPELESS). */
+	bool IsTypelessBcFormat(DXGI_FORMAT a_format) noexcept;
+
+	/** @brief Returns true if two BCn families represent the same codec and compatible signedness (allowing TYPELESS within the same family). */
+	bool AreBcFamiliesCompatible(BcFormatFamily a_lhs, BcFormatFamily a_rhs) noexcept;
+
+	/** @brief Returns true if two DXGI BCn formats belong to the same exact BC family and signedness (allowing only TYPELESS/UNORM/UNORM_SRGB within that family). */
+	bool AreBcFormatsCompatible(DXGI_FORMAT a_ddsFormat, DXGI_FORMAT a_targetFormat) noexcept;
 
 	/** @brief Returns bytes per 4x4 block for a canonical BCn family (8 for BC1/BC4, 16 for BC2/BC3/BC5/BC6H/BC7). */
 	uint32_t GetBcFamilyBytesPerBlock(BcFormatFamily a_family) noexcept;

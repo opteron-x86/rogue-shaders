@@ -71,8 +71,8 @@ namespace texture_streaming
 	{
 		None = 0,
 		HashMatch,    ///< Cross-thread DDS header + Mip 0 block hash match
-		ThreadLocal,  ///< Same-thread BSResource / BSTextureSet path hint
-		HeaderOrSize  ///< Unambiguous cross-thread DDS header or AsyncStream size match
+		ThreadLocal,  ///< Same-thread parsed DDS header path match
+		HeaderMatch   ///< Unambiguous cross-thread parsed DDS header match
 	};
 
 	/** @brief Action recorded in the recent stream activity ring buffer for Debug telemetry. */
@@ -156,7 +156,7 @@ namespace texture_streaming
 		MipStreamWorker& operator=(const MipStreamWorker&) = delete;
 
 		/** @brief Binds the budget manager early so load-time hooks can consult user pinning config before SetupResources. */
-		void BindBudgetManager(TextureBudgetManager* a_budgetManager) noexcept { budgetManager_ = a_budgetManager; }
+		void BindBudgetManager(TextureBudgetManager* a_budgetManager) noexcept;
 
 		/** @brief Starts the background streaming worker thread bound to the given D3D11 device and budget manager. */
 		void Initialize(ID3D11Device* a_device, TextureBudgetManager* a_budgetManager);
@@ -250,6 +250,7 @@ namespace texture_streaming
 			float nearestDistanceSq = 1.0e20f;
 
 			bool pendingJob = false;
+			bool externallyReplaced = false;
 			uint32_t failedAttempts = 0;
 		};
 
@@ -262,6 +263,9 @@ namespace texture_streaming
 			ID3D11ShaderResourceView* expectedOldSRV = nullptr;
 
 			std::string resourcePath;
+			uint32_t originalWidth = 0;
+			uint32_t originalHeight = 0;
+			uint32_t originalMipLevels = 0;
 			DXGI_FORMAT textureFormat = DXGI_FORMAT_UNKNOWN;
 			DXGI_FORMAT srvFormat = DXGI_FORMAT_UNKNOWN;
 			uint32_t targetMipBias = 0;
@@ -298,17 +302,33 @@ namespace texture_streaming
 			winrt::com_ptr<ID3D11ShaderResourceView> srv;
 		};
 
-		/** @brief Shared worker wakeup/queue state outliving MipStreamWorker if detached during DLL_PROCESS_DETACH. */
-		struct WorkerSyncState
+		/** @brief Shared worker state outliving MipStreamWorker when detached during DLL_PROCESS_DETACH or process exit. */
+		struct WorkerState
 		{
 			std::atomic<bool> stopRequested{ false };
+			std::atomic<bool> leakedForExit{ false };
+			std::atomic<ID3D11Device*> device{ nullptr };
+			std::atomic<TextureBudgetManager*> budgetManager{ nullptr };
+
 			mutable std::mutex queueMutex;
 			std::condition_variable queueCv;
 			std::deque<StreamRequest> requestQueue;
+
+			mutable std::mutex completedMutex;
+			std::deque<CompletedSwap> completedQueue;
+
+			// Leaf lock protecting registry and rendererTexIndex; NEVER call D3D or engine functions while holding it.
+			mutable std::mutex registryMutex;
+			ankerl::unordered_dense::map<RE::NiSourceTexture*, TrackedTexture> registry;
+			ankerl::unordered_dense::map<RE::BSGraphics::Texture*, RE::NiSourceTexture*> rendererTexIndex;
+			uint64_t nextGeneration = 1u;
+
+			~WorkerState();
 		};
 
-		void WorkerLoop(std::shared_ptr<WorkerSyncState> a_sync);
-		CompletedSwap ExecuteStreamRequest(const StreamRequest& a_req, const std::shared_ptr<WorkerSyncState>& a_sync, std::vector<uint8_t>& a_scratchBytes);
+		static void WorkerLoop(std::shared_ptr<WorkerState> a_state);
+		static CompletedSwap ExecuteStreamRequest(const StreamRequest& a_req, const std::shared_ptr<WorkerState>& a_state, std::vector<uint8_t>& a_scratchBytes);
+		static void MarkExternallyReplacedLocked(WorkerState& a_state, TrackedTexture& a_entry, RE::BSGraphics::Texture* a_liveRt);
 
 		void AdvanceDeferredReleaseRing();
 		void ApplyCompletedSwaps(const BudgetConfig& a_cfg);
@@ -321,12 +341,9 @@ namespace texture_streaming
 		void ClearShadowStateReferences(ID3D11ShaderResourceView* a_oldSRV);
 		void PushEvent(StreamEvent a_event);
 
-		ID3D11Device* device_ = nullptr;
-		TextureBudgetManager* budgetManager_ = nullptr;
-
 		std::atomic<bool> initialized_{ false };
 		std::atomic<bool> manualDemoteRequested_{ false };
-		std::shared_ptr<WorkerSyncState> workerSync_ = std::make_shared<WorkerSyncState>();
+		const std::shared_ptr<WorkerState> workerState_ = std::make_shared<WorkerState>();
 		std::thread workerThread_;
 
 		// Fast guard so CreateShaderResourceView hook avoids locking when nothing has been trimmed.
@@ -335,15 +352,6 @@ namespace texture_streaming
 		mutable std::mutex pendingMutex_;
 		ankerl::unordered_dense::map<ID3D11Texture2D*, CreatedTextureRecord> pendingCreated_;
 		std::deque<ID3D11Texture2D*> pendingOrder_;
-
-		// Leaf lock protecting registry_ and rendererTexIndex_; NEVER call D3D or engine functions while holding it.
-		mutable std::mutex registryMutex_;
-		ankerl::unordered_dense::map<RE::NiSourceTexture*, TrackedTexture> registry_;
-		ankerl::unordered_dense::map<RE::BSGraphics::Texture*, RE::NiSourceTexture*> rendererTexIndex_;
-		uint64_t nextGeneration_ = 1u;
-
-		mutable std::mutex completedMutex_;
-		std::deque<CompletedSwap> completedQueue_;
 
 		// Render-thread owned 3-frame deferred-release ring.
 		std::array<std::vector<DeferredReleaseItem>, kDeferredReleaseFrames> deferredReleaseRing_{};

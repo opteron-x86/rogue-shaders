@@ -65,13 +65,6 @@ namespace texture_streaming
 			}
 		}
 
-		bool AreBlockFormatsCompatible(DXGI_FORMAT a_ddsFormat, DXGI_FORMAT a_targetFormat) noexcept
-		{
-			const uint32_t a = GetBlockCompressedBytesPerBlock(a_ddsFormat);
-			const uint32_t b = GetBlockCompressedBytesPerBlock(a_targetFormat);
-			return a != 0u && a == b;
-		}
-
 		std::string_view SafeTextureSetPath(RE::BSTextureSet* a_set, RE::BSTextureSet::Texture a_slot) noexcept
 		{
 			if (a_set == nullptr) {
@@ -101,44 +94,86 @@ namespace texture_streaming
 		return g_inInternalCall;
 	}
 
+	MipStreamWorker::WorkerState::~WorkerState()
+	{
+		const bool leak = leakedForExit.load(std::memory_order_acquire) ||
+		                  globals::game::quitGame.load(std::memory_order_acquire);
+		if (leak) {
+			for (auto& swap : completedQueue) {
+				(void)swap.newTexture.detach();
+				(void)swap.newSRV.detach();
+			}
+			completedQueue.clear();
+			// Intentionally leak the device COM reference during process exit rather than invoking Release() on a torn-down runtime.
+		} else {
+			completedQueue.clear();
+			if (auto* dev = device.exchange(nullptr, std::memory_order_acq_rel)) {
+				dev->Release();
+			}
+		}
+	}
+
 	MipStreamWorker::~MipStreamWorker()
 	{
 		Shutdown(true);
 	}
 
+	void MipStreamWorker::BindBudgetManager(TextureBudgetManager* a_budgetManager) noexcept
+	{
+		if (workerState_) {
+			workerState_->budgetManager.store(a_budgetManager, std::memory_order_release);
+		}
+	}
+
 	void MipStreamWorker::Initialize(ID3D11Device* a_device, TextureBudgetManager* a_budgetManager)
 	{
-		if (initialized_.exchange(true, std::memory_order_acq_rel)) {
-			device_ = a_device;
-			budgetManager_ = a_budgetManager;
+		if (a_device == nullptr ||
+			!workerState_ ||
+			globals::game::quitGame.load(std::memory_order_acquire) ||
+			workerState_->leakedForExit.load(std::memory_order_acquire)) {
 			return;
 		}
 
-		device_ = a_device;
-		budgetManager_ = a_budgetManager;
+		if (a_budgetManager != nullptr) {
+			workerState_->budgetManager.store(a_budgetManager, std::memory_order_release);
+		}
 
-		auto sync = std::make_shared<WorkerSyncState>();
-		workerSync_ = sync;
+		if (initialized_.exchange(true, std::memory_order_acq_rel)) {
+			return;
+		}
 
-		workerThread_ = std::thread([this, sync = std::move(sync)]() {
+		workerState_->stopRequested.store(false, std::memory_order_release);
+		workerState_->leakedForExit.store(false, std::memory_order_release);
+
+		// Keep an owned COM reference on the shared state so a detached worker on process exit never observes a null device.
+		a_device->AddRef();
+		if (auto* prevDevice = workerState_->device.exchange(a_device, std::memory_order_acq_rel)) {
+			prevDevice->Release();
+		}
+
+		auto state = workerState_;
+		workerThread_ = std::thread([state = std::move(state)]() {
 			SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-			WorkerLoop(sync);
+			WorkerLoop(state);
 		});
 	}
 
 	void MipStreamWorker::Shutdown(bool a_fromDestructor)
 	{
+		const bool detachForExit = a_fromDestructor || globals::game::quitGame.load(std::memory_order_acquire);
+		auto state = workerState_;
+		if (state) {
+			if (detachForExit) {
+				state->leakedForExit.store(true, std::memory_order_release);
+			}
+			state->stopRequested.store(true, std::memory_order_release);
+			state->queueCv.notify_all();
+		}
+
 		if (!initialized_.exchange(false, std::memory_order_acq_rel)) {
 			return;
 		}
 
-		auto sync = workerSync_;
-		if (sync) {
-			sync->stopRequested.store(true, std::memory_order_release);
-			sync->queueCv.notify_all();
-		}
-
-		const bool detachForExit = a_fromDestructor || globals::game::quitGame.load(std::memory_order_acquire);
 		if (workerThread_.joinable()) {
 			if (detachForExit) {
 				// Never join() during DLL_PROCESS_DETACH or process exit while the Windows loader lock may be held.
@@ -148,20 +183,22 @@ namespace texture_streaming
 			}
 		}
 
-		if (sync) {
-			std::scoped_lock lock(sync->queueMutex);
-			sync->requestQueue.clear();
+		if (state) {
+			std::scoped_lock lock(state->queueMutex);
+			state->requestQueue.clear();
 		}
+
 		if (detachForExit) {
 			// Process is exiting (possibly under DLL_PROCESS_DETACH): leak remaining COM handles to the OS
-			// instead of invoking D3D11 Release() against a potentially torn-down runtime.
-			{
-				std::scoped_lock lock(completedMutex_);
-				for (auto& swap : completedQueue_) {
+			// instead of invoking D3D11 Release() against a potentially torn-down runtime, and keep state->device
+			// and state->budgetManager intact for any detached worker still unwinding.
+			if (state) {
+				std::scoped_lock lock(state->completedMutex);
+				for (auto& swap : state->completedQueue) {
 					(void)swap.newTexture.detach();
 					(void)swap.newSRV.detach();
 				}
-				completedQueue_.clear();
+				state->completedQueue.clear();
 			}
 			for (auto& slot : deferredReleaseRing_) {
 				for (auto& item : slot) {
@@ -172,14 +209,20 @@ namespace texture_streaming
 			}
 			deferredReleaseCount_.store(0u, std::memory_order_release);
 		} else {
-			{
-				std::scoped_lock lock(completedMutex_);
-				completedQueue_.clear();
-			}
-			{
-				std::scoped_lock lock(registryMutex_);
-				registry_.clear();
-				rendererTexIndex_.clear();
+			if (state) {
+				{
+					std::scoped_lock lock(state->completedMutex);
+					state->completedQueue.clear();
+				}
+				{
+					std::scoped_lock lock(state->registryMutex);
+					state->registry.clear();
+					state->rendererTexIndex.clear();
+				}
+				if (auto* dev = state->device.exchange(nullptr, std::memory_order_acq_rel)) {
+					dev->Release();
+				}
+				state->budgetManager.store(nullptr, std::memory_order_release);
 			}
 			{
 				std::scoped_lock lock(pendingMutex_);
@@ -192,25 +235,25 @@ namespace texture_streaming
 			}
 			deferredReleaseCount_.store(0u, std::memory_order_release);
 		}
-		device_ = nullptr;
-		budgetManager_ = nullptr;
 	}
 
 	void MipStreamWorker::OnGameReset()
 	{
-		if (auto sync = workerSync_) {
-			std::scoped_lock lock(sync->queueMutex);
-			sync->requestQueue.clear();
-		}
-		{
-			std::scoped_lock lock(completedMutex_);
-			completedQueue_.clear();
-		}
-		{
-			std::scoped_lock lock(registryMutex_);
-			for (auto& [ptr, entry] : registry_) {
-				entry.pendingJob = false;
-				entry.nearestDistanceSq = 1.0e20f;
+		if (auto state = workerState_) {
+			{
+				std::scoped_lock lock(state->queueMutex);
+				state->requestQueue.clear();
+			}
+			{
+				std::scoped_lock lock(state->completedMutex);
+				state->completedQueue.clear();
+			}
+			{
+				std::scoped_lock lock(state->registryMutex);
+				for (auto& [ptr, entry] : state->registry) {
+					entry.pendingJob = false;
+					entry.nearestDistanceSq = 1.0e20f;
+				}
 			}
 		}
 		manualDemoteRequested_.store(false, std::memory_order_relaxed);
@@ -229,7 +272,7 @@ namespace texture_streaming
 			case PathMatchSource::ThreadLocal:
 				loadTimeThreadMatchTotal_.fetch_add(1u, std::memory_order_relaxed);
 				break;
-			case PathMatchSource::HeaderOrSize:
+			case PathMatchSource::HeaderMatch:
 				loadTimeHeaderMatchTotal_.fetch_add(1u, std::memory_order_relaxed);
 				break;
 			default:
@@ -244,7 +287,7 @@ namespace texture_streaming
 		uint32_t expectedStage = 0u;
 		if (total >= 100u && pathSummaryLogStage_.compare_exchange_strong(expectedStage, 1u, std::memory_order_acq_rel)) {
 			logger::info(
-				"[TextureStreaming] Load-time DDS path tagging (first 100 eligible): tagged={} (hash={}, thread={}, header/size={}) | untagged={} | backfill={}",
+				"[TextureStreaming] Load-time DDS path tagging (first 100 eligible): tagged={} (hash={}, thread={}, header={}) | untagged={} | backfill={}",
 				tagged,
 				loadTimeHashMatchTotal_.load(std::memory_order_relaxed),
 				loadTimeThreadMatchTotal_.load(std::memory_order_relaxed),
@@ -255,7 +298,7 @@ namespace texture_streaming
 			expectedStage = 1u;
 			if (total >= 1000u && pathSummaryLogStage_.compare_exchange_strong(expectedStage, 2u, std::memory_order_acq_rel)) {
 				logger::info(
-					"[TextureStreaming] Load-time DDS path tagging (1000 eligible): tagged={} (hash={}, thread={}, header/size={}) | untagged={} | backfill={} | pinnedRestored={}",
+					"[TextureStreaming] Load-time DDS path tagging (1000 eligible): tagged={} (hash={}, thread={}, header={}) | untagged={} | backfill={} | pinnedRestored={}",
 					tagged,
 					loadTimeHashMatchTotal_.load(std::memory_order_relaxed),
 					loadTimeThreadMatchTotal_.load(std::memory_order_relaxed),
@@ -348,7 +391,8 @@ namespace texture_streaming
 			return;
 		}
 
-		const BudgetConfig cfg = (budgetManager_ != nullptr) ? budgetManager_->GetConfig() : BudgetConfig{};
+		auto* bm = workerState_ ? workerState_->budgetManager.load(std::memory_order_acquire) : nullptr;
+		const BudgetConfig cfg = (bm != nullptr) ? bm->GetConfig() : BudgetConfig{};
 		bool pathPinned = false;
 		const TextureCategory category = a_forcePin ? TextureCategory::Pinned : ClassifyTexturePath(normPath, cfg, pathPinned);
 		const bool pinned = a_forcePin || pathPinned;
@@ -358,15 +402,15 @@ namespace texture_streaming
 		}
 
 		bool alreadyTracked = false;
-		{
-			std::scoped_lock lock(registryMutex_);
-			auto it = registry_.find(a_tex);
-			if (it == registry_.end()) {
-				if (const auto rtIt = rendererTexIndex_.find(rt); rtIt != rendererTexIndex_.end()) {
-					it = registry_.find(rtIt->second);
+		if (workerState_) {
+			std::scoped_lock lock(workerState_->registryMutex);
+			auto it = workerState_->registry.find(a_tex);
+			if (it == workerState_->registry.end()) {
+				if (const auto rtIt = workerState_->rendererTexIndex.find(rt); rtIt != workerState_->rendererTexIndex.end()) {
+					it = workerState_->registry.find(rtIt->second);
 				}
 			}
-			if (it != registry_.end()) {
+			if (it != workerState_->registry.end()) {
 				alreadyTracked = true;
 				if (it->second.resourcePath.empty() && !normPath.empty()) {
 					it->second.resourcePath = normPath;
@@ -490,25 +534,25 @@ namespace texture_streaming
 
 	void MipStreamWorker::OnNiSourceTextureDestroyed(RE::NiSourceTexture* a_texture)
 	{
-		if (a_texture == nullptr) {
+		if (a_texture == nullptr || !workerState_) {
 			return;
 		}
 
 		ID3D11Texture2D* oldTexPtr = nullptr;
 		{
-			std::scoped_lock lock(registryMutex_);
-			const auto it = registry_.find(a_texture);
-			if (it == registry_.end()) {
+			std::scoped_lock lock(workerState_->registryMutex);
+			const auto it = workerState_->registry.find(a_texture);
+			if (it == workerState_->registry.end()) {
 				return;
 			}
 			oldTexPtr = it->second.currentTexture;
 			if (it->second.rendererTexture != nullptr) {
-				if (const auto rtIt = rendererTexIndex_.find(it->second.rendererTexture);
-					rtIt != rendererTexIndex_.end() && rtIt->second == a_texture) {
-					rendererTexIndex_.erase(rtIt);
+				if (const auto rtIt = workerState_->rendererTexIndex.find(it->second.rendererTexture);
+					rtIt != workerState_->rendererTexIndex.end() && rtIt->second == a_texture) {
+					workerState_->rendererTexIndex.erase(rtIt);
 				}
 			}
-			registry_.erase(it);
+			workerState_->registry.erase(it);
 		}
 
 		// Clean up any stale pending created record and eventLog correlation tag for the destroyed GPU texture pointer.
@@ -591,24 +635,62 @@ namespace texture_streaming
 		}
 	}
 
+	void MipStreamWorker::MarkExternallyReplacedLocked(WorkerState& a_state, TrackedTexture& a_entry, RE::BSGraphics::Texture* a_liveRt)
+	{
+		if (a_entry.rendererTexture != nullptr && a_entry.rendererTexture != a_liveRt) {
+			if (const auto rtIt = a_state.rendererTexIndex.find(a_entry.rendererTexture);
+				rtIt != a_state.rendererTexIndex.end() && rtIt->second == a_entry.sourceTexture) {
+				a_state.rendererTexIndex.erase(rtIt);
+			}
+		}
+		a_entry.rendererTexture = a_liveRt;
+		if (a_liveRt != nullptr && a_entry.sourceTexture != nullptr) {
+			a_state.rendererTexIndex.try_emplace(a_liveRt, a_entry.sourceTexture);
+		}
+
+		a_entry.currentTexture = (a_liveRt != nullptr && a_liveRt->texture != nullptr) ?
+		                             static_cast<ID3D11Texture2D*>(a_liveRt->texture) :
+		                             nullptr;
+		a_entry.currentSRV = (a_liveRt != nullptr) ? a_liveRt->resourceView : nullptr;
+		if (a_liveRt != nullptr && a_liveRt->width > 0u && a_liveRt->height > 0u) {
+			const uint32_t liveMips = ComputeEffectiveMipLevels(a_liveRt->width, a_liveRt->height, a_liveRt->mips);
+			a_entry.currentWidth = a_liveRt->width;
+			a_entry.currentHeight = a_liveRt->height;
+			a_entry.currentMipLevels = liveMips;
+			a_entry.originalWidth = a_liveRt->width;
+			a_entry.originalHeight = a_liveRt->height;
+			a_entry.originalMipLevels = liveMips;
+			a_entry.currentBytes = EstimateTexture2DBytes(a_entry.currentWidth, a_entry.currentHeight, a_entry.currentMipLevels, a_entry.textureFormat);
+			a_entry.originalBytes = a_entry.currentBytes;
+		}
+		a_entry.currentMipBias = 0u;
+		a_entry.pendingJob = false;
+		a_entry.externallyReplaced = true;
+	}
+
 	void MipStreamWorker::ApplyCompletedSwaps(const BudgetConfig& a_cfg)
 	{
+		auto state = workerState_;
+		if (!state) {
+			return;
+		}
+
 		std::deque<CompletedSwap> readyBatch;
 		{
-			std::scoped_lock lock(completedMutex_);
-			if (completedQueue_.empty()) {
+			std::scoped_lock lock(state->completedMutex);
+			if (state->completedQueue.empty()) {
 				return;
 			}
 			const uint64_t maxUploadBytes = static_cast<uint64_t>(std::max(1u, a_cfg.maxUploadMBPerFrame)) * kBytesPerMB;
 			uint64_t budgetUsed = 0u;
-			while (!completedQueue_.empty()) {
-				const uint64_t itemBytes = completedQueue_.front().newBytes;
+			while (!state->completedQueue.empty()) {
+				const uint64_t itemBytes = state->completedQueue.front().newBytes;
 				if (!readyBatch.empty() && (budgetUsed + itemBytes) > maxUploadBytes) {
 					break;
 				}
 				budgetUsed += itemBytes;
-				readyBatch.push_back(std::move(completedQueue_.front()));
-				completedQueue_.pop_front();
+				readyBatch.push_back(std::move(state->completedQueue.front()));
+				state->completedQueue.pop_front();
 			}
 		}
 
@@ -618,9 +700,9 @@ namespace texture_streaming
 		for (auto& swap : readyBatch) {
 			if (!swap.succeeded || !swap.newTexture || !swap.newSRV) {
 				failedLoadsCount_.fetch_add(1u, std::memory_order_relaxed);
-				std::scoped_lock lock(registryMutex_);
-				if (const auto it = registry_.find(swap.sourceTexture);
-					it != registry_.end() && it->second.generation == swap.generation) {
+				std::scoped_lock lock(state->registryMutex);
+				if (const auto it = state->registry.find(swap.sourceTexture);
+					it != state->registry.end() && it->second.generation == swap.generation) {
 					it->second.pendingJob = false;
 					++it->second.failedAttempts;
 				}
@@ -633,50 +715,60 @@ namespace texture_streaming
 			uint32_t oldH = 0u;
 			int64_t deltaBytes = 0;
 			bool swapped = false;
+			bool externallyReplaced = false;
 
 			{
 				// Leaf lock: verify NiSourceTexture is still alive and unchanged before swapping pointers.
-				std::scoped_lock lock(registryMutex_);
-				const auto it = registry_.find(swap.sourceTexture);
-				if (it != registry_.end() &&
-					it->second.generation == swap.generation &&
-					swap.sourceTexture != nullptr &&
-					swap.sourceTexture->GetRefCount() > 0u) {
-					auto* rt = swap.sourceTexture->rendererTexture;
-					if (rt != nullptr &&
-						rt == swap.rendererTexture &&
-						rt->UAV == nullptr &&
-						rt->texture == swap.expectedOldTexture &&
-						rt->resourceView == swap.expectedOldSRV) {
-						oldTexRaw = rt->texture;
-						oldSrvRaw = rt->resourceView;
-						oldW = it->second.currentWidth;
-						oldH = it->second.currentHeight;
-						deltaBytes = static_cast<int64_t>(swap.newBytes) - static_cast<int64_t>(it->second.currentBytes);
+				std::scoped_lock lock(state->registryMutex);
+				const auto it = state->registry.find(swap.sourceTexture);
+				if (it != state->registry.end() && it->second.generation == swap.generation) {
+					if (swap.sourceTexture != nullptr && swap.sourceTexture->GetRefCount() > 0u) {
+						auto* rt = swap.sourceTexture->rendererTexture;
+						if (rt != nullptr &&
+							rt == swap.rendererTexture &&
+							rt->UAV == nullptr &&
+							rt->texture == swap.expectedOldTexture &&
+							rt->resourceView == swap.expectedOldSRV) {
+							oldTexRaw = rt->texture;
+							oldSrvRaw = rt->resourceView;
+							oldW = it->second.currentWidth;
+							oldH = it->second.currentHeight;
+							deltaBytes = static_cast<int64_t>(swap.newBytes) - static_cast<int64_t>(it->second.currentBytes);
 
-						ID3D11Texture2D* newTexRaw = swap.newTexture.detach();
-						ID3D11ShaderResourceView* newSrvRaw = swap.newSRV.detach();
+							ID3D11Texture2D* newTexRaw = swap.newTexture.detach();
+							ID3D11ShaderResourceView* newSrvRaw = swap.newSRV.detach();
 
-						// Transfer ownership of the newly built D3D11 objects into Skyrim's BSGraphics::Texture.
-						rt->texture = newTexRaw;
-						rt->resourceView = newSrvRaw;
-						rt->width = static_cast<uint16_t>(std::min<uint32_t>(swap.newWidth, 65535u));
-						rt->height = static_cast<uint16_t>(std::min<uint32_t>(swap.newHeight, 65535u));
-						rt->mips = static_cast<uint8_t>(std::min<uint32_t>(swap.newMipLevels, 255u));
+							// Transfer ownership of the newly built D3D11 objects into Skyrim's BSGraphics::Texture.
+							rt->texture = newTexRaw;
+							rt->resourceView = newSrvRaw;
+							rt->width = static_cast<uint16_t>(std::min<uint32_t>(swap.newWidth, 65535u));
+							rt->height = static_cast<uint16_t>(std::min<uint32_t>(swap.newHeight, 65535u));
+							rt->mips = static_cast<uint8_t>(std::min<uint32_t>(swap.newMipLevels, 255u));
 
-						it->second.currentTexture = newTexRaw;
-						it->second.currentSRV = newSrvRaw;
-						it->second.currentWidth = swap.newWidth;
-						it->second.currentHeight = swap.newHeight;
-						it->second.currentMipLevels = swap.newMipLevels;
-						it->second.currentMipBias = swap.newMipBias;
-						it->second.currentBytes = swap.newBytes;
-						it->second.pendingJob = false;
-						swapped = true;
+							it->second.currentTexture = newTexRaw;
+							it->second.currentSRV = newSrvRaw;
+							it->second.currentWidth = swap.newWidth;
+							it->second.currentHeight = swap.newHeight;
+							it->second.currentMipLevels = swap.newMipLevels;
+							it->second.currentMipBias = swap.newMipBias;
+							it->second.currentBytes = swap.newBytes;
+							it->second.pendingJob = false;
+							swapped = true;
+						} else {
+							// Skyrim or another mod replaced the renderer texture externally; sync live pointers and stop re-queuing.
+							MarkExternallyReplacedLocked(*state, it->second, rt);
+							externallyReplaced = true;
+						}
 					} else {
 						it->second.pendingJob = false;
+						it->second.currentMipBias = 0u;
+						it->second.externallyReplaced = true;
 					}
 				}
+			}
+
+			if (externallyReplaced) {
+				logger::debug("[TextureStreaming] Skipping swap for '{}' because rendererTexture changed externally", swap.resourcePath);
 			}
 
 			if (swapped) {
@@ -717,7 +809,7 @@ namespace texture_streaming
 
 	void MipStreamWorker::TouchOrRegisterNiTexture(RE::NiSourceTexture* a_tex, float a_distSq, bool a_forcePin, const BudgetConfig& a_cfg, std::string_view a_fallbackPath)
 	{
-		if (a_tex == nullptr || a_tex->GetRefCount() == 0u) {
+		if (a_tex == nullptr || a_tex->GetRefCount() == 0u || !workerState_) {
 			return;
 		}
 		auto* rt = a_tex->rendererTexture;
@@ -746,14 +838,14 @@ namespace texture_streaming
 			bool foundExisting = false;
 
 			{
-				std::scoped_lock lock(registryMutex_);
-				auto it = registry_.find(a_tex);
-				if (it == registry_.end()) {
-					if (const auto rtIt = rendererTexIndex_.find(rt); rtIt != rendererTexIndex_.end()) {
-						it = registry_.find(rtIt->second);
+				std::scoped_lock lock(workerState_->registryMutex);
+				auto it = workerState_->registry.find(a_tex);
+				if (it == workerState_->registry.end()) {
+					if (const auto rtIt = workerState_->rendererTexIndex.find(rt); rtIt != workerState_->rendererTexIndex.end()) {
+						it = workerState_->registry.find(rtIt->second);
 					}
 				}
-				if (it != registry_.end()) {
+				if (it != workerState_->registry.end()) {
 					foundExisting = true;
 					it->second.lastUsedFrame = frame;
 					it->second.nearestDistanceSq = std::min(it->second.nearestDistanceSq, a_distSq);
@@ -784,7 +876,7 @@ namespace texture_streaming
 			}
 		}
 
-		// Query live D3D11 descriptors outside registryMutex_.
+		// Query live D3D11 descriptors outside registryMutex.
 		winrt::com_ptr<ID3D11Texture2D> tex2d;
 		if (FAILED(rawTex->QueryInterface(tex2d.put())) || !tex2d) {
 			return;
@@ -799,14 +891,22 @@ namespace texture_streaming
 			return;
 		}
 
-		// Correlate with any load-time CreateTexture2D trim metadata.
+		const uint32_t currentMips = ComputeEffectiveMipLevels(texDesc.Width, texDesc.Height, texDesc.MipLevels);
+
+		// Correlate with any load-time CreateTexture2D trim metadata (verify dimensions/mips/format to prevent pointer-reuse ABA).
 		bool hasCreatedRecord = false;
 		CreatedTextureRecord createdRec{};
 		{
 			std::scoped_lock pendingLock(pendingMutex_);
 			if (const auto pIt = pendingCreated_.find(tex2d.get()); pIt != pendingCreated_.end()) {
-				createdRec = pIt->second;
-				hasCreatedRecord = true;
+				const auto& rec = pIt->second;
+				if (rec.actualWidth == texDesc.Width &&
+					rec.actualHeight == texDesc.Height &&
+					rec.actualMipLevels == currentMips &&
+					AreBcFormatsCompatible(rec.textureFormat, texDesc.Format)) {
+					createdRec = rec;
+					hasCreatedRecord = true;
+				}
 			}
 		}
 
@@ -833,7 +933,6 @@ namespace texture_streaming
 			BackfillPendingAndEvents(tex2d.get(), normPath, category, pinned);
 		}
 
-		const uint32_t currentMips = ComputeEffectiveMipLevels(texDesc.Width, texDesc.Height, texDesc.MipLevels);
 		const uint64_t currentBytes = EstimateTexture2DBytes(texDesc.Width, texDesc.Height, currentMips, texDesc.Format);
 
 		TrackedTexture entry{};
@@ -867,13 +966,13 @@ namespace texture_streaming
 			entry.originalBytes = currentBytes;
 		}
 
-		std::scoped_lock lock(registryMutex_);
-		if (registry_.contains(a_tex) || rendererTexIndex_.contains(rt)) {
+		std::scoped_lock lock(workerState_->registryMutex);
+		if (workerState_->registry.contains(a_tex) || workerState_->rendererTexIndex.contains(rt)) {
 			return;
 		}
-		entry.generation = nextGeneration_++;
-		registry_.emplace(a_tex, std::move(entry));
-		rendererTexIndex_.emplace(rt, a_tex);
+		entry.generation = workerState_->nextGeneration++;
+		workerState_->registry.emplace(a_tex, std::move(entry));
+		workerState_->rendererTexIndex.emplace(rt, a_tex);
 	}
 
 	void MipStreamWorker::CollectTexturesFromObject(RE::NiAVObject* a_obj, float a_distSq, bool a_forcePin, const BudgetConfig& a_cfg, uint32_t a_depth)
@@ -1003,9 +1102,9 @@ namespace texture_streaming
 		}
 
 		// Reset nearest distances before refreshing from the current player neighborhood.
-		{
-			std::scoped_lock lock(registryMutex_);
-			for (auto& [ptr, entry] : registry_) {
+		if (workerState_) {
+			std::scoped_lock lock(workerState_->registryMutex);
+			for (auto& [ptr, entry] : workerState_->registry) {
 				entry.nearestDistanceSq = 1.0e20f;
 			}
 		}
@@ -1044,15 +1143,22 @@ namespace texture_streaming
 
 	void MipStreamWorker::ScheduleStreamingWork(const VramSnapshot& a_vram, const BudgetConfig& a_cfg)
 	{
-		auto sync = workerSync_;
-		if (!a_cfg.enabled || !a_cfg.enableAsyncRestream || budgetManager_ == nullptr || device_ == nullptr || !sync) {
+		auto state = workerState_;
+		auto* bm = state ? state->budgetManager.load(std::memory_order_acquire) : nullptr;
+		auto* dev = state ? state->device.load(std::memory_order_acquire) : nullptr;
+		if (!a_cfg.enabled ||
+			!a_cfg.enableAsyncRestream ||
+			!state ||
+			bm == nullptr ||
+			dev == nullptr ||
+			state->stopRequested.load(std::memory_order_acquire)) {
 			return;
 		}
 
 		size_t currentQueueDepth = 0u;
 		{
-			std::scoped_lock lock(sync->queueMutex);
-			currentQueueDepth = sync->requestQueue.size();
+			std::scoped_lock lock(state->queueMutex);
+			currentQueueDepth = state->requestQueue.size();
 		}
 
 		const bool allowRegularWork = currentQueueDepth < kMaxQueuedRequests;
@@ -1071,14 +1177,38 @@ namespace texture_streaming
 		const uint64_t maxBudgetBytes = static_cast<uint64_t>(std::max(1u, a_cfg.maxUploadMBPerFrame)) * kBytesPerMB;
 
 		{
-			std::scoped_lock lock(registryMutex_);
+			std::scoped_lock lock(state->registryMutex);
+
+			auto isLiveAndUnchanged = [&](TrackedTexture& a_entry) -> bool {
+				if (a_entry.externallyReplaced) {
+					return false;
+				}
+				if (a_entry.sourceTexture == nullptr || a_entry.sourceTexture->GetRefCount() == 0u) {
+					a_entry.externallyReplaced = true;
+					a_entry.currentMipBias = 0u;
+					return false;
+				}
+				auto* rt = a_entry.sourceTexture->rendererTexture;
+				if (rt == nullptr ||
+					rt != a_entry.rendererTexture ||
+					rt->UAV != nullptr ||
+					rt->texture != a_entry.currentTexture ||
+					rt->resourceView != a_entry.currentSRV) {
+					MarkExternallyReplacedLocked(*state, a_entry, rt);
+					return false;
+				}
+				return true;
+			};
 
 			// Priority 0: Immediately restore any pinned texture (character skin/face/weapons/UI/sky/normal maps)
 			// that was trimmed while untagged back to full native Mip 0 regardless of VRAM pressure.
 			{
 				std::vector<TrackedTexture*> pinnedCandidates;
-				for (auto& [ptr, entry] : registry_) {
+				for (auto& [ptr, entry] : state->registry) {
 					if (!entry.pinned || entry.pendingJob || entry.currentMipBias == 0u || entry.resourcePath.empty() || entry.failedAttempts >= kMaxFailedAttempts) {
+						continue;
+					}
+					if (!isLiveAndUnchanged(entry)) {
 						continue;
 					}
 					pinnedCandidates.push_back(&entry);
@@ -1111,6 +1241,9 @@ namespace texture_streaming
 							.expectedOldTexture = entry->currentTexture,
 							.expectedOldSRV = entry->currentSRV,
 							.resourcePath = entry->resourcePath,
+							.originalWidth = entry->originalWidth,
+							.originalHeight = entry->originalHeight,
+							.originalMipLevels = entry->originalMipLevels,
 							.textureFormat = entry->textureFormat,
 							.srvFormat = entry->srvFormat,
 							.targetMipBias = 0u,
@@ -1126,7 +1259,7 @@ namespace texture_streaming
 				// Select coldest, largest non-pinned 4K/8K textures to demote by 1 mip level.
 				std::vector<TrackedTexture*> candidates;
 				candidates.reserve(64);
-				for (auto& [ptr, entry] : registry_) {
+				for (auto& [ptr, entry] : state->registry) {
 					if (entry.pinned || entry.pendingJob || entry.resourcePath.empty() || entry.failedAttempts >= kMaxFailedAttempts) {
 						continue;
 					}
@@ -1138,6 +1271,9 @@ namespace texture_streaming
 						continue;
 					}
 					if (!manualSweep && (frame - entry.lastUsedFrame) < kColdTextureAgeFrames && entry.nearestDistanceSq < kClosePromotionRadiusSq) {
+						continue;
+					}
+					if (!isLiveAndUnchanged(entry)) {
 						continue;
 					}
 					candidates.push_back(&entry);
@@ -1176,6 +1312,9 @@ namespace texture_streaming
 						.expectedOldTexture = entry->currentTexture,
 						.expectedOldSRV = entry->currentSRV,
 						.resourcePath = entry->resourcePath,
+						.originalWidth = entry->originalWidth,
+						.originalHeight = entry->originalHeight,
+						.originalMipLevels = entry->originalMipLevels,
 						.textureFormat = entry->textureFormat,
 						.srvFormat = entry->srvFormat,
 						.targetMipBias = nextBias,
@@ -1188,16 +1327,19 @@ namespace texture_streaming
 				// Promote trimmed textures back toward Mip 0 when VRAM has recovered or the player is close by.
 				std::vector<TrackedTexture*> candidates;
 				candidates.reserve(64);
-				for (auto& [ptr, entry] : registry_) {
+				for (auto& [ptr, entry] : state->registry) {
 					if (entry.pinned || entry.pendingJob || entry.currentMipBias == 0u || entry.resourcePath.empty() || entry.failedAttempts >= kMaxFailedAttempts) {
 						continue;
 					}
-					const uint32_t minBias = budgetManager_->ComputeCategoryMinMipBias(entry.originalWidth, entry.originalHeight, entry.category, a_cfg);
+					const uint32_t minBias = bm->ComputeCategoryMinMipBias(entry.originalWidth, entry.originalHeight, entry.category, a_cfg);
 					if (entry.currentMipBias <= minBias) {
 						continue;
 					}
 					const bool isNearby = entry.nearestDistanceSq <= kClosePromotionRadiusSq;
 					if (a_vram.valid && a_vram.pressure == PressureState::Normal && !isNearby) {
+						continue;
+					}
+					if (!isLiveAndUnchanged(entry)) {
 						continue;
 					}
 					candidates.push_back(&entry);
@@ -1223,7 +1365,7 @@ namespace texture_streaming
 					const uint64_t nextBytes = EstimateTexture2DBytes(nextW, nextH, entry->originalMipLevels - nextBias, entry->textureFormat);
 					const uint64_t deltaBytes = (nextBytes > entry->currentBytes) ? (nextBytes - entry->currentBytes) : 0u;
 
-					if (!budgetManager_->CanAffordPromotion(projectedAdditionalVram + deltaBytes)) {
+					if (!bm->CanAffordPromotion(projectedAdditionalVram + deltaBytes)) {
 						continue;
 					}
 					if (!newRequests.empty() && (queuedUploadBytes + nextBytes) > maxBudgetBytes) {
@@ -1240,6 +1382,9 @@ namespace texture_streaming
 						.expectedOldTexture = entry->currentTexture,
 						.expectedOldSRV = entry->currentSRV,
 						.resourcePath = entry->resourcePath,
+						.originalWidth = entry->originalWidth,
+						.originalHeight = entry->originalHeight,
+						.originalMipLevels = entry->originalMipLevels,
 						.textureFormat = entry->textureFormat,
 						.srvFormat = entry->srvFormat,
 						.targetMipBias = nextBias,
@@ -1253,16 +1398,16 @@ namespace texture_streaming
 
 		if (!pinnedRestores.empty() || !newRequests.empty()) {
 			{
-				std::scoped_lock lock(sync->queueMutex);
+				std::scoped_lock lock(state->queueMutex);
 				// Preempt normal work with pinned Mip 0 restores in priority order.
 				for (auto it = pinnedRestores.rbegin(); it != pinnedRestores.rend(); ++it) {
-					sync->requestQueue.push_front(std::move(*it));
+					state->requestQueue.push_front(std::move(*it));
 				}
 				for (auto& req : newRequests) {
-					sync->requestQueue.push_back(std::move(req));
+					state->requestQueue.push_back(std::move(req));
 				}
 			}
-			sync->queueCv.notify_one();
+			state->queueCv.notify_one();
 		}
 	}
 
@@ -1276,11 +1421,12 @@ namespace texture_streaming
 		// Always advance the 3-frame deferred release ring so already-swapped old COM pointers never leak when disabled.
 		AdvanceDeferredReleaseRing();
 
-		if (!initialized_.load(std::memory_order_acquire) || budgetManager_ == nullptr) {
+		auto* bm = workerState_ ? workerState_->budgetManager.load(std::memory_order_acquire) : nullptr;
+		if (!initialized_.load(std::memory_order_acquire) || bm == nullptr) {
 			return;
 		}
 
-		const BudgetConfig cfg = budgetManager_->GetConfig();
+		const BudgetConfig cfg = bm->GetConfig();
 		ApplyCompletedSwaps(cfg);
 
 		if (!cfg.enabled) {
@@ -1291,7 +1437,7 @@ namespace texture_streaming
 		ScheduleStreamingWork(a_vram, cfg);
 	}
 
-	MipStreamWorker::CompletedSwap MipStreamWorker::ExecuteStreamRequest(const StreamRequest& a_req, const std::shared_ptr<WorkerSyncState>& a_sync, std::vector<uint8_t>& a_scratchBytes)
+	MipStreamWorker::CompletedSwap MipStreamWorker::ExecuteStreamRequest(const StreamRequest& a_req, const std::shared_ptr<WorkerState>& a_state, std::vector<uint8_t>& a_scratchBytes)
 	{
 		CompletedSwap result{};
 		result.generation = a_req.generation;
@@ -1305,11 +1451,22 @@ namespace texture_streaming
 		result.isPinnedRestore = a_req.isPinnedRestore;
 		result.succeeded = false;
 
-		if (device_ == nullptr ||
-			a_req.resourcePath.empty() ||
-			!a_sync ||
-			a_sync->stopRequested.load(std::memory_order_acquire) ||
-			globals::game::quitGame.load(std::memory_order_acquire)) {
+		if (!a_state) {
+			return result;
+		}
+
+		auto isStopping = [&]() noexcept {
+			return a_state->stopRequested.load(std::memory_order_acquire) ||
+			       globals::game::quitGame.load(std::memory_order_acquire);
+		};
+
+		auto shouldLeakOnExit = [&]() noexcept {
+			return a_state->leakedForExit.load(std::memory_order_acquire) ||
+			       globals::game::quitGame.load(std::memory_order_acquire);
+		};
+
+		auto* dev = a_state->device.load(std::memory_order_acquire);
+		if (dev == nullptr || a_req.resourcePath.empty() || isStopping()) {
 			return result;
 		}
 
@@ -1317,6 +1474,9 @@ namespace texture_streaming
 		ScopedInternalCallGuard internalGuard;
 
 		auto tryReadDds = [&](const std::string& a_path) -> bool {
+			if (isStopping()) {
+				return false;
+			}
 			RE::BSResourceNiBinaryStream stream(a_path);
 			if (!stream.good() || !stream.stream) {
 				return false;
@@ -1332,10 +1492,10 @@ namespace texture_streaming
 		};
 
 		bool readOk = tryReadDds(a_req.resourcePath);
-		if (!readOk && !a_req.resourcePath.starts_with("textures\\")) {
+		if (!readOk && !isStopping() && !a_req.resourcePath.starts_with("textures\\")) {
 			readOk = tryReadDds("textures\\" + a_req.resourcePath);
 		}
-		if (!readOk) {
+		if (!readOk || isStopping()) {
 			return result;
 		}
 
@@ -1345,25 +1505,79 @@ namespace texture_streaming
 			return result;
 		}
 
-		if (meta.dimension != DirectX::TEX_DIMENSION_TEXTURE2D ||
-			meta.arraySize != 1u ||
-			meta.IsCubemap() ||
-			!IsBlockCompressedFormat(meta.format) ||
-			a_req.targetMipBias >= meta.mipLevels) {
+		if (isStopping()) {
 			return result;
 		}
 
-		const uint32_t newMips = static_cast<uint32_t>(meta.mipLevels - a_req.targetMipBias);
-		const uint32_t newW = static_cast<uint32_t>(std::max<size_t>(1u, meta.width >> a_req.targetMipBias));
-		const uint32_t newH = static_cast<uint32_t>(std::max<size_t>(1u, meta.height >> a_req.targetMipBias));
-		if (newMips == 0u || newMips > 16u || newW < 4u || newH < 4u || (newW % 4u) != 0u || (newH % 4u) != 0u ||
+		if (meta.dimension != DirectX::TEX_DIMENSION_TEXTURE2D ||
+			meta.arraySize != 1u ||
+			meta.IsCubemap() ||
+			!IsBlockCompressedFormat(meta.format)) {
+			if (!isStopping()) {
+				logger::warn(
+					"[TextureStreaming] Rejecting streamed DDS '{}' due to unsupported metadata (dim={}, array={}, cube={}, fmt={})",
+					a_req.resourcePath,
+					static_cast<uint32_t>(meta.dimension),
+					meta.arraySize,
+					meta.IsCubemap(),
+					static_cast<uint32_t>(meta.format));
+			}
+			return result;
+		}
+
+		// Strictly validate loaded DDS dimensions, mip chain, and exact BC format family + signedness before creating GPU objects.
+		const uint32_t ddsW = static_cast<uint32_t>(meta.width);
+		const uint32_t ddsH = static_cast<uint32_t>(meta.height);
+		const uint32_t ddsEffectiveMips = ComputeEffectiveMipLevels(ddsW, ddsH, static_cast<uint32_t>(meta.mipLevels));
+		if (a_req.originalWidth == 0u ||
+			a_req.originalHeight == 0u ||
+			a_req.originalMipLevels == 0u ||
+			ddsW != a_req.originalWidth ||
+			ddsH != a_req.originalHeight ||
+			ddsEffectiveMips < a_req.originalMipLevels ||
+			a_req.targetMipBias >= a_req.originalMipLevels ||
+			a_req.targetMipBias >= meta.mipLevels) {
+			if (!isStopping()) {
+				logger::warn(
+					"[TextureStreaming] Rejecting streamed DDS '{}' due to dimension/mip mismatch (dds={}x{} mips={}, expected={}x{} mips={}, bias={})",
+					a_req.resourcePath,
+					ddsW,
+					ddsH,
+					ddsEffectiveMips,
+					a_req.originalWidth,
+					a_req.originalHeight,
+					a_req.originalMipLevels,
+					a_req.targetMipBias);
+			}
+			return result;
+		}
+
+		if (!AreBcFormatsCompatible(meta.format, a_req.textureFormat) ||
+			!AreBcFormatsCompatible(meta.format, a_req.srvFormat) ||
+			IsTypelessBcFormat(a_req.srvFormat)) {
+			if (!isStopping()) {
+				logger::warn(
+					"[TextureStreaming] Rejecting streamed DDS '{}' due to BC format mismatch (ddsFmt={}, expectedTexFmt={}, expectedSrvFmt={})",
+					a_req.resourcePath,
+					static_cast<uint32_t>(meta.format),
+					static_cast<uint32_t>(a_req.textureFormat),
+					static_cast<uint32_t>(a_req.srvFormat));
+			}
+			return result;
+		}
+
+		const uint32_t newMips = a_req.originalMipLevels - a_req.targetMipBias;
+		const uint32_t newW = a_req.originalWidth >> a_req.targetMipBias;
+		const uint32_t newH = a_req.originalHeight >> a_req.targetMipBias;
+		if (newMips == 0u || newMips > 16u ||
+			static_cast<size_t>(a_req.targetMipBias + newMips) > meta.mipLevels ||
+			newW < 4u || newH < 4u || (newW % 4u) != 0u || (newH % 4u) != 0u ||
 			newW > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || newH > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) {
 			return result;
 		}
 
-		// Preserve original D3D11 texture/SRV format (e.g. sRGB or typeless) when block sizes match so colors never shift.
-		const DXGI_FORMAT texFormat = AreBlockFormatsCompatible(meta.format, a_req.textureFormat) ? a_req.textureFormat : meta.format;
-		const DXGI_FORMAT srvFormat = AreBlockFormatsCompatible(meta.format, a_req.srvFormat) ? a_req.srvFormat : texFormat;
+		const DXGI_FORMAT texFormat = a_req.textureFormat;
+		const DXGI_FORMAT srvFormat = a_req.srvFormat;
 
 		std::array<D3D11_SUBRESOURCE_DATA, 16> subData{};
 		for (uint32_t mip = 0u; mip < newMips; ++mip) {
@@ -1387,11 +1601,22 @@ namespace texture_streaming
 		texDesc.Usage = D3D11_USAGE_IMMUTABLE;
 		texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 
+		if (isStopping()) {
+			return result;
+		}
+
 		winrt::com_ptr<ID3D11Texture2D> newTex;
-		if (FAILED(device_->CreateTexture2D(&texDesc, subData.data(), newTex.put())) || !newTex) {
+		if (FAILED(dev->CreateTexture2D(&texDesc, subData.data(), newTex.put())) || !newTex) {
 			return result;
 		}
 		Util::SetResourceName(newTex.get(), "TextureStreaming::StreamedTex");
+
+		if (isStopping()) {
+			if (shouldLeakOnExit()) {
+				(void)newTex.detach();
+			}
+			return result;
+		}
 
 		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
 		srvDesc.Format = srvFormat;
@@ -1400,10 +1625,21 @@ namespace texture_streaming
 		srvDesc.Texture2D.MipLevels = newMips;
 
 		winrt::com_ptr<ID3D11ShaderResourceView> newSRV;
-		if (FAILED(device_->CreateShaderResourceView(newTex.get(), &srvDesc, newSRV.put())) || !newSRV) {
+		if (FAILED(dev->CreateShaderResourceView(newTex.get(), &srvDesc, newSRV.put())) || !newSRV) {
+			if (shouldLeakOnExit()) {
+				(void)newTex.detach();
+			}
 			return result;
 		}
 		Util::SetResourceName(newSRV.get(), "TextureStreaming::StreamedSRV");
+
+		if (isStopping()) {
+			if (shouldLeakOnExit()) {
+				(void)newTex.detach();
+				(void)newSRV.detach();
+			}
+			return result;
+		}
 
 		result.newTexture = std::move(newTex);
 		result.newSRV = std::move(newSRV);
@@ -1415,47 +1651,58 @@ namespace texture_streaming
 		return result;
 	}
 
-	void MipStreamWorker::WorkerLoop(std::shared_ptr<WorkerSyncState> a_sync)
+	void MipStreamWorker::WorkerLoop(std::shared_ptr<WorkerState> a_state)
 	{
-		if (!a_sync) {
+		if (!a_state) {
 			return;
 		}
 
 		std::vector<uint8_t> scratchBytes;
 		scratchBytes.reserve(4u * kBytesPerMB);
 
-		while (!a_sync->stopRequested.load(std::memory_order_acquire) && !globals::game::quitGame.load(std::memory_order_acquire)) {
+		while (!a_state->stopRequested.load(std::memory_order_acquire) && !globals::game::quitGame.load(std::memory_order_acquire)) {
 			StreamRequest req{};
 			{
-				std::unique_lock lock(a_sync->queueMutex);
-				a_sync->queueCv.wait(lock, [&a_sync]() {
-					return a_sync->stopRequested.load(std::memory_order_acquire) ||
+				std::unique_lock lock(a_state->queueMutex);
+				a_state->queueCv.wait(lock, [&a_state]() {
+					return a_state->stopRequested.load(std::memory_order_acquire) ||
 					       globals::game::quitGame.load(std::memory_order_acquire) ||
-					       !a_sync->requestQueue.empty();
+					       !a_state->requestQueue.empty();
 				});
-				if (a_sync->stopRequested.load(std::memory_order_acquire) || globals::game::quitGame.load(std::memory_order_acquire)) {
+				if (a_state->stopRequested.load(std::memory_order_acquire) || globals::game::quitGame.load(std::memory_order_acquire)) {
 					break;
 				}
-				req = std::move(a_sync->requestQueue.front());
-				a_sync->requestQueue.pop_front();
+				req = std::move(a_state->requestQueue.front());
+				a_state->requestQueue.pop_front();
 			}
 
-			// Skip work early if the entry was already destroyed before we started reading disk.
+			// Skip work early if the entry was already destroyed or externally replaced before we started reading disk.
 			{
-				std::scoped_lock lock(registryMutex_);
-				const auto it = registry_.find(req.sourceTexture);
-				if (it == registry_.end() || it->second.generation != req.generation) {
+				std::scoped_lock lock(a_state->registryMutex);
+				const auto it = a_state->registry.find(req.sourceTexture);
+				if (it == a_state->registry.end() || it->second.generation != req.generation || it->second.externallyReplaced) {
 					continue;
 				}
 			}
 
-			CompletedSwap completed = ExecuteStreamRequest(req, a_sync, scratchBytes);
-			if (a_sync->stopRequested.load(std::memory_order_acquire) || globals::game::quitGame.load(std::memory_order_acquire)) {
+			CompletedSwap completed = ExecuteStreamRequest(req, a_state, scratchBytes);
+			if (a_state->stopRequested.load(std::memory_order_acquire) || globals::game::quitGame.load(std::memory_order_acquire)) {
+				if (a_state->leakedForExit.load(std::memory_order_acquire) || globals::game::quitGame.load(std::memory_order_acquire)) {
+					(void)completed.newTexture.detach();
+					(void)completed.newSRV.detach();
+				}
 				break;
 			}
 			{
-				std::scoped_lock lock(completedMutex_);
-				completedQueue_.push_back(std::move(completed));
+				std::scoped_lock lock(a_state->completedMutex);
+				if (a_state->stopRequested.load(std::memory_order_acquire) || globals::game::quitGame.load(std::memory_order_acquire)) {
+					if (a_state->leakedForExit.load(std::memory_order_acquire) || globals::game::quitGame.load(std::memory_order_acquire)) {
+						(void)completed.newTexture.detach();
+						(void)completed.newSRV.detach();
+					}
+					break;
+				}
+				a_state->completedQueue.push_back(std::move(completed));
 			}
 		}
 	}
@@ -1480,30 +1727,32 @@ namespace texture_streaming
 		out.deferredReleaseCount = deferredReleaseCount_.load(std::memory_order_relaxed);
 		out.frameIndex = currentFrame_.load(std::memory_order_relaxed);
 
-		{
-			std::scoped_lock lock(registryMutex_);
-			out.totalTracked = static_cast<uint64_t>(registry_.size());
-			for (const auto& [ptr, entry] : registry_) {
-				out.activeTrackedBytes += entry.currentBytes;
-				out.activeOriginalBytes += entry.originalBytes;
-				if (entry.pinned) {
-					++out.pinnedTrackedCount;
-				} else if (entry.currentMipBias > 0u) {
-					++out.trimmedCount;
-				} else {
-					++out.residentCount;
+		if (auto state = workerState_) {
+			{
+				std::scoped_lock lock(state->registryMutex);
+				out.totalTracked = static_cast<uint64_t>(state->registry.size());
+				for (const auto& [ptr, entry] : state->registry) {
+					out.activeTrackedBytes += entry.currentBytes;
+					out.activeOriginalBytes += entry.originalBytes;
+					if (entry.pinned) {
+						++out.pinnedTrackedCount;
+					} else if (entry.currentMipBias > 0u) {
+						++out.trimmedCount;
+					} else {
+						++out.residentCount;
+					}
 				}
 			}
-		}
 
-		if (auto sync = workerSync_) {
-			std::scoped_lock lock(sync->queueMutex);
-			out.asyncQueueDepth = static_cast<uint64_t>(sync->requestQueue.size());
-		}
+			{
+				std::scoped_lock lock(state->queueMutex);
+				out.asyncQueueDepth = static_cast<uint64_t>(state->requestQueue.size());
+			}
 
-		{
-			std::scoped_lock lock(completedMutex_);
-			out.readySwapDepth = static_cast<uint64_t>(completedQueue_.size());
+			{
+				std::scoped_lock lock(state->completedMutex);
+				out.readySwapDepth = static_cast<uint64_t>(state->completedQueue.size());
+			}
 		}
 
 		{
