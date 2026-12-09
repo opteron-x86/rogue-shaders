@@ -96,8 +96,11 @@ jobs:
                   }
 
                   $importsText = Get-Content -Path $importsPath -Raw
-                  $dllMatches = [regex]::Matches($importsText, '(?im)^\s{4}([A-Za-z0-9._-]+\.dll)\s*$')
+                  $dllMatches = [regex]::Matches($importsText, '(?im)^\s+([A-Za-z0-9._-]+\.dll)\s*$')
                   $importedDlls = $dllMatches | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
+                  if ($importedDlls.Count -eq 0) {
+                      throw "dumpbin /IMPORTS returned zero imported DLLs — verify dumpbin output in imports.txt"
+                  }
                   Write-Host "Imported DLLs ($($importedDlls.Count)):"
                   $importedDlls | ForEach-Object { Write-Host "  - $_" }
 
