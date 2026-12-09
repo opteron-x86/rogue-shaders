@@ -335,12 +335,16 @@ namespace texture_streaming
 		}
 
 		auto* rt = a_tex->rendererTexture;
-		if (rt == nullptr || rt->texture == nullptr || rt->UAV != nullptr) {
+		if (rt == nullptr || rt->UAV != nullptr) {
+			return;
+		}
+		auto* rawTex = rt->texture;
+		if (rawTex == nullptr) {
 			return;
 		}
 
 		winrt::com_ptr<ID3D11Texture2D> tex2d;
-		if (FAILED(rt->texture->QueryInterface(tex2d.put())) || !tex2d) {
+		if (FAILED(rawTex->QueryInterface(tex2d.put())) || !tex2d) {
 			return;
 		}
 
@@ -717,7 +721,12 @@ namespace texture_streaming
 			return;
 		}
 		auto* rt = a_tex->rendererTexture;
-		if (rt == nullptr || rt->texture == nullptr || rt->resourceView == nullptr || rt->UAV != nullptr) {
+		if (rt == nullptr || rt->UAV != nullptr) {
+			return;
+		}
+		auto* rawTex = rt->texture;
+		auto* rawSrv = rt->resourceView;
+		if (rawTex == nullptr || rawSrv == nullptr) {
 			return;
 		}
 
@@ -777,7 +786,7 @@ namespace texture_streaming
 
 		// Query live D3D11 descriptors outside registryMutex_.
 		winrt::com_ptr<ID3D11Texture2D> tex2d;
-		if (FAILED(rt->texture->QueryInterface(tex2d.put())) || !tex2d) {
+		if (FAILED(rawTex->QueryInterface(tex2d.put())) || !tex2d) {
 			return;
 		}
 
@@ -785,7 +794,7 @@ namespace texture_streaming
 		tex2d->GetDesc(&texDesc);
 
 		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-		rt->resourceView->GetDesc(&srvDesc);
+		rawSrv->GetDesc(&srvDesc);
 		if (srvDesc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D) {
 			return;
 		}
@@ -831,7 +840,7 @@ namespace texture_streaming
 		entry.sourceTexture = a_tex;
 		entry.rendererTexture = rt;
 		entry.currentTexture = tex2d.get();
-		entry.currentSRV = rt->resourceView;
+		entry.currentSRV = rawSrv;
 		entry.resourcePath = std::move(normPath);
 		entry.category = category;
 		entry.pinned = pinned;

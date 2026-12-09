@@ -496,25 +496,6 @@ namespace
 			activeStreams_.erase(a_stream);
 		}
 
-		void OnStreamClone(const RE::BSResource::StreamBase* a_src, const RE::BSResource::StreamBase* a_dst, bool a_dstIsAsync)
-		{
-			if (a_src == nullptr || a_dst == nullptr || g_shutdownStarted.load(std::memory_order_acquire)) {
-				return;
-			}
-			std::string copiedPath;
-			uint32_t totalSize = 0u;
-			{
-				std::scoped_lock lock(mutex_);
-				const auto it = activeStreams_.find(a_src);
-				if (it == activeStreams_.end() || it->second.normalizedPath.empty()) {
-					return;
-				}
-				copiedPath = it->second.normalizedPath;
-				totalSize = (a_dst->totalSize != 0u) ? a_dst->totalSize : it->second.totalSize;
-			}
-			RegisterStream(a_dst, copiedPath, totalSize, a_dstIsAsync);
-		}
-
 		void OnStreamSeek(const RE::BSResource::StreamBase* a_stream, uint64_t a_newPos)
 		{
 			if (a_stream == nullptr || g_shutdownStarted.load(std::memory_order_acquire)) {
@@ -567,6 +548,9 @@ namespace
 			}
 
 			const uint64_t readOffset = st.streamPos;
+			if (readOffset > (std::numeric_limits<uint64_t>::max() - a_read)) {
+				return;
+			}
 			st.streamPos += a_read;
 
 			if (st.notDds || st.normalizedPath.empty()) {
@@ -941,11 +925,13 @@ namespace
 		static RE::BSResource::ErrorCode thunk(
 			RE::BSResource::Location* a_this,
 			const char* a_path,
-			RE::BSTSmartPointer<RE::BSResource::Stream>& a_stream,
-			RE::BSResource::Location*& a_location,
+			RE::BSTSmartPointer<RE::BSResource::Stream>* a_stream,
+			RE::BSResource::Location** a_location,
 			bool a_readOnly)
 		{
-			if (texture_streaming::ScopedInternalCallGuard::IsActive() ||
+			if (a_this == nullptr ||
+				a_path == nullptr ||
+				texture_streaming::ScopedInternalCallGuard::IsActive() ||
 				g_shutdownStarted.load(std::memory_order_acquire)) {
 				return func(a_this, a_path, a_stream, a_location, a_readOnly);
 			}
@@ -959,8 +945,10 @@ namespace
 			SetThreadDdsPathHint(normPath);
 
 			const auto result = func(a_this, a_path, a_stream, a_location, a_readOnly);
-			if (result == RE::BSResource::ErrorCode::kNone && a_stream.get() != nullptr) {
-				GetStreamTracker().RegisterStream(a_stream.get(), normPath, a_stream->totalSize, false);
+			if (result == RE::BSResource::ErrorCode::kNone && a_stream != nullptr) {
+				if (auto* createdStream = a_stream->get(); createdStream != nullptr) {
+					GetStreamTracker().RegisterStream(createdStream, normPath, createdStream->totalSize, false);
+				}
 			}
 			return result;
 		}
@@ -973,11 +961,13 @@ namespace
 		static RE::BSResource::ErrorCode thunk(
 			RE::BSResource::Location* a_this,
 			const char* a_path,
-			RE::BSTSmartPointer<RE::BSResource::AsyncStream>& a_out,
-			RE::BSResource::Location*& a_location,
+			RE::BSTSmartPointer<RE::BSResource::AsyncStream>* a_out,
+			RE::BSResource::Location** a_location,
 			bool a_readOnly)
 		{
-			if (texture_streaming::ScopedInternalCallGuard::IsActive() ||
+			if (a_this == nullptr ||
+				a_path == nullptr ||
+				texture_streaming::ScopedInternalCallGuard::IsActive() ||
 				g_shutdownStarted.load(std::memory_order_acquire)) {
 				return func(a_this, a_path, a_out, a_location, a_readOnly);
 			}
@@ -989,8 +979,10 @@ namespace
 
 			SetThreadDdsPathHint(normPath);
 			const auto result = func(a_this, a_path, a_out, a_location, a_readOnly);
-			if (result == RE::BSResource::ErrorCode::kNone && a_out.get() != nullptr) {
-				GetStreamTracker().RegisterStream(a_out.get(), normPath, a_out->totalSize, true);
+			if (result == RE::BSResource::ErrorCode::kNone && a_out != nullptr) {
+				if (auto* createdAsync = a_out->get(); createdAsync != nullptr) {
+					GetStreamTracker().RegisterStream(createdAsync, normPath, createdAsync->totalSize, true);
+				}
 			}
 			return result;
 		}
@@ -1036,43 +1028,30 @@ namespace
 	};
 
 	template <int StreamKind>
-	struct BSResourceStream_DoClone
-	{
-		static void thunk(const RE::BSResource::Stream* a_this, RE::BSTSmartPointer<RE::BSResource::Stream>& a_out)
-		{
-			func(a_this, a_out);
-			if (a_this != nullptr &&
-				a_out.get() != nullptr &&
-				!texture_streaming::ScopedInternalCallGuard::IsActive() &&
-				!g_shutdownStarted.load(std::memory_order_acquire)) {
-				GetStreamTracker().OnStreamClone(a_this, a_out.get(), false);
-			}
-		}
-		static inline REL::Relocation<decltype(thunk)> func;
-	};
-
-	template <int StreamKind>
 	struct BSResourceStream_DoRead
 	{
-		static RE::BSResource::ErrorCode thunk(const RE::BSResource::Stream* a_this, void* a_buffer, std::uint64_t a_toRead, std::uint64_t& a_read)
+		static RE::BSResource::ErrorCode thunk(const RE::BSResource::Stream* a_this, void* a_buffer, std::uint64_t a_toRead, std::uint64_t* a_read)
 		{
 			const auto result = func(a_this, a_buffer, a_toRead, a_read);
 			if (result == RE::BSResource::ErrorCode::kNone &&
 				a_this != nullptr &&
 				a_buffer != nullptr &&
-				a_read > 0u &&
+				a_read != nullptr &&
 				!texture_streaming::ScopedInternalCallGuard::IsActive() &&
 				!g_shutdownStarted.load(std::memory_order_acquire)) {
-				auto& tracker = GetStreamTracker();
-				std::string fallbackPath;
-				if (!tracker.HasTrackedStream(a_this)) {
-					fallbackPath = TryFallbackStreamDdsPath(a_this);
-				}
-				std::string parsedPath;
-				ParsedDdsHeader parsedHeader{};
-				tracker.OnStreamRead(a_this, static_cast<const uint8_t*>(a_buffer), a_read, fallbackPath, parsedPath, parsedHeader);
-				if (!parsedPath.empty() && parsedHeader.valid) {
-					SetThreadDdsHeaderHint(parsedPath, parsedHeader.width, parsedHeader.height, parsedHeader.bcFamily);
+				const uint64_t bytesRead = std::min<uint64_t>(*a_read, a_toRead);
+				if (bytesRead > 0u) {
+					auto& tracker = GetStreamTracker();
+					std::string fallbackPath;
+					if (!tracker.HasTrackedStream(a_this)) {
+						fallbackPath = TryFallbackStreamDdsPath(a_this);
+					}
+					std::string parsedPath;
+					ParsedDdsHeader parsedHeader{};
+					tracker.OnStreamRead(a_this, static_cast<const uint8_t*>(a_buffer), bytesRead, fallbackPath, parsedPath, parsedHeader);
+					if (!parsedPath.empty() && parsedHeader.valid) {
+						SetThreadDdsHeaderHint(parsedPath, parsedHeader.width, parsedHeader.height, parsedHeader.bcFamily);
+					}
 				}
 			}
 			return result;
@@ -1083,32 +1062,15 @@ namespace
 	template <int StreamKind>
 	struct BSResourceStream_DoSeek
 	{
-		static RE::BSResource::ErrorCode thunk(const RE::BSResource::Stream* a_this, std::uint64_t a_toSeek, RE::BSResource::SeekMode a_mode, std::uint64_t& a_sought)
+		static RE::BSResource::ErrorCode thunk(const RE::BSResource::Stream* a_this, std::uint64_t a_toSeek, RE::BSResource::SeekMode a_mode, std::uint64_t* a_sought)
 		{
 			const auto result = func(a_this, a_toSeek, a_mode, a_sought);
 			if (result == RE::BSResource::ErrorCode::kNone &&
 				a_this != nullptr &&
+				a_sought != nullptr &&
 				!texture_streaming::ScopedInternalCallGuard::IsActive() &&
 				!g_shutdownStarted.load(std::memory_order_acquire)) {
-				GetStreamTracker().OnStreamSeek(a_this, a_sought);
-			}
-			return result;
-		}
-		static inline REL::Relocation<decltype(thunk)> func;
-	};
-
-	template <int StreamKind>
-	struct BSResourceStream_DoCreateAsync
-	{
-		static RE::BSResource::ErrorCode thunk(const RE::BSResource::Stream* a_this, RE::BSTSmartPointer<RE::BSResource::AsyncStream>& a_streamOut)
-		{
-			const auto result = func(a_this, a_streamOut);
-			if (result == RE::BSResource::ErrorCode::kNone &&
-				a_this != nullptr &&
-				a_streamOut.get() != nullptr &&
-				!texture_streaming::ScopedInternalCallGuard::IsActive() &&
-				!g_shutdownStarted.load(std::memory_order_acquire)) {
-				GetStreamTracker().OnStreamClone(a_this, a_streamOut.get(), true);
+				GetStreamTracker().OnStreamSeek(a_this, *a_sought);
 			}
 			return result;
 		}
@@ -1118,7 +1080,7 @@ namespace
 	template <int SetKind>
 	struct BSTextureSet_SetTexture
 	{
-		static void thunk(RE::BSTextureSet* a_this, RE::BSTextureSet::Texture a_texture, RE::NiSourceTexturePtr& a_srcTexture)
+		static void thunk(RE::BSTextureSet* a_this, RE::BSTextureSet::Texture a_texture, RE::NiSourceTexturePtr* a_srcTexture)
 		{
 			if (a_this == nullptr ||
 				texture_streaming::ScopedInternalCallGuard::IsActive() ||
@@ -1127,8 +1089,12 @@ namespace
 				return;
 			}
 
+			constexpr uint32_t maxSlot = (SetKind == 1) ?
+			                                 static_cast<uint32_t>(RE::BSTextureSet::Texture::kUsedTotal) :
+			                                 static_cast<uint32_t>(RE::BSTextureSet::Texture::kTotal);
+
 			std::string normHint;
-			if (static_cast<uint32_t>(a_texture) < static_cast<uint32_t>(RE::BSTextureSet::Texture::kTotal)) {
+			if (static_cast<uint32_t>(a_texture) < maxSlot) {
 				if (const char* rawPath = a_this->GetTexturePath(a_texture); rawPath != nullptr && rawPath[0] != '\0' && EndsWithDdsInsensitive(rawPath)) {
 					normHint = texture_streaming::NormalizeResourcePath(rawPath);
 					SetThreadDdsPathHint(normHint);
@@ -1142,19 +1108,24 @@ namespace
 				func(a_this, a_texture, a_srcTexture);
 			}
 
-			if (auto* srcTex = a_srcTexture.get()) {
+			if (a_srcTexture == nullptr) {
+				return;
+			}
+			if (auto* srcTex = a_srcTexture->get(); srcTex != nullptr && srcTex->GetRefCount() > 0u) {
 				std::string bestPath;
-				if (srcTex->name.c_str() != nullptr && srcTex->name.c_str()[0] != '\0') {
-					bestPath = texture_streaming::NormalizeResourcePath(srcTex->name.c_str());
+				if (const char* texName = srcTex->name.c_str(); texName != nullptr && texName[0] != '\0') {
+					bestPath = texture_streaming::NormalizeResourcePath(texName);
 				} else {
 					bestPath = normHint;
 				}
 
-				if (!bestPath.empty() && srcTex->resourceStream != nullptr) {
-					GetStreamTracker().RegisterStream(srcTex->resourceStream, bestPath, srcTex->resourceStream->totalSize, false);
+				if (!bestPath.empty()) {
+					if (auto* stream = srcTex->resourceStream; stream != nullptr) {
+						GetStreamTracker().RegisterStream(stream, bestPath, 0u, false);
+					}
 				}
 
-				if (srcTex->rendererTexture != nullptr && srcTex->rendererTexture->texture != nullptr) {
+				if (auto* rt = srcTex->rendererTexture; rt != nullptr && rt->texture != nullptr) {
 					if (auto* instance = TextureStreaming::GetSingleton()) {
 						const bool isNormalSlot = (a_texture == RE::BSTextureSet::Texture::kNormal);
 						const bool forcePin = isNormalSlot && instance->GetBudgetManager().GetConfig().protectNormalMaps;
@@ -1173,7 +1144,7 @@ namespace
 		// MSVC x64 scalar deleting destructor takes (this, flags) and returns this.
 		static void* thunk(RE::NiSourceTexture* a_this, std::uint32_t a_flags)
 		{
-			if (!g_shutdownStarted.load(std::memory_order_acquire)) {
+			if (a_this != nullptr && !g_shutdownStarted.load(std::memory_order_acquire)) {
 				if (auto* instance = TextureStreaming::GetSingleton()) {
 					instance->GetStreamWorker().OnNiSourceTextureDestroyed(a_this);
 				}
@@ -1199,7 +1170,8 @@ namespace
 			ID3D11Texture2D** a_outTexture)
 		{
 			auto* instance = TextureStreaming::GetSingleton();
-			if (instance == nullptr ||
+			if (a_this == nullptr ||
+				instance == nullptr ||
 				!instance->IsActive() ||
 				!instance->GetBudgetManager().IsEnabledFast() ||
 				g_shutdownStarted.load(std::memory_order_acquire) ||
@@ -1324,7 +1296,8 @@ namespace
 			ID3D11ShaderResourceView** a_outSRV)
 		{
 			auto* instance = TextureStreaming::GetSingleton();
-			if (instance == nullptr ||
+			if (a_this == nullptr ||
+				instance == nullptr ||
 				a_resource == nullptr ||
 				a_desc == nullptr ||
 				a_desc->ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D ||
@@ -1479,27 +1452,26 @@ void TextureStreaming::InstallEngineHooks()
 	stl::write_vfunc<0x03, BSResourceLocation_DoCreateStream<3>>(RE::VTABLE_BSResource____LocationTree[0]);
 	stl::write_vfunc<0x04, BSResourceLocation_DoCreateAsyncStream<3>>(RE::VTABLE_BSResource____LocationTree[0]);
 
-	// BSResource::Stream: 0x01 = DoOpen, 0x02 = DoClose, 0x05 = DoClone, 0x06 = DoRead, 0x08 = DoSeek, 0x0B = DoCreateAsync.
-	stl::write_vfunc<0x01, BSResourceStream_DoOpen<0>>(RE::VTABLE_BSResource____LooseFileStream[0]);
-	stl::write_vfunc<0x02, BSResourceStream_DoClose<0>>(RE::VTABLE_BSResource____LooseFileStream[0]);
-	stl::write_vfunc<0x05, BSResourceStream_DoClone<0>>(RE::VTABLE_BSResource____LooseFileStream[0]);
-	stl::write_vfunc<0x06, BSResourceStream_DoRead<0>>(RE::VTABLE_BSResource____LooseFileStream[0]);
-	stl::write_vfunc<0x08, BSResourceStream_DoSeek<0>>(RE::VTABLE_BSResource____LooseFileStream[0]);
-	stl::write_vfunc<0x0B, BSResourceStream_DoCreateAsync<0>>(RE::VTABLE_BSResource____LooseFileStream[0]);
+	// BSResource::Stream: 0x01 = DoOpen, 0x02 = DoClose, 0x06 = DoRead, 0x08 = DoSeek.
+	// On AE 1.6+, LooseFileStreamBase gained a virtual destructor so LooseFileStream[0] is its 1-slot vtable
+	// and the BSResource::Stream vtable (12 slots, this_off=0x30) lives at LooseFileStream[1].
+	const auto looseStreamVtable = REL::Module::IsAE() ?
+	                                   RE::VTABLE_BSResource____LooseFileStream[1] :
+	                                   RE::VTABLE_BSResource____LooseFileStream[0];
+	stl::write_vfunc<0x01, BSResourceStream_DoOpen<0>>(looseStreamVtable);
+	stl::write_vfunc<0x02, BSResourceStream_DoClose<0>>(looseStreamVtable);
+	stl::write_vfunc<0x06, BSResourceStream_DoRead<0>>(looseStreamVtable);
+	stl::write_vfunc<0x08, BSResourceStream_DoSeek<0>>(looseStreamVtable);
 
 	stl::write_vfunc<0x01, BSResourceStream_DoOpen<1>>(RE::VTABLE_BSResource__ArchiveStream[0]);
 	stl::write_vfunc<0x02, BSResourceStream_DoClose<1>>(RE::VTABLE_BSResource__ArchiveStream[0]);
-	stl::write_vfunc<0x05, BSResourceStream_DoClone<1>>(RE::VTABLE_BSResource__ArchiveStream[0]);
 	stl::write_vfunc<0x06, BSResourceStream_DoRead<1>>(RE::VTABLE_BSResource__ArchiveStream[0]);
 	stl::write_vfunc<0x08, BSResourceStream_DoSeek<1>>(RE::VTABLE_BSResource__ArchiveStream[0]);
-	stl::write_vfunc<0x0B, BSResourceStream_DoCreateAsync<1>>(RE::VTABLE_BSResource__ArchiveStream[0]);
 
 	stl::write_vfunc<0x01, BSResourceStream_DoOpen<2>>(RE::VTABLE_BSResource__CompressedArchiveStream[0]);
 	stl::write_vfunc<0x02, BSResourceStream_DoClose<2>>(RE::VTABLE_BSResource__CompressedArchiveStream[0]);
-	stl::write_vfunc<0x05, BSResourceStream_DoClone<2>>(RE::VTABLE_BSResource__CompressedArchiveStream[0]);
 	stl::write_vfunc<0x06, BSResourceStream_DoRead<2>>(RE::VTABLE_BSResource__CompressedArchiveStream[0]);
 	stl::write_vfunc<0x08, BSResourceStream_DoSeek<2>>(RE::VTABLE_BSResource__CompressedArchiveStream[0]);
-	stl::write_vfunc<0x0B, BSResourceStream_DoCreateAsync<2>>(RE::VTABLE_BSResource__CompressedArchiveStream[0]);
 
 	// BSTextureSet: 0x26 = SetTexture (captures texture path hints, resourceStream tags, and NiSourceTexture backfills).
 	stl::write_vfunc<0x26, BSTextureSet_SetTexture<0>>(RE::VTABLE_BSShaderTextureSet[0]);
