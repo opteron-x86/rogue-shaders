@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 
 #include "Buffer.h"
@@ -65,8 +66,10 @@ public:
 
 	/** @brief Allocates constant buffers, staging readback ring, and compiles the 16x16 classifier shader. */
 	virtual void SetupResources() override;
-	/** @brief Releases resolution-dependent textures on reset. */
+	/** @brief Per-frame housekeeping after Present(); preserves tile textures, previous mask, and counter ring across frames. */
 	virtual void Reset() override;
+	/** @brief Invalidates mask state and queues teardown of tile textures, stats, and counter ring on save load or new game. */
+	virtual void GameReset() override;
 	/** @brief Releases and recompiles the 16x16 classifier compute shader. */
 	virtual void ClearShaderCache() override;
 
@@ -90,8 +93,11 @@ public:
 	/** @brief Unbinds the shading-rate SRV (t25) and composite CB (b1) after DeferredCompositeCS. */
 	void UnbindForDeferredComposite(ID3D11DeviceContext* a_context) const;
 
-	/** @brief Returns the R8_UINT shading-rate tile mask SRV, or nullptr when unavailable. */
-	ID3D11ShaderResourceView* GetShadingRateSRV() const { return texShadingRate ? texShadingRate->srv.get() : nullptr; }
+	/** @brief Returns the R8_UINT shading-rate tile mask SRV when active and valid, or nullptr when unavailable. */
+	ID3D11ShaderResourceView* GetShadingRateSRV() const
+	{
+		return (IsActive() && lastMaskValid.load(std::memory_order_acquire) && texShadingRate) ? texShadingRate->srv.get() : nullptr;
+	}
 	/** @brief Returns the DeferredCompositeCS constant buffer (b1), or nullptr when unavailable. */
 	ID3D11Buffer* GetCompositeCB() const { return compositeCB ? compositeCB->CB() : nullptr; }
 
@@ -123,7 +129,7 @@ public:
 		bool ShowDebugHeatmap = false;    ///< Overlays color-coded shading rates directly in the viewport
 	} settings;
 
-	/** @brief GPU constant buffer mirrored in package/Shaders/Common/ComputeShadingRateMask.cs.hlsl (register b0). */
+	/** @brief GPU constant buffer mirrored in features/Adaptive VRS/Shaders/AdaptiveVRS/ComputeShadingRateMask.cs.hlsl (register b0). */
 	struct alignas(16) ClassifyCB
 	{
 		float2 TexDim;
@@ -174,6 +180,9 @@ private:
 
 	bool EnsureTileTextures(uint32_t a_tileW, uint32_t a_tileH);
 	void ReleaseTileTextures();
+	void ResetTileState();
+	void OnEnabledStateChanged();
+	void WriteDisabledCompositeCB() const;
 	void ReadbackTileCounters(ID3D11DeviceContext* a_context);
 
 	uint32_t allocatedTileW = 0u;
@@ -181,6 +190,8 @@ private:
 	uint32_t stagingWriteIdx = 0u;
 	uint32_t stagingFramesQueued = 0u;
 	bool debugSectionOpenThisFrame = false;
-	bool lastMaskValid = false;
+	bool prevEnabled = true;
+	std::atomic<bool> lastMaskValid{ false };
+	std::atomic<bool> pendingGameReset{ false };
 	TileStats tileStats{};
 };

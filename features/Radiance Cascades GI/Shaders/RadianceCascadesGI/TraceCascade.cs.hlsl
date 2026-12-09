@@ -5,8 +5,30 @@
 // Higher cascades trace world-space intervals against Skylighting's 256x256x128 3D sky-visibility
 // volume, optional StreamLOD WorldSceneProxy (t25-t27), and PhysicalSky / DynamicCubemaps fallback.
 
-#include "Common/AdaptiveVRS.hlsli"
 #include "RadianceCascadesGI/Common.hlsli"
+
+#if defined(ADAPTIVE_VRS)
+#	include "AdaptiveVRS/AdaptiveVRS.hlsli"
+#else
+// Local FP16 narrowing fallbacks so TraceCascade compiles standalone when Adaptive VRS is absent.
+typedef min16float vrs_half;
+typedef min16float3 vrs_half3;
+
+namespace AdaptiveVRS
+{
+	static const float kMaxFiniteFP16 = 65000.0;
+
+	vrs_half ToHalf(float v)
+	{
+		return vrs_half(clamp(v, -kMaxFiniteFP16, kMaxFiniteFP16));
+	}
+
+	vrs_half3 ToHalf3(float3 v)
+	{
+		return vrs_half3(clamp(v, -kMaxFiniteFP16, kMaxFiniteFP16));
+	}
+}
+#endif
 
 #if defined(SKYLIGHTING)
 #	define SKYLIGHTING_PROBE_REGISTER t8

@@ -1,5 +1,4 @@
 
-#include "Common/AdaptiveVRS.hlsli"
 #include "Common/BRDF.hlsli"
 #include "Common/ColorManagement.hlsli"
 #include "Common/FrameBuffer.hlsli"
@@ -8,6 +7,10 @@
 #include "Common/Shading.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/Spherical Harmonics/SphericalHarmonics.hlsli"
+
+#if defined(ADAPTIVE_VRS) || defined(ADAPTIVE_VRS_FP16)
+#	include "AdaptiveVRS/AdaptiveVRS.hlsli"
+#endif
 
 #if defined(ADAPTIVE_VRS) && !defined(ADAPTIVE_VRS_DISABLE_FP16) && !defined(ADAPTIVE_VRS_FP16)
 #	define ADAPTIVE_VRS_FP16

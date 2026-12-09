@@ -5,7 +5,7 @@
 //   u1 OutDebugHeatmap    (R8G8B8A8_UNORM):  1x1 green, 2x1/1x2 yellow, 2x2 orange
 //   u2 OutTileCounters    (uint[4]):         per-rate tile histogram for live UI telemetry
 
-#include "Common/AdaptiveVRS.hlsli"
+#include "AdaptiveVRS/AdaptiveVRS.hlsli"
 #include "Common/Color.hlsli"
 #include "Common/FrameBuffer.hlsli"
 #include "Common/GBuffer.hlsli"

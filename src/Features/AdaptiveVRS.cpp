@@ -62,6 +62,7 @@ AdaptiveVRS::AdaptiveVRS()
 
 AdaptiveVRS::~AdaptiveVRS()
 {
+	ResetTileState();
 	if (s_instance == this) {
 		s_instance = nullptr;
 	}
@@ -70,7 +71,11 @@ AdaptiveVRS::~AdaptiveVRS()
 void AdaptiveVRS::RestoreDefaultSettings()
 {
 	const bool prevFp16 = settings.EnableFP16FastPath;
+	const bool prevEnabledSetting = settings.Enabled;
 	settings = {};
+	if (prevEnabledSetting != settings.Enabled) {
+		OnEnabledStateChanged();
+	}
 	if (prevFp16 != settings.EnableFP16FastPath && globals::deferred) {
 		globals::deferred->ClearShaderCache();
 	}
@@ -79,12 +84,16 @@ void AdaptiveVRS::RestoreDefaultSettings()
 void AdaptiveVRS::LoadSettings(json& o_json)
 {
 	const bool prevFp16 = settings.EnableFP16FastPath;
+	const bool prevEnabledSetting = settings.Enabled;
 	const Settings defaults{};
 	settings = o_json;
 
 	ClampFloat(settings.MotionThreshold, 0.5f, 16.0f, defaults.MotionThreshold);
 	ClampFloat(settings.ContrastThreshold, 0.005f, 0.20f, defaults.ContrastThreshold);
 
+	if (prevEnabledSetting != settings.Enabled) {
+		OnEnabledStateChanged();
+	}
 	if (prevFp16 != settings.EnableFP16FastPath && globals::deferred) {
 		globals::deferred->ClearShaderCache();
 	}
@@ -103,7 +112,9 @@ void AdaptiveVRS::DrawSettings()
 		ImGui::TextColored(palette.Error, "%s", T(TKEY("shader_compile_error"), "Adaptive VRS compute shader failed to compile; feature is disabled."));
 	}
 
-	ImGui::Checkbox(T(TKEY("enabled"), "Enable Adaptive VRS"), &settings.Enabled);
+	if (ImGui::Checkbox(T(TKEY("enabled"), "Enable Adaptive VRS"), &settings.Enabled)) {
+		OnEnabledStateChanged();
+	}
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::TextUnformatted(T(TKEY("enabled_tooltip"),
 			"Enables conservative 16x16 motion- and contrast-adaptive compute Variable Rate Shading during Deferred Composite. "
@@ -298,6 +309,10 @@ void AdaptiveVRS::SetupResources()
 		return;
 	}
 
+	ResetTileState();
+	pendingGameReset.store(false, std::memory_order_release);
+	prevEnabled = settings.Enabled;
+
 	if (!DX12Bridge::GetSingleton()->IsReady() && globals::d3d::context) {
 		DX12Bridge::GetSingleton()->InitializeFromD3D11(device, globals::d3d::context);
 	}
@@ -335,26 +350,33 @@ void AdaptiveVRS::SetupResources()
 		}
 	}
 
-	stagingWriteIdx = 0u;
-	stagingFramesQueued = 0u;
-	lastMaskValid = false;
-
 	CompileComputeShaders();
 }
 
 void AdaptiveVRS::Reset()
 {
-	ReleaseTileTextures();
-	tileStats = {};
-	stagingWriteIdx = 0u;
-	stagingFramesQueued = 0u;
-	lastMaskValid = false;
+	// Feature::Reset() runs every frame after Present(). Keep tile textures, previous-frame
+	// shading-rate mask, tileStats, and the staging counter readback ring intact across frames;
+	// only tear down on a queued GameReset() or invalidate the mask when Enabled transitions.
+	if (pendingGameReset.exchange(false, std::memory_order_acq_rel)) {
+		ResetTileState();
+	} else if (settings.Enabled != prevEnabled) {
+		OnEnabledStateChanged();
+	}
+}
+
+void AdaptiveVRS::GameReset()
+{
+	// Invalidate immediately so no consumer reads a previous-session mask, and defer D3D11
+	// texture teardown to the render thread's next Reset() / DispatchClassification().
+	lastMaskValid.store(false, std::memory_order_release);
+	pendingGameReset.store(true, std::memory_order_release);
 }
 
 void AdaptiveVRS::ClearShaderCache()
 {
 	classifyCS = nullptr;
-	lastMaskValid = false;
+	lastMaskValid.store(false, std::memory_order_release);
 	CompileComputeShaders();
 }
 
@@ -368,7 +390,7 @@ void AdaptiveVRS::CompileComputeShaders()
 	}
 
 	if (auto* raw = static_cast<ID3D11ComputeShader*>(
-			Util::CompileShader(L"Data\\Shaders\\Common\\ComputeShadingRateMask.cs.hlsl", defines, "cs_5_0"))) {
+			Util::CompileShader(L"Data\\Shaders\\AdaptiveVRS\\ComputeShadingRateMask.cs.hlsl", defines, "cs_5_0"))) {
 		classifyCS.attach(raw);
 		Util::SetResourceName(classifyCS.get(), "AdaptiveVRS::ComputeShadingRateMaskCS");
 	} else {
@@ -415,14 +437,25 @@ bool AdaptiveVRS::EnsureTileTextures(uint32_t a_tileW, uint32_t a_tileH)
 			.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D,
 			.Texture2D = { .MipSlice = 0u } });
 
+		if (auto* context = globals::d3d::context) {
+			constexpr UINT kZeroRate[4]{ 0u, 0u, 0u, 0u };
+			constexpr float kZeroHeat[4]{ 0.0f, 0.0f, 0.0f, 1.0f };
+			context->ClearUnorderedAccessViewUint(newRate->uav.get(), kZeroRate);
+			context->ClearUnorderedAccessViewFloat(newHeat->uav.get(), kZeroHeat);
+		}
+
 		texShadingRate = std::move(newRate);
 		texDebugHeatmap = std::move(newHeat);
 		allocatedTileW = a_tileW;
 		allocatedTileH = a_tileH;
+		lastMaskValid.store(false, std::memory_order_release);
+		tileStats = {};
+		stagingWriteIdx = 0u;
+		stagingFramesQueued = 0u;
 		return true;
 	} catch (...) {
 		logger::error("[AdaptiveVRS] Failed to allocate {}x{} shading-rate textures", a_tileW, a_tileH);
-		ReleaseTileTextures();
+		ResetTileState();
 		return false;
 	}
 }
@@ -435,13 +468,89 @@ void AdaptiveVRS::ReleaseTileTextures()
 	allocatedTileH = 0u;
 }
 
+void AdaptiveVRS::ResetTileState()
+{
+	ReleaseTileTextures();
+	tileStats = {};
+	stagingWriteIdx = 0u;
+	stagingFramesQueued = 0u;
+	lastMaskValid.store(false, std::memory_order_release);
+	debugSectionOpenThisFrame = false;
+}
+
+void AdaptiveVRS::OnEnabledStateChanged()
+{
+	lastMaskValid.store(false, std::memory_order_release);
+	if (!settings.Enabled) {
+		tileStats = {};
+		stagingWriteIdx = 0u;
+		stagingFramesQueued = 0u;
+	}
+	prevEnabled = settings.Enabled;
+}
+
+void AdaptiveVRS::WriteDisabledCompositeCB() const
+{
+	if (!compositeCB) {
+		return;
+	}
+	CompositeCB compData{};
+	compData.Flags = settings.EnableFP16FastPath ? kCompositeFlagEnableFP16 : 0u;
+	compData.TileDim = { allocatedTileW, allocatedTileH };
+	compData.DepthThreshold = kDepthEdgeThreshold;
+	compData.NormalDotThreshold = kCompositeNormalDotThreshold;
+	compData.LumaGuard = kCompositeLumaGuard;
+	compData.RoughnessGuard = kMinRoughnessForVRS;
+	compositeCB->Update(compData);
+}
+
 void AdaptiveVRS::ReadbackTileCounters(ID3D11DeviceContext* a_context)
 {
 	if (!a_context || !tileCounterBuffer) {
 		return;
 	}
 
-	// Copy current GPU counters into the active staging slot.
+	// Non-blocking readback from the oldest staging slot (kStagingRingSize frames old)
+	// before overwriting it with this frame's counters so we never stall the render thread.
+	if (stagingFramesQueued >= kStagingRingSize) {
+		if (ID3D11Buffer* readBuf = tileCounterStaging[stagingWriteIdx].get()) {
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			if (SUCCEEDED(a_context->Map(readBuf, 0u, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped)) && mapped.pData) {
+				uint32_t counts[4]{};
+				std::memcpy(counts, mapped.pData, sizeof(counts));
+				a_context->Unmap(readBuf, 0u);
+
+				const uint32_t total = counts[0] + counts[1] + counts[2] + counts[3];
+				tileStats.count1x1 = counts[0];
+				tileStats.count2x1 = counts[1];
+				tileStats.count1x2 = counts[2];
+				tileStats.count2x2 = counts[3];
+				tileStats.totalTiles = total;
+
+				if (total > 0u) {
+					const float invTotal = 100.0f / static_cast<float>(total);
+					tileStats.pct1x1 = static_cast<float>(counts[0]) * invTotal;
+					tileStats.pct2x1 = static_cast<float>(counts[1]) * invTotal;
+					tileStats.pct1x2 = static_cast<float>(counts[2]) * invTotal;
+					tileStats.pct2x2 = static_cast<float>(counts[3]) * invTotal;
+					const float effectiveInvocations =
+						(static_cast<float>(counts[0]) * 1.0f +
+							static_cast<float>(counts[1] + counts[2]) * 0.5f +
+							static_cast<float>(counts[3]) * 0.25f) /
+						static_cast<float>(total);
+					tileStats.estimatedAluSavingsPct = std::clamp((1.0f - effectiveInvocations) * 100.0f, 0.0f, 75.0f);
+				} else {
+					tileStats.pct1x1 = 100.0f;
+					tileStats.pct2x1 = 0.0f;
+					tileStats.pct1x2 = 0.0f;
+					tileStats.pct2x2 = 0.0f;
+					tileStats.estimatedAluSavingsPct = 0.0f;
+				}
+			}
+		}
+	}
+
+	// Copy current GPU counters into the active staging slot and advance the ring.
 	if (auto* writeBuf = tileCounterStaging[stagingWriteIdx].get()) {
 		a_context->CopyResource(writeBuf, tileCounterBuffer->resource.get());
 	}
@@ -449,67 +558,37 @@ void AdaptiveVRS::ReadbackTileCounters(ID3D11DeviceContext* a_context)
 	stagingWriteIdx = (stagingWriteIdx + 1u) % kStagingRingSize;
 	if (stagingFramesQueued < kStagingRingSize) {
 		++stagingFramesQueued;
-		return;
-	}
-
-	// Non-blocking readback from the oldest staging slot so we never stall the render thread.
-	ID3D11Buffer* readBuf = tileCounterStaging[stagingWriteIdx].get();
-	if (!readBuf) {
-		return;
-	}
-
-	D3D11_MAPPED_SUBRESOURCE mapped{};
-	if (SUCCEEDED(a_context->Map(readBuf, 0u, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped)) && mapped.pData) {
-		uint32_t counts[4]{};
-		std::memcpy(counts, mapped.pData, sizeof(counts));
-		a_context->Unmap(readBuf, 0u);
-
-		const uint32_t total = counts[0] + counts[1] + counts[2] + counts[3];
-		tileStats.count1x1 = counts[0];
-		tileStats.count2x1 = counts[1];
-		tileStats.count1x2 = counts[2];
-		tileStats.count2x2 = counts[3];
-		tileStats.totalTiles = total;
-
-		if (total > 0u) {
-			const float invTotal = 100.0f / static_cast<float>(total);
-			tileStats.pct1x1 = static_cast<float>(counts[0]) * invTotal;
-			tileStats.pct2x1 = static_cast<float>(counts[1]) * invTotal;
-			tileStats.pct1x2 = static_cast<float>(counts[2]) * invTotal;
-			tileStats.pct2x2 = static_cast<float>(counts[3]) * invTotal;
-			const float effectiveInvocations =
-				(static_cast<float>(counts[0]) * 1.0f +
-					static_cast<float>(counts[1] + counts[2]) * 0.5f +
-					static_cast<float>(counts[3]) * 0.25f) /
-				static_cast<float>(total);
-			tileStats.estimatedAluSavingsPct = std::clamp((1.0f - effectiveInvocations) * 100.0f, 0.0f, 75.0f);
-		}
 	}
 }
 
 void AdaptiveVRS::DispatchClassification()
 {
-	lastMaskValid = false;
+	if (pendingGameReset.exchange(false, std::memory_order_acq_rel)) {
+		ResetTileState();
+	}
 
 	auto* context = globals::d3d::context;
 	auto* renderer = globals::game::renderer;
 	if (!context || !renderer || !classifyCB || !compositeCB || !tileCounterBuffer) {
+		lastMaskValid.store(false, std::memory_order_release);
 		return;
 	}
 
 	// Always keep compositeCB up to date so DeferredCompositeCS sees disabled/FP16 state cleanly.
 	const bool active = IsActive();
 	if (!active) {
-		CompositeCB compData{};
-		compData.Flags = settings.EnableFP16FastPath ? kCompositeFlagEnableFP16 : 0u;
-		compData.TileDim = { allocatedTileW, allocatedTileH };
-		compData.DepthThreshold = kDepthEdgeThreshold;
-		compData.NormalDotThreshold = kCompositeNormalDotThreshold;
-		compData.LumaGuard = kCompositeLumaGuard;
-		compData.RoughnessGuard = kMinRoughnessForVRS;
-		compositeCB->Update(compData);
+		WriteDisabledCompositeCB();
+		lastMaskValid.store(false, std::memory_order_release);
+		tileStats = {};
+		stagingWriteIdx = 0u;
+		stagingFramesQueued = 0u;
 		debugSectionOpenThisFrame = false;
+		prevEnabled = settings.Enabled;
 		return;
+	}
+
+	if (settings.Enabled != prevEnabled) {
+		OnEnabledStateChanged();
 	}
 
 	auto& rts = renderer->GetRuntimeData().renderTargets;
@@ -526,6 +605,8 @@ void AdaptiveVRS::DispatchClassification()
 
 	if (!mainRT.texture || !mainRT.SRV || !depthSRV || !normalRoughnessRT.SRV ||
 		!motionVectorsRT.SRV || !masksRT.SRV || !masks2RT.SRV || !albedoRT.SRV) {
+		lastMaskValid.store(false, std::memory_order_release);
+		WriteDisabledCompositeCB();
 		debugSectionOpenThisFrame = false;
 		return;
 	}
@@ -533,6 +614,8 @@ void AdaptiveVRS::DispatchClassification()
 	D3D11_TEXTURE2D_DESC mainDesc{};
 	mainRT.texture->GetDesc(&mainDesc);
 	if (mainDesc.Width == 0u || mainDesc.Height == 0u) {
+		lastMaskValid.store(false, std::memory_order_release);
+		WriteDisabledCompositeCB();
 		debugSectionOpenThisFrame = false;
 		return;
 	}
@@ -546,6 +629,8 @@ void AdaptiveVRS::DispatchClassification()
 	const uint32_t tileH = (activeH + kTileSize - 1u) / kTileSize;
 
 	if (!EnsureTileTextures(tileW, tileH)) {
+		lastMaskValid.store(false, std::memory_order_release);
+		WriteDisabledCompositeCB();
 		debugSectionOpenThisFrame = false;
 		return;
 	}
@@ -631,7 +716,7 @@ void AdaptiveVRS::DispatchClassification()
 	context->CSSetShader(nullptr, nullptr, 0u);
 
 	ReadbackTileCounters(context);
-	lastMaskValid = true;
+	lastMaskValid.store(true, std::memory_order_release);
 }
 
 void AdaptiveVRS::BindForDeferredComposite(ID3D11DeviceContext* a_context) const
@@ -640,7 +725,7 @@ void AdaptiveVRS::BindForDeferredComposite(ID3D11DeviceContext* a_context) const
 		return;
 	}
 
-	ID3D11ShaderResourceView* rateSrv = (lastMaskValid && texShadingRate) ? texShadingRate->srv.get() : nullptr;
+	ID3D11ShaderResourceView* rateSrv = (IsActive() && lastMaskValid.load(std::memory_order_acquire) && texShadingRate) ? texShadingRate->srv.get() : nullptr;
 	ID3D11Buffer* compCb = compositeCB ? compositeCB->CB() : nullptr;
 
 	a_context->CSSetShaderResources(kDeferredCompositeSRVSlot, 1u, &rateSrv);
