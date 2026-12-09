@@ -254,7 +254,6 @@ namespace Util::IconLoader
 		undo.Release();
 		freeCamera.Release();
 		playMode.Release();
-		discord.Release();
 		characters.Release();
 		display.Release();
 		grass.Release();
@@ -292,7 +291,6 @@ namespace Util::IconLoader
 				{ logoPath, &icons.logo.texture, &icons.logo.size },
 				{ "Community Shaders Logo\\Monochrome\\cs-logo.png", &icons.logoMonochrome.texture, &icons.logoMonochrome.size },
 				{ iconFolder + "restore-settings.png", &icons.featureSettingRevert.texture, &icons.featureSettingRevert.size },
-				{ iconFolder + "discord.png", &icons.discord.texture, &icons.discord.size },
 				{ iconFolder + "apply-to-game.png", &icons.applyToGame.texture, &icons.applyToGame.size },
 				{ iconFolder + "pause.png", &icons.pauseTime.texture, &icons.pauseTime.size },
 				{ iconFolder + "undo.png", &icons.undo.texture, &icons.undo.size },

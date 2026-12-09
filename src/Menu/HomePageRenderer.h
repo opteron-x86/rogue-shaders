@@ -7,7 +7,7 @@
  * @brief Renders the Home page of the in-game menu and the first-time setup dialog.
  *
  * Home is a status dashboard: a card grid with the active preset, the scene and CS Editor, the shader
- * cache, what needs attention, quick access to features and the community links. Also manages the first-time setup dialog shown on initial launch.
+ * cache, what needs attention, quick access to features and the project links. Also manages the first-time setup dialog shown on initial launch.
  */
 class HomePageRenderer
 {

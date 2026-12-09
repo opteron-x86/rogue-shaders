@@ -4,9 +4,10 @@
 
 /**
  * @brief The rail layout's icon rail (Menu::Settings::UseRailLayout): a column down the window's left edge holding the
- * logo, the pages (Home, Features, Presets, Profiling, the issues when there are any, CS Editor) and, at its foot,
- * Clear Shader Cache, Restore Saved Settings and Settings. It takes over the classic header's navigation and actions
- * and the status bar's page buttons; the status bar keeps the issue count, Save and the system details.
+ * logo, the pages (Home, Features, Presets, Profiling, the issues when there are any, CS Editor), the feature sidebar
+ * collapse/expand toggle, and, at its foot, Clear Shader Cache, Restore Saved Settings and Settings. It takes over the
+ * classic header's navigation and actions and the status bar's page buttons; the status bar keeps the issue count,
+ * Save and the system details.
  */
 namespace RailRenderer
 {

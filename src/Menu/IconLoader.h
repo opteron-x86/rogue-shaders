@@ -41,7 +41,6 @@ namespace Util
 			UIIcon undo;
 			UIIcon freeCamera;
 			UIIcon playMode;
-			UIIcon discord;
 
 			UIIcon characters;
 			UIIcon display;

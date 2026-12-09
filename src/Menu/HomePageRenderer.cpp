@@ -383,7 +383,7 @@ namespace
 				"Hide or show the shader failure message. "
 				"Your installation is broken and will likely see errors in game. "
 				"Please double check you have updated all features and that your load order is correct. "
-				"See CommunityShaders.log for details and check the Nexus Mods page or Discord server."));
+				"See CommunityShaders.log for details and check the GitHub repository for help."));
 		}
 	}
 
@@ -519,55 +519,34 @@ namespace
 	float g_stripHeight = 0.0f;
 
 	/**
-	 * @brief The Discord banner and the project link chips, pinned to the bottom of the Home page across its full
-	 * width. The banner grows with the width up to a height cap, keeping its aspect ratio; the links sit in a row below.
+	 * @brief The project link chips, pinned to the bottom of the Home page across its full width.
 	 */
 	void RenderBottomStrip()
 	{
-		const float scale = Util::GetUIScale();
+		if (MenuLinks::kAll.empty()) {
+			g_stripHeight = 0.0f;
+			return;
+		}
 		const float startY = ImGui::GetCursorPosY();
 		ImGui::Separator();
 
-		const auto& discord = Util::IconLoader::GetIcons().discord;
 		const float avail = ImGui::GetContentRegionAvail().x;
-		if (discord.texture && discord.size.x > 0.0f && discord.size.y > 0.0f) {
-			const float aspect = discord.size.x / discord.size.y;
-			const float width = std::max(1.0f, std::min(avail, Constants::HOME_DISCORD_BANNER_MAX_HEIGHT * scale * aspect));
-			const ImVec2 size = Util::IconLoader::SnapToPixel(ImVec2(width, width / aspect));
-			ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail - width) * 0.5f);
-
-			ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
-			ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, 0.0f));
-			ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32_BLACK_TRANS);
-			ImGui::PushStyleColor(ImGuiCol_ButtonHovered, Constants::HOME_DISCORD_BANNER_HOVER_COLOR);
-			ImGui::PushStyleColor(ImGuiCol_ButtonActive, Constants::HOME_DISCORD_BANNER_ACTIVE_COLOR);
-			if (ImGui::ImageButton("##DiscordButton", Util::IconLoader::ViewForSize(discord.texture, size), size))
-				MenuLinks::Open(MenuLinks::Link::Discord);
-			ImGui::PopStyleColor(3);
-			ImGui::PopStyleVar(2);
-		} else if (Util::Button(T("menu.home.join_discord", "Join our Discord"), ImVec2(avail, 0.0f))) {
-			MenuLinks::Open(MenuLinks::Link::Discord);
-		}
-		Util::AddTooltip(T("menu.home.join_discord", "Join our Discord"));
-
-		using MenuLinks::Link;
-		constexpr std::array links = { Link::NexusMods, Link::GitHub, Link::Wiki };
 		const Icons::GlyphRef linkIcon = Icons::TI(MenuIcons::kExternal);
-		// The row is centred under the banner
-		float rowWidth = ImGui::GetStyle().ItemSpacing.x * static_cast<float>(links.size() - 1);
-		for (const auto link : links)
+		float rowWidth = ImGui::GetStyle().ItemSpacing.x * static_cast<float>(MenuLinks::kAll.size() - 1);
+		for (const auto link : MenuLinks::kAll)
 			rowWidth += BrowserUI::MeasureChip(MenuLinks::GetLabel(link), true);
 		if (rowWidth < avail)
 			ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail - rowWidth) * 0.5f);
-		for (size_t i = 0; i < links.size(); ++i) {
-			const char* label = MenuLinks::GetLabel(links[i]);
+		for (size_t i = 0; i < MenuLinks::kAll.size(); ++i) {
+			const auto link = MenuLinks::kAll[i];
+			const char* label = MenuLinks::GetLabel(link);
 			if (i > 0)
 				BrowserUI::SameLineIfFits(BrowserUI::MeasureChip(label, true));
-			ImGui::PushID(static_cast<int>(links[i]));
+			ImGui::PushID(static_cast<int>(link));
 			if (BrowserUI::Chip("##link", label, linkIcon))
-				MenuLinks::Open(links[i]);
+				MenuLinks::Open(link);
 			ImGui::PopID();
-			Util::AddTooltip(MenuLinks::GetUrl(links[i]));
+			Util::AddTooltip(MenuLinks::GetUrl(link));
 		}
 		g_stripHeight = ImGui::GetCursorPosY() - startY + ImGui::GetStyle().ItemSpacing.y;
 	}
@@ -661,6 +640,7 @@ void HomePageRenderer::RenderHelpPopover()
 	const auto buildTag = MenuHeaderRenderer::GetBuildTagText();
 	const auto title = MenuHeaderRenderer::GetTitleText();
 	ImGui::TextUnformatted(buildTag.empty() ? title.c_str() : std::format("{} {}", title, buildTag).c_str());
+	ImGui::TextDisabled("%s", T("menu.help.gpl_attribution", "Based on Community Shaders (GPL-3.0)"));
 	ImGui::TextUnformatted(MenuHeaderRenderer::GetGameVersionText().c_str());
 	ImGui::TextUnformatted(MenuHeaderRenderer::GetGpuText().c_str());
 	ImGui::TextUnformatted(MenuHeaderRenderer::GetSwapChainText().c_str());
@@ -674,16 +654,15 @@ void HomePageRenderer::RenderHomePage()
 	ImGui::BeginChild("HomePage", ImVec2(0, 0), ImGuiChildFlags_NavFlattened);
 
 	pageCards = Util::Anim::EnterGroup(ImGui::GetID("HomeCards"));
-	// Cards scroll above; the Discord banner and links stay pinned below them
-	const float stripReserve = g_stripHeight > 0.0f ? g_stripHeight : ImGui::GetFrameHeight() * Constants::HOME_STRIP_FIRST_FRAME_FRAMES;
+	// Cards scroll above; the project links stay pinned below them
+	const float stripReserve = g_stripHeight > 0.0f ? g_stripHeight : ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y * 3.0f;
 	ImGui::BeginChild("##HomeCards", ImVec2(0.0f, -stripReserve), ImGuiChildFlags_NavFlattened);
 	if (std::exchange(attentionScrollPending, false))
 		ImGui::SetScrollY(0.0f);
 
-	// What CS is, straight at the top of the page
+	// What Rogue Shaders is, straight at the top of the page
 	CenteredWrappedText(T("menu.home.intro",
-		"Community Shaders is the open-source, next-generation graphics framework for Skyrim: modern lighting, materials, "
-		"shader effects and post processing, built in the open and shaped by the community."));
+		"Rogue Shaders — Next-generation DX11/DX12 graphics and shader framework for Skyrim."));
 
 	// Needs Attention always heads the page, across its full width
 	RenderAttentionCard();
@@ -772,7 +751,7 @@ void HomePageRenderer::RenderFirstTimeSetupDialog()
 
 	// Two centred lines with the gap between them tightened
 	const char* versionLine1 = T("menu.setup.new_install_line1", "This appears to be a new install, update, or");
-	const char* versionLine2 = T("menu.setup.new_install_line2", "reinstallation of Community Shaders.");
+	const char* versionLine2 = T("menu.setup.new_install_line2", "reinstallation of Rogue Shaders.");
 
 	centerText(versionLine1);
 	ImGui::Text("%s", versionLine1);

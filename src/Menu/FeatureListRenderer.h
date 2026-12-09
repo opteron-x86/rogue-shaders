@@ -155,6 +155,31 @@ public:
 	/** @brief Whether a feature page (rather than a built-in page) is the one shown, as of the last frame. */
 	static bool IsFeatureShown();
 
+	/** @brief Whether the feature list sidebar is collapsed into its auto-hide flyout drawer. */
+	static bool IsSidebarCollapsed();
+
+	/**
+	 * @brief Collapses the feature list into the auto-hide flyout drawer, or pins it back open,
+	 * persisting the preference without marking other settings unsaved.
+	 * @param collapsed True to collapse into the flyout drawer; false to pin open.
+	 */
+	static void SetSidebarCollapsed(bool collapsed);
+
+	/** @brief Toggles between the pinned feature list sidebar and the collapsed auto-hide flyout. */
+	static void ToggleSidebarCollapsed();
+
+	/** @brief Immediately slides the collapsed sidebar flyout open (no-op while pinned). */
+	static void OpenSidebarFlyout();
+
+	/** @brief Opens the collapsed sidebar flyout when closed, or smoothly tucks it away when open. */
+	static void ToggleSidebarFlyout();
+
+	/**
+	 * @brief Reports whether the cursor hovered the rail's Features button this frame, so hovering it
+	 * opens the collapsed sidebar flyout and moving into the drawer never flickers.
+	 */
+	static void NotifyRailFeaturesHovered(bool hovered);
+
 	/**
 	 * @brief Pins a loaded feature to the top of the list, or unpins it, keeping it selected. This is what the
 	 * feature page's pin button does.

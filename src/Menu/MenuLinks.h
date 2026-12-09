@@ -2,20 +2,16 @@
 
 #include <array>
 
-/** @brief The project's external links, shared by the Home page and the header's help popover. */
+/** @brief The project's external links, shared by the Home page and the help popover. */
 namespace MenuLinks
 {
 	enum class Link
 	{
-		Wiki,
-		DeveloperWiki,
-		GitHub,
-		NexusMods,
-		Discord
+		GitHub
 	};
 
-	/** @brief Every link, in the order the help popover lists them. */
-	inline constexpr std::array kAll = { Link::Wiki, Link::DeveloperWiki, Link::GitHub, Link::NexusMods, Link::Discord };
+	/** @brief Every active project link, in the order the Home strip and help popover list them. */
+	inline constexpr std::array kAll = { Link::GitHub };
 
 	/** @brief The link's URL. */
 	const char* GetUrl(Link link);

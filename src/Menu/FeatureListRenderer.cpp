@@ -1,6 +1,7 @@
 #include "FeatureListRenderer.h"
 
 #include <algorithm>
+#include <bit>
 #include <cassert>
 #include <cmath>
 #include <format>
@@ -76,12 +77,22 @@ namespace
 	struct AutoHideDrawer
 	{
 		bool open = false;
-		float progress = 0.0f;     ///< 0 = hidden, 1 = fully shown
-		double hoverSince = -1.0;  ///< When the cursor reached the edge zone; -1 while it is not there
-		double leaveSince = -1.0;  ///< When the cursor left the shown list; -1 while it is there
-		bool keepOpen = false;     ///< Last frame, something in the list was active or a popup was open
+		float progress = 0.0f;             ///< 0 = hidden, 1 = fully shown
+		double hoverSince = -1.0;          ///< When the cursor reached the edge zone; -1 while it is not there
+		double leaveSince = -1.0;          ///< When the cursor left the shown list; -1 while it is there
+		bool keepOpen = false;             ///< Last frame, something in the list was active or a popup was open
+		bool suppressHoverOpen = false;    ///< Blocks hover auto-open after an explicit collapse/close until the cursor leaves the trigger zone
+		bool railFeaturesHovered = false;  ///< Cursor hovered the rail's Features button this frame
 	};
 	AutoHideDrawer g_drawer;
+
+	/** @brief Saves the sidebar auto-hide preference without dirtying other menu settings. */
+	void PersistAutoHidePreference()
+	{
+		constexpr std::array<std::string_view, 1> kAutoHidePath{ "/Menu/AutoHideFeatureList" };
+		if (globals::state)
+			globals::state->SaveCoreSettings(kAutoHidePath);
+	}
 
 	/// Page ID the status bar's Settings / Profiling buttons asked to open (or toggle) this frame; empty when none.
 	std::string g_requestedPage;
@@ -198,7 +209,7 @@ namespace
 		return clicked;
 	}
 
-	/** @brief One of the feature list's filters, as the sort popup and the rail layout's chips show it. */
+	/** @brief One of the feature list's filters, shown in the sort/filter popup and active-filter tooltip. */
 	struct FilterItem
 	{
 		std::uint32_t bit;
@@ -225,96 +236,210 @@ namespace
 	}
 
 	/**
-	 * @brief The rail layout's search field above the feature list. Searching itself is the Go to palette's job, so
-	 * the field opens it; it shows the palette's shortcut on a keycap at its right end.
+	 * @brief The rail layout's single-row toolbar above the feature list: search field (opens Go to),
+	 * compact sort/filter dropdown button (with active filter count badge + 1-click clear when filtered),
+	 * and a 1-click sidebar collapse/pin button.
 	 */
-	void DrawListSearchField(const std::string& shortcutHint)
+	void DrawListToolbar(const std::string& shortcutHint)
 	{
 		using Constants = ThemeManager::Constants;
 		const ImGuiStyle& style = ImGui::GetStyle();
 		const float uiScale = Util::GetUIScale();
 		const float inset = Constants::LEFT_PANE_EDGE_INSET * uiScale;
 		const ImVec2 cursor = ImGui::GetCursorScreenPos();
-		const float width = ImGui::GetContentRegionAvail().x - inset * 2.0f;
+		const float totalWidth = ImGui::GetContentRegionAvail().x - inset * 2.0f;
 		const float height = ImGui::GetFrameHeight() * Constants::LIST_SEARCH_HEIGHT_RATIO;
-		if (width <= height)
+		if (totalWidth <= height)
 			return;
-
-		ImGui::SetCursorScreenPos(ImVec2(cursor.x + inset, cursor.y + inset));
-		const bool clicked = ImGui::InvisibleButton("##ListSearch", ImVec2(width, height));
-		const bool hovered = ImGui::IsItemHovered();
-		if (hovered)
-			ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-		const ImRect rect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
 
 		auto* drawList = ImGui::GetWindowDrawList();
 		const float rounding = style.FrameRounding;
-		drawList->AddRectFilled(rect.Min, rect.Max, ImGui::GetColorU32(ImVec4(0.0f, 0.0f, 0.0f, Constants::LIST_SEARCH_FILL_ALPHA)), rounding);
-		drawList->AddRect(rect.Min, rect.Max, ImGui::GetColorU32(hovered ? ImGuiCol_SeparatorHovered : ImGuiCol_Separator), rounding);
-
-		const ImU32 secondary = ImGui::GetColorU32(Util::Colors::GetSecondary());
+		const float gap = style.ItemInnerSpacing.x;
 		const float lineHeight = ImGui::GetTextLineHeight();
 		const float padX = style.FramePadding.x;
-		Icons::DrawCenteredGlyph(drawList, ImVec2(rect.Min.x + padX, rect.Min.y), ImVec2(lineHeight, height), Icons::TI(MenuIcons::kSearch), secondary);
+		const float topY = cursor.y + inset;
+		const float leftX = cursor.x + inset;
+		const float rightX = leftX + totalWidth;
 
-		float textRight = rect.Max.x - padX;
-		if (!shortcutHint.empty()) {
-			// A keycap in the Go to palette's style
-			const ImVec2 hintSize = ImGui::CalcTextSize(shortcutHint.c_str());
-			const float keyPadX = Constants::PALETTE_KEYCAP_PAD_X * uiScale;
-			const ImVec2 keyMax(textRight, rect.Min.y + (height + lineHeight) * 0.5f);
-			const ImVec2 keyMin(keyMax.x - hintSize.x - keyPadX * 2.0f, keyMax.y - lineHeight);
-			if (keyMin.x > rect.Min.x + padX + lineHeight * 4.0f) {
-				ImVec4 fill = ImGui::GetStyleColorVec4(ImGuiCol_Text);
-				fill.w = Constants::PALETTE_KEYCAP_FILL_ALPHA;
-				drawList->AddRectFilled(keyMin, keyMax, ImGui::GetColorU32(fill), style.FrameRounding * 0.5f);
-				drawList->AddText(ImVec2(keyMin.x + keyPadX, keyMin.y), secondary, shortcutHint.c_str());
-				textRight = keyMin.x - style.ItemInnerSpacing.x;
-			}
-		}
-
-		const char* placeholder = T("menu.features.search_placeholder", "Search features and settings");
-		const float textX = rect.Min.x + padX + lineHeight + style.ItemInnerSpacing.x;
-		const float textY = rect.Min.y + (height - lineHeight) * 0.5f;
-		ImGui::PushStyleColor(ImGuiCol_Text, Util::Colors::GetSecondary());
-		ImGui::RenderTextEllipsis(drawList, ImVec2(textX, textY), ImVec2(textRight, textY + lineHeight), textRight, placeholder, nullptr, nullptr);
-		ImGui::PopStyleColor();
-
-		if (!shortcutHint.empty())
-			Util::HoverTip(std::format("{} ({})", T("menu.palette.pill_tooltip", "Go to..."), shortcutHint).c_str());
-		else
-			Util::HoverTip(T("menu.palette.pill_tooltip", "Go to..."));
-		if (clicked)
-			GoToPalette::Open();
-
-		ImGui::SetCursorScreenPos(ImVec2(cursor.x, rect.Max.y + style.ItemSpacing.y));
-	}
-
-	/**
-	 * @brief The rail layout's filter chips under the search field: All, then each filter that would list something or
-	 * is on. Filters combine, as in the sort popup; All clears them.
-	 */
-	void DrawFilterChipRow()
-	{
 		auto& filter = globals::menu->GetSettings().FeatureListFilter;
-		const float inset = ThemeManager::Constants::LEFT_PANE_EDGE_INSET * Util::GetUIScale();
-		ImGui::PushID("##FilterChips");
-		ImGui::SetCursorPosX(ImGui::GetCursorPosX() + inset);
-		if (BrowserUI::FilterChip("##All", { .label = T("menu.features.filter_label_all", "All") }, (filter & FeatureListFilter::kKnown) == 0))
-			filter = 0;
-		for (const auto& item : MakeFilterItems(FeatureListRenderer::GetFilterCounts())) {
-			const bool active = (filter & item.bit) != 0;
-			if (item.count == 0 && !active)
-				continue;
-			BrowserUI::SameLineIfFits(BrowserUI::MeasureChip(item.label, false));
-			ImGui::PushID(static_cast<int>(item.bit));
-			if (BrowserUI::FilterChip("##Chip", { .label = item.label }, active))
-				filter ^= item.bit;
-			Util::HoverTip(item.tooltip);
-			ImGui::PopID();
+		const std::uint32_t activeMask = filter & FeatureListFilter::kKnown;
+		const int activeCount = std::popcount(activeMask);
+		const std::string countText = activeCount > 0 ? std::to_string(activeCount) : std::string();
+
+		const float collapseWidth = height;
+		const float clearWidth = activeCount > 0 ? ImGui::GetFrameHeight() : 0.0f;
+		const float countBadgeWidth = activeCount > 0 ? std::max(height, padX * 2.0f + lineHeight + gap + ImGui::CalcTextSize(countText.c_str()).x) : height;
+
+		// Prefer showing the active filter count beside the filter glyph; fall back to square icon + accent dot if very narrow
+		const float minSearchWidth = height * 2.0f;
+		float filterWidth = countBadgeWidth;
+		bool showCountLabel = activeCount > 0;
+		const auto rightControlsWidth = [&](float fw) {
+			float w = collapseWidth + gap + fw;
+			if (clearWidth > 0.0f)
+				w += clearWidth + gap;
+			return w;
+		};
+		if (showCountLabel && totalWidth - rightControlsWidth(filterWidth) - gap < minSearchWidth) {
+			filterWidth = height;
+			showCountLabel = false;
 		}
-		ImGui::PopID();
-		ImGui::Spacing();
+
+		const float searchWidth = totalWidth - rightControlsWidth(filterWidth) - gap;
+		const float collapseX = rightX - collapseWidth;
+		const float clearX = collapseX - (clearWidth > 0.0f ? gap + clearWidth : 0.0f);
+		const float filterX = (clearWidth > 0.0f ? clearX : collapseX) - gap - filterWidth;
+
+		// Shared glass button frame matching the search field's height and rounding
+		const auto drawToolbarFrame = [&](const ImRect& rect, ImGuiID id, bool hovered, bool held, bool active) {
+			if (hovered)
+				ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+			if (active) {
+				const ImVec4 accent = Util::Colors::GetAccent();
+				const auto blend = Util::Anim::ItemBlend(id, hovered, held, true);
+				drawList->AddRectFilled(rect.Min, rect.Max,
+					ImGui::GetColorU32(Util::Anim::ScaleAlpha(accent, Constants::SELECTED_FILL_ALPHA + Constants::HOVER_FILL_ALPHA * blend.hover)), rounding);
+				drawList->AddRect(rect.Min, rect.Max,
+					ImGui::GetColorU32(Util::Anim::ScaleAlpha(accent, Constants::SELECTED_OUTLINE_ALPHA)), rounding);
+			} else {
+				drawList->AddRectFilled(rect.Min, rect.Max, ImGui::GetColorU32(ImVec4(0.0f, 0.0f, 0.0f, Constants::LIST_SEARCH_FILL_ALPHA)), rounding);
+				Util::DrawAnimatedButtonHighlight(rect, id, hovered, held, false, drawList);
+				drawList->AddRect(rect.Min, rect.Max, ImGui::GetColorU32(hovered ? ImGuiCol_SeparatorHovered : ImGuiCol_Separator), rounding);
+			}
+		};
+
+		// Search field (takes all remaining width on the left)
+		if (searchWidth >= height) {
+			ImGui::SetCursorScreenPos(ImVec2(leftX, topY));
+			const bool clicked = ImGui::InvisibleButton("##ListSearch", ImVec2(searchWidth, height), ImGuiButtonFlags_EnableNav);
+			const bool hovered = ImGui::IsItemHovered();
+			if (hovered)
+				ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+			const ImRect rect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+
+			drawList->AddRectFilled(rect.Min, rect.Max, ImGui::GetColorU32(ImVec4(0.0f, 0.0f, 0.0f, Constants::LIST_SEARCH_FILL_ALPHA)), rounding);
+			drawList->AddRect(rect.Min, rect.Max, ImGui::GetColorU32(hovered ? ImGuiCol_SeparatorHovered : ImGuiCol_Separator), rounding);
+
+			const ImU32 secondary = ImGui::GetColorU32(Util::Colors::GetSecondary());
+			Icons::DrawCenteredGlyph(drawList, ImVec2(rect.Min.x + padX, rect.Min.y), ImVec2(lineHeight, height), Icons::TI(MenuIcons::kSearch), secondary);
+
+			float textRight = rect.Max.x - padX;
+			if (!shortcutHint.empty()) {
+				// A keycap in the Go to palette's style
+				const ImVec2 hintSize = ImGui::CalcTextSize(shortcutHint.c_str());
+				const float keyPadX = Constants::PALETTE_KEYCAP_PAD_X * uiScale;
+				const ImVec2 keyMax(textRight, rect.Min.y + (height + lineHeight) * 0.5f);
+				const ImVec2 keyMin(keyMax.x - hintSize.x - keyPadX * 2.0f, keyMax.y - lineHeight);
+				if (keyMin.x > rect.Min.x + padX + lineHeight * 4.0f) {
+					ImVec4 fill = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+					fill.w = Constants::PALETTE_KEYCAP_FILL_ALPHA;
+					drawList->AddRectFilled(keyMin, keyMax, ImGui::GetColorU32(fill), rounding * 0.5f);
+					drawList->AddText(ImVec2(keyMin.x + keyPadX, keyMin.y), secondary, shortcutHint.c_str());
+					textRight = keyMin.x - gap;
+				}
+			}
+
+			const char* placeholder = T("menu.features.search_placeholder", "Search features and settings");
+			const float textX = rect.Min.x + padX + lineHeight + gap;
+			const float textY = rect.Min.y + (height - lineHeight) * 0.5f;
+			if (textRight > textX) {
+				ImGui::PushStyleColor(ImGuiCol_Text, Util::Colors::GetSecondary());
+				ImGui::RenderTextEllipsis(drawList, ImVec2(textX, textY), ImVec2(textRight, textY + lineHeight), textRight, placeholder, nullptr, nullptr);
+				ImGui::PopStyleColor();
+			}
+
+			if (!shortcutHint.empty())
+				Util::HoverTip(std::format("{} ({})", T("menu.palette.pill_tooltip", "Go to..."), shortcutHint).c_str());
+			else
+				Util::HoverTip(T("menu.palette.pill_tooltip", "Go to..."));
+			if (clicked)
+				GoToPalette::Open();
+		}
+
+		// Compact Sort & Filter dropdown button
+		constexpr const char* kListFilterPopupId = "##ListFilterPopup";
+		if (filterX >= leftX) {
+			ImGui::SetCursorScreenPos(ImVec2(filterX, topY));
+			const bool clicked = ImGui::InvisibleButton("##ListFilterBtn", ImVec2(filterWidth, height), ImGuiButtonFlags_EnableNav);
+			const bool hovered = ImGui::IsItemHovered();
+			const bool held = ImGui::IsItemActive();
+			const bool popupOpen = ImGui::IsPopupOpen(kListFilterPopupId);
+			const ImRect rect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+
+			const bool filterActive = activeCount > 0;
+			drawToolbarFrame(rect, ImGui::GetItemID(), hovered, held, filterActive || popupOpen);
+
+			const ImU32 fg = ImGui::GetColorU32((filterActive || popupOpen) ? Util::Colors::GetAccent() :
+												hovered                     ? ImGui::GetStyleColorVec4(ImGuiCol_Text) :
+																			  Util::Colors::GetSecondary());
+			if (showCountLabel) {
+				const float contentW = lineHeight + gap + ImGui::CalcTextSize(countText.c_str()).x;
+				const float startX = rect.Min.x + (filterWidth - contentW) * 0.5f;
+				Icons::DrawCenteredGlyph(drawList, ImVec2(startX, rect.Min.y), ImVec2(lineHeight, height), Icons::TI(ICON_TI_MENU_2), fg);
+				drawList->AddText(ImVec2(startX + lineHeight + gap, Util::CenterTextTopY(rect.Min.y, height)), fg, countText.c_str());
+			} else {
+				Icons::DrawCenteredGlyph(drawList, rect.Min, rect.GetSize(), Icons::TI(ICON_TI_MENU_2), fg);
+				FeatureListRenderer::DrawFilterDot(rect.Min, rect.Max);
+			}
+
+			if (filterActive) {
+				std::string activeNames;
+				for (const auto& item : MakeFilterItems(FeatureListRenderer::GetFilterCounts())) {
+					if ((activeMask & item.bit) == 0)
+						continue;
+					if (!activeNames.empty())
+						activeNames += ", ";
+					activeNames += item.label;
+				}
+				const auto tip = I18n::GetSingleton()->Format("menu.features.filter_active_tooltip",
+					{ { "filters", activeNames } }, "Sort and filter features\nActive: {filters}");
+				Util::HoverTip(tip.c_str());
+			} else {
+				Util::HoverTip(T("menu.palette.sort_tooltip", "Sort and filter features"));
+			}
+
+			if (clicked)
+				ImGui::OpenPopup(kListFilterPopupId);
+			ImGui::SetNextWindowPos(ImVec2(rect.Max.x, rect.Max.y + style.ItemSpacing.y), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
+			FeatureListRenderer::RenderSortPopup(kListFilterPopupId);
+		}
+
+		// 1-click Clear filters button (shown only while at least one filter is active)
+		if (clearWidth > 0.0f && clearX >= leftX) {
+			ImGui::SetCursorScreenPos(ImVec2(clearX, topY));
+			const bool clicked = ImGui::InvisibleButton("##ListFilterClear", ImVec2(clearWidth, height), ImGuiButtonFlags_EnableNav);
+			const bool hovered = ImGui::IsItemHovered();
+			const bool held = ImGui::IsItemActive();
+			const ImRect rect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+
+			drawToolbarFrame(rect, ImGui::GetItemID(), hovered, held, false);
+			const ImU32 fg = ImGui::GetColorU32(hovered ? ImGui::GetStyleColorVec4(ImGuiCol_Text) : Util::Colors::GetSecondary());
+			Icons::DrawCenteredGlyph(drawList, rect.Min, rect.GetSize(), Icons::TI(ICON_TI_X), fg);
+			Util::HoverTip(T("menu.features.clear_filter_chips", "Clear filters"));
+			if (clicked)
+				filter = 0;
+		}
+
+		// 1-click Sidebar Collapse / Pin toggle button
+		{
+			const bool collapsed = FeatureListRenderer::IsSidebarCollapsed();
+			ImGui::SetCursorScreenPos(ImVec2(collapseX, topY));
+			const bool clicked = ImGui::InvisibleButton("##ListSidebarToggle", ImVec2(collapseWidth, height), ImGuiButtonFlags_EnableNav);
+			const bool hovered = ImGui::IsItemHovered();
+			const bool held = ImGui::IsItemActive();
+			const ImRect rect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+
+			drawToolbarFrame(rect, ImGui::GetItemID(), hovered, held, false);
+			const ImU32 fg = ImGui::GetColorU32(hovered ? ImGui::GetStyleColorVec4(ImGuiCol_Text) : Util::Colors::GetSecondary());
+			Icons::DrawCenteredGlyph(drawList, rect.Min, rect.GetSize(),
+				Icons::TI(collapsed ? ICON_TI_LAYOUT_SIDEBAR_LEFT_EXPAND : ICON_TI_LAYOUT_SIDEBAR_LEFT_COLLAPSE), fg);
+			Util::HoverTip(collapsed ? T("menu.features.pin_sidebar", "Pin feature list open") :
+									   T("menu.features.collapse_sidebar", "Collapse feature list"));
+			if (clicked)
+				FeatureListRenderer::SetSidebarCollapsed(!collapsed);
+		}
+
+		ImGui::SetCursorScreenPos(ImVec2(cursor.x, topY + height + style.ItemSpacing.y));
 	}
 
 	/** @brief Glyph shown on the sort button for the given feature list sort mode. */
@@ -756,6 +881,7 @@ void FeatureListRenderer::RenderFeatureList(
 		ImGui::EndTable();
 	}
 	g_scrollToSelection = false;  // a hidden list drops the request rather than scrolling later
+	g_drawer.railFeaturesHovered = false;
 
 	g_activeHooks = nullptr;
 	ImGui::EndChild();
@@ -779,6 +905,14 @@ bool FeatureListRenderer::UpdateMenuList(
 	const int frame = ImGui::GetFrameCount();
 	const bool reopened = frame != g_menuList.lastFrame + 1;
 	g_menuList.lastFrame = frame;
+	if (reopened) {
+		g_drawer.open = false;
+		g_drawer.progress = 0.0f;
+		g_drawer.hoverSince = -1.0;
+		g_drawer.leaveSince = -1.0;
+		g_drawer.keepOpen = false;
+		g_drawer.suppressHoverOpen = false;
+	}
 
 	if (g_menuList.valid && !g_menuListDirty && !reopened && key == g_menuList.key) {
 		// The Settings page draws through a callback the menu makes each frame
@@ -991,7 +1125,7 @@ void FeatureListRenderer::RenderLeftColumn(
 	// The Settings page swaps the feature list for its own section list
 	const bool settingsOpen = selectedPage && selectedPage->id == MenuPageIds::kSettings && hooks.drawSettingsNav;
 
-	// The rail layout keeps every page on the rail; the list pane gets a search field and filter chips instead
+	// The rail layout keeps every page on the rail; the list pane gets a compact search/filter/collapse toolbar instead
 	const bool railLayout = globals::menu->GetSettings().UseRailLayout;
 
 	// With the status bar off, Settings and Profiling live in a row at the pane's bottom, so the list leaves room for it
@@ -1007,10 +1141,8 @@ void FeatureListRenderer::RenderLeftColumn(
 			topIds[topCount++] = i;
 	}
 	if (railLayout) {
-		if (!settingsOpen) {
-			DrawListSearchField(hooks.goToHint);
-			DrawFilterChipRow();
-		}
+		if (!settingsOpen)
+			DrawListToolbar(hooks.goToHint);
 	} else if (topCount > 0) {
 		const bool canOpenEditor = EditorWindow::CanBeOpen();
 		std::array<Util::Segment, topIds.size()> segments;
@@ -1028,18 +1160,34 @@ void FeatureListRenderer::RenderLeftColumn(
 			}
 		}
 
-		// Keep the pane's edge from clipping the track
+		// Keep the pane's edge from clipping the track; reserve space at the right for the sidebar collapse/pin toggle
 		const float inset = ThemeManager::Constants::LEFT_PANE_EDGE_INSET * Util::GetUIScale();
-		const float width = ImGui::GetContentRegionAvail().x - inset * 2.0f;
-		ImGui::SetCursorScreenPos(ImVec2(ImGui::GetCursorScreenPos().x + inset, ImGui::GetCursorScreenPos().y + inset));
-		if (const int clicked = Util::SegmentedControl("##PageSwitcher", std::span(segments.data(), topCount), selected, { .width = width }); clicked >= 0) {
+		const float toggleSize = Util::IconButtonSize();
+		const float toggleGap = ImGui::GetStyle().ItemInnerSpacing.x;
+		const float totalWidth = ImGui::GetContentRegionAvail().x - inset * 2.0f;
+		const float switcherWidth = std::max(0.0f, totalWidth - (settingsOpen ? 0.0f : toggleSize + toggleGap));
+		const ImVec2 rowStart(ImGui::GetCursorScreenPos().x + inset, ImGui::GetCursorScreenPos().y + inset);
+		ImGui::SetCursorScreenPos(rowStart);
+		if (const int clicked = Util::SegmentedControl("##PageSwitcher", std::span(segments.data(), topCount), selected, { .width = switcherWidth }); clicked >= 0) {
 			const auto& menu = *builtInAt(topIds[clicked]);
 			if (menu.id != MenuPageIds::kCSEditor)
 				selectedMenu = topIds[clicked];
 			else
 				CSEditor::OpenEditorWindow();
 		}
-		ImGui::Spacing();
+		if (!settingsOpen && totalWidth > toggleSize) {
+			const float switcherHeight = ImGui::GetItemRectSize().y;
+			const bool collapsed = FeatureListRenderer::IsSidebarCollapsed();
+			ImGui::SetCursorScreenPos(ImVec2(rowStart.x + totalWidth - toggleSize, rowStart.y + (switcherHeight - toggleSize) * 0.5f));
+			if (Util::IconButton("##ClassicSidebarToggle",
+					Icons::TI(collapsed ? ICON_TI_LAYOUT_SIDEBAR_LEFT_EXPAND : ICON_TI_LAYOUT_SIDEBAR_LEFT_COLLAPSE),
+					collapsed ? T("menu.features.pin_sidebar", "Pin feature list open") :
+								T("menu.features.collapse_sidebar", "Collapse feature list")))
+				FeatureListRenderer::SetSidebarCollapsed(!collapsed);
+			ImGui::SetCursorScreenPos(ImVec2(rowStart.x - inset, rowStart.y + switcherHeight + ImGui::GetStyle().ItemSpacing.y));
+		} else {
+			ImGui::Spacing();
+		}
 	}
 
 	if (!settingsOpen)
@@ -1092,7 +1240,9 @@ void FeatureListRenderer::RenderLeftColumn(
 					filter = 0;
 				}
 			}
-			DrawFloatingSortButton();
+			// The rail layout puts sort & filter right beside the search bar; classic layout keeps the floating overlay button
+			if (!railLayout)
+				DrawFloatingSortButton();
 		}
 		ImGui::EndChild();
 	}
@@ -1220,6 +1370,73 @@ bool FeatureListRenderer::IsFeatureShown()
 	return g_featureShown;
 }
 
+bool FeatureListRenderer::IsSidebarCollapsed()
+{
+	return globals::menu && globals::menu->GetSettings().AutoHideFeatureList;
+}
+
+void FeatureListRenderer::SetSidebarCollapsed(bool collapsed)
+{
+	if (!globals::menu)
+		return;
+	auto& autoHide = globals::menu->GetSettings().AutoHideFeatureList;
+	if (autoHide == collapsed)
+		return;
+	autoHide = collapsed;
+	PersistAutoHidePreference();
+	if (collapsed) {
+		// Slide shut from the pinned sidebar's full width and ignore hover until the cursor leaves the trigger zone
+		g_drawer.open = false;
+		g_drawer.progress = 1.0f;
+		g_drawer.hoverSince = -1.0;
+		g_drawer.leaveSince = -1.0;
+		g_drawer.keepOpen = false;
+		g_drawer.suppressHoverOpen = true;
+	} else {
+		g_drawer.open = false;
+		g_drawer.progress = 0.0f;
+		g_drawer.hoverSince = -1.0;
+		g_drawer.leaveSince = -1.0;
+		g_drawer.keepOpen = false;
+		g_drawer.suppressHoverOpen = false;
+	}
+}
+
+void FeatureListRenderer::ToggleSidebarCollapsed()
+{
+	SetSidebarCollapsed(!IsSidebarCollapsed());
+}
+
+void FeatureListRenderer::OpenSidebarFlyout()
+{
+	if (!IsSidebarCollapsed())
+		return;
+	g_drawer.open = true;
+	g_drawer.hoverSince = -1.0;
+	g_drawer.leaveSince = -1.0;
+	g_drawer.suppressHoverOpen = false;
+}
+
+void FeatureListRenderer::ToggleSidebarFlyout()
+{
+	if (!IsSidebarCollapsed())
+		return;
+	if (g_drawer.open) {
+		g_drawer.open = false;
+		g_drawer.hoverSince = -1.0;
+		g_drawer.leaveSince = -1.0;
+		g_drawer.keepOpen = false;
+		g_drawer.suppressHoverOpen = true;
+	} else {
+		OpenSidebarFlyout();
+	}
+}
+
+void FeatureListRenderer::NotifyRailFeaturesHovered(bool hovered)
+{
+	g_drawer.railFeaturesHovered = hovered;
+}
+
 void FeatureListRenderer::DrawFilterDot(const ImVec2& buttonMin, const ImVec2& buttonMax)
 {
 	if ((globals::menu->GetSettings().FeatureListFilter & FeatureListFilter::kKnown) == 0)
@@ -1289,16 +1506,31 @@ void FeatureListRenderer::RenderAutoHidePane(
 	const ImVec2 mouse = ImGui::GetIO().MousePos;
 	const bool inY = ImGui::IsMousePosValid(&mouse) && mouse.y >= areaMin.y && mouse.y <= areaMin.y + avail.y;
 	const bool inEdge = inY && mouse.x >= areaMin.x - Constants::AUTOHIDE_EDGE_SLOP * scale && mouse.x < areaMin.x + Constants::AUTOHIDE_ACTIVATION_ZONE_WIDTH * scale;
-	const bool inDrawer = inY && mouse.x >= areaMin.x && mouse.x < areaMin.x + drawerWidth;
+	// Bridge the narrow rail padding gap on the left so moving from the rail Features button into the drawer never flickers
+	const float leftBridge = globals::menu->GetSettings().UseRailLayout ?
+	                             ImGui::GetStyle().ItemSpacing.x + Constants::AUTOHIDE_EDGE_SLOP * scale :
+	                             Constants::AUTOHIDE_EDGE_SLOP * scale;
+	const bool inDrawer = (inY && mouse.x >= areaMin.x - leftBridge && mouse.x < areaMin.x + drawerWidth) || drawer.railFeaturesHovered;
+	const bool inTrigger = inEdge || drawer.railFeaturesHovered;
+
+	if (!inTrigger)
+		drawer.suppressHoverOpen = false;
 
 	if (!drawer.open) {
-		// Opens after the cursor has rested on the edge for a moment, so passing by does not flash the list
-		if (!inEdge)
-			drawer.hoverSince = -1.0;
-		else if (drawer.hoverSince < 0.0)
-			drawer.hoverSince = now;
-		else if (now - drawer.hoverSince >= Constants::AUTOHIDE_OPEN_DELAY)
+		// Clicking the collapsed edge strip opens the flyout immediately; otherwise wait for the hover delay so passing by does not flash it
+		const float gripClickWidth = std::max(Constants::AUTOHIDE_GRIP_WIDTH * scale * 2.0f, gutter);
+		const bool inGrip = inY && mouse.x >= areaMin.x - Constants::AUTOHIDE_EDGE_SLOP * scale && mouse.x < areaMin.x + gripClickWidth;
+		if (inGrip && drawer.progress <= 0.0f && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGui::IsAnyItemHovered()) {
 			drawer.open = true;
+			drawer.hoverSince = -1.0;
+			drawer.suppressHoverOpen = false;
+		} else if (drawer.suppressHoverOpen || !inTrigger) {
+			drawer.hoverSince = -1.0;
+		} else if (drawer.hoverSince < 0.0) {
+			drawer.hoverSince = now;
+		} else if (now - drawer.hoverSince >= Constants::AUTOHIDE_OPEN_DELAY) {
+			drawer.open = true;
+		}
 	} else if (inDrawer || drawer.keepOpen) {
 		drawer.leaveSince = -1.0;
 	} else if (drawer.leaveSince < 0.0) {
@@ -1313,10 +1545,11 @@ void FeatureListRenderer::RenderAutoHidePane(
 	drawer.progress = Util::Anim::Smooth(drawer.progress, target, Constants::AUTOHIDE_ANIM_SPEED);
 
 	if (drawer.progress <= 0.0f) {
-		// A thin grip on the edge hints that the list is there
+		// A thin grip on the edge hints that the list is there and brightens gently when hovered
 		const float grip = Constants::AUTOHIDE_GRIP_WIDTH * scale;
-		ImVec4 gripColor = Util::Colors::GetSecondary();
-		gripColor.w *= Constants::AUTOHIDE_GRIP_ALPHA;
+		const float gripHover = Util::Anim::Toggle(ImGui::GetID("##AutoHideGripHover"), inTrigger && !drawer.suppressHoverOpen);
+		ImVec4 gripColor = Util::Anim::Lerp(Util::Colors::GetSecondary(), Util::Colors::GetAccent(), gripHover);
+		gripColor.w *= std::lerp(Constants::AUTOHIDE_GRIP_ALPHA, 1.0f, gripHover);
 		ImGui::GetWindowDrawList()->AddRectFilled(areaMin, ImVec2(areaMin.x + grip, areaMin.y + avail.y), ImGui::GetColorU32(gripColor));
 		drawer.keepOpen = false;
 		return;

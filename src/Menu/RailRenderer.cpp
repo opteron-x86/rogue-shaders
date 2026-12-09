@@ -4,6 +4,7 @@
 #include <imgui_internal.h>
 
 #include <algorithm>
+#include <cmath>
 #include <format>
 #include <string>
 
@@ -53,9 +54,10 @@ namespace
 	/**
 	 * @brief A square icon button on the rail with the header's eased highlight. A real ImGui item, so keyboard and
 	 * gamepad navigation reach it.
+	 * @param outHovered Optional output set to whether the button is hovered this frame.
 	 * @return True when clicked.
 	 */
-	bool RailButton(const RailButtonSpec& spec, ImVec2 pos, float size)
+	bool RailButton(const RailButtonSpec& spec, ImVec2 pos, float size, bool* outHovered = nullptr)
 	{
 		ImGui::SetCursorScreenPos(pos);
 		bool clicked = false;
@@ -64,6 +66,8 @@ namespace
 			clicked = ImGui::InvisibleButton(spec.id, ImVec2(size, size));
 		}
 		const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+		if (outHovered)
+			*outHovered = hovered;
 		const bool held = ImGui::IsItemActive();
 		const ImRect rect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
 		auto* drawList = ImGui::GetWindowDrawList();
@@ -169,8 +173,26 @@ namespace RailRenderer
 		if (next({ .id = "##Home", .glyph = Icons::TI(MenuIcons::kHome), .tooltip = T("menu.header.home_tooltip", "Home"), .current = homeShown && !HomePageRenderer::IsAttentionFocused() }))
 			globals::menu->SelectFeatureMenu(std::string(MenuPageIds::kHome));
 
-		if (next({ .id = "##Features", .glyph = Icons::TI(ICON_TI_STACK_2), .tooltip = T("menu.rail.features_tooltip", "Features"), .current = FeatureListRenderer::IsFeatureShown() }))
-			FeatureListRenderer::RequestFeatures();
+		{
+			bool featuresHovered = false;
+			const bool clicked = RailButton(
+				{ .id = "##Features", .glyph = Icons::TI(ICON_TI_STACK_2), .tooltip = T("menu.rail.features_tooltip", "Features"), .current = FeatureListRenderer::IsFeatureShown() },
+				ImVec2(x, y), size, &featuresHovered);
+			y += size + gap;
+			FeatureListRenderer::NotifyRailFeaturesHovered(featuresHovered);
+			if (clicked) {
+				if (FeatureListRenderer::IsSidebarCollapsed()) {
+					if (FeatureListRenderer::IsFeatureShown()) {
+						FeatureListRenderer::ToggleSidebarFlyout();
+					} else {
+						FeatureListRenderer::RequestFeatures();
+						FeatureListRenderer::OpenSidebarFlyout();
+					}
+				} else {
+					FeatureListRenderer::RequestFeatures();
+				}
+			}
+		}
 
 		if (next({ .id = "##Presets", .glyph = Icons::TI(MenuIcons::kPresets), .tooltip = T("menu.rail.presets_tooltip", "Presets"), .current = FeatureListRenderer::IsPageOpen(MenuPageIds::kPresets) }))
 			FeatureListRenderer::RequestPage(MenuPageIds::kPresets);
@@ -201,6 +223,27 @@ namespace RailRenderer
 			                                      T("menu.features.cs_editor_needs_save", "Load a save to open the CS Editor");
 			if (next({ .id = "##CSEditor", .glyph = Icons::TI(MenuIcons::kCSEditor), .tooltip = tooltip, .disabled = !canOpenEditor }))
 				CSEditor::OpenEditorWindow();
+		}
+
+		// Subtle divider separating navigation pages from the sidebar collapse/expand control
+		{
+			const float dividerY = std::floor(y) + 0.5f;
+			ImVec4 divider = ImGui::GetStyleColorVec4(ImGuiCol_Separator);
+			divider.w *= Constants::RAIL_DIVIDER_ALPHA;
+			ImGui::GetWindowDrawList()->AddLine(ImVec2(x + pad * 0.5f, dividerY), ImVec2(x + size - pad * 0.5f, dividerY), ImGui::GetColorU32(divider), 1.0f);
+			y += gap;
+		}
+		{
+			const bool settingsOpen = FeatureListRenderer::IsPageOpen(MenuPageIds::kSettings);
+			const bool collapsed = FeatureListRenderer::IsSidebarCollapsed() && !settingsOpen;
+			const char* tooltip = settingsOpen ? T("menu.rail.sidebar_pinned_settings", "Settings keeps the section list open") :
+			                      collapsed    ? T("menu.rail.expand_sidebar", "Expand feature list") :
+			                                     T("menu.rail.collapse_sidebar", "Collapse feature list");
+			if (next({ .id = "##SidebarToggle",
+					.glyph = Icons::TI(collapsed ? ICON_TI_LAYOUT_SIDEBAR_LEFT_EXPAND : ICON_TI_LAYOUT_SIDEBAR_LEFT_COLLAPSE),
+					.tooltip = tooltip,
+					.disabled = settingsOpen }))
+				FeatureListRenderer::ToggleSidebarCollapsed();
 		}
 
 		// Foot of the rail, from the bottom up: Settings, Restore Saved Settings, Clear Shader Cache
