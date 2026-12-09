@@ -1,0 +1,152 @@
+name: "Build: Rogue Shaders (MSVC)"
+
+on:
+    workflow_dispatch:
+        inputs:
+            cmake_preset:
+                description: "ALL = shipping LTCG + full PDB + AIO archive; PR = faster no-LTCG build"
+                type: choice
+                default: ALL
+                options:
+                    - ALL
+                    - PR
+            run_shader_validation:
+                description: "Also run full FXC shader validation"
+                type: boolean
+                default: false
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: true
+
+jobs:
+    msvc-build:
+        name: Build Rogue Shaders (MSVC ${{ inputs.cmake_preset || 'ALL' }})
+        runs-on: windows-2025
+        permissions:
+            contents: read
+        steps:
+            - name: Checkout code
+              uses: actions/checkout@v6
+              with:
+                  submodules: recursive
+                  persist-credentials: false
+
+            - name: Setup Build Environment
+              uses: ./.github/actions/setup-build-environment
+              with:
+                  cache-key-suffix: "rogue-msvc-${{ inputs.cmake_preset || 'ALL' }}"
+                  cmake-preset: ${{ inputs.cmake_preset || 'ALL' }}
+                  build-dir: "build/${{ inputs.cmake_preset || 'ALL' }}"
+
+            - name: Build using run-cmake
+              uses: lukka/run-cmake@v10
+              with:
+                  configurePreset: ${{ inputs.cmake_preset || 'ALL' }}
+                  buildPreset: ${{ inputs.cmake_preset || 'ALL' }}
+
+            - name: Verify MSVC DLL, PE imports & SHA-256
+              shell: pwsh
+              env:
+                  CMAKE_PRESET: ${{ inputs.cmake_preset || 'ALL' }}
+              run: |
+                  $ErrorActionPreference = 'Stop'
+                  $preset = if ($env:CMAKE_PRESET) { $env:CMAKE_PRESET } else { 'ALL' }
+                  $releaseDir = Join-Path "build/$preset" "Release"
+
+                  $dll = $null
+                  if (Test-Path (Join-Path $releaseDir "CommunityShaders.dll")) {
+                      $dll = Get-Item (Join-Path $releaseDir "CommunityShaders.dll")
+                  } else {
+                      $dll = Get-ChildItem -Path "build" -Filter "CommunityShaders.dll" -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
+                  }
+                  if (-not $dll) {
+                      throw "CommunityShaders.dll not found under build/$preset/Release or build/"
+                  }
+
+                  $pdb = $null
+                  if (Test-Path (Join-Path $dll.DirectoryName "CommunityShaders.pdb")) {
+                      $pdb = Get-Item (Join-Path $dll.DirectoryName "CommunityShaders.pdb")
+                  } else {
+                      $pdb = Get-ChildItem -Path "build" -Filter "CommunityShaders.pdb" -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
+                  }
+
+                  $stageDir = "staging-dll"
+                  New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+                  Copy-Item -Path $dll.FullName -Destination (Join-Path $stageDir $dll.Name) -Force
+                  if ($pdb) {
+                      Copy-Item -Path $pdb.FullName -Destination (Join-Path $stageDir $pdb.Name) -Force
+                  } else {
+                      Write-Warning "CommunityShaders.pdb not found"
+                  }
+
+                  $hashObj = Get-FileHash -Path $dll.FullName -Algorithm SHA256
+                  $sizeMB = [Math]::Round($dll.Length / 1MB, 2)
+                  Write-Host "DLL: $($dll.FullName) ($sizeMB MB, $($dll.Length) bytes)"
+                  Write-Host "SHA-256: $($hashObj.Hash)"
+                  "$($hashObj.Hash.ToLowerInvariant())  $($dll.Name)" | Out-File -FilePath (Join-Path $stageDir "sha256.txt") -Encoding UTF8
+
+                  $importsPath = Join-Path $stageDir "imports.txt"
+                  & dumpbin /IMPORTS $dll.FullName | Out-File -FilePath $importsPath -Encoding UTF8
+                  if ($LASTEXITCODE -ne 0) {
+                      throw "dumpbin /IMPORTS failed with exit code $LASTEXITCODE"
+                  }
+
+                  $importsText = Get-Content -Path $importsPath -Raw
+                  $dllMatches = [regex]::Matches($importsText, '(?im)^\s{4}([A-Za-z0-9._-]+\.dll)\s*$')
+                  $importedDlls = $dllMatches | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
+                  Write-Host "Imported DLLs ($($importedDlls.Count)):"
+                  $importedDlls | ForEach-Object { Write-Host "  - $_" }
+
+                  $forbidden = $importedDlls | Where-Object { $_ -match '^(?i)(WS2_32|WINHTTP|WININET)\.dll$' }
+                  if ($forbidden) {
+                      throw "Forbidden networking PE import(s) detected: $($forbidden -join ', ')"
+                  }
+                  Write-Host "PE import check PASSED (zero WS2_32 / WINHTTP / WININET imports)."
+
+                  $asciiText = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($dll.FullName))
+                  $csAttrCount = ([regex]::Matches($asciiText, 'Community Shaders')).Count
+                  Write-Host "Embedded 'Community Shaders' GPL-3.0 attribution strings: $csAttrCount"
+                  if ($csAttrCount -lt 1) {
+                      throw "Missing required 'Community Shaders' GPL-3.0 attribution string in compiled DLL!"
+                  }
+
+                  if (Test-Path "dist") {
+                      $archives = Get-ChildItem -Path "dist" -File | Where-Object { $_.Extension -in @('.7z', '.zip') }
+                      if ($archives) {
+                          Write-Host "Archives in dist/ ($($archives.Count)):"
+                          $archives | ForEach-Object { Write-Host "  - $($_.Name) ($([Math]::Round($_.Length / 1MB, 2)) MB)" }
+                      } else {
+                          Write-Host "dist/ exists but contains no .7z/.zip archives."
+                      }
+                  } else {
+                      Write-Host "dist/ directory not produced for preset $preset."
+                  }
+
+            - name: Upload MSVC DLL & PDB artifact
+              uses: actions/upload-artifact@v7
+              with:
+                  name: rogue-shaders-dll-msvc-${{ inputs.cmake_preset || 'ALL' }}
+                  path: staging-dll/
+                  retention-days: 30
+
+            - name: Upload dist archives artifact
+              uses: actions/upload-artifact@v7
+              with:
+                  name: rogue-shaders-dist-msvc-${{ inputs.cmake_preset || 'ALL' }}
+                  path: dist/
+                  if-no-files-found: ignore
+                  retention-days: 30
+
+    shader-validation:
+        name: Validate HLSL Shaders
+        if: ${{ inputs.run_shader_validation }}
+        uses: ./.github/workflows/_shared-build.yaml
+        with:
+            run-cpp: false
+            run-shader-validation: true
+            ref: ${{ github.sha }}
+            repository: ${{ github.repository }}
