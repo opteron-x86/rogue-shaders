@@ -9,24 +9,49 @@
 
 #if defined(ADAPTIVE_VRS)
 #	include "AdaptiveVRS/AdaptiveVRS.hlsli"
-#else
-// Local FP16 narrowing fallbacks so TraceCascade compiles standalone when Adaptive VRS is absent.
-typedef min16float vrs_half;
-typedef min16float3 vrs_half3;
+#endif
 
-namespace AdaptiveVRS
+// Respect ADAPTIVE_VRS_DISABLE_FP16 on both standalone and Adaptive VRS builds so toggling
+// AdaptiveVRS::settings.EnableFP16FastPath switches radiance accumulation between FP16 and FP32.
+#if defined(ADAPTIVE_VRS_DISABLE_FP16)
+typedef float rc_half;
+typedef float3 rc_half3;
+
+rc_half RcToHalf(float v)
 {
-	static const float kMaxFiniteFP16 = 65000.0;
+	return v;
+}
 
-	vrs_half ToHalf(float v)
-	{
-		return vrs_half(clamp(v, -kMaxFiniteFP16, kMaxFiniteFP16));
-	}
+rc_half3 RcToHalf3(float3 v)
+{
+	return v;
+}
+#elif defined(ADAPTIVE_VRS)
+typedef vrs_half rc_half;
+typedef vrs_half3 rc_half3;
 
-	vrs_half3 ToHalf3(float3 v)
-	{
-		return vrs_half3(clamp(v, -kMaxFiniteFP16, kMaxFiniteFP16));
-	}
+rc_half RcToHalf(float v)
+{
+	return AdaptiveVRS::ToHalf(v);
+}
+
+rc_half3 RcToHalf3(float3 v)
+{
+	return AdaptiveVRS::ToHalf3(v);
+}
+#else
+typedef min16float rc_half;
+typedef min16float3 rc_half3;
+static const float kMaxFiniteFP16 = 65000.0;
+
+rc_half RcToHalf(float v)
+{
+	return rc_half(clamp(v, -kMaxFiniteFP16, kMaxFiniteFP16));
+}
+
+rc_half3 RcToHalf3(float3 v)
+{
+	return rc_half3(clamp(v, -kMaxFiniteFP16, kMaxFiniteFP16));
 }
 #endif
 
@@ -77,10 +102,10 @@ RWTexture2D<float4> OutCascadeAtlas : register(u0);  // rgb = linear radiance, a
 RWTexture2D<float> OutProbeDepth : register(u1);     // Standard-Z depth [0..1] per probe
 
 // Evaluates far-field sky / environment radiance when a ray escapes the outermost cascade.
-vrs_half3 EvaluateFarEnvironmentRadiance(float3 rayDirWS)
+rc_half3 EvaluateFarEnvironmentRadiance(float3 rayDirWS)
 {
 	const bool isInterior = SharedData::InInterior || SharedData::HideSky;
-	vrs_half3 result = vrs_half3(0.0, 0.0, 0.0);
+	rc_half3 result = rc_half3(0.0, 0.0, 0.0);
 	if (isInterior) {
 		float3 envColor = 0.0;
 #if defined(DYNAMIC_CUBEMAPS)
@@ -91,10 +116,10 @@ vrs_half3 EvaluateFarEnvironmentRadiance(float3 rayDirWS)
 		{
 			envColor = ColorManagement::SceneToLinear(Color::Ambient(max(0.0, SharedData::GetAmbient(rayDirWS))));
 		}
-		result = AdaptiveVRS::ToHalf3(RadianceCascades::CompressRadiance(envColor * InteriorFallbackWeight));
+		result = RcToHalf3(RadianceCascades::CompressRadiance(envColor * InteriorFallbackWeight));
 	} else {
 		// Exterior sky dome + subtle ground bounce below horizon
-		const vrs_half upMask = AdaptiveVRS::ToHalf(smoothstep(-0.15, 0.15, rayDirWS.z));
+		const rc_half upMask = RcToHalf(smoothstep(-0.15, 0.15, rayDirWS.z));
 		float3 skyColor = 0.0;
 #if defined(PHYSICAL_SKY)
 		if (EnablePhysicalSky != 0u) {
@@ -110,17 +135,17 @@ vrs_half3 EvaluateFarEnvironmentRadiance(float3 rayDirWS)
 			skyColor = ColorManagement::SceneToLinear(Color::Ambient(max(0.0, SharedData::GetAmbient(rayDirWS))));
 		}
 
-		vrs_half3 skyColorH = AdaptiveVRS::ToHalf3(skyColor);
-		vrs_half3 groundBounceH = AdaptiveVRS::ToHalf3(ColorManagement::SceneToLinear(Color::Ambient(max(0.0, SharedData::GetAmbient(float3(0.0, 0.0, 1.0))))) * 0.2);
-		vrs_half3 envH = lerp(groundBounceH, skyColorH, upMask) * AdaptiveVRS::ToHalf(SkyRadianceWeight);
-		result = AdaptiveVRS::ToHalf3(RadianceCascades::CompressRadiance(float3(envH)));
+		rc_half3 skyColorH = RcToHalf3(skyColor);
+		rc_half3 groundBounceH = RcToHalf3(ColorManagement::SceneToLinear(Color::Ambient(max(0.0, SharedData::GetAmbient(float3(0.0, 0.0, 1.0))))) * 0.2);
+		rc_half3 envH = lerp(groundBounceH, skyColorH, upMask) * RcToHalf(SkyRadianceWeight);
+		result = RcToHalf3(RadianceCascades::CompressRadiance(float3(envH)));
 	}
 	return result;
 }
 
 // Screen-space Hi-Z ray march over [tStart, tEnd] for near-field cascades.
 // All ray origins, directions, projections, Hi-Z coordinates, and depths remain strictly FP32;
-// radiance accumulation is safely promoted to min16float.
+// radiance accumulation is safely promoted to min16float unless ADAPTIVE_VRS_DISABLE_FP16 is set.
 void TraceNearFieldInterval(
 	float3 originWS,
 	float3 dirWS,
@@ -128,11 +153,11 @@ void TraceNearFieldInterval(
 	float tEnd,
 	uint cascadeIdx,
 	uint rayStepBudget,
-	out vrs_half3 outRadiance,
-	out vrs_half outTransmittance)
+	out rc_half3 outRadiance,
+	out rc_half outTransmittance)
 {
-	outRadiance = vrs_half3(0.0, 0.0, 0.0);
-	outTransmittance = vrs_half(1.0);
+	outRadiance = rc_half3(0.0, 0.0, 0.0);
+	outTransmittance = rc_half(1.0);
 
 	const float3 originVS = mul(FrameBuffer::CameraView, float4(originWS, 1.0)).xyz;
 	const float3 dirVS = mul((float3x3)FrameBuffer::CameraView, dirWS);
@@ -205,18 +230,18 @@ void TraceNearFieldInterval(
 		if (depthDiff > minDepthDiff && depthDiff < maxThick) {
 			int2 fullPx = clamp(int2(sampleScreen.xy * FrameDim), int2(0, 0), max(int2(FrameDim) - 1, int2(0, 0)));
 			float3 hitNormalVS = GBuffer::DecodeNormal(NormalRoughnessTexture.Load(int3(fullPx, 0)).xy);
-			vrs_half frontFacing = AdaptiveVRS::ToHalf(saturate(-dot(hitNormalVS, dirVS) * 0.75 + 0.25));
+			rc_half frontFacing = RcToHalf(saturate(-dot(hitNormalVS, dirVS) * 0.75 + 0.25));
 
-			vrs_half thickConfidence = AdaptiveVRS::ToHalf(1.0 - smoothstep(maxThick * 0.65, maxThick, depthDiff));
+			rc_half thickConfidence = RcToHalf(1.0 - smoothstep(maxThick * 0.65, maxThick, depthDiff));
 			float2 edgeDist = min(sampleScreen.xy, 1.0 - sampleScreen.xy);
-			vrs_half edgeFade = AdaptiveVRS::ToHalf(saturate(min(edgeDist.x, edgeDist.y) * 20.0));
-			vrs_half hitWeight = saturate(thickConfidence * edgeFade);
+			rc_half edgeFade = RcToHalf(saturate(min(edgeDist.x, edgeDist.y) * 20.0));
+			rc_half hitWeight = saturate(thickConfidence * edgeFade);
 
-			if (hitWeight > vrs_half(1e-3)) {
-				vrs_half3 hitRad = AdaptiveVRS::ToHalf3(RadiancePyramidTexture.SampleLevel(SamplerLinearClamp, sampleScreen.xy * frameScale, radianceMip));
-				vrs_half3 weightedHit = hitRad * (frontFacing * AdaptiveVRS::ToHalf(GIStrength));
-				outRadiance = AdaptiveVRS::ToHalf3(RadianceCascades::CompressRadiance(float3(weightedHit))) * hitWeight;
-				outTransmittance = vrs_half(1.0) - hitWeight;
+			if (hitWeight > rc_half(1e-3)) {
+				rc_half3 hitRad = RcToHalf3(RadiancePyramidTexture.SampleLevel(SamplerLinearClamp, sampleScreen.xy * frameScale, radianceMip));
+				rc_half3 weightedHit = hitRad * (frontFacing * RcToHalf(GIStrength));
+				outRadiance = RcToHalf3(RadianceCascades::CompressRadiance(float3(weightedHit))) * hitWeight;
+				outTransmittance = rc_half(1.0) - hitWeight;
 				return;
 			}
 		}
@@ -230,16 +255,16 @@ void TraceWorldFieldInterval(
 	float tStart,
 	float tEnd,
 	uint rayStepBudget,
-	out vrs_half3 outRadiance,
-	out vrs_half outTransmittance)
+	out rc_half3 outRadiance,
+	out rc_half outTransmittance)
 {
-	outRadiance = vrs_half3(0.0, 0.0, 0.0);
-	outTransmittance = vrs_half(1.0);
+	outRadiance = rc_half3(0.0, 0.0, 0.0);
+	outTransmittance = rc_half(1.0);
 
 	const bool isInterior = SharedData::InInterior || SharedData::HideSky;
 	const float3 sunDir = RadianceCascades::SafeNormalize(SharedData::DirLightDirection.xyz, float3(0.0, 0.0, 1.0));
-	const vrs_half3 sunColorH = AdaptiveVRS::ToHalf3(ColorManagement::SceneToLinear(max(SharedData::DirLightColor.rgb, 0.0)));
-	const vrs_half3 ambientFillH = AdaptiveVRS::ToHalf3(ColorManagement::SceneToLinear(Color::Ambient(max(0.0, SharedData::GetAmbient(float3(0.0, 0.0, 1.0))))));
+	const rc_half3 sunColorH = RcToHalf3(ColorManagement::SceneToLinear(max(SharedData::DirLightColor.rgb, 0.0)));
+	const rc_half3 ambientFillH = RcToHalf3(ColorManagement::SceneToLinear(Color::Ambient(max(0.0, SharedData::GetAmbient(float3(0.0, 0.0, 1.0))))));
 
 	// 1. Optional StreamLOD WorldSceneProxy: coarse proxy primitives + terrain heightfield intersection.
 	[branch] if (UseWorldSceneProxy != 0u && !isInterior)
@@ -268,12 +293,12 @@ void TraceWorldFieldInterval(
 			}
 
 			if (bestT <= tEnd) {
-				vrs_half ndotl = AdaptiveVRS::ToHalf(saturate(dot(bestNormal, sunDir)));
-				vrs_half3 proxyAlbedoH = AdaptiveVRS::ToHalf3(bestAlbedoEmissive.rgb);
-				vrs_half proxyEmissiveH = AdaptiveVRS::ToHalf(bestAlbedoEmissive.a);
-				vrs_half3 litProxyH = proxyAlbedoH * (sunColorH * (ndotl * vrs_half(Math::INV_PI)) + ambientFillH * vrs_half(0.5) + proxyEmissiveH);
-				outRadiance = AdaptiveVRS::ToHalf3(RadianceCascades::CompressRadiance(float3(litProxyH) * WorldProxyWeight * GIStrength));
-				outTransmittance = vrs_half(0.0);
+				rc_half ndotl = RcToHalf(saturate(dot(bestNormal, sunDir)));
+				rc_half3 proxyAlbedoH = RcToHalf3(bestAlbedoEmissive.rgb);
+				rc_half proxyEmissiveH = RcToHalf(bestAlbedoEmissive.a);
+				rc_half3 litProxyH = proxyAlbedoH * (sunColorH * (ndotl * rc_half(Math::INV_PI)) + ambientFillH * rc_half(0.5) + proxyEmissiveH);
+				outRadiance = RcToHalf3(RadianceCascades::CompressRadiance(float3(litProxyH) * WorldProxyWeight * GIStrength));
+				outTransmittance = rc_half(0.0);
 				return;
 			}
 		}
@@ -293,11 +318,11 @@ void TraceWorldFieldInterval(
 				float normH = WorldTerrainHeight.SampleLevel(SamplerLinearClamp, terrainUV, 0).x;
 				float terrainZ = lerp(TerrainHeightMinMax.x, TerrainHeightMinMax.y, normH);
 				if (sampleAbs.z <= terrainZ) {
-					vrs_half3 terrainAlbedoH = AdaptiveVRS::ToHalf3(max(WorldTerrainAlbedo.SampleLevel(SamplerLinearClamp, terrainUV, 0).rgb, 0.0));
-					vrs_half sunTerm = AdaptiveVRS::ToHalf(saturate(sunDir.z * 0.7 + 0.3));
-					vrs_half3 litTerrainH = terrainAlbedoH * (sunColorH * (sunTerm * vrs_half(Math::INV_PI)) + ambientFillH * vrs_half(0.5));
-					outRadiance = AdaptiveVRS::ToHalf3(RadianceCascades::CompressRadiance(float3(litTerrainH) * WorldProxyWeight * GIStrength));
-					outTransmittance = vrs_half(0.0);
+					rc_half3 terrainAlbedoH = RcToHalf3(max(WorldTerrainAlbedo.SampleLevel(SamplerLinearClamp, terrainUV, 0).rgb, 0.0));
+					rc_half sunTerm = RcToHalf(saturate(sunDir.z * 0.7 + 0.3));
+					rc_half3 litTerrainH = terrainAlbedoH * (sunColorH * (sunTerm * rc_half(Math::INV_PI)) + ambientFillH * rc_half(0.5));
+					outRadiance = RcToHalf3(RadianceCascades::CompressRadiance(float3(litTerrainH) * WorldProxyWeight * GIStrength));
+					outTransmittance = rc_half(0.0);
 					return;
 				}
 			}
@@ -326,10 +351,10 @@ void TraceWorldFieldInterval(
 
 		if (weightAccum > 0.0) {
 			float avgVis = visAccum / weightAccum;
-			vrs_half skyTrans = AdaptiveVRS::ToHalf(lerp(1.0, avgVis, saturate(SkylightingWeight)));
+			rc_half skyTrans = RcToHalf(lerp(1.0, avgVis, saturate(SkylightingWeight)));
 			// Occluded off-screen architecture contributes subtle bounced ambient fill proportional to occlusion.
-			vrs_half occludedFrac = saturate(vrs_half(1.0) - skyTrans);
-			outRadiance += AdaptiveVRS::ToHalf3(RadianceCascades::CompressRadiance(float3(ambientFillH) * (0.25 * float(occludedFrac) * GIStrength)));
+			rc_half occludedFrac = saturate(rc_half(1.0) - skyTrans);
+			outRadiance += RcToHalf3(RadianceCascades::CompressRadiance(float3(ambientFillH) * (0.25 * float(occludedFrac) * GIStrength)));
 			outTransmittance *= skyTrans;
 		}
 	}
@@ -385,8 +410,8 @@ void TraceWorldFieldInterval(
 	rayStepBudget = AdjustRayStepsForVRS(rayStepBudget, CascadeIndex, probeVrsRate);
 #endif
 
-	vrs_half3 radiance = vrs_half3(0.0, 0.0, 0.0);
-	vrs_half transmittance = vrs_half(1.0);
+	rc_half3 radiance = rc_half3(0.0, 0.0, 0.0);
+	rc_half transmittance = rc_half(1.0);
 
 	if (CascadeIndex < NearFieldCascades) {
 		TraceNearFieldInterval(originWS, dirWS, tStart, tEnd, CascadeIndex, rayStepBudget, radiance, transmittance);
@@ -395,7 +420,7 @@ void TraceWorldFieldInterval(
 	}
 
 	// Outermost cascade closes open rays with directional sky / interior environment radiance.
-	if (CascadeIndex == CascadeCount - 1u && transmittance > vrs_half(1e-4)) {
+	if (CascadeIndex == CascadeCount - 1u && transmittance > rc_half(1e-4)) {
 		radiance += transmittance * EvaluateFarEnvironmentRadiance(dirWS);
 	}
 

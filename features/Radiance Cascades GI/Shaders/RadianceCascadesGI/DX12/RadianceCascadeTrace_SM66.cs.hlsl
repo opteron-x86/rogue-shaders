@@ -107,7 +107,10 @@ RWTexture2D<float> OutProbeDepth : register(u1);     // Standard-Z depth [0..1] 
 SamplerState SamplerPointClamp : register(s0);
 SamplerState SamplerLinearClamp : register(s1);
 
-#if defined(DXC_NATIVE_FP16)
+#if defined(ADAPTIVE_VRS_DISABLE_FP16)
+typedef float rc_half;
+typedef float3 rc_half3;
+#elif defined(DXC_NATIVE_FP16)
 typedef float16_t rc_half;
 typedef float16_t3 rc_half3;
 #else
@@ -118,16 +121,26 @@ typedef min16float3 rc_half3;
 static const float kFirstPersonZ = 18.0;
 static const float kSkyDepthEpsilon = 1e-6;
 static const float kMaxBounceLuminance = 24.0;
+#if !defined(ADAPTIVE_VRS_DISABLE_FP16)
 static const float kMaxFiniteFP16 = 65000.0;
+#endif
 
 rc_half ToHalf(float v)
 {
+#if defined(ADAPTIVE_VRS_DISABLE_FP16)
+	return v;
+#else
 	return rc_half(clamp(v, -kMaxFiniteFP16, kMaxFiniteFP16));
+#endif
 }
 
 rc_half3 ToHalf3(float3 v)
 {
+#if defined(ADAPTIVE_VRS_DISABLE_FP16)
+	return v;
+#else
 	return rc_half3(clamp(v, -kMaxFiniteFP16, kMaxFiniteFP16));
+#endif
 }
 
 #if defined(ADAPTIVE_VRS)
