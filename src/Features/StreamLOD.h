@@ -110,9 +110,10 @@ public:
 		float ImpostorAlphaCutoff = 0.35f;
 		float ImpostorParallaxStrength = 0.65f;
 		float ImpostorFadeInSeconds = 0.35f;
-		float ActiveCellFadeSeconds = 0.35f;  // Smooth screen-door fade-out across 5x5 cell handoff (0 = instant)
-		float TreeBrightness = 1.0f;          // Zero-fetch tree albedo brightness multiplier (0.10..3.00)
-		float TreeGamma = 1.0f;               // Zero-fetch tree albedo gamma exponent (0.10..3.00)
+		float ActiveCellFadeSeconds = 0.35f;   // Smooth screen-door fade-out across 5x5 cell handoff (0 = instant)
+		float TreeBrightness = 1.0f;           // Zero-fetch tree albedo brightness multiplier (0.10..3.00)
+		float TreeGamma = 1.0f;                // Zero-fetch tree albedo gamma exponent (0.10..3.00)
+		bool ApplyTreeBrightnessTo3D = false;  // Opt-in: also apply TreeBrightness/TreeGamma to near 3D trees
 
 		// Milestone 1b — Tier-0 Near-Ring 3D Tree Mesh LOD (5-12 cells)
 		bool EnableTree3DMeshes = true;
@@ -333,7 +334,7 @@ private:
 		int32_t activeGridOriginX = 0;
 		int32_t activeGridOriginY = 0;
 		uint32_t activeGridLength = 0u;
-		uint32_t flags = 0u;                                 // bit 0 = reverseZ, bit 1 = inReflection, bit 2 = eyeRight (VR stereo)
+		uint32_t flags = 0u;                                 // bit 0 = reverseZ, bit 1 = inReflection, bit 2 = eyeRight (VR stereo), bit 3 = applyTree3DBrightnessGamma
 		float impostorTuning[4]{};                           // x = alphaCutoff, y = parallaxStrength, z = fadeInSeconds, w = sheetResolution
 		float crossFadeParams[4]{ 0.0f, 0.0f, 0.0f, 1.0f };  // x = fadeStart, y = invFadeWidth (0=off), z = fadeEnd, w = treeBrightness
 		float currentTimer = 0.0f;

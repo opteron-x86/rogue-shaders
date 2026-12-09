@@ -37,7 +37,7 @@ cbuffer RenderParams : register(b0)
 	float4 FogParam;              // x = near/(far-near), y = 1/(far-near), z = fogPower, w = fogMax
 	int2 ActiveGridOrigin;
 	uint ActiveGridLength;
-	uint RenderFlags;        // bit 0 = reverseZ, bit 1 = inReflection
+	uint RenderFlags;        // bit 0 = reverseZ, bit 1 = inReflection, bit 2 = eyeRight (VR stereo), bit 3 = applyTree3DBrightnessGamma
 	float4 ImpostorTuning;   // x = alphaCutoff, y = parallaxStrength, z = fadeInDuration, w = sheetResolution
 	float4 CrossFadeParams;  // x = fadeStart, y = invFadeWidth (0 if disabled), z = fadeEnd, w = treeBrightness
 	float CurrentTimer;
@@ -411,8 +411,10 @@ PS_OUTPUT main(VS_OUTPUT input, bool isFrontFace : SV_IsFrontFace)
 	float3 baseAlbedo = StreamLODHost::AlbedoToWorking(rawAlbedo) * ao;
 
 	const bool debugCellMode = (FogFarColorAndDebug.w > 0.5f);
+	const bool applyTree3DBrightnessGamma = (RenderFlags & 8u) != 0u;
 	const float2 treeBrightnessGamma = float2(CrossFadeParams.w, TreeGamma);
-	if (!debugCellMode && (abs(treeBrightnessGamma.x - 1.0f) > 1e-4f || abs(treeBrightnessGamma.y - 1.0f) > 1e-4f)) {
+	if (!debugCellMode && applyTree3DBrightnessGamma &&
+		(abs(treeBrightnessGamma.x - 1.0f) > 1e-4f || abs(treeBrightnessGamma.y - 1.0f) > 1e-4f)) {
 		baseAlbedo = pow(max(abs(baseAlbedo), float3(1e-5f, 1e-5f, 1e-5f)), max(treeBrightnessGamma.y, 0.01f)) * treeBrightnessGamma.x;
 	}
 

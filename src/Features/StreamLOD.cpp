@@ -42,6 +42,7 @@ inline void to_json(nlohmann::json& j, const StreamLOD::Settings& s)
 		{ "ActiveCellFadeSeconds", s.ActiveCellFadeSeconds },
 		{ "TreeBrightness", s.TreeBrightness },
 		{ "TreeGamma", s.TreeGamma },
+		{ "ApplyTreeBrightnessTo3D", s.ApplyTreeBrightnessTo3D },
 		{ "EnableTree3DMeshes", s.EnableTree3DMeshes },
 		{ "Tree3DMaxDistance", s.Tree3DMaxDistance },
 		{ "Tree3DFadeWidth", s.Tree3DFadeWidth },
@@ -165,6 +166,7 @@ inline void from_json(const nlohmann::json& j, StreamLOD::Settings& s)
 	read("ActiveCellFadeSeconds", s.ActiveCellFadeSeconds, def.ActiveCellFadeSeconds);
 	read("TreeBrightness", s.TreeBrightness, def.TreeBrightness);
 	read("TreeGamma", s.TreeGamma, def.TreeGamma);
+	read("ApplyTreeBrightnessTo3D", s.ApplyTreeBrightnessTo3D, def.ApplyTreeBrightnessTo3D);
 	read("EnableTree3DMeshes", s.EnableTree3DMeshes, def.EnableTree3DMeshes);
 	read("Tree3DMaxDistance", s.Tree3DMaxDistance, def.Tree3DMaxDistance);
 	read("Tree3DFadeWidth", s.Tree3DFadeWidth, def.Tree3DFadeWidth);
@@ -253,6 +255,7 @@ namespace
 {
 	constexpr uint32_t kRenderFlagReverseZ = 1u << 0;
 	constexpr uint32_t kRenderFlagInReflection = 1u << 1;
+	constexpr uint32_t kRenderFlagTree3DBrightnessGamma = 1u << 3;
 	constexpr uint32_t kEnableParentPollIntervalFrames = 15u;
 	constexpr uint32_t kAutotestPollIntervalFrames = 15u;
 
@@ -1562,12 +1565,20 @@ void StreamLOD::DrawTreesTab()
 	ImGui::SliderFloat(T(TKEY("tree_brightness"), "Tree Brightness"), &settings.TreeBrightness, 0.10f, 3.00f, "%.2f");
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("tree_brightness_tooltip"),
-							  "Adjusts brightness of Dynamic LOD distant trees (both near 3D meshes and far impostors/surfels) to match nearby loaded trees. 1.00 = neutral."));
+							  "Adjusts brightness of Dynamic LOD distant tree impostors/surfels (and optionally near 3D trees) to match nearby loaded trees. 1.00 = neutral."));
 	}
 	ImGui::SliderFloat(T(TKEY("tree_gamma"), "Tree Gamma"), &settings.TreeGamma, 0.10f, 3.00f, "%.2f");
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("tree_gamma_tooltip"),
-							  "Adjusts the gamma curve of Dynamic LOD distant trees (both near 3D meshes and far impostors/surfels). Lower values lift dark foliage; 1.00 = neutral."));
+							  "Adjusts the gamma curve of Dynamic LOD distant tree impostors/surfels (and optionally near 3D trees). Lower values lift dark foliage; 1.00 = neutral."));
+	}
+	ImGui::EndDisabled();
+
+	ImGui::BeginDisabled(!settings.EnableTree3DMeshes);
+	ImGui::Checkbox(T(TKEY("apply_tree_brightness_to_3d"), "Apply to Near 3D Trees"), &settings.ApplyTreeBrightnessTo3D);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("%s", T(TKEY("apply_tree_brightness_to_3d_tooltip"),
+							  "Also applies Tree Brightness and Tree Gamma to Dynamic LOD near 3D tree meshes. Off by default since near 3D trees use full textures and usually match active-cell trees."));
 	}
 	ImGui::EndDisabled();
 
@@ -4847,7 +4858,8 @@ void StreamLOD::RenderWorldMapPass(
 	rcb.fogParam[1] = fog.fogParam[1];
 	rcb.fogParam[2] = fog.fogParam[2];
 	rcb.fogParam[3] = fog.fogParam[3];
-	rcb.flags = reverseZ ? kRenderFlagReverseZ : 0u;
+	rcb.flags = (reverseZ ? kRenderFlagReverseZ : 0u) |
+	            (settings.ApplyTreeBrightnessTo3D ? kRenderFlagTree3DBrightnessGamma : 0u);
 	rcb.crossFadeParams[3] = settings.TreeBrightness;
 	rcb.currentTimer = globals::state ? globals::state->timer : 0.0f;
 	rcb.ditherFrameCount = globals::state ? globals::state->frameCount : 0u;
@@ -5553,7 +5565,8 @@ void StreamLOD::RenderWorldPass(
 		terrainRcb.activeGridOriginX = terrainCullGrid.originCellX;
 		terrainRcb.activeGridOriginY = terrainCullGrid.originCellY;
 		terrainRcb.activeGridLength = terrainCullGrid.gridLength;
-		terrainRcb.flags = reverseZ ? kRenderFlagReverseZ : 0u;
+		terrainRcb.flags = (reverseZ ? kRenderFlagReverseZ : 0u) |
+		                   (settings.ApplyTreeBrightnessTo3D ? kRenderFlagTree3DBrightnessGamma : 0u);
 		terrainRcb.crossFadeParams[3] = settings.TreeBrightness;
 		terrainRcb.currentTimer = passTimer;
 		terrainRcb.ditherFrameCount = passDitherFrame;
@@ -5832,7 +5845,8 @@ void StreamLOD::RenderWorldPass(
 		rcb.activeGridOriginY = rcbGrid.originCellY;
 		rcb.activeGridLength = rcbGrid.gridLength;
 		rcb.flags = (reverseZ ? kRenderFlagReverseZ : 0u) |
-		            ((passKind == TreePassKind::Reflections) ? kRenderFlagInReflection : 0u);
+		            ((passKind == TreePassKind::Reflections) ? kRenderFlagInReflection : 0u) |
+		            (settings.ApplyTreeBrightnessTo3D ? kRenderFlagTree3DBrightnessGamma : 0u);
 		rcb.impostorTuning[0] = settings.ImpostorAlphaCutoff;
 		rcb.impostorTuning[1] = settings.ImpostorParallaxStrength;
 		rcb.impostorTuning[2] = settings.ImpostorFadeInSeconds;
@@ -6342,7 +6356,9 @@ void StreamLOD::RenderTestScenePass(
 		rcb.activeGridOriginX = activeCells.originCellX;
 		rcb.activeGridOriginY = activeCells.originCellY;
 		rcb.activeGridLength = activeCells.gridLength;
-		rcb.flags = (reverseZ ? kRenderFlagReverseZ : 0u) | (deferredPass ? 0u : kRenderFlagInReflection);
+		rcb.flags = (reverseZ ? kRenderFlagReverseZ : 0u) |
+		            (deferredPass ? 0u : kRenderFlagInReflection) |
+		            (settings.ApplyTreeBrightnessTo3D ? kRenderFlagTree3DBrightnessGamma : 0u);
 		rcb.crossFadeParams[3] = settings.TreeBrightness;
 		rcb.previousTimer = previousTimer_;
 		rcb.treeGamma = settings.TreeGamma;
