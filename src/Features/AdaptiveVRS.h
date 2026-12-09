@@ -39,7 +39,6 @@ public:
 	virtual inline std::string GetShortName() override { return "AdaptiveVRS"; }
 	virtual inline std::string_view GetShaderDefineName() override { return "ADAPTIVE_VRS"; }
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kDisplay; }
-	virtual bool IsCore() const override { return true; }
 
 	/** @brief Returns a localized description and key feature bullets for the feature summary panel. */
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
@@ -121,7 +120,7 @@ public:
 
 	struct Settings
 	{
-		bool Enabled = true;
+		bool Enabled = false;
 		float MotionThreshold = 2.5f;     ///< Screen-space pixels/frame required for directional 2x1 / 1x2 coarsening
 		float ContrastThreshold = 0.04f;  ///< Max perceptual log-luminance standard deviation allowed in coarse tiles
 		bool Allow2x2 = true;             ///< Permits 2x2 tiles only on fast motion, distant fog/sky, or flat low-contrast diffuse
@@ -190,7 +189,7 @@ private:
 	uint32_t stagingWriteIdx = 0u;
 	uint32_t stagingFramesQueued = 0u;
 	bool debugSectionOpenThisFrame = false;
-	bool prevEnabled = true;
+	bool prevEnabled = false;
 	std::atomic<bool> lastMaskValid{ false };
 	std::atomic<bool> pendingGameReset{ false };
 	TileStats tileStats{};

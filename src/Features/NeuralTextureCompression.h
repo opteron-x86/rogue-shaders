@@ -64,7 +64,7 @@ public:
 
 	struct Settings
 	{
-		bool Enabled = true;
+		bool Enabled = false;
 		bool PreferLibNTC = true;
 		bool PreferDX12Compute = true;
 		bool EnableTruePBRHook = true;
