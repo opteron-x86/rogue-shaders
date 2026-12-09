@@ -10,6 +10,7 @@
 #include <detours/detours.h>
 #include <imgui.h>
 
+#include "Menu/PropertyRows.h"
 #include "SceneSettingsCatalog.generated.h"
 #include "SceneWidgetBinding.h"
 #include "Utils/UIAnim.h"
@@ -52,9 +53,13 @@ namespace
 	auto* RealComboZeroSeparated = static_cast<bool (*)(const char*, int*, const char*, int)>(
 		&ImGui::Combo);
 	auto* RealRadioButton = static_cast<bool (*)(const char*, int*, int)>(&ImGui::RadioButton);
+	// Layout only, for PropertyRows: a SameLine after a row continues its line, and section titles restyle.
+	auto* RealSameLine = &ImGui::SameLine;
+	auto* RealSeparatorText = &ImGui::SeparatorText;
 
 	// ImGui delegates between entry points we also detour (SliderFloat -> SliderScalar,
-	// ColorEdit3 -> ColorEdit4), and the gutter toggle is itself a Checkbox: only the outermost binds.
+	// ColorEdit3 -> ColorEdit4), and the gutter toggle is itself a Checkbox: only the outermost
+	// binds or lays out a row.
 	bool insideInterceptedCall = false;
 
 	/** @brief RAII scope that sets insideInterceptedCall. */
@@ -67,10 +72,12 @@ namespace
 		InterceptedCall& operator=(const InterceptedCall&) = delete;
 	};
 
-	/** @brief True when armed and not nested inside another intercepted call. */
+	/** @brief True when the scene binding or the property row layout is armed and the call is not nested inside
+	 *  another intercepted call. With only the layout armed, the binding's guard finds no armed context, resolves
+	 *  Unsupported and passes the value and the result straight through. */
 	bool ShouldIntercept()
 	{
-		return armed && !insideInterceptedCall;
+		return (armed || PropertyRows::IsArmed()) && !insideInterceptedCall;
 	}
 }
 
@@ -91,20 +98,24 @@ namespace
 		if (!ShouldIntercept())
 			return RealSliderFloat(label, v, vMin, vMax, format, flags);
 		InterceptedCall interceptedCall;
+		// The row comes first, so a scene gutter lands between its label and its control
+		PropertyRows::Row row(label, PropertyRows::Kind::Frame);
 		SceneWidgetBinding::Guard guard(label, SceneWidgetBinding::Value::Float(v));
-		return guard.Finish(RealSliderFloat(label, guard.Float(), vMin, vMax, format, flags));
+		return guard.Finish(row.Control([&] { return RealSliderFloat(label, guard.Float(), vMin, vMax, format, flags); }));
 	}
 
 	SceneWidgetBinding::Value MakeScalarValue(float* a_v) { return SceneWidgetBinding::Value::Float(a_v); }
 	SceneWidgetBinding::Value MakeScalarValue(int* a_v) { return SceneWidgetBinding::Value::Int(a_v); }
 
-	/** @brief Binds a one-value float or int control; the scalar widgets differ only in trailing args. */
+	/** @brief Binds a one-value float or int control; the scalar widgets differ only in trailing args.
+	 *  @param a_kind How a property row lays it out; Kind::None for custom controls. */
 	template <typename T, typename Real, typename... Args>
-	bool InterceptScalar(Real a_real, const char* a_label, T* a_v, Args... a_args)
+	bool InterceptScalar(PropertyRows::Kind a_kind, Real a_real, const char* a_label, T* a_v, Args... a_args)
 	{
 		InterceptedCall interceptedCall;
+		PropertyRows::Row row(a_label, a_kind);
 		SceneWidgetBinding::Guard guard(a_label, MakeScalarValue(a_v));
-		return guard.Finish(a_real(a_label, static_cast<T*>(guard.Raw()), a_args...));
+		return guard.Finish(row.Control([&] { return a_real(a_label, static_cast<T*>(guard.Raw()), a_args...); }));
 	}
 
 	bool DetouredDragFloat(const char* label, float* v, float speed, float vMin, float vMax,
@@ -112,7 +123,7 @@ namespace
 	{
 		if (!ShouldIntercept())
 			return RealDragFloat(label, v, speed, vMin, vMax, format, flags);
-		return InterceptScalar(RealDragFloat, label, v, speed, vMin, vMax, format, flags);
+		return InterceptScalar(PropertyRows::Kind::Frame, RealDragFloat, label, v, speed, vMin, vMax, format, flags);
 	}
 
 	bool DetouredInputFloat(const char* label, float* v, float step, float stepFast, const char* format,
@@ -120,14 +131,14 @@ namespace
 	{
 		if (!ShouldIntercept())
 			return RealInputFloat(label, v, step, stepFast, format, flags);
-		return InterceptScalar(RealInputFloat, label, v, step, stepFast, format, flags);
+		return InterceptScalar(PropertyRows::Kind::Frame, RealInputFloat, label, v, step, stepFast, format, flags);
 	}
 
 	bool DetouredInputInt(const char* label, int* v, int step, int stepFast, ImGuiInputTextFlags flags)
 	{
 		if (!ShouldIntercept())
 			return RealInputInt(label, v, step, stepFast, flags);
-		return InterceptScalar(RealInputInt, label, v, step, stepFast, flags);
+		return InterceptScalar(PropertyRows::Kind::Frame, RealInputInt, label, v, step, stepFast, flags);
 	}
 
 	/** @brief Binds an N-component float control; the vector widgets differ only in N and trailing args. */
@@ -136,8 +147,9 @@ namespace
 	{
 		static_assert(ComponentCount <= SceneWidgetBinding::Value::kMaxComponents);
 		InterceptedCall interceptedCall;
+		PropertyRows::Row row(a_label, PropertyRows::Kind::Frame);
 		SceneWidgetBinding::Guard guard(a_label, SceneWidgetBinding::Value::FloatVector(a_v, ComponentCount));
-		return guard.Finish(a_real(a_label, guard.Float(), a_args...));
+		return guard.Finish(row.Control([&] { return a_real(a_label, guard.Float(), a_args...); }));
 	}
 
 	bool DetouredSliderFloat2(const char* label, float v[2], float vMin, float vMax,
@@ -208,8 +220,9 @@ namespace
 		if (!ShouldIntercept())
 			return RealSliderInt(label, v, vMin, vMax, format, flags);
 		InterceptedCall interceptedCall;
+		PropertyRows::Row row(label, PropertyRows::Kind::Frame);
 		SceneWidgetBinding::Guard guard(label, SceneWidgetBinding::Value::Int(v));
-		return guard.Finish(RealSliderInt(label, guard.Int(), vMin, vMax, format, flags));
+		return guard.Finish(row.Control([&] { return RealSliderInt(label, guard.Int(), vMin, vMax, format, flags); }));
 	}
 
 	bool DetouredSliderScalar(const char* label, ImGuiDataType dataType, void* data,
@@ -219,8 +232,11 @@ namespace
 		if (!ShouldIntercept())
 			return Util::Anim::EasedSliderScalar(RealSliderScalar, label, dataType, data, min, max, format, flags);
 		InterceptedCall interceptedCall;
+		PropertyRows::Row row(label, PropertyRows::Kind::Frame);
 		SceneWidgetBinding::Guard guard(label, SceneWidgetBinding::Value::Scalar(data, dataType));
-		return guard.Finish(Util::Anim::EasedSliderScalar(RealSliderScalar, label, dataType, guard.Raw(), min, max, format, flags));
+		return guard.Finish(row.Control([&] {
+			return Util::Anim::EasedSliderScalar(RealSliderScalar, label, dataType, guard.Raw(), min, max, format, flags);
+		}));
 	}
 
 	bool DetouredInputScalar(const char* label, ImGuiDataType dataType, void* data,
@@ -229,8 +245,9 @@ namespace
 		if (!ShouldIntercept())
 			return RealInputScalar(label, dataType, data, step, stepFast, format, flags);
 		InterceptedCall interceptedCall;
+		PropertyRows::Row row(label, PropertyRows::Kind::Frame);
 		SceneWidgetBinding::Guard guard(label, SceneWidgetBinding::Value::Scalar(data, dataType));
-		return guard.Finish(RealInputScalar(label, dataType, guard.Raw(), step, stepFast, format, flags));
+		return guard.Finish(row.Control([&] { return RealInputScalar(label, dataType, guard.Raw(), step, stepFast, format, flags); }));
 	}
 
 	bool DetouredSliderAngle(const char* label, float* radians, float degreesMin, float degreesMax,
@@ -239,18 +256,21 @@ namespace
 		if (!ShouldIntercept())
 			return RealSliderAngle(label, radians, degreesMin, degreesMax, format, flags);
 		InterceptedCall interceptedCall;
+		PropertyRows::Row row(label, PropertyRows::Kind::Frame);
 		SceneWidgetBinding::Guard guard(label, SceneWidgetBinding::Value::Float(radians));
-		return guard.Finish(RealSliderAngle(label, guard.Float(), degreesMin, degreesMax, format, flags));
+		return guard.Finish(row.Control([&] { return RealSliderAngle(label, guard.Float(), degreesMin, degreesMax, format, flags); }));
 	}
 
 	bool DetouredCheckbox(const char* label, bool* v)
 	{
-		// Every checkbox ends here, so the check mark's fade applies to all of them, bound or not
+		// Every checkbox ends here, so the check mark's fade applies to all of them, bound or not; a property row
+		// draws a switch in its place
 		if (!ShouldIntercept())
 			return Util::Anim::EasedCheckbox(RealCheckbox, label, v);
 		InterceptedCall interceptedCall;
+		PropertyRows::Row row(label, PropertyRows::Kind::Switch);
 		SceneWidgetBinding::Guard guard(label, SceneWidgetBinding::Value::Bool(v));
-		return guard.Finish(Util::Anim::EasedCheckbox(RealCheckbox, label, guard.Bool()));
+		return guard.Finish(row.Checkbox(RealCheckbox, guard.Bool()));
 	}
 
 	/** @brief Accepts the palette's custom "COLOR_DND" payload, which the real color widgets ignore,
@@ -271,14 +291,17 @@ namespace
 	}
 
 	/// The two color controls differ only in how many components they bind and accept a drop into.
+	/// @param a_kind How a property row lays it out; Kind::None for custom controls.
 	template <typename Real>
-	bool InterceptColorEdit(Real a_real, const char* a_label, float* a_col, int a_componentCount,
-		ImGuiColorEditFlags a_flags)
+	bool InterceptColorEdit(PropertyRows::Kind a_kind, Real a_real, const char* a_label, float* a_col,
+		int a_componentCount, ImGuiColorEditFlags a_flags)
 	{
 		InterceptedCall interceptedCall;
+		PropertyRows::Row row(a_label, a_kind, a_flags);
 		SceneWidgetBinding::Guard guard(a_label,
 			SceneWidgetBinding::Value::FloatVector(a_col, static_cast<std::uint8_t>(a_componentCount)));
-		const bool changed = a_real(a_label, guard.Float(), a_flags);
+		const bool changed = row.Control([&] { return a_real(a_label, guard.Float(), a_flags); });
+		// After the row's control, whose hover then covers the label column too
 		const bool dropped =
 			CanAcceptPaletteDrop(guard) && AcceptPaletteColorDrop(guard.Float(), a_componentCount);
 		return guard.Finish(dropped || changed);
@@ -288,14 +311,14 @@ namespace
 	{
 		if (!ShouldIntercept())
 			return RealColorEdit3(label, col, flags);
-		return InterceptColorEdit(RealColorEdit3, label, col, 3, flags);
+		return InterceptColorEdit(PropertyRows::Kind::Color, RealColorEdit3, label, col, 3, flags);
 	}
 
 	bool DetouredColorEdit4(const char* label, float col[4], ImGuiColorEditFlags flags)
 	{
 		if (!ShouldIntercept())
 			return RealColorEdit4(label, col, flags);
-		return InterceptColorEdit(RealColorEdit4, label, col, 4, flags);
+		return InterceptColorEdit(PropertyRows::Kind::Color, RealColorEdit4, label, col, 4, flags);
 	}
 
 	bool DetouredComboArray(const char* label, int* current, const char* const items[],
@@ -304,9 +327,9 @@ namespace
 		if (!ShouldIntercept())
 			return RealComboArray(label, current, items, itemCount, popupMaxHeight);
 		InterceptedCall interceptedCall;
+		PropertyRows::Row row(label, PropertyRows::Kind::Frame);
 		SceneWidgetBinding::Guard guard(label, SceneWidgetBinding::Value::Int(current));
-		return guard.Finish(
-			RealComboArray(label, guard.Int(), items, itemCount, popupMaxHeight));
+		return guard.Finish(row.Control([&] { return RealComboArray(label, guard.Int(), items, itemCount, popupMaxHeight); }));
 	}
 
 	bool DetouredComboZeroSeparated(const char* label, int* current, const char* items,
@@ -315,8 +338,9 @@ namespace
 		if (!ShouldIntercept())
 			return RealComboZeroSeparated(label, current, items, popupMaxHeight);
 		InterceptedCall interceptedCall;
+		PropertyRows::Row row(label, PropertyRows::Kind::Frame);
 		SceneWidgetBinding::Guard guard(label, SceneWidgetBinding::Value::Int(current));
-		return guard.Finish(RealComboZeroSeparated(label, guard.Int(), items, popupMaxHeight));
+		return guard.Finish(row.Control([&] { return RealComboZeroSeparated(label, guard.Int(), items, popupMaxHeight); }));
 	}
 
 	bool DetouredRadioButton(const char* label, int* v, int buttonValue)
@@ -328,6 +352,21 @@ namespace
 		SceneWidgetBinding::Guard guard(label, SceneWidgetBinding::Value::Int(v),
 			SceneWidgetBinding::GutterPolicy::GroupMember);
 		return guard.Finish(RealRadioButton(label, guard.Int(), buttonValue));
+	}
+
+	void DetouredSameLine(float offsetFromStartX, float spacing)
+	{
+		// Every SameLine ends here; a widget's own (InputScalar's step buttons) says nothing about the caller's line
+		if (!insideInterceptedCall)
+			PropertyRows::NoteSameLine();
+		RealSameLine(offsetFromStartX, spacing);
+	}
+
+	void DetouredSeparatorText(const char* label)
+	{
+		if (insideInterceptedCall)
+			return RealSeparatorText(label);
+		PropertyRows::SeparatorText(RealSeparatorText, label);
 	}
 }
 
@@ -367,6 +406,8 @@ namespace
 			{ "Combo", reinterpret_cast<PVOID*>(&RealComboArray), reinterpret_cast<PVOID>(&DetouredComboArray) },
 			{ "Combo", reinterpret_cast<PVOID*>(&RealComboZeroSeparated), reinterpret_cast<PVOID>(&DetouredComboZeroSeparated) },
 			{ "RadioButton", reinterpret_cast<PVOID*>(&RealRadioButton), reinterpret_cast<PVOID>(&DetouredRadioButton) },
+			{ "SameLine", reinterpret_cast<PVOID*>(&RealSameLine), reinterpret_cast<PVOID>(&DetouredSameLine) },
+			{ "SeparatorText", reinterpret_cast<PVOID*>(&RealSeparatorText), reinterpret_cast<PVOID>(&DetouredSeparatorText) },
 		};
 		return table;
 	}
@@ -467,7 +508,8 @@ bool SceneWidgetInterceptor::InterceptInt(const char* a_label, int& a_value, con
 {
 	if (!ShouldIntercept())
 		return a_draw(a_value);
-	return InterceptScalar([&a_draw](const char*, int* a_bound) { return a_draw(*a_bound); }, a_label, &a_value);
+	// A custom control lays itself out; property rows only take ImGui's own widgets
+	return InterceptScalar(PropertyRows::Kind::None, [&a_draw](const char*, int* a_bound) { return a_draw(*a_bound); }, a_label, &a_value);
 }
 
 bool SceneWidgetInterceptor::InterceptFloat3(const char* a_label, float* a_value, const std::function<bool(float*)>& a_draw)
@@ -484,7 +526,7 @@ bool SceneWidgetInterceptor::InterceptColor3(const char* a_label, float* a_value
 	if (!ShouldIntercept())
 		return a_draw(a_value);
 	const auto draw = [&a_draw](const char*, float* a_bound, ImGuiColorEditFlags) { return a_draw(a_bound); };
-	return InterceptColorEdit(draw, a_label, a_value, 3, ImGuiColorEditFlags_None);
+	return InterceptColorEdit(PropertyRows::Kind::None, draw, a_label, a_value, 3, ImGuiColorEditFlags_None);
 }
 
 const SceneWidgetInterceptor::Context* SceneWidgetInterceptor::GetArmedContext()

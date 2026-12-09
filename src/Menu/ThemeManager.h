@@ -114,9 +114,20 @@ using json = nlohmann::json;
  *
  * BLUR SHADER SYSTEM:
  * ===================
- * Separable Gaussian blur (horizontal + vertical passes) rendered at eighth resolution.
- * Hardcoded intensity (0.04) for consistent appearance. Toggle via BackgroundBlurEnabled.
- * Based on Unrimp rendering engine: https://github.com/cofenberg/unrimp
+ * Once per frame the scene is box-filtered to quarter resolution, taken down to 1/16 and back up to 1/4
+ * with a dual filter (Bjorge, "Bandwidth-Efficient Rendering", SIGGRAPH 2015), then composited behind
+ * each blurred root window with a rounded-rect mask. Toggle via BackgroundBlurEnabled.
+ * Original blur based on Unrimp rendering engine: https://github.com/cofenberg/unrimp
+ *
+ * GLASS:
+ * ======
+ * With GlassEnabled, the blurred backdrop of a window whose background is the theme's WindowBg becomes
+ * frosted glass: saturation boost, a tint toward GlassTint whose opacity follows the backdrop luminance
+ * (GlassOpacityMin in dark scenes up to GlassOpacityMax in bright ones), screen-fixed grain and a 1 px
+ * edge light. That window's WindowBg fill is then cleared (BackgroundBlur::PrepareGlassFrame) so it is
+ * not darkened twice. Themes without "GlassTint" take it from Palette.Background.
+ *   "GlassEnabled": true, "GlassTint": [0.063, 0.078, 0.106, 1.0], "GlassOpacityMin": 0.5,
+ *   "GlassOpacityMax": 0.86, "GlassSaturation": 1.5, "GlassGrain": 0.02, "GlassEdgeLight": 0.14
  *
  * MIGRATION FROM OLD CONFIGS:
  * ===========================
@@ -321,6 +332,21 @@ public:
 		static constexpr float OVERLAP_FADEIN_SPEED = 8.0f;     // Fade-in speed (units/sec)
 		static constexpr float OVERLAP_FADEOUT_SPEED = 4.0f;    // Fade-out speed (units/sec)
 		static constexpr float OVERLAP_ALPHA_EPSILON = 0.005f;  // Below this alpha is clamped to zero
+
+		// Frosted glass behind blurred windows (ThemeSettings::Glass*): theme defaults, and the ranges loads and sliders clamp to
+		static constexpr ImVec4 GLASS_DEFAULT_TINT{ 16.0f / 255.0f, 20.0f / 255.0f, 27.0f / 255.0f, 1.0f };  // #10141B
+		static constexpr float GLASS_DEFAULT_OPACITY_MIN = 0.50f;                                            // Tint opacity over a dark backdrop
+		static constexpr float GLASS_DEFAULT_OPACITY_MAX = 0.86f;                                            // ... and the most it reaches over a bright one
+		static constexpr float GLASS_DEFAULT_SATURATION = 1.5f;                                              // Backdrop saturation multiplier, so scene colour survives the tint
+		static constexpr float GLASS_DEFAULT_GRAIN = 0.02f;                                                  // Screen-fixed noise amplitude that hides upsampling banding
+		static constexpr float GLASS_DEFAULT_EDGE_LIGHT = 0.14f;                                             // White opacity of the 1 px inner rim
+		static constexpr float GLASS_SATURATION_MAX = 2.5f;
+		static constexpr float GLASS_GRAIN_MAX = 0.1f;
+		static constexpr float GLASS_EDGE_LIGHT_MAX = 0.5f;
+		static constexpr float GLASS_LUMA_PIVOT = 0.3f;             // Backdrop luminance (linear, 1 = UI white) above which the tint thickens past its minimum
+		static constexpr float GLASS_LUMA_SLOPE = 0.6f;             // Opacity added per unit of luminance above the pivot
+		static constexpr float GLASS_EDGE_LIGHT_TOP_SCALE = 2.0f;   // The rim along the top edge is this much brighter than along the sides
+		static constexpr float GLASS_LIGHT_TINT_LUMINANCE = 0.18f;  // A tint brighter than this (linear) is light glass: the tint thickens as the backdrop darkens instead
 
 		// Toast notification cards (Util::Notifications); sizes are 1080p baseline, scaled by the UI scale
 		static constexpr float TOAST_MAX_TEXT_WIDTH_FONTS = 48.0f;          // Text wrap width, in font sizes, so it scales with the font and UI scale
@@ -528,6 +554,32 @@ public:
 		static constexpr float CSE_PINNED_TINT_ALPHA = 0.14f;           // Tint behind a pinned feature row, as a share of the accent's opacity
 		static constexpr float CSE_PINNED_SELECTED_TINT_ALPHA = 0.26f;  // ... while that row is selected
 		static constexpr float CSE_ADD_LIGHT_POPUP_TOP_RATIO = 0.1f;    // Add-light dialog top edge as a share of the display, so combos open below it
+
+		// Property rows (PropertyRows, under the rail layout): label-left setting rows on feature pages
+		static constexpr float PROPERTY_ROW_LABEL_RATIO = 0.42f;            // Label column, as a share of the row's width from the window's unindented edge
+		static constexpr float PROPERTY_ROW_LABEL_MIN_FONT_SIZES = 10.0f;   // ... never narrower than this, in font sizes
+		static constexpr float PROPERTY_ROW_LABEL_MAX_FONT_SIZES = 22.0f;   // ... nor wider
+		static constexpr float PROPERTY_ROW_MIN_LABEL_FONT_SIZES = 3.0f;    // An indented row keeps ImGui's layout once its label slot is narrower than this
+		static constexpr float PROPERTY_ROW_MIN_CONTROL_FONT_SIZES = 6.0f;  // A row keeps ImGui's layout once its control column is narrower than this
+		static constexpr float PROPERTY_ROW_HOVER_PAD_X = 4.0f;             // Hover fill overhang past the row on either side (1080p baseline)
+		static constexpr float PROPERTY_SECTION_GAP_FONT_SIZES = 0.4f;      // Extra space above a section title, in font sizes
+		static constexpr float PROPERTY_SECTION_RULE_ALPHA = 0.5f;          // Section title's rule, relative to the separator colour
+
+		// Rail layout (Menu::Settings::UseRailLayout): icon rail, feature list pane and feature page chrome
+		static constexpr float RAIL_BUTTON_FONT_RATIO = 2.1f;     // Rail button edge, in font sizes
+		static constexpr float RAIL_GLYPH_FONT_RATIO = 1.05f;     // Glyph size inside a rail button, in font sizes
+		static constexpr float RAIL_LOGO_FONT_RATIO = 1.7f;       // Logo edge at the top of the rail, in font sizes
+		static constexpr float RAIL_BACKGROUND_ALPHA = 0.20f;     // Black over the window background behind the rail
+		static constexpr float RAIL_DIVIDER_ALPHA = 0.5f;         // Rail's right edge line, relative to the separator colour
+		static constexpr float RAIL_BADGE_FONT_RATIO = 0.72f;     // Issue count badge text, in font sizes
+		static constexpr float RAIL_GROUP_GAP_RATIO = 0.6f;       // Extra gap below the logo, in button edges
+		static constexpr float LIST_SEARCH_HEIGHT_RATIO = 1.25f;  // Search field height in the list pane, in frame heights
+		static constexpr float LIST_SEARCH_FILL_ALPHA = 0.22f;    // Black fill of the search field
+		static constexpr float LIST_PANE_FILL_ALPHA = 0.025f;     // White over the glass behind the feature list pane
+		static constexpr float LIST_STATUS_DOT_RATIO = 0.17f;     // Radius of a feature row's on/off dot, in line heights
+		static constexpr float LIST_COST_WARN_MS = 1.0f;          // A feature row's GPU time shows in the warning colour from here
+		static constexpr float LIST_COST_ALPHA = 0.85f;           // Opacity of a feature row's GPU time below the warning level
+		static constexpr float BREADCRUMB_ALPHA = 0.75f;          // Breadcrumb above a feature title, relative to the secondary text colour
 	};
 
 	static ThemeManager* GetSingleton()

@@ -54,6 +54,11 @@ namespace SettingReveal
 		g_pending.lookUnder = std::move(path);
 	}
 
+	bool IsPendingFor(const Feature* feature)
+	{
+		return g_pending.active && !g_pending.found && feature && const_cast<Feature*>(feature)->GetShortName() == g_pending.feature;
+	}
+
 	void BeginFeatureBody(const Feature* feature)
 	{
 		if (!g_pending.active || !feature)

@@ -26,12 +26,14 @@
 #include "I18n/I18n.h"
 #include "IconsTabler.h"
 #include "Menu.h"
+#include "Menu/GoToPalette.h"
 #include "Menu/HomePageRenderer.h"
 #include "Menu/IconLoader.h"
 #include "Menu/Icons/helpers/IconFonts.h"
 #include "Menu/MenuIcons.h"
 #include "Menu/PresetsPageRenderer.h"
 #include "Menu/ProfilingRenderer.h"
+#include "Menu/PropertyRows.h"
 #include "Menu/SettingReveal.h"
 #include "Menu/SettingsPageRenderer.h"
 #include "Menu/StatusBarRenderer.h"
@@ -85,6 +87,12 @@ namespace
 	std::string g_requestedPage;
 	/// ID of the built-in page open as of the last frame; empty while a feature or detached page is shown.
 	std::string g_openPageId;
+	/// Set by the rail's Features button: show the last feature again this frame.
+	bool g_requestFeatures = false;
+	/// Whether a feature page (listed or detached) was the one shown, as of the last frame.
+	bool g_featureShown = false;
+	/// Entry key of the feature last shown, so the rail's Features button can return to it.
+	std::string g_lastFeatureKey;
 
 	/// What the cached menu list was built from; any difference rebuilds it.
 	struct MenuListKey
@@ -188,6 +196,125 @@ namespace
 		drawList->AddText(ImVec2(pos.x + padX + lineHeight + ThemeManager::Constants::ICON_LABEL_GAP * Util::GetUIScale(), pos.y),
 			ImGui::GetColorU32(ImGuiCol_Text), T("menu.features.back_to_features", "Features"));
 		return clicked;
+	}
+
+	/** @brief One of the feature list's filters, as the sort popup and the rail layout's chips show it. */
+	struct FilterItem
+	{
+		std::uint32_t bit;
+		int count;
+		const char* label;
+		const char* tooltip;
+	};
+
+	/** @brief The list's filters in display order, with how many features each would list on its own. */
+	std::array<FilterItem, 5> MakeFilterItems(const FeatureListRenderer::FilterCounts& counts)
+	{
+		return { {
+			{ FeatureListFilter::kFavorites, counts.favorites, T("menu.features.filter_label_pinned", "Pinned"),
+				T("menu.features.filter_pinned", "Pinned features") },
+			{ FeatureListFilter::kModified, counts.modified, T("menu.features.filter_label_modified", "Modified"),
+				T("menu.features.filter_modified", "Modified: settings differ from defaults and your Baseline presets") },
+			{ FeatureListFilter::kScene, counts.scene, T("menu.features.filter_label_scene", "Scene"),
+				T("menu.features.filter_scene", "Scene: has Scene Manager settings") },
+			{ FeatureListFilter::kPreRelease, counts.preRelease, T("menu.features.filter_label_pre_release", "Pre-release"),
+				T("menu.features.filter_pre_release", "Pre-release: alpha and beta features") },
+			{ FeatureListFilter::kUnloaded, counts.unloaded, T("menu.features.filter_label_unloaded", "Unloaded"),
+				T("menu.features.filter_unloaded", "Unloaded: missing, failed, or disabled at boot. Only these are listed while it is on") },
+		} };
+	}
+
+	/**
+	 * @brief The rail layout's search field above the feature list. Searching itself is the Go to palette's job, so
+	 * the field opens it; it shows the palette's shortcut on a keycap at its right end.
+	 */
+	void DrawListSearchField(const std::string& shortcutHint)
+	{
+		using Constants = ThemeManager::Constants;
+		const ImGuiStyle& style = ImGui::GetStyle();
+		const float uiScale = Util::GetUIScale();
+		const float inset = Constants::LEFT_PANE_EDGE_INSET * uiScale;
+		const ImVec2 cursor = ImGui::GetCursorScreenPos();
+		const float width = ImGui::GetContentRegionAvail().x - inset * 2.0f;
+		const float height = ImGui::GetFrameHeight() * Constants::LIST_SEARCH_HEIGHT_RATIO;
+		if (width <= height)
+			return;
+
+		ImGui::SetCursorScreenPos(ImVec2(cursor.x + inset, cursor.y + inset));
+		const bool clicked = ImGui::InvisibleButton("##ListSearch", ImVec2(width, height));
+		const bool hovered = ImGui::IsItemHovered();
+		if (hovered)
+			ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+		const ImRect rect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+
+		auto* drawList = ImGui::GetWindowDrawList();
+		const float rounding = style.FrameRounding;
+		drawList->AddRectFilled(rect.Min, rect.Max, ImGui::GetColorU32(ImVec4(0.0f, 0.0f, 0.0f, Constants::LIST_SEARCH_FILL_ALPHA)), rounding);
+		drawList->AddRect(rect.Min, rect.Max, ImGui::GetColorU32(hovered ? ImGuiCol_SeparatorHovered : ImGuiCol_Separator), rounding);
+
+		const ImU32 secondary = ImGui::GetColorU32(Util::Colors::GetSecondary());
+		const float lineHeight = ImGui::GetTextLineHeight();
+		const float padX = style.FramePadding.x;
+		Icons::DrawCenteredGlyph(drawList, ImVec2(rect.Min.x + padX, rect.Min.y), ImVec2(lineHeight, height), Icons::TI(MenuIcons::kSearch), secondary);
+
+		float textRight = rect.Max.x - padX;
+		if (!shortcutHint.empty()) {
+			// A keycap in the Go to palette's style
+			const ImVec2 hintSize = ImGui::CalcTextSize(shortcutHint.c_str());
+			const float keyPadX = Constants::PALETTE_KEYCAP_PAD_X * uiScale;
+			const ImVec2 keyMax(textRight, rect.Min.y + (height + lineHeight) * 0.5f);
+			const ImVec2 keyMin(keyMax.x - hintSize.x - keyPadX * 2.0f, keyMax.y - lineHeight);
+			if (keyMin.x > rect.Min.x + padX + lineHeight * 4.0f) {
+				ImVec4 fill = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+				fill.w = Constants::PALETTE_KEYCAP_FILL_ALPHA;
+				drawList->AddRectFilled(keyMin, keyMax, ImGui::GetColorU32(fill), style.FrameRounding * 0.5f);
+				drawList->AddText(ImVec2(keyMin.x + keyPadX, keyMin.y), secondary, shortcutHint.c_str());
+				textRight = keyMin.x - style.ItemInnerSpacing.x;
+			}
+		}
+
+		const char* placeholder = T("menu.features.search_placeholder", "Search features and settings");
+		const float textX = rect.Min.x + padX + lineHeight + style.ItemInnerSpacing.x;
+		const float textY = rect.Min.y + (height - lineHeight) * 0.5f;
+		ImGui::PushStyleColor(ImGuiCol_Text, Util::Colors::GetSecondary());
+		ImGui::RenderTextEllipsis(drawList, ImVec2(textX, textY), ImVec2(textRight, textY + lineHeight), textRight, placeholder, nullptr, nullptr);
+		ImGui::PopStyleColor();
+
+		if (!shortcutHint.empty())
+			Util::HoverTip(std::format("{} ({})", T("menu.palette.pill_tooltip", "Go to..."), shortcutHint).c_str());
+		else
+			Util::HoverTip(T("menu.palette.pill_tooltip", "Go to..."));
+		if (clicked)
+			GoToPalette::Open();
+
+		ImGui::SetCursorScreenPos(ImVec2(cursor.x, rect.Max.y + style.ItemSpacing.y));
+	}
+
+	/**
+	 * @brief The rail layout's filter chips under the search field: All, then each filter that would list something or
+	 * is on. Filters combine, as in the sort popup; All clears them.
+	 */
+	void DrawFilterChipRow()
+	{
+		auto& filter = globals::menu->GetSettings().FeatureListFilter;
+		const float inset = ThemeManager::Constants::LEFT_PANE_EDGE_INSET * Util::GetUIScale();
+		ImGui::PushID("##FilterChips");
+		ImGui::SetCursorPosX(ImGui::GetCursorPosX() + inset);
+		if (BrowserUI::FilterChip("##All", { .label = T("menu.features.filter_label_all", "All") }, (filter & FeatureListFilter::kKnown) == 0))
+			filter = 0;
+		for (const auto& item : MakeFilterItems(FeatureListRenderer::GetFilterCounts())) {
+			const bool active = (filter & item.bit) != 0;
+			if (item.count == 0 && !active)
+				continue;
+			BrowserUI::SameLineIfFits(BrowserUI::MeasureChip(item.label, false));
+			ImGui::PushID(static_cast<int>(item.bit));
+			if (BrowserUI::FilterChip("##Chip", { .label = item.label }, active))
+				filter ^= item.bit;
+			Util::HoverTip(item.tooltip);
+			ImGui::PopID();
+		}
+		ImGui::PopID();
+		ImGui::Spacing();
 	}
 
 	/** @brief Glyph shown on the sort button for the given feature list sort mode. */
@@ -578,6 +705,19 @@ void FeatureListRenderer::RenderFeatureList(
 			break;
 		}
 	}
+	// The rail's Features button: back to the last feature, or the first listed one
+	if (std::exchange(g_requestFeatures, false)) {
+		const bool onFeature = (selectedMenu < menuList.size() && std::holds_alternative<Feature*>(menuList[selectedMenu])) ||
+		                       (selectedMenu >= menuList.size() && g_detachedFeature);
+		if (!onFeature) {
+			if (!g_lastFeatureKey.empty()) {
+				ReselectEntry(g_lastFeatureKey, menuList, selectedMenu);
+			} else if (const auto first = std::ranges::find_if(menuList, [](const auto& entry) { return std::holds_alternative<Feature*>(entry); });
+				first != menuList.end()) {
+				selectedMenu = static_cast<size_t>(std::distance(menuList.begin(), first));
+			}
+		}
+	}
 	{
 		const auto* open = selectedMenu < menuList.size() ? std::get_if<BuiltInMenu>(&menuList[selectedMenu]) : nullptr;
 		g_openPageId = open ? std::string(open->id) : std::string();
@@ -589,6 +729,13 @@ void FeatureListRenderer::RenderFeatureList(
 	}
 	if (selectedMenu < menuList.size())
 		g_detachedFeature = nullptr;
+	{
+		Feature* shown = selectedMenu < menuList.size() ? (std::holds_alternative<Feature*>(menuList[selectedMenu]) ? std::get<Feature*>(menuList[selectedMenu]) : nullptr) :
+		                                                  g_detachedFeature;
+		g_featureShown = shown != nullptr;
+		if (shown)
+			g_lastFeatureKey = "feature:" + shown->GetShortName();
+	}
 
 	// The Settings page keeps its section list pinned: auto-hiding it would leave no way to move between sections
 	const auto* openPage = selectedMenu < menuList.size() ? std::get_if<BuiltInMenu>(&menuList[selectedMenu]) : nullptr;
@@ -599,6 +746,9 @@ void FeatureListRenderer::RenderFeatureList(
 		ImGui::TableSetupColumn("##ListOfMenus", 0, 2);
 		ImGui::TableSetupColumn("##MenuConfig", 0, 8);
 		ImGui::TableNextColumn();
+		// The rail layout lifts the list pane a little off the glass
+		if (globals::menu->GetSettings().UseRailLayout)
+			ImGui::TableSetBgColor(ImGuiTableBgTarget_CellBg, ImGui::GetColorU32(ImVec4(1.0f, 1.0f, 1.0f, ThemeManager::Constants::LIST_PANE_FILL_ALPHA)));
 		// Changes made here (search, filters, sort, a category, a pin) rebuild the list next frame
 		RenderLeftColumn(menuList, selectedMenu, categoryExpansionStates, hooks);
 		ImGui::TableNextColumn();
@@ -841,8 +991,11 @@ void FeatureListRenderer::RenderLeftColumn(
 	// The Settings page swaps the feature list for its own section list
 	const bool settingsOpen = selectedPage && selectedPage->id == MenuPageIds::kSettings && hooks.drawSettingsNav;
 
+	// The rail layout keeps every page on the rail; the list pane gets a search field and filter chips instead
+	const bool railLayout = globals::menu->GetSettings().UseRailLayout;
+
 	// With the status bar off, Settings and Profiling live in a row at the pane's bottom, so the list leaves room for it
-	const bool pageButtonsHere = !globals::menu->GetSettings().Theme.ShowFooter;
+	const bool pageButtonsHere = !railLayout && !globals::menu->GetSettings().Theme.ShowFooter;
 	const float pageButtonsHeight = pageButtonsHere ? StatusBarRenderer::GetPageButtonsHeight() : 0.0f;
 
 	// Top group: the built-in pages outside the bottom group, in list order, as buttons sharing one line.
@@ -853,7 +1006,12 @@ void FeatureListRenderer::RenderLeftColumn(
 		if (const auto* menu = builtInAt(i); menu && !IsBottomMenu(menu->id) && menu->id != MenuPageIds::kHome)
 			topIds[topCount++] = i;
 	}
-	if (topCount > 0) {
+	if (railLayout) {
+		if (!settingsOpen) {
+			DrawListSearchField(hooks.goToHint);
+			DrawFilterChipRow();
+		}
+	} else if (topCount > 0) {
 		const bool canOpenEditor = EditorWindow::CanBeOpen();
 		std::array<Util::Segment, topIds.size()> segments;
 		int selected = -1;
@@ -1052,6 +1210,16 @@ bool FeatureListRenderer::IsPageOpen(std::string_view pageId)
 	return g_openPageId == pageId;
 }
 
+void FeatureListRenderer::RequestFeatures()
+{
+	g_requestFeatures = true;
+}
+
+bool FeatureListRenderer::IsFeatureShown()
+{
+	return g_featureShown;
+}
+
 void FeatureListRenderer::DrawFilterDot(const ImVec2& buttonMin, const ImVec2& buttonMax)
 {
 	if ((globals::menu->GetSettings().FeatureListFilter & FeatureListFilter::kKnown) == 0)
@@ -1077,25 +1245,7 @@ void FeatureListRenderer::RenderSortPopup(const char* popupId)
 
 	ImGui::SeparatorText(T("menu.features.filter_section", "Filter"));
 	auto& filter = menuSettings.FeatureListFilter;
-	struct Item
-	{
-		std::uint32_t bit;
-		int count;
-		const char* label;
-		const char* tooltip;
-	};
-	const Item items[] = {
-		{ FeatureListFilter::kFavorites, counts.favorites, T("menu.features.filter_label_pinned", "Pinned"),
-			T("menu.features.filter_pinned", "Pinned features") },
-		{ FeatureListFilter::kModified, counts.modified, T("menu.features.filter_label_modified", "Modified"),
-			T("menu.features.filter_modified", "Modified: settings differ from defaults and your Baseline presets") },
-		{ FeatureListFilter::kScene, counts.scene, T("menu.features.filter_label_scene", "Scene"),
-			T("menu.features.filter_scene", "Scene: has Scene Manager settings") },
-		{ FeatureListFilter::kPreRelease, counts.preRelease, T("menu.features.filter_label_pre_release", "Pre-release"),
-			T("menu.features.filter_pre_release", "Pre-release: alpha and beta features") },
-		{ FeatureListFilter::kUnloaded, counts.unloaded, T("menu.features.filter_label_unloaded", "Unloaded"),
-			T("menu.features.filter_unloaded", "Unloaded: missing, failed, or disabled at boot. Only these are listed while it is on") },
-	};
+	const auto items = MakeFilterItems(counts);
 	// Filters combine, so toggling one leaves the popup open
 	ImGui::PushItemFlag(ImGuiItemFlags_AutoClosePopups, false);
 	for (const auto& item : items) {
@@ -1265,19 +1415,45 @@ void FeatureListRenderer::ListMenuVisitor::operator()(Feature* feat)
 
 	// The ID comes from the short name, so it survives a language change.
 	// Alphabetical order has no category headers, so each row carries its category icon in a fixed column left of the name.
+	// The rail layout leads each row with an on/off dot, in its own column before the category icon.
+	const bool railLayout = globals::menu->GetSettings().UseRailLayout;
 	const bool showCategoryIcon = globals::menu->GetSettings().FeatureListSort == Menu::FeatureSortMode::Alphabetical;
 	const float iconColumn = ImGui::GetTextLineHeight() * ThemeManager::Constants::FEATURE_ROW_CATEGORY_ICON_SCALE;
 	const float spaceWidth = ImGui::CalcTextSize(" ").x;
-	const std::string iconPad = showCategoryIcon ? std::string(static_cast<size_t>(std::ceil((iconColumn + spaceWidth) / spaceWidth)), ' ') : std::string();
+	const float dotRadius = ImGui::GetTextLineHeight() * ThemeManager::Constants::LIST_STATUS_DOT_RATIO;
+	const float dotColumn = railLayout ? dotRadius * 2.0f + spaceWidth : 0.0f;
+	const float leadWidth = dotColumn + (showCategoryIcon ? iconColumn + spaceWidth : 0.0f);
+	const std::string iconPad = leadWidth > 0.0f ? std::string(static_cast<size_t>(std::ceil(leadWidth / spaceWidth)), ' ') : std::string();
+	const std::string rowLabel = iconPad + feat->GetDisplayName();
 	ImGui::PushStyleColor(ImGuiCol_Text, textColor);
-	if (Util::Selectable(std::format("{}{} ###Row", iconPad, feat->GetDisplayName()).c_str(), selectedMenuRef == listId))
+	if (Util::Selectable(std::format("{} ###Row", rowLabel).c_str(), selectedMenuRef == listId))
 		selectedMenuRef = listId;
 	ImGui::PopStyleColor();
+	const ImRect rowRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+	const ImGuiID rowItemId = ImGui::GetItemID();
+	if (railLayout) {
+		// Filled accent: running. Hollow: disabled at boot, missing, or waiting for a restart. Filled error: failed to load.
+		ImVec4 dotColor = palette.Disable;
+		bool dotFilled = false;
+		if (isDisabled) {
+			dotColor = palette.Disable;
+		} else if (isLoaded) {
+			dotColor = Util::Colors::GetAccent();
+			dotFilled = true;
+		} else if (hasFailedMessage) {
+			dotColor = feat->version.empty() ? palette.Disable : palette.Error;
+			dotFilled = !feat->version.empty();
+		} else if (feat->installed) {
+			dotColor = palette.RestartNeeded;
+		}
+		const ImVec2 center(rowRect.Min.x + Util::Surface::ListHighlightTextInset() + dotRadius, (rowRect.Min.y + rowRect.Max.y) * 0.5f);
+		Util::DrawIconCircle(center, dotRadius, ImGui::GetColorU32(dotColor), dotFilled);
+	}
 	if (showCategoryIcon) {
 		if (auto* texture = Util::GetCategoryIcon(std::string(feat->GetCategory()).c_str())) {
-			// Drawn in the space the label's leading pad leaves
+			// Drawn in the space the label's leading pad leaves, after the dot column
 			const ImVec2 itemMin = ImGui::GetItemRectMin();
-			const float textX = itemMin.x + Util::Surface::ListHighlightTextInset();
+			const float textX = itemMin.x + Util::Surface::ListHighlightTextInset() + dotColumn;
 			const float pad = (ImGui::GetItemRectSize().y - iconColumn) * 0.5f;
 			ImGui::GetWindowDrawList()->AddImage(texture, ImVec2(textX, itemMin.y + pad),
 				ImVec2(textX + iconColumn, itemMin.y + pad + iconColumn), ImVec2(0, 0), ImVec2(1, 1),
@@ -1334,6 +1510,28 @@ void FeatureListRenderer::ListMenuVisitor::operator()(Feature* feat)
 			indicatorDot(ImGui::GetColorU32(Util::Colors::GetSuccess()), true);
 			Util::HoverTip(T("menu.features.scene_indicator_sketched",
 				"Has settings sketched over the Scene Manager's values. They revert once you leave this feature."));
+		}
+	}
+
+	// The rail layout ends the row with the feature's live GPU time, right-aligned, while it fits after the name and
+	// icons. Rows scrolled out of view skip the profiler lookup.
+	if (railLayout && isLoaded && !isDisabled && ImGui::IsRectVisible(rowRect.Min, rowRect.Max)) {
+		if (const float ms = ProfilingRenderer::GetFeatureAverageMs(featureName); ms >= 0.0f) {
+			float contentRight = rowRect.Min.x + Util::Surface::ListHighlightTextInset() + ImGui::CalcTextSize(rowLabel.c_str()).x;
+			if (ImGui::GetItemID() != rowItemId)
+				contentRight = std::max(contentRight, ImGui::GetItemRectMax().x);
+			MenuFonts::FontRoleGuard costFont(Menu::FontRole::Subtext);
+			const std::string label = Util::FormatMilliseconds(ms);
+			const ImVec2 size = ImGui::CalcTextSize(label.c_str());
+			const float right = rowRect.Max.x - Util::Surface::ListHighlightTextInset();
+			const float left = right - size.x;
+			if (left > contentRight + spaceWidth) {
+				ImVec4 color = Util::Colors::GetSecondary();
+				color.w *= ThemeManager::Constants::LIST_COST_ALPHA;
+				if (ms >= ThemeManager::Constants::LIST_COST_WARN_MS)
+					color = palette.Warning;
+				ImGui::GetWindowDrawList()->AddText(ImVec2(left, (rowRect.Min.y + rowRect.Max.y - size.y) * 0.5f), ImGui::GetColorU32(color), label.c_str());
+			}
 		}
 	}
 
@@ -1406,7 +1604,9 @@ void FeatureListRenderer::DrawMenuVisitor::operator()(const CategoryHeader&)
 
 void FeatureListRenderer::DrawMenuVisitor::operator()(Feature* feat)
 {
-	if (ImGui::BeginChild("##FeatureConfigFrame", { 0, 0 }, true))
+	// The rail layout's content pane sits straight on the glass, without a frame
+	const ImGuiChildFlags frameFlags = globals::menu->GetSettings().UseRailLayout ? ImGuiChildFlags_None : ImGuiChildFlags_Borders;
+	if (ImGui::BeginChild("##FeatureConfigFrame", { 0, 0 }, frameFlags))
 		DrawFeatureContent(feat);
 	ImGui::EndChild();
 	// Outside the child window so the warning can appear as a top-level popup
@@ -1422,9 +1622,35 @@ void FeatureListRenderer::DrawMenuVisitor::DrawFeatureContent(Feature* feat, boo
 	if (hooks.onFeatureShown)
 		hooks.onFeatureShown(feat);
 
-	if (showHeader)
+	if (showHeader) {
+		if (globals::menu->GetSettings().UseRailLayout)
+			RenderBreadcrumb(feat);
 		RenderFeatureHeader(feat, isDisabled, isLoaded);
+	}
 	RenderFeatureSettings(feat, isDisabled, isLoaded, hasFailedMessage);
+}
+
+void FeatureListRenderer::DrawMenuVisitor::RenderBreadcrumb(Feature* feat)
+{
+	MenuFonts::FontRoleGuard subtext(Menu::FontRole::Subtext);
+	ImVec4 color = Util::Colors::GetSecondary();
+	color.w *= ThemeManager::Constants::BREADCRUMB_ALPHA;
+	const ImU32 col = ImGui::GetColorU32(color);
+
+	const std::string category = TranslateCategory(feat->GetCategory());
+	const std::string name = feat->GetDisplayName();
+	const float lineHeight = ImGui::GetTextLineHeight();
+	const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
+	const ImVec2 origin = ImGui::GetCursorScreenPos();
+	auto* drawList = ImGui::GetWindowDrawList();
+
+	float x = origin.x;
+	drawList->AddText(ImVec2(x, origin.y), col, category.c_str());
+	x += ImGui::CalcTextSize(category.c_str()).x + gap;
+	Icons::DrawCenteredGlyph(drawList, ImVec2(x, origin.y), ImVec2(lineHeight, lineHeight), lineHeight * 0.8f, Icons::TI(ICON_TI_CHEVRON_RIGHT), col);
+	x += lineHeight + gap;
+	drawList->AddText(ImVec2(x, origin.y), col, name.c_str());
+	ImGui::Dummy(ImVec2(x + ImGui::CalcTextSize(name.c_str()).x - origin.x, lineHeight));
 }
 
 void FeatureListRenderer::DrawEmbeddedFeaturePage(Feature* feat)
@@ -1645,13 +1871,35 @@ void FeatureListRenderer::DrawFeatureBody(Feature* feat)
 		// Sketches live only while their feature is on screen; the next Update drops any other.
 		globals::sceneSettingsManager->RetainSketches(feat->GetShortName());
 		SceneWidgetInterceptor::Scope baselineScope({ .feature = feat, .baseline = true });
+		PropertyRows::Scope propertyRows(PropertyRows::EnabledForCurrentWindow());
 		// ImGui raises this flag for any value edit; set only inside the call, it means this feature changed.
 		// Buttons that rewrite settings (a reset, a preset) raise no flag, so a finished click is checked instead.
 		const auto& context = *ImGui::GetCurrentContext();
 		const bool editedBefore = context.ActiveIdHasBeenEditedThisFrame;
+		// The rail layout splits a main-menu page with a Debug section into Settings and Debug tabs, so diagnostics stay
+		// out of the settings' way; the CS Editor's feature windows, which hide Debug sections, keep one page.
+		// A pending Go to reveal shows Settings, where its control is drawn.
+		bool showSettings = true;
+		bool showDebug = feat->HasDebugSection();
+		if (showDebug && PropertyRows::EnabledForCurrentWindow()) {
+			static std::unordered_map<std::string, int> s_pageTabs;
+			int& tab = s_pageTabs[feat->GetShortName()];
+			if (SettingReveal::IsPendingFor(feat))
+				tab = 0;
+			const Util::Segment segments[] = {
+				{ .label = T("menu.features.tab_settings", "Settings") },
+				{ .label = T("menu.features.tab_debug", "Debug") },
+			};
+			if (const int clicked = Util::SegmentedControl("##FeaturePageTabs", std::span(segments), tab); clicked >= 0)
+				tab = clicked;
+			ImGui::Spacing();
+			showSettings = tab == 0;
+			showDebug = tab == 1;
+		}
 		SettingReveal::BeginFeatureBody(feat);
-		feat->DrawSettings();
-		if (feat->HasDebugSection())
+		if (showSettings)
+			feat->DrawSettings();
+		if (showDebug)
 			feat->DrawDebugSection();
 		SettingReveal::EndFeatureBody();
 		if (feat->UsesMainSettings()) {

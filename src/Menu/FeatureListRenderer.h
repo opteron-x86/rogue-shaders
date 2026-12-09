@@ -94,6 +94,8 @@ public:
 		std::function<void(Feature*, const std::function<void()>&)> runFeatureCommand;
 		/// Draws the Settings section list in place of the feature list while the Settings page is open.
 		std::function<void()> drawSettingsNav;
+		/// The Go to palette's shortcut as text (e.g. "Ctrl+K"), shown in the rail layout's search field. Empty when unbound.
+		std::string goToHint;
 	};
 
 	/** @brief How many features each filter would list on its own, ignoring the other filters. */
@@ -143,6 +145,15 @@ public:
 	 * @param pageId A MenuPageIds value.
 	 */
 	static bool IsPageOpen(std::string_view pageId);
+
+	/**
+	 * @brief Goes back to the feature last shown, or the first listed feature when none was, from whatever page is
+	 * open. This is what the rail's Features button does.
+	 */
+	static void RequestFeatures();
+
+	/** @brief Whether a feature page (rather than a built-in page) is the one shown, as of the last frame. */
+	static bool IsFeatureShown();
 
 	/**
 	 * @brief Pins a loaded feature to the top of the list, or unpins it, keeping it selected. This is what the
@@ -250,6 +261,8 @@ private:
 		const Hooks& hooks;
 
 		// Helper methods for Feature rendering
+		/** @brief The rail layout's "Category > Feature" line above the feature title. */
+		void RenderBreadcrumb(Feature* feat);
 		void RenderFeatureHeader(Feature* feat, bool isDisabled, bool isLoaded);
 		void RenderFeatureSettings(Feature* feat, bool isDisabled, bool isLoaded, bool hasFailedMessage);
 		/**

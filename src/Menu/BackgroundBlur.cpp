@@ -7,39 +7,41 @@
 #include "../Features/PerformanceOverlay.h"
 #include "../Features/Upscaling.h"
 #include "../Globals.h"
+#include "../Menu.h"
 #include "../ShaderCache.h"
 #include "../State.h"
 #include "../Util.h"
+#include "ThemeManager.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <imgui.h>
 #include <imgui_internal.h>
+#include <vector>
 
 #include "RE/Skyrim.h"
 
 using namespace std::literals;
 
-// Blur intensity hardcoded. Super downscaled blur is very sensitive, this value looks best.
-constexpr float BLUR_INTENSITY = 0.03f;
+// The scene is box-filtered to this fraction of its resolution, the level the finished blur is read back at
+constexpr UINT BOX_DOWNSAMPLE_FACTOR = 4;
 
-// Downsampling factor (8 = eighth resolution for performance)
-constexpr UINT DOWNSAMPLE_FACTOR = 8;
-
-// Multiplier applied to BLUR_INTENSITY to derive the blur kernel radius
-constexpr float BLUR_RADIUS_SCALE = 10.0f;
-
-// Number of samples per blur pass (Gaussian kernel taps)
-constexpr int BLUR_SAMPLE_COUNT = 9;
+// Blur levels: the quarter-resolution box average, then dual-filter halvings to 1/8 and 1/16
+constexpr size_t BLUR_LEVEL_COUNT = 3;
 
 // Extra pixels added around scissor rect for anti-aliased rounded corner edges
 constexpr float SCISSOR_AA_PADDING = 2.0f;
 
-// Scale factor applied to BLUR_INTENSITY for the final composite blend alpha
-constexpr float BLEND_ALPHA_SCALE = 0.8f;
-
 // Vertex count for a fullscreen triangle draw call
 constexpr UINT FULLSCREEN_TRIANGLE_VERTICES = 3;
+
+// How far a docked window's background vertices may sit from its rect: anti-aliased fills put their
+// opaque vertices half a pixel inside the shape
+constexpr float DOCKED_FILL_TOLERANCE = 0.5f;
+
+// Encoding of the theme's glass tint, like every ImGui colour (the HDR UI composite decodes the UI with gamma 2.2)
+constexpr float GLASS_TINT_GAMMA = 2.2f;
 
 namespace BackgroundBlur
 {
@@ -51,33 +53,41 @@ namespace BackgroundBlur
 		bool csEditorActive = false;
 		float fade = 1.0f;
 
+		// Glass decision for the frame being built: PrepareGlassFrame makes it, RenderBackgroundBlur uses it up
+		bool glassFrame = false;
+		std::vector<ImGuiID> glassWindows;  // Windows whose WindowBg fill PrepareGlassFrame cleared this frame
+		// False after a frame whose blur could not be drawn (no source, missing resources), so the next frame keeps
+		// the window backgrounds instead of clearing them for glass that would not come; a drawn blur sets it again
+		bool lastBlurDrawn = true;
+
 		// DirectX resources (RAII managed)
 		winrt::com_ptr<ID3D11VertexShader> vertexShader;
-		winrt::com_ptr<ID3D11PixelShader> horizontalPixelShader;
-		winrt::com_ptr<ID3D11PixelShader> verticalPixelShader;
-		winrt::com_ptr<ID3D11PixelShader> compositePixelShader;  // For rounded corner compositing
-		winrt::com_ptr<ID3D11PixelShader> clearPixelShader;      // For rounded corner UI buffer clearing
+		winrt::com_ptr<ID3D11PixelShader> downsamplePixelShader;  // Scene to quarter resolution, 4x4 box average
+		winrt::com_ptr<ID3D11PixelShader> downPixelShader;        // Dual filter, halves the resolution
+		winrt::com_ptr<ID3D11PixelShader> upPixelShader;          // Dual filter, doubles the resolution
+		winrt::com_ptr<ID3D11PixelShader> compositePixelShader;   // Rounded-rect composite, plain blur or glass
+		winrt::com_ptr<ID3D11PixelShader> clearPixelShader;       // For rounded corner UI buffer clearing
 		winrt::com_ptr<ID3D11Buffer> constantBuffer;
-		winrt::com_ptr<ID3D11Buffer> windowConstantBuffer;  // For window rect and corner radius
+		winrt::com_ptr<ID3D11Buffer> windowConstantBuffer;  // For window rect, corner radius and glass
 		winrt::com_ptr<ID3D11SamplerState> samplerState;
 		winrt::com_ptr<ID3D11BlendState> blendState;
-		winrt::com_ptr<ID3D11RasterizerState> scissorRasterizerState;
+		winrt::com_ptr<ID3D11RasterizerState> rasterizerState;         // Blur passes
+		winrt::com_ptr<ID3D11RasterizerState> scissorRasterizerState;  // Window composites
 
-		// Blend state for compositing UI over game world (alpha blending)
+		// Blend state for blending the pre-multiplied UI buffer (HUD) into the downsampled scene
 		winrt::com_ptr<ID3D11BlendState> compositeBlendState;
 
-		// Downsampled textures for blur (1/8 res for performance)
-		winrt::com_ptr<ID3D11Texture2D> downsampleTexture;
-		winrt::com_ptr<ID3D11RenderTargetView> downsampleRTV;
-		winrt::com_ptr<ID3D11ShaderResourceView> downsampleSRV;
+		struct BlurLevel
+		{
+			winrt::com_ptr<ID3D11Texture2D> texture;
+			winrt::com_ptr<ID3D11RenderTargetView> rtv;
+			winrt::com_ptr<ID3D11ShaderResourceView> srv;
+			UINT width = 0;
+			UINT height = 0;
+		};
 
-		// Intermediate blur textures (at downsampled resolution)
-		winrt::com_ptr<ID3D11Texture2D> blurTexture1;
-		winrt::com_ptr<ID3D11Texture2D> blurTexture2;
-		winrt::com_ptr<ID3D11RenderTargetView> blurRTV1;
-		winrt::com_ptr<ID3D11RenderTargetView> blurRTV2;
-		winrt::com_ptr<ID3D11ShaderResourceView> blurSRV1;
-		winrt::com_ptr<ID3D11ShaderResourceView> blurSRV2;
+		// [0] = 1/4, [1] = 1/8, [2] = 1/16 of the source; after the up passes [0] holds the finished blur
+		std::array<BlurLevel, BLUR_LEVEL_COUNT> blurLevels;
 
 		// Cached SRV for non-upscaling path (avoids per-frame CreateShaderResourceView)
 		winrt::com_ptr<ID3D11ShaderResourceView> cachedSourceSRV;
@@ -85,32 +95,147 @@ namespace BackgroundBlur
 
 		UINT textureWidth = 0;
 		UINT textureHeight = 0;
-		UINT downsampledWidth = 0;
-		UINT downsampledHeight = 0;
 		DXGI_FORMAT textureFormat = DXGI_FORMAT_UNKNOWN;
 
 		bool initialized = false;
 		bool initializationFailed = false;
 
-		// Blur shader constants structure
+		// Mirrors cbuffer BlurBuffer in BackgroundBlurDualFilter.hlsl
 		struct BlurConstants
 		{
-			float texelSize[4];  // x = 1/width, y = 1/height, z = blur strength, w = unused
-			int blurParams[4];   // x = samples, y = unused, z = unused, w = unused
+			float texelSize[4];  // xy = texel size of the pass input in UV, zw = unused
 		};
+		static_assert(sizeof(BlurConstants) % 16 == 0, "BlurConstants must be 16-byte packed");
 
-		// Window constants for rounded corner compositing
+		// Mirrors cbuffer WindowBuffer in BackgroundBlurComposite.hlsl
 		struct WindowConstants
 		{
-			float windowRect[4];    // x = minX, y = minY, z = maxX, w = maxY (in pixels)
-			float windowParams[4];  // x = cornerRadius, y = screenWidth, z = screenHeight, w = fullscreen
-			float fadeParams[4];    // x = fade
+			float windowRect[4];     // x = minX, y = minY, z = maxX, w = maxY (in pixels)
+			float windowParams[4];   // x = cornerRadius, y = screenWidth, z = screenHeight, w = fullscreen
+			float fadeParams[4];     // x = fade, y = glass (1 = frosted glass), zw = blurred texture texel size in UV
+			float glassTint[4];      // rgb = tint (display gamma, BT.709), w = saturation multiplier
+			float glassScrim[4];     // x = tint opacity min, y = tint opacity max, z = luminance pivot, w = opacity per unit of luminance
+			float glassSurface[4];   // x = grain, y = edge light, z = top edge light scale, w = light tint (1 = opacity follows darkness)
+			float glassEncoding[4];  // x = backdrop linear (1) or signed gamma 2.2 (0), y = backdrop value of UI white, z = BT.2020 primaries (1)
 		};
+		static_assert(sizeof(WindowConstants) % 16 == 0, "WindowConstants must be 16-byte packed");
+
+		/** @brief Glass look and backdrop encoding for one frame, shared by every window. */
+		struct GlassParams
+		{
+			float tint[3] = {};
+			float saturation = 1.0f;
+			float opacityMin = 0.0f;
+			float opacityMax = 0.0f;
+			float grain = 0.0f;
+			float edgeLight = 0.0f;
+			bool lightTint = false;
+			bool backdropLinear = false;
+			float uiWhite = 1.0f;
+			bool bt2020 = false;
+		};
+
+		/** @brief One composite: a window's rect, or the whole screen in CS editor mode. */
+		struct CompositeTarget
+		{
+			ImVec2 min;
+			ImVec2 max;
+			float cornerRadius = 0.0f;
+			bool glass = false;
+			bool fullscreen = false;
+		};
+		std::vector<CompositeTarget> compositeTargets;  // Rebuilt each frame, kept for its capacity
 
 		struct UIBufferViews
 		{
 			ID3D11ShaderResourceView* srv = nullptr;
 			ID3D11RenderTargetView* rtv = nullptr;
+		};
+
+		/** @brief Saves the pipeline state the blur passes change and restores it when it goes out of scope. */
+		class PipelineStateGuard
+		{
+		public:
+			explicit PipelineStateGuard(ID3D11DeviceContext* a_context) :
+				context(a_context)
+			{
+				context->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, renderTargets, &depthStencil);
+				context->OMGetBlendState(&blend, blendFactor, &sampleMask);
+				context->RSGetState(&rasterizer);
+				context->RSGetViewports(&viewportCount, viewports);
+				context->RSGetScissorRects(&scissorCount, scissors);
+				context->IAGetInputLayout(&inputLayout);
+				context->IAGetPrimitiveTopology(&topology);
+				context->VSGetShader(&vertex, nullptr, nullptr);
+				context->GSGetShader(&geometry, nullptr, nullptr);
+				context->PSGetShader(&pixel, nullptr, nullptr);
+				context->PSGetConstantBuffers(0, CONSTANT_BUFFER_COUNT, constantBuffers);
+				context->PSGetShaderResources(0, 1, &shaderResource);
+				context->PSGetSamplers(0, 1, &sampler);
+			}
+
+			~PipelineStateGuard()
+			{
+				context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, renderTargets, depthStencil);
+				context->OMSetBlendState(blend, blendFactor, sampleMask);
+				context->RSSetState(rasterizer);
+				context->RSSetViewports(viewportCount, viewports);
+				context->RSSetScissorRects(scissorCount, scissors);
+				context->IASetInputLayout(inputLayout);
+				context->IASetPrimitiveTopology(topology);
+				context->VSSetShader(vertex, nullptr, 0);
+				context->GSSetShader(geometry, nullptr, 0);
+				context->PSSetShader(pixel, nullptr, 0);
+				context->PSSetConstantBuffers(0, CONSTANT_BUFFER_COUNT, constantBuffers);
+				context->PSSetShaderResources(0, 1, &shaderResource);
+				context->PSSetSamplers(0, 1, &sampler);
+
+				for (auto* rtv : renderTargets)
+					Release(rtv);
+				for (auto* buffer : constantBuffers)
+					Release(buffer);
+				Release(depthStencil);
+				Release(blend);
+				Release(rasterizer);
+				Release(inputLayout);
+				Release(vertex);
+				Release(geometry);
+				Release(pixel);
+				Release(shaderResource);
+				Release(sampler);
+			}
+
+			PipelineStateGuard(const PipelineStateGuard&) = delete;
+			PipelineStateGuard& operator=(const PipelineStateGuard&) = delete;
+
+		private:
+			static constexpr UINT CONSTANT_BUFFER_COUNT = 2;  // b0 blur, b1 window
+
+			static void Release(IUnknown* object)
+			{
+				if (object)
+					object->Release();
+			}
+
+			ID3D11DeviceContext* context;
+			ID3D11RenderTargetView* renderTargets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
+			ID3D11DepthStencilView* depthStencil = nullptr;
+			ID3D11BlendState* blend = nullptr;
+			FLOAT blendFactor[4] = {};
+			UINT sampleMask = 0;
+			ID3D11RasterizerState* rasterizer = nullptr;
+			UINT viewportCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+			D3D11_VIEWPORT viewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE] = {};
+			UINT scissorCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+			D3D11_RECT scissors[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE] = {};
+			ID3D11InputLayout* inputLayout = nullptr;
+			D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+			ID3D11VertexShader* vertex = nullptr;
+			ID3D11GeometryShader* geometry = nullptr;
+			ID3D11PixelShader* pixel = nullptr;
+			ID3D11Buffer* constantBuffers[CONSTANT_BUFFER_COUNT] = {};
+			ID3D11ShaderResourceView* shaderResource = nullptr;
+			ID3D11SamplerState* sampler = nullptr;
 		};
 
 		bool ShouldUseD3D12UIBufferForBlur()
@@ -151,22 +276,158 @@ namespace BackgroundBlur
 			       !IsStartupMenuBlurSourceReady(globals::shaderCache);
 		}
 
+		bool IsPerformanceOverlay(const ImGuiWindow* window)
+		{
+			return window->Name && std::string_view(window->Name).ends_with(PerformanceOverlay::kWindowId);
+		}
+
+		/**
+		 * @brief Whether a window gets the per-window blur: displayed root windows and docked windows that draw a
+		 * background, except tooltips and the Performance Overlay. A docked window inside a dock host that gets the
+		 * blur is covered by the host's composite. PrepareGlassFrame and RenderBackgroundBlur both ask this, so the
+		 * windows whose WindowBg fill is cleared are exactly the ones the glass is drawn behind.
+		 */
+		bool IsBlurredWindow(const ImGuiWindow* window)
+		{
+			// Active is still true after Render (WasActive is stale until the next NewFrame); Hidden windows are not drawn
+			if (!window || !window->Active || window->Hidden || window->SkipItems)
+				return false;
+
+			// Child windows, popups and menus belong to their parent; docked windows are visually independent
+			if (window->ParentWindow && !window->DockIsActive)
+				return false;
+
+			if (window->Flags & (ImGuiWindowFlags_Tooltip | ImGuiWindowFlags_NoBackground))
+				return false;
+
+			// The Performance Overlay stays over gameplay with its own opacity and no blur
+			if (IsPerformanceOverlay(window))
+				return false;
+
+			if (window->DockIsActive && window->DockNode && IsBlurredWindow(window->DockNode->HostWindow))
+				return false;
+
+			return true;
+		}
+
+		/**
+		 * @brief Sets the alpha of a window's WindowBg fill. ImGui draws a window's background before anything else in
+		 * it, so the fill is the run of fill-coloured vertices that opens the window's draw list; a docked window's
+		 * background goes into its dock host's list instead, so there it is the fill-coloured vertices inside the
+		 * window's rect. Only vertices with alpha are the fill's body; its zero-alpha anti-aliasing fringe is left alone.
+		 * @return True when a visible fill was found, i.e. the window's background is the theme's WindowBg.
+		 */
+		bool SetWindowFillAlpha(const ImGuiWindow& window, ImU32 fillRGB, float alpha)
+		{
+			const ImU32 fillColor = fillRGB | (static_cast<ImU32>(std::clamp(alpha, 0.0f, 1.0f) * 255.0f + 0.5f) << IM_COL32_A_SHIFT);
+			bool found = false;
+			const auto patch = [&](ImDrawVert& vertex) {
+				if ((vertex.col & IM_COL32_A_MASK) == 0)
+					return;
+				vertex.col = fillColor;
+				found = true;
+			};
+
+			if (window.DockIsActive) {
+				const ImGuiWindow* host = window.DockNode ? window.DockNode->HostWindow : nullptr;
+				if (!host || !host->DrawList)
+					return false;
+				ImRect rect = window.Rect();
+				rect.Expand(DOCKED_FILL_TOLERANCE);
+				for (auto& vertex : host->DrawList->VtxBuffer) {
+					if ((vertex.col & ~IM_COL32_A_MASK) == fillRGB && rect.Contains(vertex.pos))
+						patch(vertex);
+				}
+				return found;
+			}
+
+			// ImGui skips a transparent fill, so a window that zeroed its background alpha to draw its own backdrop opens
+			// with that backdrop instead and has nothing to clear. A dock host always zeroes its own, so its run is the
+			// fills of its docked windows.
+			if (!window.DrawList)
+				return false;
+			for (auto& vertex : window.DrawList->VtxBuffer) {
+				if ((vertex.col & ~IM_COL32_A_MASK) != fillRGB)
+					break;
+				patch(vertex);
+			}
+			return found;
+		}
+
+		/** @brief Whether this frame's blur can draw glass, judged before the blur runs. */
+		bool IsGlassAvailable()
+		{
+			// The CS Editor's fullscreen blur sits behind its own dimming layers and windows, so it stays plain
+			if (!enabled || !initialized || initializationFailed || csEditorActive || fade <= 0.0f || !lastBlurDrawn)
+				return false;
+			const auto* menu = globals::menu;
+			if (!menu || !menu->GetTheme().GlassEnabled)
+				return false;
+			return !ShouldSkipStartupMenuBlur();
+		}
+
+		bool IsSrgbFormat(DXGI_FORMAT format)
+		{
+			return format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ||
+			       format == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB;
+		}
+
+		/**
+		 * @brief The theme's glass look, clamped again since the shader takes it verbatim, and how the backdrop is encoded.
+		 * @param hdr HDR Display when the blur runs on its scene texture, else null (SDR back buffer).
+		 */
+		GlassParams ResolveGlassParams(const HDRDisplay* hdr, DXGI_FORMAT backdropFormat)
+		{
+			using C = ThemeManager::Constants;
+			const auto& theme = globals::menu->GetTheme();
+			const auto clampField = [](float value, float lo, float hi, float fallback) {
+				return std::isfinite(value) ? std::clamp(value, lo, hi) : fallback;
+			};
+
+			GlassParams params;
+			const float tint[3] = { theme.GlassTint.x, theme.GlassTint.y, theme.GlassTint.z };
+			const float defaultTint[3] = { C::GLASS_DEFAULT_TINT.x, C::GLASS_DEFAULT_TINT.y, C::GLASS_DEFAULT_TINT.z };
+			constexpr float bt709Luminance[3] = { 0.2126f, 0.7152f, 0.0722f };
+			float tintLuminance = 0.0f;
+			for (size_t i = 0; i < 3; ++i) {
+				params.tint[i] = clampField(tint[i], 0.0f, 1.0f, defaultTint[i]);
+				tintLuminance += bt709Luminance[i] * std::pow(params.tint[i], GLASS_TINT_GAMMA);
+			}
+			params.lightTint = tintLuminance > C::GLASS_LIGHT_TINT_LUMINANCE;
+			params.saturation = clampField(theme.GlassSaturation, 0.0f, C::GLASS_SATURATION_MAX, C::GLASS_DEFAULT_SATURATION);
+			params.opacityMin = clampField(theme.GlassOpacityMin, 0.0f, 1.0f, C::GLASS_DEFAULT_OPACITY_MIN);
+			params.opacityMax = (std::max)(params.opacityMin, clampField(theme.GlassOpacityMax, 0.0f, 1.0f, C::GLASS_DEFAULT_OPACITY_MAX));
+			params.grain = clampField(theme.GlassGrain, 0.0f, C::GLASS_GRAIN_MAX, C::GLASS_DEFAULT_GRAIN);
+			params.edgeLight = clampField(theme.GlassEdgeLight, 0.0f, C::GLASS_EDGE_LIGHT_MAX, C::GLASS_DEFAULT_EDGE_LIGHT);
+
+			if (!hdr) {
+				// SDR: the back buffer holds display gamma, unless an sRGB view linearises it
+				params.backdropLinear = IsSrgbFormat(backdropFormat);
+				return params;
+			}
+
+			// HDR: the blur runs on hdrTexture before HDROutputCS composites the UI and encodes PQ, so the backdrop is the
+			// scene as that shader reads it, where 1.0 is paper white: linear when Linear Lighting or Post Processing owns
+			// the output (Post Processing in BT.2020 primaries), signed gamma 2.2 otherwise. The UI lands at uiBrightness
+			// times paper white, except over the main menu and loading screens. Mirrors HDROutputCS.hlsl.
+			const auto data = hdr->BuildHDRData();
+			const bool mainOrLoading = data.pad0 > 0.5f;
+			const bool postProcessingOutput = !mainOrLoading &&
+			                                  globals::state->GetSharedData().TonemapOwner == static_cast<uint>(State::TonemapOwner::kPostProcessing);
+			params.backdropLinear = data.isSceneLinear > 0.5f || postProcessingOutput;
+			params.bt2020 = postProcessingOutput;
+			const float uiWhite = mainOrLoading ? 1.0f : data.uiBrightness;
+			params.uiWhite = std::isfinite(uiWhite) && uiWhite > 0.0f ? uiWhite : 1.0f;
+			return params;
+		}
+
 		// Release all blur texture resources; caller must hold resourceMutex
 		void ReleaseBlurTextures()
 		{
-			downsampleTexture = nullptr;
-			downsampleRTV = nullptr;
-			downsampleSRV = nullptr;
-			blurTexture1 = nullptr;
-			blurTexture2 = nullptr;
-			blurRTV1 = nullptr;
-			blurRTV2 = nullptr;
-			blurSRV1 = nullptr;
-			blurSRV2 = nullptr;
+			for (auto& level : blurLevels)
+				level = {};
 			textureWidth = 0;
 			textureHeight = 0;
-			downsampledWidth = 0;
-			downsampledHeight = 0;
 			textureFormat = DXGI_FORMAT_UNKNOWN;
 		}
 
@@ -195,6 +456,164 @@ namespace BackgroundBlur
 			return true;
 		}
 
+		/** @brief (Re)creates the blur levels for a source of this size and format; a no-op when they already match. */
+		void CreateBlurTextures(UINT width, UINT height, DXGI_FORMAT format)
+		{
+			std::lock_guard<std::mutex> lock(resourceMutex);
+
+			if (width == textureWidth && height == textureHeight && format == textureFormat && blurLevels[0].texture) {
+				return;
+			}
+
+			auto device = globals::d3d::device;
+			if (!device) {
+				return;
+			}
+
+			ReleaseBlurTextures();
+
+			static constexpr std::array<const char*, BLUR_LEVEL_COUNT> levelNames = { "blur 1/4", "blur 1/8", "blur 1/16" };
+
+			D3D11_TEXTURE2D_DESC texDesc = {};
+			texDesc.Width = (std::max)(1u, width / BOX_DOWNSAMPLE_FACTOR);
+			texDesc.Height = (std::max)(1u, height / BOX_DOWNSAMPLE_FACTOR);
+			texDesc.MipLevels = 1;
+			texDesc.ArraySize = 1;
+			texDesc.Format = format;
+			texDesc.SampleDesc.Count = 1;
+			texDesc.Usage = D3D11_USAGE_DEFAULT;
+			texDesc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+
+			for (size_t i = 0; i < BLUR_LEVEL_COUNT; ++i) {
+				auto& level = blurLevels[i];
+				if (!CreateTextureSet(device, texDesc, level.texture, level.rtv, level.srv, levelNames[i])) {
+					ReleaseBlurTextures();
+					return;
+				}
+				level.width = texDesc.Width;
+				level.height = texDesc.Height;
+				texDesc.Width = (std::max)(1u, texDesc.Width / 2);
+				texDesc.Height = (std::max)(1u, texDesc.Height / 2);
+			}
+
+			textureWidth = width;
+			textureHeight = height;
+			textureFormat = format;
+		}
+
+		/** @brief Binds the state every blur and composite pass shares; caller holds resourceMutex and a PipelineStateGuard. */
+		void BindSharedState(ID3D11DeviceContext* context)
+		{
+			context->IASetInputLayout(nullptr);
+			context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+			context->VSSetShader(vertexShader.get(), nullptr, 0);
+			context->GSSetShader(nullptr, nullptr, 0);
+			ID3D11SamplerState* sampler = samplerState.get();
+			context->PSSetSamplers(0, 1, &sampler);
+			ID3D11Buffer* buffers[2] = { constantBuffer.get(), windowConstantBuffer.get() };
+			context->PSSetConstantBuffers(0, 2, buffers);
+		}
+
+		/**
+		 * @brief Blurs the source once for the frame: a 4x4 box down to quarter resolution, the HUD blended in, then the dual
+		 * filter down to 1/16 and back up. Leaves the result in blurLevels[0]. Caller holds resourceMutex.
+		 */
+		void BuildBlurredBackdrop(ID3D11DeviceContext* context, ID3D11ShaderResourceView* sourceSRV, UINT sourceWidth, UINT sourceHeight,
+			ID3D11ShaderResourceView* uiBufferSRV, bool blurHud)
+		{
+			ID3D11ShaderResourceView* nullSRV = nullptr;
+			context->RSSetState(rasterizerState.get());
+			context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+
+			const auto runPass = [&](ID3D11PixelShader* shader, ID3D11ShaderResourceView* input, UINT inputWidth, UINT inputHeight, const BlurLevel& output) {
+				const D3D11_VIEWPORT viewport{ 0.0f, 0.0f, static_cast<FLOAT>(output.width), static_cast<FLOAT>(output.height), 0.0f, 1.0f };
+				context->RSSetViewports(1, &viewport);
+				ID3D11RenderTargetView* rtv = output.rtv.get();
+				context->OMSetRenderTargets(1, &rtv, nullptr);
+				const BlurConstants constants{ { 1.0f / static_cast<float>(inputWidth), 1.0f / static_cast<float>(inputHeight), 0.0f, 0.0f } };
+				context->UpdateSubresource(constantBuffer.get(), 0, nullptr, &constants, 0, 0);
+				context->PSSetShader(shader, nullptr, 0);
+				context->PSSetShaderResources(0, 1, &input);
+				context->Draw(FULLSCREEN_TRIANGLE_VERTICES, 0);
+				context->PSSetShaderResources(0, 1, &nullSRV);
+			};
+
+			runPass(downsamplePixelShader.get(), sourceSRV, sourceWidth, sourceHeight, blurLevels[0]);
+
+			// Blend the UI buffer (pre-multiplied alpha) in at quarter resolution, so the HUD under a window blurs with the scene.
+			// The HUD is only blurred and cleared at full strength; while fading it stays sharp, so it never pops
+			if (blurHud && uiBufferSRV && compositeBlendState) {
+				context->OMSetBlendState(compositeBlendState.get(), nullptr, 0xFFFFFFFF);
+				runPass(downsamplePixelShader.get(), uiBufferSRV, sourceWidth, sourceHeight, blurLevels[0]);
+				context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+			}
+
+			for (size_t i = 1; i < BLUR_LEVEL_COUNT; ++i) {
+				const auto& input = blurLevels[i - 1];
+				runPass(downPixelShader.get(), input.srv.get(), input.width, input.height, blurLevels[i]);
+			}
+
+			// Back up: by now each level's downsampled content has been read, so it takes the upsampled result
+			for (size_t i = BLUR_LEVEL_COUNT - 1; i > 0; --i) {
+				const auto& input = blurLevels[i];
+				runPass(upPixelShader.get(), input.srv.get(), input.width, input.height, blurLevels[i - 1]);
+			}
+		}
+
+		/**
+		 * @brief Draws the blurred backdrop into the target behind one window, masked to its rounded rect, as plain blur or
+		 * glass, then cuts the same shape out of the UI buffer. Caller holds resourceMutex and has bound the shared state.
+		 */
+		void CompositeWindow(ID3D11DeviceContext* context, ID3D11RenderTargetView* targetRTV, UINT width, UINT height,
+			const CompositeTarget& target, const GlassParams& glass, ID3D11RenderTargetView* uiBufferRTV, bool clearHud)
+		{
+			using C = ThemeManager::Constants;
+
+			const D3D11_VIEWPORT viewport{ 0.0f, 0.0f, static_cast<FLOAT>(width), static_cast<FLOAT>(height), 0.0f, 1.0f };
+			context->RSSetViewports(1, &viewport);
+
+			// Expand scissor rect slightly for anti-aliased rounded corner edges
+			D3D11_RECT scissorRect;
+			scissorRect.left = static_cast<LONG>((std::max)(0.0f, target.min.x - SCISSOR_AA_PADDING));
+			scissorRect.top = static_cast<LONG>((std::max)(0.0f, target.min.y - SCISSOR_AA_PADDING));
+			scissorRect.right = static_cast<LONG>((std::min)(static_cast<FLOAT>(width), target.max.x + SCISSOR_AA_PADDING));
+			scissorRect.bottom = static_cast<LONG>((std::min)(static_cast<FLOAT>(height), target.max.y + SCISSOR_AA_PADDING));
+			context->RSSetState(scissorRasterizerState.get());
+			context->RSSetScissorRects(1, &scissorRect);
+
+			// Window constants are shared by the composite and the UI buffer clear
+			const auto& blurred = blurLevels[0];
+			const auto flag = [](bool value) { return value ? 1.0f : 0.0f; };
+			const WindowConstants constants{
+				{ target.min.x, target.min.y, target.max.x, target.max.y },
+				{ target.cornerRadius, static_cast<float>(width), static_cast<float>(height), flag(target.fullscreen) },
+				{ fade, flag(target.glass), 1.0f / static_cast<float>(blurred.width), 1.0f / static_cast<float>(blurred.height) },
+				{ glass.tint[0], glass.tint[1], glass.tint[2], glass.saturation },
+				{ glass.opacityMin, glass.opacityMax, C::GLASS_LUMA_PIVOT, C::GLASS_LUMA_SLOPE },
+				{ glass.grain, glass.edgeLight, C::GLASS_EDGE_LIGHT_TOP_SCALE, flag(glass.lightTint) },
+				{ flag(glass.backdropLinear), glass.uiWhite, flag(glass.bt2020), 0.0f },
+			};
+			context->UpdateSubresource(windowConstantBuffer.get(), 0, nullptr, &constants, 0, 0);
+
+			context->OMSetRenderTargets(1, &targetRTV, nullptr);
+			context->OMSetBlendState(blendState.get(), nullptr, 0xFFFFFFFF);
+			context->PSSetShader(compositePixelShader.get(), nullptr, 0);
+			ID3D11ShaderResourceView* blurredSRV = blurred.srv.get();
+			context->PSSetShaderResources(0, 1, &blurredSRV);
+			context->Draw(FULLSCREEN_TRIANGLE_VERTICES, 0);
+			ID3D11ShaderResourceView* nullSRV = nullptr;
+			context->PSSetShaderResources(0, 1, &nullSRV);
+
+			// Clear UI buffer where blur was drawn (prevents HUD showing through)
+			if (clearHud && uiBufferRTV) {
+				context->OMSetRenderTargets(1, &uiBufferRTV, nullptr);
+				// Unblended on purpose: a fade-scaled blend blacked out and flickered the D3D12 UI buffer
+				context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+				context->PSSetShader(clearPixelShader.get(), nullptr, 0);
+				context->Draw(FULLSCREEN_TRIANGLE_VERTICES, 0);
+			}
+		}
+
 	}  // anonymous namespace
 
 	bool Initialize()
@@ -219,14 +638,18 @@ namespace BackgroundBlur
 				initializationFailed = true;
 				return false;
 			}
+			Util::SetResourceName(shader.get(), "BackgroundBlur::%s", entry);
 			return true;
 		};
 
-		if (!compileShader(vertexShader, L"Data\\Shaders\\Menu\\BackgroundBlurHorizontal.hlsl", "vs_5_0", "VS_Main", "blur vertex shader") ||
-			!compileShader(horizontalPixelShader, L"Data\\Shaders\\Menu\\BackgroundBlurHorizontal.hlsl", "ps_5_0", "PS_Main", "horizontal blur pixel shader") ||
-			!compileShader(verticalPixelShader, L"Data\\Shaders\\Menu\\BackgroundBlurVertical.hlsl", "ps_5_0", "PS_Main", "vertical blur pixel shader") ||
-			!compileShader(compositePixelShader, L"Data\\Shaders\\Menu\\BackgroundBlurComposite.hlsl", "ps_5_0", "PS_Main", "composite blur pixel shader") ||
-			!compileShader(clearPixelShader, L"Data\\Shaders\\Menu\\BackgroundBlurComposite.hlsl", "ps_5_0", "PS_Clear", "clear pixel shader"))
+		constexpr auto blurShaderPath = L"Data\\Shaders\\Menu\\BackgroundBlurDualFilter.hlsl";
+		constexpr auto compositeShaderPath = L"Data\\Shaders\\Menu\\BackgroundBlurComposite.hlsl";
+		if (!compileShader(vertexShader, blurShaderPath, "vs_5_0", "VS_Main", "blur vertex shader") ||
+			!compileShader(downsamplePixelShader, blurShaderPath, "ps_5_0", "PS_Downsample", "blur downsample pixel shader") ||
+			!compileShader(downPixelShader, blurShaderPath, "ps_5_0", "PS_Down", "blur down pixel shader") ||
+			!compileShader(upPixelShader, blurShaderPath, "ps_5_0", "PS_Up", "blur up pixel shader") ||
+			!compileShader(compositePixelShader, compositeShaderPath, "ps_5_0", "PS_Main", "composite blur pixel shader") ||
+			!compileShader(clearPixelShader, compositeShaderPath, "ps_5_0", "PS_Clear", "clear pixel shader"))
 			return false;
 
 		auto checkCreate = [&](HRESULT hr, const char* name) -> bool {
@@ -266,7 +689,7 @@ namespace BackgroundBlur
 			return false;
 		Util::SetResourceName(samplerState.get(), "BackgroundBlur::Sampler");
 
-		// Create blend states
+		// Window composite: straight alpha over the scene, writing the mask times the fade to alpha
 		D3D11_BLEND_DESC blendDesc = {};
 		blendDesc.RenderTarget[0].BlendEnable = TRUE;
 		blendDesc.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
@@ -280,19 +703,23 @@ namespace BackgroundBlur
 			return false;
 		Util::SetResourceName(blendState.get(), "BackgroundBlur::BlendState");
 
-		// Composite: pre-multiplied alpha (SrcBlend=ONE, DestBlendAlpha=INV_SRC_ALPHA)
+		// UI buffer into the downsample: pre-multiplied alpha (SrcBlend=ONE, DestBlendAlpha=INV_SRC_ALPHA)
 		blendDesc.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
 		blendDesc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
 		if (!checkCreate(device->CreateBlendState(&blendDesc, compositeBlendState.put()), "composite blend state"))
 			return false;
 		Util::SetResourceName(compositeBlendState.get(), "BackgroundBlur::CompositeBlendState");
 
-		// Create scissor-enabled rasterizer state
+		// Rasterizer states: blur passes cover their whole target, window composites are scissored to the window
 		D3D11_RASTERIZER_DESC rsDesc = {};
 		rsDesc.FillMode = D3D11_FILL_SOLID;
-		rsDesc.CullMode = D3D11_CULL_BACK;
+		rsDesc.CullMode = D3D11_CULL_NONE;
 		rsDesc.FrontCounterClockwise = FALSE;
 		rsDesc.DepthClipEnable = TRUE;
+		if (!checkCreate(device->CreateRasterizerState(&rsDesc, rasterizerState.put()), "rasterizer state"))
+			return false;
+		Util::SetResourceName(rasterizerState.get(), "BackgroundBlur::RasterizerState");
+
 		rsDesc.ScissorEnable = TRUE;
 		if (!checkCreate(device->CreateRasterizerState(&rsDesc, scissorRasterizerState.put()), "scissor rasterizer state"))
 			return false;
@@ -302,221 +729,29 @@ namespace BackgroundBlur
 		return true;
 	}
 
-	void CreateBlurTextures(UINT width, UINT height, DXGI_FORMAT format)
+	void PrepareGlassFrame(const std::unordered_map<ImGuiID, float>& fillAlphaFloor)
 	{
-		std::lock_guard<std::mutex> lock(resourceMutex);
+		glassWindows.clear();
+		glassFrame = IsGlassAvailable();
+		if (!glassFrame)
+			return;
 
-		if (width == textureWidth && height == textureHeight && format == textureFormat && blurTexture1 && blurTexture2) {
+		ImGuiContext* ctx = ImGui::GetCurrentContext();
+		if (!ctx) {
+			glassFrame = false;
 			return;
 		}
 
-		auto device = globals::d3d::device;
-		if (!device) {
-			return;
+		// GetColorU32 scales only the alpha by the style alpha, so the RGB identifies the fill at any fade
+		const ImU32 fillRGB = ImGui::GetColorU32(ImGuiCol_WindowBg) & ~IM_COL32_A_MASK;
+		for (ImGuiWindow* window : ctx->Windows) {
+			if (!IsBlurredWindow(window))
+				continue;
+			const auto floor = fillAlphaFloor.find(window->ID);
+			const float keepAlpha = floor != fillAlphaFloor.end() && floor->second >= ThemeManager::Constants::OVERLAP_ALPHA_EPSILON ? floor->second : 0.0f;
+			if (SetWindowFillAlpha(*window, fillRGB, keepAlpha))
+				glassWindows.push_back(window->ID);
 		}
-
-		ReleaseBlurTextures();
-
-		UINT dsWidth = (std::max)(1u, width / DOWNSAMPLE_FACTOR);
-		UINT dsHeight = (std::max)(1u, height / DOWNSAMPLE_FACTOR);
-
-		D3D11_TEXTURE2D_DESC texDesc = {};
-		texDesc.Width = dsWidth;
-		texDesc.Height = dsHeight;
-		texDesc.MipLevels = 1;
-		texDesc.ArraySize = 1;
-		texDesc.Format = format;
-		texDesc.SampleDesc.Count = 1;
-		texDesc.Usage = D3D11_USAGE_DEFAULT;
-		texDesc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-
-		if (!CreateTextureSet(device, texDesc, downsampleTexture, downsampleRTV, downsampleSRV, "downsample") ||
-			!CreateTextureSet(device, texDesc, blurTexture1, blurRTV1, blurSRV1, "blur 1") ||
-			!CreateTextureSet(device, texDesc, blurTexture2, blurRTV2, blurSRV2, "blur 2")) {
-			ReleaseBlurTextures();
-			return;
-		}
-
-		textureWidth = width;
-		textureHeight = height;
-		downsampledWidth = dsWidth;
-		downsampledHeight = dsHeight;
-		textureFormat = format;
-	}
-
-	void PerformBlur(ID3D11Texture2D* sourceTexture, ID3D11ShaderResourceView* sourceSRV, ID3D11RenderTargetView* targetRTV, ImVec2 menuMin, ImVec2 menuMax, float cornerRadius, ID3D11ShaderResourceView* uiBufferSRV = nullptr, ID3D11RenderTargetView* uiBufferRTV = nullptr)
-	{
-		std::lock_guard<std::mutex> lock(resourceMutex);
-
-		auto context = globals::d3d::context;
-		if (!context || !sourceTexture || !sourceSRV || !targetRTV) {
-			return;
-		}
-
-		if (!vertexShader || !horizontalPixelShader || !verticalPixelShader) {
-			return;
-		}
-
-		if (!blurTexture1 || !blurTexture2) {
-			return;
-		}
-
-		// Get source texture description
-		D3D11_TEXTURE2D_DESC sourceDesc;
-		sourceTexture->GetDesc(&sourceDesc);
-
-		// Save current state
-		ID3D11RenderTargetView* originalRTV = nullptr;
-		ID3D11DepthStencilView* originalDSV = nullptr;
-		context->OMGetRenderTargets(1, &originalRTV, &originalDSV);
-
-		D3D11_VIEWPORT originalViewport;
-		UINT numViewports = 1;
-		context->RSGetViewports(&numViewports, &originalViewport);
-
-		ID3D11RasterizerState* originalRS = nullptr;
-		context->RSGetState(&originalRS);
-
-		auto constantBufferPtr = constantBuffer.get();
-		auto samplerStatePtr = samplerState.get();
-
-		ID3D11ShaderResourceView* nullSRV = nullptr;
-
-		// Set up viewport for all blur passes (1/8 resolution for performance)
-		D3D11_VIEWPORT blurViewport = {};
-		blurViewport.Width = static_cast<FLOAT>(downsampledWidth);
-		blurViewport.Height = static_cast<FLOAT>(downsampledHeight);
-		blurViewport.MinDepth = 0.0f;
-		blurViewport.MaxDepth = 1.0f;
-		context->RSSetViewports(1, &blurViewport);
-
-		auto downsampleRTVPtr = downsampleRTV.get();
-		context->OMSetRenderTargets(1, &downsampleRTVPtr, nullptr);
-		context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-		context->VSSetShader(vertexShader.get(), nullptr, 0);
-		context->PSSetShader(horizontalPixelShader.get(), nullptr, 0);
-		context->PSSetSamplers(0, 1, &samplerStatePtr);
-
-		// Step 1: Downsample game world directly (bilinear filtering does the work)
-		BlurConstants downsampleConstants = {};
-		downsampleConstants.texelSize[0] = 1.0f / static_cast<float>(sourceDesc.Width);
-		downsampleConstants.texelSize[1] = 1.0f / static_cast<float>(sourceDesc.Height);
-		downsampleConstants.blurParams[0] = 1;  // Single sample for downsample
-		context->UpdateSubresource(constantBuffer.get(), 0, nullptr, &downsampleConstants, 0, 0);
-		context->PSSetConstantBuffers(0, 1, &constantBufferPtr);
-		context->PSSetShaderResources(0, 1, &sourceSRV);
-		context->Draw(FULLSCREEN_TRIANGLE_VERTICES, 0);
-		context->PSSetShaderResources(0, 1, &nullSRV);
-
-		// Step 2: Blend UI buffer at downsampled resolution (pre-multiplied alpha)
-		// Small HUD elements may be slightly softened but this is much faster
-		// The HUD is only blurred and cleared at full strength; while fading it stays sharp, so it never pops
-		const bool blurHud = fade >= 1.0f;
-		if (blurHud && uiBufferSRV && compositeBlendState) {
-			context->OMSetBlendState(compositeBlendState.get(), nullptr, 0xFFFFFFFF);
-			context->PSSetShaderResources(0, 1, &uiBufferSRV);
-			context->Draw(FULLSCREEN_TRIANGLE_VERTICES, 0);
-			context->PSSetShaderResources(0, 1, &nullSRV);
-			context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
-		}
-
-		// Calculate blur parameters at eighth resolution
-		float blurRadius = BLUR_INTENSITY * BLUR_RADIUS_SCALE;
-		int sampleCount = BLUR_SAMPLE_COUNT;
-
-		BlurConstants constants = {};
-		constants.texelSize[0] = blurRadius / static_cast<float>(downsampledWidth);
-		constants.texelSize[1] = blurRadius / static_cast<float>(downsampledHeight);
-		constants.texelSize[2] = BLUR_INTENSITY;
-		constants.blurParams[0] = sampleCount;
-
-		context->UpdateSubresource(constantBuffer.get(), 0, nullptr, &constants, 0, 0);
-		context->PSSetConstantBuffers(0, 1, &constantBufferPtr);
-
-		// First pass: Horizontal blur (on downsampled texture)
-		auto rtv1Ptr = blurRTV1.get();
-		auto downsampleSRVPtr = downsampleSRV.get();
-		context->OMSetRenderTargets(1, &rtv1Ptr, nullptr);
-		context->PSSetShader(horizontalPixelShader.get(), nullptr, 0);
-		context->PSSetShaderResources(0, 1, &downsampleSRVPtr);
-		context->Draw(FULLSCREEN_TRIANGLE_VERTICES, 0);
-
-		// Second pass: Vertical blur (on downsampled texture)
-		context->PSSetShaderResources(0, 1, &nullSRV);
-		auto rtv2Ptr = blurRTV2.get();
-		auto srv1Ptr = blurSRV1.get();
-		context->OMSetRenderTargets(1, &rtv2Ptr, nullptr);
-		context->PSSetShader(verticalPixelShader.get(), nullptr, 0);
-		context->PSSetShaderResources(0, 1, &srv1Ptr);
-		context->Draw(FULLSCREEN_TRIANGLE_VERTICES, 0);
-		context->PSSetShaderResources(0, 1, &nullSRV);
-
-		// Final composition: upscale from eighth-res with rounded corner mask
-		context->RSSetViewports(1, &originalViewport);
-
-		// Expand scissor rect slightly for anti-aliased rounded corner edges
-		D3D11_RECT scissorRect;
-		scissorRect.left = static_cast<LONG>((std::max)(0.0f, menuMin.x - SCISSOR_AA_PADDING));
-		scissorRect.top = static_cast<LONG>((std::max)(0.0f, menuMin.y - SCISSOR_AA_PADDING));
-		scissorRect.right = static_cast<LONG>((std::min)(static_cast<FLOAT>(sourceDesc.Width), menuMax.x + SCISSOR_AA_PADDING));
-		scissorRect.bottom = static_cast<LONG>((std::min)(static_cast<FLOAT>(sourceDesc.Height), menuMax.y + SCISSOR_AA_PADDING));
-
-		context->RSSetState(scissorRasterizerState.get());
-		context->RSSetScissorRects(1, &scissorRect);
-
-		// Set up window constants for rounded corner shaders (used by both composite and clear)
-		bool useRoundedCorners = compositePixelShader && clearPixelShader && windowConstantBuffer;
-		if (useRoundedCorners) {
-			WindowConstants windowConstants = {};
-			windowConstants.windowRect[0] = menuMin.x;
-			windowConstants.windowRect[1] = menuMin.y;
-			windowConstants.windowRect[2] = menuMax.x;
-			windowConstants.windowRect[3] = menuMax.y;
-			windowConstants.windowParams[0] = cornerRadius;
-			windowConstants.windowParams[1] = static_cast<float>(sourceDesc.Width);
-			windowConstants.windowParams[2] = static_cast<float>(sourceDesc.Height);
-			windowConstants.windowParams[3] = csEditorActive ? 1.0f : 0.0f;
-			windowConstants.fadeParams[0] = fade;
-			context->UpdateSubresource(windowConstantBuffer.get(), 0, nullptr, &windowConstants, 0, 0);
-			auto windowConstantBufferPtr = windowConstantBuffer.get();
-			context->PSSetConstantBuffers(1, 1, &windowConstantBufferPtr);
-		}
-
-		// Draw blur to target
-		context->OMSetRenderTargets(1, &targetRTV, nullptr);
-		float blendFactor[4] = { 1.0f, 1.0f, 1.0f, BLUR_INTENSITY * BLEND_ALPHA_SCALE };
-		context->OMSetBlendState(blendState.get(), blendFactor, 0xFFFFFFFF);
-		context->PSSetShader(useRoundedCorners ? compositePixelShader.get() : verticalPixelShader.get(), nullptr, 0);
-		auto srv2Ptr = blurSRV2.get();
-		context->PSSetShaderResources(0, 1, &srv2Ptr);
-		context->Draw(FULLSCREEN_TRIANGLE_VERTICES, 0);
-		context->PSSetShaderResources(0, 1, &nullSRV);
-
-		// Clear UI buffer where blur was drawn (prevents HUD showing through)
-		if (blurHud && uiBufferRTV) {
-			context->OMSetRenderTargets(1, &uiBufferRTV, nullptr);
-			// Unblended on purpose: a fade-scaled blend blacked out and flickered the D3D12 UI buffer
-			context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
-
-			// Clear with same rounded shape - window constants already bound
-			context->PSSetShader(clearPixelShader.get(), nullptr, 0);
-			context->Draw(FULLSCREEN_TRIANGLE_VERTICES, 0);
-		}
-
-		// Restore state
-		context->OMSetRenderTargets(1, &originalRTV, originalDSV);
-		context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
-		context->PSSetShaderResources(0, 1, &nullSRV);
-		context->RSSetState(originalRS);
-		context->RSSetScissorRects(0, nullptr);
-
-		// Cleanup
-		if (originalRTV)
-			originalRTV->Release();
-		if (originalDSV)
-			originalDSV->Release();
-		if (originalRS)
-			originalRS->Release();
 	}
 
 	void ReleaseSourceCache()
@@ -530,8 +765,9 @@ namespace BackgroundBlur
 		std::lock_guard<std::mutex> lock(resourceMutex);
 
 		vertexShader = nullptr;
-		horizontalPixelShader = nullptr;
-		verticalPixelShader = nullptr;
+		downsamplePixelShader = nullptr;
+		downPixelShader = nullptr;
+		upPixelShader = nullptr;
 		compositePixelShader = nullptr;
 		clearPixelShader = nullptr;
 		constantBuffer = nullptr;
@@ -539,6 +775,7 @@ namespace BackgroundBlur
 		samplerState = nullptr;
 		blendState = nullptr;
 		compositeBlendState = nullptr;
+		rasterizerState = nullptr;
 		scissorRasterizerState = nullptr;
 
 		ReleaseBlurTextures();
@@ -548,6 +785,9 @@ namespace BackgroundBlur
 		enabled = false;
 		initialized = false;
 		initializationFailed = false;
+		glassFrame = false;
+		glassWindows.clear();
+		lastBlurDrawn = true;
 	}
 
 	void SetEnabled(bool enable)
@@ -567,6 +807,9 @@ namespace BackgroundBlur
 
 	void RenderBackgroundBlur()
 	{
+		// This frame's glass decision is used up here, drawn or not; a frame PrepareGlassFrame did not see gets none
+		const bool glass = std::exchange(glassFrame, false);
+
 		if (!enabled || fade <= 0.0f) {
 			return;
 		}
@@ -594,15 +837,18 @@ namespace BackgroundBlur
 		if (ShouldSkipStartupMenuBlur())
 			return;
 
+		// Every return from here on is a blur that could not be drawn
+		lastBlurDrawn = false;
+
 		winrt::com_ptr<ID3D11Texture2D> currentTexture;
 		winrt::com_ptr<ID3D11RenderTargetView> currentRTV;
 		ID3D11ShaderResourceView* sourceSRV = nullptr;  // Non-owning; lifetime managed elsewhere
 		UIBufferViews uiBuffer;
 
 		if (hdrActive) {
-			// HDR (any FG state): blur hdrTexture in-place before ApplyHDR composites UI.
-			// No color space conversion needed - blur operates directly in PQ BT.2020 space.
-			// ApplyHDR will then composite vanilla UI + ImGui on top of the blurred scene.
+			// HDR (any FG state): blur hdrTexture in place before ApplyHDR composites the UI. It holds the scene as
+			// HDROutputCS reads it (see ResolveGlassParams); the plain blur works on those values as they are.
+			// ApplyHDR then composites vanilla UI + ImGui on top of the blurred scene.
 			currentTexture = hdr->hdrTexture->resource;
 			sourceSRV = hdr->hdrTexture->srv.get();
 			currentRTV = hdr->hdrTexture->rtv;
@@ -657,72 +903,56 @@ namespace BackgroundBlur
 		currentTexture->GetDesc(&texDesc);
 
 		// Create blur textures if needed (check format too for HDR toggle)
-		if (textureWidth != texDesc.Width || textureHeight != texDesc.Height || textureFormat != texDesc.Format) {
-			CreateBlurTextures(texDesc.Width, texDesc.Height, texDesc.Format);
-		}
+		CreateBlurTextures(texDesc.Width, texDesc.Height, texDesc.Format);
 
 		// Snapshot the clean scene before the in-place HDR blur, for clean captures.
 		if (hdrActive) {
 			hdr->SnapshotCleanScene();
 		}
 
-		// CS editor mode: single fullscreen blur pass (better perf than per-window)
+		// What to composite, back to front: the CS editor takes one fullscreen pass (cheaper than per window, and it
+		// keeps its own dimming, so no glass); otherwise every blurred window, as glass when PrepareGlassFrame cleared its fill
+		compositeTargets.clear();
 		if (csEditorActive) {
-			ImVec2 screenMin = { 0, 0 };
-			ImVec2 screenMax = { static_cast<float>(texDesc.Width), static_cast<float>(texDesc.Height) };
-			PerformBlur(currentTexture.get(), sourceSRV, currentRTV.get(), screenMin, screenMax, 0.0f, uiBuffer.srv, uiBuffer.rtv);
+			compositeTargets.push_back({ ImVec2(0.0f, 0.0f), ImVec2(static_cast<float>(texDesc.Width), static_cast<float>(texDesc.Height)), 0.0f, false, true });
+		} else if (ImGuiContext* ctx = ImGui::GetCurrentContext()) {
+			for (ImGuiWindow* window : ctx->Windows) {
+				if (!IsBlurredWindow(window))
+					continue;
+				// Rect() spans the whole window, title bar, custom headers and footers included
+				const ImRect rect = window->Rect();
+				const bool windowGlass = glass && std::ranges::find(glassWindows, window->ID) != glassWindows.end();
+				compositeTargets.push_back({ rect.Min, rect.Max, window->WindowRounding, windowGlass, false });
+			}
+		}
+
+		if (compositeTargets.empty()) {
+			lastBlurDrawn = true;  // Nothing to draw is not a failure
 			return;
 		}
 
-		// Find ImGui windows that need blur
-		ImGuiContext* ctx = ImGui::GetCurrentContext();
-		if (!ctx || ctx->Windows.Size == 0) {
+		const GlassParams glassParams = glass ? ResolveGlassParams(hdrActive ? hdr : nullptr, texDesc.Format) : GlassParams{};
+
+		std::lock_guard<std::mutex> lock(resourceMutex);
+
+		if (!vertexShader || !downsamplePixelShader || !downPixelShader || !upPixelShader || !compositePixelShader || !clearPixelShader ||
+			!blurLevels[0].srv) {
 			return;
 		}
 
-		// Apply blur behind each visible ImGui window
-		for (int i = 0; i < ctx->Windows.Size; i++) {
-			ImGuiWindow* window = ctx->Windows[i];
-			// Use Active (still true after Render) instead of WasActive (stale until next NewFrame)
-			if (!window || !window->Active || window->SkipItems) {
-				continue;
-			}
+		{
+			const PipelineStateGuard stateGuard(context);
+			BindSharedState(context);
 
-			// Skip child windows - only blur root windows to cover headers and footers
-			// Exception: docked windows are visually independent even though ParentWindow is set
-			if (window->ParentWindow != nullptr && !window->DockIsActive) {
-				continue;
-			}
+			// The HUD is only blurred and cleared at full strength; while fading it stays sharp, so it never pops
+			const bool blurHud = fade >= 1.0f;
+			BuildBlurredBackdrop(context, sourceSRV, texDesc.Width, texDesc.Height, uiBuffer.srv, blurHud);
 
-			// Skip tooltip windows
-			if (window->Flags & ImGuiWindowFlags_Tooltip) {
-				continue;
-			}
-
-			// Skip Performance Overlay window (no blur)
-			if (window->Name && std::string_view(window->Name).ends_with(PerformanceOverlay::kWindowId)) {
-				continue;
-			}
-
-			// Skip if window has no background (fully transparent)
-			if (window->Flags & ImGuiWindowFlags_NoBackground) {
-				continue;
-			}
-
-			// Get window outer bounds (includes title bar, borders, etc.)
-			// Use window's inner rect which includes all content drawn inside the window
-			// including custom headers and footers, not just OuterRectClipped
-			ImRect windowRect = window->Rect();
-			ImVec2 windowMin = windowRect.Min;
-			ImVec2 windowMax = windowRect.Max;
-
-			// Get window corner rounding from the window's style
-			float cornerRadius = window->WindowRounding;
-
-			// Perform blur for this window area with rounded corners
-			// Pass UI buffer SRV/RTV for compositing and clearing during upscaling gameplay
-			PerformBlur(currentTexture.get(), sourceSRV, currentRTV.get(), windowMin, windowMax, cornerRadius, uiBuffer.srv, uiBuffer.rtv);
+			for (const auto& target : compositeTargets)
+				CompositeWindow(context, currentRTV.get(), texDesc.Width, texDesc.Height, target, glassParams, uiBuffer.rtv, blurHud);
 		}
+
+		lastBlurDrawn = true;
 	}
 
 }  // namespace BackgroundBlur

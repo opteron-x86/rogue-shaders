@@ -3,12 +3,14 @@
 #include <functional>
 #include <string_view>
 
+#include "Menu/PropertyRows.h"
 #include "SceneSettingsManager.h"
 
 struct Feature;
 
 /// Intercepts ImGui widget calls so a Scene Manager replica of a feature's DrawSettings can bind
-/// each control to a scene entry. Detours are installed once and stay inert until a Scope is alive.
+/// each control to a scene entry, and so the main menu can lay a feature's settings out as
+/// PropertyRows. Detours are installed once and stay inert until a Scope or a PropertyRows::Scope is alive.
 namespace SceneWidgetInterceptor
 {
 	/// What the armed replica is editing. Copied into the interceptor for the scope's lifetime.

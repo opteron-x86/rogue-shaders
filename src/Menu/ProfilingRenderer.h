@@ -89,6 +89,15 @@ public:
 	static bool HasFeatureTimers(const std::string& featurePrefix);
 
 	/**
+	 * @brief A feature's total average time this frame, in the Profiling page's timing mode (GPU or CPU), for a
+	 * compact readout such as a feature list row. Uses the same statistics cache as the feature cost chip.
+	 *
+	 * @param featurePrefix The profiler timer name prefix identifying the feature.
+	 * @return The summed average of the feature's passes in milliseconds, or a negative value when it has no timers.
+	 */
+	static float GetFeatureAverageMs(const std::string& featurePrefix);
+
+	/**
 	 * @brief Renders the Performance Overlay's render-pass graph, leaving out the groups it hides.
 	 *
 	 * Uses its own graph history, so the Profiling page's unfiltered graph is unaffected.

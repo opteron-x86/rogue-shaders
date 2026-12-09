@@ -40,6 +40,7 @@
 #include "Menu/MenuShortcuts.h"
 #include "Menu/OverlayRenderer.h"
 #include "Menu/PresetsPageRenderer.h"
+#include "Menu/RailRenderer.h"
 #include "Menu/SettingsPageRenderer.h"
 #include "Menu/StatusBarRenderer.h"
 #include "Menu/ThemeManager.h"
@@ -177,6 +178,13 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	CenterHeader,
 	TooltipHoverDelay,
 	BackgroundBlurEnabled,
+	GlassEnabled,
+	GlassTint,
+	GlassOpacityMin,
+	GlassOpacityMax,
+	GlassSaturation,
+	GlassGrain,
+	GlassEdgeLight,
 	MenuFadeEnabled,
 	UseCustomCursor,
 	Cursor,
@@ -201,6 +209,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	SkipClearCacheConfirmation,
 	ShowPerformanceOverlay,
 	AutoHideFeatureList,
+	UseRailLayout,
 	ReduceUIAnimations,
 	AnimationSpeed,
 	FeatureListSort,
@@ -310,11 +319,39 @@ static void SanitizeFontRolesJson(json& themeJson)
 	}
 }
 
+// Clamps a loaded theme's glass fields to their ranges, since a hand-edited file can hold anything the shader
+// would misrender. A theme saved before glass existed gets its own window colour as the tint, so light themes
+// get light glass rather than the dark default.
+static void NormalizeGlassSettings(const json& themeJson, Menu::ThemeSettings& theme)
+{
+	using C = ThemeManager::Constants;
+	const auto clampField = [](float& value, float lo, float hi, float fallback) {
+		value = std::isfinite(value) ? std::clamp(value, lo, hi) : fallback;
+	};
+
+	if (!themeJson.is_object() || !themeJson.contains("GlassTint")) {
+		const ImVec4& background = theme.Palette.Background;
+		theme.GlassTint = ImVec4(background.x, background.y, background.z, 1.0f);
+	}
+	clampField(theme.GlassTint.x, 0.0f, 1.0f, C::GLASS_DEFAULT_TINT.x);
+	clampField(theme.GlassTint.y, 0.0f, 1.0f, C::GLASS_DEFAULT_TINT.y);
+	clampField(theme.GlassTint.z, 0.0f, 1.0f, C::GLASS_DEFAULT_TINT.z);
+	theme.GlassTint.w = 1.0f;
+
+	clampField(theme.GlassOpacityMin, 0.0f, 1.0f, C::GLASS_DEFAULT_OPACITY_MIN);
+	clampField(theme.GlassOpacityMax, 0.0f, 1.0f, C::GLASS_DEFAULT_OPACITY_MAX);
+	theme.GlassOpacityMax = (std::max)(theme.GlassOpacityMax, theme.GlassOpacityMin);
+	clampField(theme.GlassSaturation, 0.0f, C::GLASS_SATURATION_MAX, C::GLASS_DEFAULT_SATURATION);
+	clampField(theme.GlassGrain, 0.0f, C::GLASS_GRAIN_MAX, C::GLASS_DEFAULT_GRAIN);
+	clampField(theme.GlassEdgeLight, 0.0f, C::GLASS_EDGE_LIGHT_MAX, C::GLASS_DEFAULT_EDGE_LIGHT);
+}
+
 void Menu::ThemeFromJson(const json& themeJson, ThemeSettings& theme)
 {
 	json sanitized = themeJson;
 	SanitizeFontRolesJson(sanitized);
 	theme = sanitized.get<ThemeSettings>();
+	NormalizeGlassSettings(sanitized, theme);
 	PaletteFromJson(sanitized, theme.FullPalette);
 	if (sanitized.contains("Cursor") && sanitized["Cursor"].is_object())
 		CursorFromJson(sanitized["Cursor"], theme.Cursor);
@@ -520,6 +557,7 @@ void Menu::Load(json& o_json)
 		bool hasFontRoles = o_json["Theme"].contains("FontRoles");
 		SanitizeFontRolesJson(o_json["Theme"]);
 		settings.Theme = o_json["Theme"];
+		NormalizeGlassSettings(o_json["Theme"], settings.Theme);
 		PaletteFromJson(o_json["Theme"], settings.Theme.FullPalette);
 		if (o_json["Theme"].contains("Cursor") && o_json["Theme"]["Cursor"].is_object()) {
 			CursorFromJson(o_json["Theme"]["Cursor"], settings.Theme.Cursor);
@@ -599,6 +637,7 @@ void Menu::LoadTheme(json& o_json)
 		bool hasFontRoles = o_json["Theme"].contains("FontRoles");
 		SanitizeFontRolesJson(o_json["Theme"]);
 		settings.Theme = o_json["Theme"];
+		NormalizeGlassSettings(o_json["Theme"], settings.Theme);
 		PaletteFromJson(o_json["Theme"], settings.Theme.FullPalette);
 		if (o_json["Theme"].contains("Cursor") && o_json["Theme"]["Cursor"].is_object()) {
 			CursorFromJson(o_json["Theme"]["Cursor"], settings.Theme.Cursor);
@@ -883,7 +922,10 @@ void Menu::DrawSettings()
 		auto& uiIcons = Util::IconLoader::GetIcons();
 		const bool showLogo = uiIcons.logo.texture != nullptr;
 
-		MenuHeaderRenderer::RenderHeader(isDocked, showLogo, uiScale, uiIcons, shortcuts);
+		// The rail layout's rail takes over the header's navigation and actions
+		const bool railLayout = settings.UseRailLayout;
+		if (!railLayout)
+			MenuHeaderRenderer::RenderHeader(isDocked, showLogo, uiScale, uiIcons, shortcuts);
 		Util::DrawRecacheBanner();
 
 		// A modal, so it is drawn at window level next to the header's popovers
@@ -907,7 +949,11 @@ void Menu::DrawSettings()
 					undoHistory.Watch(MakeMenuFeatureUndoTarget(feat)); },
 			.runFeatureCommand = [this](Feature* feat, const std::function<void()>& command) { undoHistory.Change(MakeMenuFeatureUndoTarget(feat), command); },
 			.drawSettingsNav = [this] { DrawSettingsPage(true); },
+			.goToHint = MenuShortcuts::GetHint(shortcuts, MenuShortcuts::Ids::kGoTo),
 		};
+		// The rail runs down the left edge to the status bar; the list and page fill the rest of the row
+		if (railLayout)
+			RailRenderer::Render(ImGui::GetContentRegionAvail().y - footerHeight, uiIcons);
 		FeatureListRenderer::RenderFeatureList(
 			footerHeight,
 			selectedMenu,

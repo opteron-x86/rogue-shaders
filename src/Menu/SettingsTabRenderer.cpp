@@ -115,6 +115,13 @@ namespace
 		{ Ids::kHeaderEffects, "menu.settings.use_monochrome_cs_logo", "Use Monochrome CS Logo" },
 		{ Ids::kHeaderEffects, "menu.settings.center_header_title", "Center Header Title" },
 		{ Ids::kHeaderEffects, "menu.settings.background_blur", "Background Blur" },
+		{ Ids::kHeaderEffects, "menu.settings.glass", "Frosted Glass" },
+		{ Ids::kHeaderEffects, "menu.settings.glass_tint", "Glass Tint" },
+		{ Ids::kHeaderEffects, "menu.settings.glass_opacity_min", "Minimum Tint Opacity" },
+		{ Ids::kHeaderEffects, "menu.settings.glass_opacity_max", "Maximum Tint Opacity" },
+		{ Ids::kHeaderEffects, "menu.settings.glass_saturation", "Glass Saturation" },
+		{ Ids::kHeaderEffects, "menu.settings.glass_grain", "Glass Grain" },
+		{ Ids::kHeaderEffects, "menu.settings.glass_edge_light", "Glass Edge Light" },
 		{ Ids::kHeaderEffects, "menu.settings.menu_fade", "Menu Fade" },
 		{ Ids::kHeaderEffects, "menu.settings.use_custom_cursor", "Use Custom Theme Cursor" },
 	};
@@ -748,7 +755,7 @@ void SettingsTabRenderer::RenderShadersSection()
 				shaderCache->SetEnabled(useCustomShaders);
 		}
 		Util::SettingHint(reverseZActive ? T("menu.settings.use_custom_shaders_reverse_z", "Always on while Reverse Z is active: vanilla shaders cannot render reversed depth.") :
-		                                   T("menu.settings.use_custom_shaders_tooltip", "Disabling this effectively disables all features."));
+										   T("menu.settings.use_custom_shaders_tooltip", "Disabling this effectively disables all features."));
 
 		ImGui::Spacing();
 		bool useAsync = shaderCache->IsAsync();
@@ -870,6 +877,8 @@ void SettingsTabRenderer::RenderInterfaceOptions()
 
 	Util::SeparatorTextWithFont(T("menu.settings.section_window_layout", "Window & Layout"), Menu::FontRole::Subheading);
 
+	Util::CheckboxTip(T("menu.settings.use_rail_layout", "Rail Layout"), &globals::menu->GetSettings().UseRailLayout, T("menu.settings.use_rail_layout_tooltip", "Puts navigation in an icon rail on the left, adds search and filters above the feature list, and lays settings out with their labels on the left. Turn off for the classic layout."));
+
 	Util::CheckboxTip(T("menu.settings.auto_hide_feature_list", "Auto-hide Feature List"), &globals::menu->GetSettings().AutoHideFeatureList, T("menu.settings.auto_hide_feature_list_tooltip", "Automatically hides the left feature list panel. Move cursor to the left edge to show it."));
 
 	{
@@ -926,6 +935,26 @@ void SettingsTabRenderer::RenderHeaderEffectsSection()
 
 	if (Util::CheckboxTip(T("menu.settings.background_blur", "Background Blur"), &themeSettings.BackgroundBlurEnabled, T("menu.settings.background_blur_tooltip", "Applies a blur effect to the background behind the menu window."))) {
 		BackgroundBlur::SetEnabled(themeSettings.BackgroundBlurEnabled);
+	}
+
+	{
+		// The glass is drawn over the blur, so it follows the blur toggle
+		using C = ThemeManager::Constants;
+		Util::DisableGuard glassDisabled(!themeSettings.BackgroundBlurEnabled);
+		ImGui::Indent();
+		Util::CheckboxTip(T("menu.settings.glass", "Frosted Glass"), &themeSettings.GlassEnabled, T("menu.settings.glass_tooltip", "Turns the blur behind menu windows into tinted glass: the scene keeps its colour, the tint thickens over bright scenes so text stays readable, and a faint light outlines each window's edge. Windows with their own backdrop, such as notifications, keep the plain blur."));
+		if (themeSettings.GlassEnabled) {
+			ImGui::ColorEdit3(T("menu.settings.glass_tint", "Glass Tint"), &themeSettings.GlassTint.x);
+			Util::HoverTip(T("menu.settings.glass_tint_tooltip", "Colour the scene behind the glass is mixed toward. A light colour makes light glass, which thickens over dark scenes instead of bright ones."));
+			if (Util::SliderFloatTip(T("menu.settings.glass_opacity_min", "Minimum Tint Opacity"), &themeSettings.GlassOpacityMin, 0.0f, 1.0f, "%.2f", T("menu.settings.glass_opacity_min_tooltip", "Tint opacity where the scene already contrasts with the text: dark scenes for dark glass, bright scenes for light glass."), ImGuiSliderFlags_AlwaysClamp))
+				themeSettings.GlassOpacityMax = (std::max)(themeSettings.GlassOpacityMax, themeSettings.GlassOpacityMin);
+			if (Util::SliderFloatTip(T("menu.settings.glass_opacity_max", "Maximum Tint Opacity"), &themeSettings.GlassOpacityMax, 0.0f, 1.0f, "%.2f", T("menu.settings.glass_opacity_max_tooltip", "Highest tint opacity, reached where the scene would wash out the text, such as snow or bright sky behind dark glass."), ImGuiSliderFlags_AlwaysClamp))
+				themeSettings.GlassOpacityMin = (std::min)(themeSettings.GlassOpacityMin, themeSettings.GlassOpacityMax);
+			Util::SliderFloatTip(T("menu.settings.glass_saturation", "Glass Saturation"), &themeSettings.GlassSaturation, 0.0f, C::GLASS_SATURATION_MAX, "%.2f", T("menu.settings.glass_saturation_tooltip", "Colour boost of the scene behind the glass, so it survives the tint. 1 leaves it unchanged."), ImGuiSliderFlags_AlwaysClamp);
+			Util::SliderFloatTip(T("menu.settings.glass_grain", "Glass Grain"), &themeSettings.GlassGrain, 0.0f, C::GLASS_GRAIN_MAX, "%.3f", T("menu.settings.glass_grain_tooltip", "Fine noise fixed to the screen that hides banding in dark gradients behind the glass."), ImGuiSliderFlags_AlwaysClamp);
+			Util::SliderFloatTip(T("menu.settings.glass_edge_light", "Glass Edge Light"), &themeSettings.GlassEdgeLight, 0.0f, C::GLASS_EDGE_LIGHT_MAX, "%.2f", T("menu.settings.glass_edge_light_tooltip", "Brightness of the thin light just inside each window's edge, twice as bright along the top. A thick window border drawn over it can hide it."), ImGuiSliderFlags_AlwaysClamp);
+		}
+		ImGui::Unindent();
 	}
 
 	Util::CheckboxTip(T("menu.settings.menu_fade", "Menu Fade"), &themeSettings.MenuFadeEnabled, T("menu.settings.menu_fade_tooltip", "Fades the menu and its background blur in and out when it is opened or closed."));

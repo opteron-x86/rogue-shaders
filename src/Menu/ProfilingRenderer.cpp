@@ -826,6 +826,14 @@ bool ProfilingRenderer::HasFeatureTimers(const std::string& featurePrefix)
 	});
 }
 
+float ProfilingRenderer::GetFeatureAverageMs(const std::string& featurePrefix)
+{
+	if (!HasFeatureTimers(featurePrefix))
+		return -1.0f;
+	const auto timings = CollectFeatureTimings(featurePrefix, featureGraphs[featurePrefix]);
+	return timings.entries.empty() ? -1.0f : timings.totalAvgMs;
+}
+
 std::string ProfilingRenderer::GetFeatureTimerPrefix(const std::string& featurePrefix)
 {
 	return featurePrefix + "::";

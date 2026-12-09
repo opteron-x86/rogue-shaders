@@ -20,6 +20,9 @@ namespace SettingReveal
 	 */
 	void Request(const SceneSettingsCatalog::SettingMetadata& setting);
 
+	/** @brief Whether a reveal is waiting to find one of this feature's controls, so its page can show its Settings. */
+	bool IsPendingFor(const Feature* feature);
+
 	/** @brief Called before a feature's page body draws; starts looking for the pending control when it is this feature's. */
 	void BeginFeatureBody(const Feature* feature);
 

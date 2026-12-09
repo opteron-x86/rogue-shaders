@@ -347,6 +347,8 @@ void OverlayRenderer::RenderOverlay(
 	RenderFirstTimeSetupOverlay();
 	HandleABTesting();
 	PatchOverlappingWindowBackgrounds();
+	// After the overlap patch: windows that get the glass drop their WindowBg fill down to the overlap alpha
+	BackgroundBlur::PrepareGlassFrame(s_windowOverlapAlpha);
 	FinalizeImGuiFrame();
 }
 

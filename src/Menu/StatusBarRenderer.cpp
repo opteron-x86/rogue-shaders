@@ -188,7 +188,9 @@ namespace StatusBarRenderer
 		const float left = row.x;
 		const float right = left + ImGui::GetContentRegionAvail().x;
 
-		NavGroup(row);
+		// The rail layout keeps Settings and Profiling on the rail
+		if (!globals::menu->GetSettings().UseRailLayout)
+			NavGroup(row);
 
 		auto* i18n = I18n::GetSingleton();
 		const float segmentGap = ImGui::GetStyle().ItemSpacing.x * Constants::STATUS_BAR_SEGMENT_GAP_SCALE;

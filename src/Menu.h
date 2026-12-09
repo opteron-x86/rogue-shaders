@@ -277,8 +277,17 @@ public:
 		bool CenterHeader = false;          // whether to center the header title and logo
 		float TooltipHoverDelay = 0.5f;     // tooltip hover delay in seconds
 		bool BackgroundBlurEnabled = true;  // enable background blur effect
-		bool MenuFadeEnabled = true;        // fade the menu and its blur in and out when it is toggled
-		bool UseCustomCursor = true;        // use theme cursor images instead of default ImGui cursors (each bundled theme ships a set)
+		// Frosted glass over the blur (BackgroundBlur); the composite shader replaces the WindowBg fill of blurred windows.
+		// Load clamps these to the ThemeManager::Constants::GLASS_* ranges and fills a missing GlassTint from Palette.Background.
+		bool GlassEnabled = true;                                                    // tint, saturate, grain and edge-light the blurred backdrop
+		ImVec4 GlassTint = ThemeManager::Constants::GLASS_DEFAULT_TINT;              // colour the backdrop is mixed toward; alpha unused
+		float GlassOpacityMin = ThemeManager::Constants::GLASS_DEFAULT_OPACITY_MIN;  // tint opacity over a dark backdrop (over a bright one for a light tint)
+		float GlassOpacityMax = ThemeManager::Constants::GLASS_DEFAULT_OPACITY_MAX;  // highest tint opacity the backdrop luminance can push it to
+		float GlassSaturation = ThemeManager::Constants::GLASS_DEFAULT_SATURATION;   // backdrop saturation multiplier (1 = unchanged)
+		float GlassGrain = ThemeManager::Constants::GLASS_DEFAULT_GRAIN;             // screen-fixed noise amplitude
+		float GlassEdgeLight = ThemeManager::Constants::GLASS_DEFAULT_EDGE_LIGHT;    // white opacity of the 1 px inner rim (doubled along the top edge)
+		bool MenuFadeEnabled = true;                                                 // fade the menu and its blur in and out when it is toggled
+		bool UseCustomCursor = true;                                                 // use theme cursor images instead of default ImGui cursors (each bundled theme ships a set)
 		struct CursorImageSettings
 		{
 			std::string File;
@@ -465,6 +474,7 @@ public:
 		bool SkipClearCacheConfirmation = false;                                                                             // Skip confirmation dialog when clearing shader cache
 		bool ShowPerformanceOverlay = false;                                                                                 // Performance overlay window shown
 		bool AutoHideFeatureList = false;                                                                                    // Auto-hide left feature list panel, show on hover
+		bool UseRailLayout = true;                                                                                           // Icon rail, feature list and content pane with label-left setting rows; false keeps the classic layout
 		float AnimationSpeed = 1.0f;                                                                                         // Menu animation speed multiplier (Util::Anim::Speed clamps it to the supported range)
 		bool ReduceUIAnimations = false;                                                                                     // Snap menu animations (hover fades, slides, expanding search) instead of easing
 		std::uint32_t FeatureListFilter = 0;                                                                                 // Feature list filters (FeatureListFilter bits); read in Load, unknown bits dropped
