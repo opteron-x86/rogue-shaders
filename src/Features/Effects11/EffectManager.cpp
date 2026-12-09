@@ -1129,8 +1129,6 @@ void EffectManager::UpdateCommonVariablesForEffect(Effect& effect)
 	if (!effect.GetEffect())
 		return;
 
-	auto renderer = globals::game::renderer;
-
 	effect.SetShaderResourceVariable("TextureDepth", GetEffectDepthSRV());
 
 	static const std::string renderTargets[] = {
