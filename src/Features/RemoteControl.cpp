@@ -11,7 +11,9 @@
 
 #include "Features/RemoteControl.h"
 
-#include "Features/DeveloperTools.h"
+#ifdef ENABLE_LOOPBACK_SERVER
+#	include "Features/DeveloperTools.h"
+#endif
 #include "Features/RemoteControl/DevBenchBridge.h"
 #include "Features/RemoteControl/NvPerf.h"
 #include "Features/RemoteControl/NvPerfHost.h"
@@ -22,7 +24,9 @@
 #include "Menu.h"
 #include "Menu/AdvancedSettingsRenderer.h"
 #include "Menu/ThemeManager.h"
-#include "State.h"
+#ifdef ENABLE_LOOPBACK_SERVER
+#	include "State.h"
+#endif
 #include "Utils/FileSystem.h"
 #include "Utils/Format.h"
 #include "Utils/UI.h"
@@ -42,6 +46,12 @@ using json = nlohmann::json;
 
 #ifdef DEVBENCH_BRIDGE_ENABLED
 #	include <DevBenchAPI.h>
+#endif
+
+#ifdef ENABLE_LOOPBACK_SERVER
+static_assert(RemoteControl::kDefaultLoopbackPort == LoopbackServer::kDefaultPort);
+static_assert(RemoteControl::kMinLoopbackPort == LoopbackServer::kMinPort);
+static_assert(RemoteControl::kMaxLoopbackPort == LoopbackServer::kMaxPort);
 #endif
 
 namespace
@@ -105,17 +115,21 @@ RemoteControl* RemoteControl::GetSingleton()
 
 RemoteControl::~RemoteControl()
 {
+#ifdef ENABLE_LOOPBACK_SERVER
 	loopbackServer.Stop();
+#endif
 }
 
 /**
- * @brief Registers the plugin's tools into the devbench host and starts the opt-in loopback server if enabled.
+ * @brief Registers the plugin's tools into the devbench host and starts the opt-in loopback server if compiled in and enabled.
  *
- * Idempotent and inert when the external host is absent and the embedded server is disabled.
+ * Idempotent and inert when the external host is absent and the embedded server is disabled or compiled out.
  */
 void RemoteControl::DataLoaded()
 {
+#ifdef ENABLE_LOOPBACK_SERVER
 	dataLoaded = true;
+#endif
 	DevBenchBridge::Install();
 	SyncLoopbackServerState();
 }
@@ -134,24 +148,29 @@ void RemoteControl::LoadSettings(json& o_json)
 	if (o_json.contains("LoopbackPort") && o_json["LoopbackPort"].is_number_integer()) {
 		const int port = std::clamp(
 			o_json["LoopbackPort"].get<int>(),
-			static_cast<int>(LoopbackServer::kMinPort),
-			static_cast<int>(LoopbackServer::kMaxPort));
+			static_cast<int>(kMinLoopbackPort),
+			static_cast<int>(kMaxLoopbackPort));
 		settings.loopbackPort = static_cast<std::uint16_t>(port);
 	}
+#ifdef ENABLE_LOOPBACK_SERVER
 	portInput = static_cast<int>(settings.loopbackPort);
 	if (dataLoaded)
 		SyncLoopbackServerState();
+#endif
 }
 
 void RemoteControl::RestoreDefaultSettings()
 {
 	settings = {};
+#ifdef ENABLE_LOOPBACK_SERVER
 	portInput = static_cast<int>(settings.loopbackPort);
 	SyncLoopbackServerState();
+#endif
 }
 
 void RemoteControl::SyncLoopbackServerState()
 {
+#ifdef ENABLE_LOOPBACK_SERVER
 	if (settings.enableLoopbackServer) {
 		if (!loopbackServer.IsRunning() || loopbackServer.GetBoundPort() != settings.loopbackPort) {
 			if (!loopbackServer.Start(settings.loopbackPort))
@@ -160,6 +179,16 @@ void RemoteControl::SyncLoopbackServerState()
 	} else if (loopbackServer.IsRunning()) {
 		loopbackServer.Stop();
 	}
+#endif
+}
+
+bool RemoteControl::IsLoopbackServerBuilt()
+{
+#ifdef ENABLE_LOOPBACK_SERVER
+	return true;
+#else
+	return false;
+#endif
 }
 
 bool RemoteControl::IsDevBenchHostPresent()
@@ -207,17 +236,27 @@ int RemoteControl::GetDevBenchPort()
 void RemoteControl::DrawDevBenchPanel()
 {
 	const auto& theme = Menu::GetSingleton()->GetTheme().StatusPalette;
+#if defined(ENABLE_LOOPBACK_SERVER) || defined(DEVBENCH_BRIDGE_ENABLED)
 	const float uiScale = Util::GetUIScale();
 	const float buttonGap = ThemeManager::Constants::BUTTON_SPACING * uiScale;
+#endif
 
 	ImGui::TextWrapped("%s",
+#ifdef ENABLE_LOOPBACK_SERVER
 		T("feature.remote_control.devbench.description",
 			"Exposes Community Shaders and Rogue Shaders graphics-feature, inspect, scene, "
 			"buffer-dump, capture, profiler, shader-cache, and settings tools to AI assistants "
 			"over MCP and REST — either via the opt-in embedded localhost server or through "
 			"the external devbench SKSE plugin."));
+#else
+		T("feature.remote_control.devbench.description_external_only",
+			"Exposes Community Shaders and Rogue Shaders graphics-feature, inspect, scene, "
+			"buffer-dump, capture, profiler, shader-cache, and settings tools to AI assistants "
+			"over MCP and REST through the external devbench SKSE plugin."));
+#endif
 	ImGui::Spacing();
 
+#ifdef ENABLE_LOOPBACK_SERVER
 	// Embedded Loopback MCP/REST Server (opt-in, strictly 127.0.0.1)
 	{
 		Util::SectionCard loopbackCard(
@@ -318,6 +357,7 @@ void RemoteControl::DrawDevBenchPanel()
 			ImGui::TextDisabled("%s", T("feature.remote_control.devbench.no_requests", "No requests yet this session."));
 		}
 	}
+#endif  // ENABLE_LOOPBACK_SERVER
 
 	// External devbench host status (preserved for compatibility when DevBench::API is built)
 	{
@@ -345,16 +385,39 @@ void RemoteControl::DrawDevBenchPanel()
 					T("feature.remote_control.devbench.port_unknown", "Port unknown — devbench writes it to %s once it binds."),
 					kRuntimeJsonPath);
 			}
+#	ifndef ENABLE_LOOPBACK_SERVER
+			if (const auto request = RemoteToolsRegistry::GetLastRequest()) {
+				ImGui::Text(
+					T("feature.remote_control.devbench.last_request", "Last request: %s, %s"),
+					request->tool.c_str(),
+					Util::FormatTimeAgo(request->time).c_str());
+			} else {
+				ImGui::TextDisabled("%s", T("feature.remote_control.devbench.no_requests", "No requests yet this session."));
+			}
+#	endif
 		} else {
+#	ifdef ENABLE_LOOPBACK_SERVER
 			ImGui::TextColored(theme.Warning, "%s",
 				T("feature.remote_control.devbench.host_not_detected",
 					"devbench host not detected. Install the devbench SKSE plugin or use the embedded loopback server above."));
+#	else
+			ImGui::TextColored(theme.Warning, "%s",
+				T("feature.remote_control.devbench.host_not_detected_no_loopback",
+					"devbench host not detected. Install the devbench SKSE plugin to connect AI assistants over MCP and REST."));
+#	endif
 		}
 #else
+#	ifdef ENABLE_LOOPBACK_SERVER
 		ImGui::TextColored(theme.Disable, "%s",
 			T("feature.remote_control.devbench.bridge_disabled_fallback",
 				"External devbench C-ABI bridge was not compiled in (DEVBENCH_BRIDGE=OFF). "
 				"All tools remain available through the embedded loopback server above."));
+#	else
+		ImGui::TextColored(theme.Warning, "%s",
+			T("feature.remote_control.devbench.bridge_disabled",
+				"This build was compiled without the devbench bridge "
+				"(DEVBENCH_BRIDGE=OFF). No tools are registered."));
+#	endif
 #endif
 
 		if (Util::Button(T("menu.advanced.development_conditions", "Development Conditions")))

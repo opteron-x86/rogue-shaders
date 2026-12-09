@@ -84,6 +84,7 @@
                 "ENABLE_SKYRIM_AE": "ON",
                 "ENABLE_SKYRIM_SE": "ON",
                 "ENABLE_SKYRIM_VR": "ON",
+                "ENABLE_LOOPBACK_SERVER": "OFF",
                 "AUTO_PLUGIN_DEPLOYMENT": "OFF",
                 "COMMONLIB_PREBUILT_MULTICONFIG": "ON",
                 "VCPKG_APPLOCAL_DEPS": "OFF"
@@ -97,6 +98,7 @@
                 "ENABLE_SKYRIM_AE": "ON",
                 "ENABLE_SKYRIM_SE": "ON",
                 "ENABLE_SKYRIM_VR": "ON",
+                "ENABLE_LOOPBACK_SERVER": "OFF",
                 "AUTO_PLUGIN_DEPLOYMENT": "OFF",
                 "COMMONLIB_PREBUILT_MULTICONFIG": "ON",
                 "VCPKG_APPLOCAL_DEPS": "OFF"
@@ -118,6 +120,7 @@
                 "ENABLE_SKYRIM_AE": "ON",
                 "ENABLE_SKYRIM_SE": "ON",
                 "ENABLE_SKYRIM_VR": "ON",
+                "ENABLE_LOOPBACK_SERVER": "ON",
                 "AUTO_PLUGIN_DEPLOYMENT": "OFF",
                 "ZIP_TO_DIST": "OFF",
                 "AIO_ZIP_TO_DIST": "OFF",

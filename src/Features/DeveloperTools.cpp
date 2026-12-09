@@ -78,7 +78,9 @@ std::vector<Feature::SettingSearchEntry> DeveloperTools::GetSettingsSearchEntrie
 		entries.push_back({ "capture_frames", T("feature.renderdoc.capture_frames", "Capture Frames"), "RenderDoc Capture Frames", select(Tool::RenderDoc) });
 	entries.push_back({ "nsight", T(TKEY("nsight"), "Nsight Perf"), "NvPerf GPU counters", select(Tool::NsightPerf) });
 	entries.push_back({ "devbench", T(TKEY("devbench"), "devbench"), T(TKEY("devbench_blurb"), "Drive Community Shaders from AI assistants over MCP and REST."), select(Tool::DevBench) });
+#ifdef ENABLE_LOOPBACK_SERVER
 	entries.push_back({ "loopback_server", T("feature.remote_control.loopback.enable", "Enable Embedded Loopback Server"), "MCP REST localhost loopback 127.0.0.1", select(Tool::DevBench) });
+#endif
 	return entries;
 }
 
@@ -156,21 +158,22 @@ void DeveloperTools::DrawSettings()
 		nvperfCard.actionTooltip = T(TKEY("nvperf_capture_tooltip"), "Measures the next frames with the metrics and ranges set below.");
 	}
 
-	// Remote Control / devbench + Embedded Loopback Server
+	// Remote Control / devbench (and embedded Loopback Server when built with ENABLE_LOOPBACK_SERVER)
 	auto& devbenchCard = cards[static_cast<size_t>(Tool::DevBench)];
 	devbenchCard.icon = ICON_TI_ROBOT;
 	devbenchCard.title = T(TKEY("devbench"), "devbench");
 	devbenchCard.description = T(TKEY("devbench_blurb"), "Drive Community Shaders from AI assistants over MCP and REST.");
-	const bool loopbackRunning = remoteControl.IsLoopbackServerRunning();
-	const int loopbackPort = static_cast<int>(remoteControl.GetLoopbackServerPort());
 	const bool devbenchPresent = RemoteControl::IsDevBenchHostPresent();
 	const int devbenchPort = devbenchPresent ? RemoteControl::GetDevBenchPort() : 0;
-	const std::string loopbackConnected = std::vformat(
-		T(TKEY("loopback_running_port"), "Loopback on port {}"),
-		std::make_format_args(loopbackPort));
 	const std::string devbenchConnected = devbenchPort > 0 ?
 	                                          std::vformat(T(TKEY("devbench_connected_port"), "Connected on port {}"), std::make_format_args(devbenchPort)) :
 	                                          std::string(T(TKEY("devbench_connected"), "Connected"));
+#ifdef ENABLE_LOOPBACK_SERVER
+	const bool loopbackRunning = remoteControl.IsLoopbackServerRunning();
+	const int loopbackPort = static_cast<int>(remoteControl.GetLoopbackServerPort());
+	const std::string loopbackConnected = std::vformat(
+		T(TKEY("loopback_running_port"), "Loopback on port {}"),
+		std::make_format_args(loopbackPort));
 	if (loopbackRunning) {
 		devbenchCard.status = loopbackConnected.c_str();
 		devbenchCard.statusColor = palette.SuccessColor;
@@ -193,14 +196,38 @@ void DeveloperTools::DrawSettings()
 		devbenchCard.action = T(TKEY("loopback_enable_action"), "Enable loopback");
 		devbenchCard.actionTooltip = T(TKEY("loopback_enable_action_tooltip"), "Starts the localhost-only (127.0.0.1) MCP and REST server.");
 	}
+#else
+	if (!RemoteControl::IsDevBenchBridgeBuilt()) {
+		devbenchCard.status = T(TKEY("devbench_not_built"), "Not in this build");
+		devbenchCard.statusColor = palette.Disable;
+		devbenchCard.unavailable = true;
+	} else if (devbenchPresent) {
+		devbenchCard.status = devbenchConnected.c_str();
+		devbenchCard.statusColor = palette.SuccessColor;
+		if (devbenchPort > 0) {
+			devbenchCard.action = T(TKEY("devbench_copy_endpoint"), "Copy REST URL");
+			devbenchCard.actionTooltip = T(TKEY("devbench_copy_endpoint_tooltip"), "Copies the devbench REST endpoint to the clipboard.");
+		}
+	} else {
+		devbenchCard.status = T(TKEY("devbench_missing"), "devbench not installed");
+		devbenchCard.statusColor = palette.Warning;
+		devbenchCard.action = T(TKEY("devbench_get"), "Get devbench");
+		devbenchCard.actionTooltip = kDevBenchNexusUrl;
+	}
+#endif
 
 	// Opens on the tool in use the first time; after that the last pick stays for the session
 	if (!selectionInitialized) {
 		selectionInitialized = true;
 		if (renderDocActive)
 			selectedTool = Tool::RenderDoc;
+#ifdef ENABLE_LOOPBACK_SERVER
 		else if (loopbackRunning || devbenchPresent)
 			selectedTool = Tool::DevBench;
+#else
+		else if (devbenchPresent)
+			selectedTool = Tool::DevBench;
+#endif
 	}
 
 	// Every card takes the tallest one's height so the row lines up
@@ -242,6 +269,7 @@ void DeveloperTools::DrawSettings()
 				remoteControl.RequestNvPerfCapture();
 			break;
 		case Tool::DevBench:
+#ifdef ENABLE_LOOPBACK_SERVER
 			if (loopbackRunning) {
 				ImGui::SetClipboardText(std::format("http://127.0.0.1:{}/mcp", loopbackPort).c_str());
 			} else if (devbenchPresent) {
@@ -252,6 +280,12 @@ void DeveloperTools::DrawSettings()
 				globals::state->InvalidateEditsUnderBaselines(this);
 				globals::state->CheckFeatureSettingsChanged(this);
 			}
+#else
+			if (devbenchPresent)
+				ImGui::SetClipboardText(std::format("http://127.0.0.1:{}", devbenchPort).c_str());
+			else
+				OpenDevBenchNexusPage();
+#endif
 			break;
 		default:
 			break;

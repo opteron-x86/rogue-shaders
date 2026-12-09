@@ -67,11 +67,17 @@ option(
     "Enable ENBExtender reimplementation (weather blending, time-of-day, technique bindings)"
     ON
 )
+option(
+    ENABLE_LOOPBACK_SERVER
+    "Enable local 127.0.0.1 HTTP/MCP loopback server (links ws2_32; keep OFF for public release builds)"
+    OFF
+)
 message("\tAuto plugin deployment: ${AUTO_PLUGIN_DEPLOYMENT}")
 message("\tZip to dist: ${ZIP_TO_DIST}")
 message("\tAIO Zip to dist: ${AIO_ZIP_TO_DIST}")
 message("\tTracy profiler: ${TRACY_SUPPORT}")
 message("\tNsight Perf: ${NVPERF_SUPPORT}")
+message("\tLoopback server: ${ENABLE_LOOPBACK_SERVER}")
 
 # #######################################################################################################################
 # # Build version info from git
@@ -226,11 +232,36 @@ target_link_libraries(
         windowsapp
         windowscodecs
         comdlg32
-        ws2_32
 )
 
+# Embedded localhost HTTP/MCP loopback server: opt-in via -DENABLE_LOOPBACK_SERVER=ON.
+# Kept OFF by default for public release builds so LoopbackServer.cpp is excluded from
+# target sources and ws2_32.dll is never linked or imported into CommunityShaders.dll.
+if(ENABLE_LOOPBACK_SERVER)
+    target_compile_definitions(
+        ${PROJECT_NAME}
+        PRIVATE ENABLE_LOOPBACK_SERVER=1
+    )
+    target_link_libraries(${PROJECT_NAME} PRIVATE ws2_32)
+else()
+    get_target_property(_cs_target_sources ${PROJECT_NAME} SOURCES)
+    if(_cs_target_sources)
+        list(
+            FILTER _cs_target_sources
+            EXCLUDE REGEX
+            "(^|/)src/Features/RemoteControl/LoopbackServer\\.cpp$"
+        )
+        set_target_properties(
+            ${PROJECT_NAME}
+            PROPERTIES SOURCES "${_cs_target_sources}"
+        )
+    endif()
+    unset(_cs_target_sources)
+endif()
+
 # devbench bridge: opt-out via -DDEVBENCH_BRIDGE=OFF. When off, the port isn't required
-# and DevBenchBridge.cpp skips external registration while RemoteToolsRegistry and LoopbackServer remain active.
+# and DevBenchBridge.cpp skips external registration while RemoteToolsRegistry (and
+# LoopbackServer when ENABLE_LOOPBACK_SERVER=ON) remain active.
 if(DEVBENCH_BRIDGE)
     target_link_libraries(${PROJECT_NAME} PRIVATE DevBench::API)
     target_compile_definitions(${PROJECT_NAME} PRIVATE DEVBENCH_BRIDGE_ENABLED)

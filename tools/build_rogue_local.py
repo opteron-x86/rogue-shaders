@@ -25,6 +25,11 @@ CS203_AIO_7Z = Path(
 )
 DEFAULT_MO2_MOD = Path("/mnt/mods/Amaranth/mods/Rogue Shaders")
 
+_TRUTHY_INI_VALUES = {"true", "1", "yes", "on"}
+_ALPHA_RE = re.compile(r"(?:^|[\r\n])[ \t]*[Aa]lpha[ \t]*=[ \t]*([A-Za-z0-9]+)")
+_BETA_RE = re.compile(r"(?:^|[\r\n])[ \t]*[Bb]eta[ \t]*=[ \t]*([A-Za-z0-9]+)")
+_UNRELEASED_RE = re.compile(r"(?:^|[\r\n])[ \t]*[Uu]nreleased[ \t]*=[ \t]*([A-Za-z0-9]+)")
+
 
 def ninja_escape(p: str) -> str:
     return p.replace("$", "$$").replace(" ", "$ ").replace(":", "$:")
@@ -70,21 +75,20 @@ def ensure_sysroot_and_codegen(sysroot: Path) -> Path:
 
     # 2. FeatureVersions.h
     fv_entries, core_names, alpha_names, beta_names, unrel_names = [], [], [], [], []
-    truthy = {"true", "1", "yes", "on"}
     for ini in sorted(REPO_ROOT.glob("features/*/Shaders/Features/*.ini")):
         feat = ini.stem
-        txt = ini.read_text(encoding="utf-8", errors="ignore")
+        txt = ini.read_text(encoding="utf-8-sig", errors="ignore")
         m = re.search(r"Version\s*=\s*(\d+)-(\d+)-(\d+)", txt)
         if m:
             fv_entries.append(f'\t\t{{"{feat}"sv, {{{m.group(1)},{m.group(2)},{m.group(3)}}}}}')
-        ma = re.search(r"(?:^|[\r\n])[ \t]*[Aa]lpha[ \t]*=[ \t]*([A-Za-z0-9]+)", txt)
-        mb = re.search(r"(?:^|[\r\n])[ \t]*[Bb]eta[ \t]*=[ \t]*([A-Za-z0-9]+)", txt)
-        mu = re.search(r"(?:^|[\r\n])[ \t]*[Uu]nreleased[ \t]*=[ \t]*([A-Za-z0-9]+)", txt)
-        if ma and ma.group(1).lower() in truthy:
+        ma = _ALPHA_RE.search(txt)
+        mb = _BETA_RE.search(txt)
+        mu = _UNRELEASED_RE.search(txt)
+        if ma and ma.group(1).lower() in _TRUTHY_INI_VALUES:
             alpha_names.append(f'\t\t"{feat}"sv')
-        elif mb and mb.group(1).lower() in truthy:
+        elif mb and mb.group(1).lower() in _TRUTHY_INI_VALUES:
             beta_names.append(f'\t\t"{feat}"sv')
-        if mu and mu.group(1).lower() in truthy:
+        if mu and mu.group(1).lower() in _TRUTHY_INI_VALUES:
             unrel_names.append(f'\t\t"{feat}"sv')
         if (ini.parent.parent.parent / "CORE").exists():
             core_names.append(f'\t\t"{feat}"sv')
@@ -169,10 +173,15 @@ def resolve_extern(rel: str) -> Path:
     return BS_ROOT / "extern" / rel
 
 
-def compile_dll(sysroot: Path) -> tuple[Path, Path]:
+def compile_dll(sysroot: Path, enable_loopback_server: bool = False) -> tuple[Path, Path]:
     build_dir = REPO_ROOT / "build" / "local-clang-cl"
     obj_dir = build_dir / "obj"
     obj_dir.mkdir(parents=True, exist_ok=True)
+
+    print(
+        "[ROGUE SHADERS] LoopbackServer: "
+        + ("ENABLED (dev build; links ws2_32.lib)" if enable_loopback_server else "DISABLED (release build; zero ws2_32 imports)")
+    )
 
     vcpkg_inc = sysroot / "vcpkg" / "include"
     vcpkg_lib = sysroot / "vcpkg" / "lib"
@@ -255,6 +264,8 @@ def compile_dll(sysroot: Path) -> tuple[Path, Path]:
         "STBI_NO_SIMD",
         "XXH_INLINE_ALL",
     ]
+    if enable_loopback_server:
+        defines.append("ENABLE_LOOPBACK_SERVER=1")
 
     xwin_msvc_ver_dir = next((XWIN_ROOT / "VC" / "Tools" / "MSVC").iterdir())
     sdk_inc_ver_dir = next((XWIN_ROOT / "Windows Kits" / "10" / "Include").iterdir())
@@ -401,8 +412,10 @@ def compile_dll(sysroot: Path) -> tuple[Path, Path]:
         "ole32.lib", "oleaut32.lib", "uuid.lib", "comdlg32.lib", "advapi32.lib",
         "bcrypt.lib", "d3d11.lib", "d3d12.lib", "d3dcompiler.lib", "dbghelp.lib",
         "dxgi.lib", "shlwapi.lib", "version.lib", "windowsapp.lib",
-        "windowscodecs.lib", "ws2_32.lib",
+        "windowscodecs.lib",
     ]
+    if enable_loopback_server:
+        win_sys_libs.append("ws2_32.lib")
 
     libcase_dir = build_dir / "libcase"
     libcase_dir.mkdir(parents=True, exist_ok=True)
@@ -433,6 +446,11 @@ def compile_dll(sysroot: Path) -> tuple[Path, Path]:
 
     core_sources = sorted((REPO_ROOT / "extern" / "dynamic-lod-streaming" / "core" / "src").glob("*.cpp"))
     host_sources = sorted(list((REPO_ROOT / "src").rglob("*.cpp")) + list((REPO_ROOT / "src").rglob("*.cxx")))
+    if not enable_loopback_server:
+        host_sources = [
+            p for p in host_sources
+            if p.relative_to(REPO_ROOT / "src").as_posix() != "Features/RemoteControl/LoopbackServer.cpp"
+        ]
     gen_sources = sorted(gen_inc.glob("*.cpp"))
 
     compat_shim_cpp = build_dir / "clang_compat_shims.cpp"
@@ -566,7 +584,49 @@ def _collect_preserved_fsr_dlls(deploy_dir: Path) -> dict[Path, str]:
     return preserved
 
 
-def deploy_to_mo2(dll_path: Path, pdb_path: Path, deploy_dir: Path, fresh_base: bool = False) -> None:
+def _classify_feature_release_gate(feat_dir: Path) -> tuple[bool, str, list[str]]:
+    """Checks whether a feature directory should be excluded from a public release deploy.
+
+    Returns (excluded_from_release, stage_reason, ini_filenames). A feature is excluded
+    when it has no CORE marker file and at least one INI under Shaders/Features/ sets
+    Alpha or Unreleased to a truthy value.
+    """
+    has_core = (feat_dir / "CORE").exists() or (feat_dir / "Core").exists()
+    ini_dir = feat_dir / "Shaders" / "Features"
+    ini_files = sorted(ini_dir.glob("*.ini")) if ini_dir.is_dir() else []
+    ini_names = [p.name for p in ini_files]
+    if has_core or not ini_files:
+        return False, "", ini_names
+
+    is_alpha = False
+    is_unreleased = False
+    for ini in ini_files:
+        txt = ini.read_text(encoding="utf-8-sig", errors="ignore")
+        ma = _ALPHA_RE.search(txt)
+        mu = _UNRELEASED_RE.search(txt)
+        if ma and ma.group(1).lower() in _TRUTHY_INI_VALUES:
+            is_alpha = True
+        if mu and mu.group(1).lower() in _TRUTHY_INI_VALUES:
+            is_unreleased = True
+
+    if not (is_alpha or is_unreleased):
+        return False, "", ini_names
+
+    reasons = []
+    if is_alpha:
+        reasons.append("Alpha")
+    if is_unreleased:
+        reasons.append("Unreleased")
+    return True, "/".join(reasons), ini_names
+
+
+def deploy_to_mo2(
+    dll_path: Path,
+    pdb_path: Path,
+    deploy_dir: Path,
+    fresh_base: bool = False,
+    include_alpha: bool = False,
+) -> None:
     if fresh_base or not (deploy_dir / "Shaders" / "Upscaling").is_dir():
         if not CS203_AIO_7Z.is_file():
             raise FileNotFoundError(f"Base CS v2.0.3 AIO archive missing: {CS203_AIO_7Z}")
@@ -588,12 +648,24 @@ def deploy_to_mo2(dll_path: Path, pdb_path: Path, deploy_dir: Path, fresh_base: 
             return dst
         return shutil.copy2(src, dst)
 
-    # Sync package/ and all features/*/ runtime assets from repo
+    # Sync package/ and all release-eligible features/*/ runtime assets from repo
     pkg = REPO_ROOT / "package"
     if pkg.is_dir():
         shutil.copytree(pkg, deploy_dir, dirs_exist_ok=True, copy_function=copy_preserving_fsr)
     for feat_dir in sorted((REPO_ROOT / "features").iterdir()):
         if not feat_dir.is_dir():
+            continue
+        excluded, stage_reason, ini_names = _classify_feature_release_gate(feat_dir)
+        if excluded and not include_alpha:
+            print(f"[ROGUE SHADERS] Skipped non-CORE {stage_reason} feature: {feat_dir.name}")
+            for ini_name in ini_names:
+                stale_ini = deploy_dir / "Shaders" / "Features" / ini_name
+                if stale_ini.is_file() or stale_ini.is_symlink():
+                    stale_ini.unlink()
+                    print(
+                        f"[ROGUE SHADERS] Pruned stale {stage_reason} feature INI: "
+                        f"Shaders/Features/{ini_name}"
+                    )
             continue
         for sub in ("Shaders", "SKSE", "Textures", "Interface", "meshes", "ParticleLights"):
             src_sub = feat_dir / sub
@@ -663,13 +735,29 @@ def main() -> int:
     parser.add_argument("--deploy", type=Path, default=DEFAULT_MO2_MOD)
     parser.add_argument("--no-deploy", action="store_true")
     parser.add_argument("--fresh-base", action="store_true")
+    parser.add_argument(
+        "--enable-loopback-server",
+        action="store_true",
+        help="Compile LoopbackServer.cpp and link ws2_32.lib (dev builds only; OFF by default for public releases).",
+    )
+    parser.add_argument(
+        "--include-alpha",
+        action="store_true",
+        help="Deploy non-CORE Alpha/Unreleased feature assets and INIs to MO2 (excluded and pruned by default).",
+    )
     args = parser.parse_args()
 
     sysroot = REPO_ROOT / ".local-sysroot"
     ensure_sysroot_and_codegen(sysroot)
-    dll_path, pdb_path = compile_dll(sysroot)
+    dll_path, pdb_path = compile_dll(sysroot, enable_loopback_server=args.enable_loopback_server)
     if not args.no_deploy:
-        deploy_to_mo2(dll_path, pdb_path, args.deploy, fresh_base=args.fresh_base)
+        deploy_to_mo2(
+            dll_path,
+            pdb_path,
+            args.deploy,
+            fresh_base=args.fresh_base,
+            include_alpha=args.include_alpha,
+        )
     return 0
 
 

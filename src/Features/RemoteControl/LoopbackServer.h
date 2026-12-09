@@ -1,11 +1,13 @@
 #pragma once
 
-#include <atomic>
-#include <cstdint>
-#include <filesystem>
-#include <mutex>
-#include <string>
-#include <thread>
+#ifdef ENABLE_LOOPBACK_SERVER
+
+#	include <atomic>
+#	include <cstdint>
+#	include <filesystem>
+#	include <mutex>
+#	include <string>
+#	include <thread>
 
 /**
  * @brief Embedded localhost-only WinSock2 HTTP REST + MCP JSON-RPC 2.0 server.
@@ -86,3 +88,5 @@ private:
 	std::atomic<std::uint64_t> requestCount{ 0 };
 	std::string lastError;
 };
+
+#endif  // ENABLE_LOOPBACK_SERVER

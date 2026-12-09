@@ -1,36 +1,38 @@
 #include "Features/RemoteControl/LoopbackServer.h"
 
-#include "Features/RemoteControl.h"
-#include "Features/RemoteControl/RemoteToolsRegistry.h"
-#include "Globals.h"
-#include "Plugin.h"
-#include "State.h"
-#include "Utils/FileSystem.h"
+#ifdef ENABLE_LOOPBACK_SERVER
 
-#ifndef _WINSOCKAPI_
-#	include <WinSock2.h>
-#	include <ws2tcpip.h>
-#else
+#	include "Features/RemoteControl.h"
+#	include "Features/RemoteControl/RemoteToolsRegistry.h"
+#	include "Globals.h"
+#	include "Plugin.h"
+#	include "State.h"
+#	include "Utils/FileSystem.h"
+
+#	ifndef _WINSOCKAPI_
+#		include <WinSock2.h>
+#		include <ws2tcpip.h>
+#	else
 // PCH already included <winsock.h>; ws2_32.lib provides the WinSock 2.2 runtime implementation.
-#	ifndef SD_SEND
-#		define SD_SEND 0x01
+#		ifndef SD_SEND
+#			define SD_SEND 0x01
+#		endif
+#		ifndef SO_EXCLUSIVEADDRUSE
+#			define SO_EXCLUSIVEADDRUSE (static_cast<int>(~SO_REUSEADDR))
+#		endif
 #	endif
-#	ifndef SO_EXCLUSIVEADDRUSE
-#		define SO_EXCLUSIVEADDRUSE (static_cast<int>(~SO_REUSEADDR))
-#	endif
-#endif
 
-#include <nlohmann/json.hpp>
+#	include <nlohmann/json.hpp>
 
-#include <algorithm>
-#include <array>
-#include <cctype>
-#include <charconv>
-#include <cstdint>
-#include <format>
-#include <string>
-#include <string_view>
-#include <unordered_map>
+#	include <algorithm>
+#	include <array>
+#	include <cctype>
+#	include <charconv>
+#	include <cstdint>
+#	include <format>
+#	include <string>
+#	include <string_view>
+#	include <unordered_map>
 
 namespace
 {
@@ -805,3 +807,5 @@ void LoopbackServer::RunLoop()
 			logger::warn("LoopbackServer: listener stopped unexpectedly");
 	}
 }
+
+#endif  // ENABLE_LOOPBACK_SERVER
