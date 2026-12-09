@@ -13,6 +13,11 @@
  * dynamic impulse ring buffer for player wakes, dragon wingbeats, shouts, and explosions), alongside
  * the tree LOD sway clock bound on VS (b3) for Lighting, Utility, and DistantTree draws.
  */
+// C4324: the embedded WindFieldVolume member pads the struct
+#ifdef _MSC_VER
+#	pragma warning(push)
+#	pragma warning(disable: 4324)
+#endif
 struct TreeWind : Feature
 {
 private:
@@ -163,3 +168,6 @@ private:
 	// Bend data built with the other tree-mod setting is freed
 	bool bendWeightsTreeModSupport = true;
 };
+#ifdef _MSC_VER
+#	pragma warning(pop)
+#endif

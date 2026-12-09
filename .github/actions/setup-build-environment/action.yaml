@@ -123,6 +123,7 @@ runs:
               restore-keys: |
                   ${{ runner.os }}-cmake-msvc-${{ steps.msvc_version.outputs.version }}-${{ inputs.cache-key-suffix }}-${{ github.event.inputs.cache-key-suffix || 'default' }}-
                   ${{ runner.os }}-cmake-msvc-${{ steps.msvc_version.outputs.version }}-${{ inputs.cache-key-suffix }}-
+              save-always: true
 
         - name: Restore CMake build cache (untrusted PR, restore-only)
           if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'

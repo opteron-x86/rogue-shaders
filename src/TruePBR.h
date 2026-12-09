@@ -30,6 +30,11 @@ struct GlintParameters
  * that are interpreted in a physically correct BRDF, producing realistic surface
  * response to lighting across all weather and time-of-day conditions.
  */
+// C4324: the aligned Settings member pads the struct
+#ifdef _MSC_VER
+#	pragma warning(push)
+#	pragma warning(disable: 4324)
+#endif
 struct TruePBR : Feature
 {
 public:
@@ -294,3 +299,6 @@ public:
 
 	RE::BGSTextureSet* currentTextureSet = nullptr;
 };
+#ifdef _MSC_VER
+#	pragma warning(pop)
+#endif

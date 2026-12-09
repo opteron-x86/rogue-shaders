@@ -6,6 +6,11 @@
 #define SSSS_N_SAMPLES 21
 
 /** @brief Simulates light penetration through translucent materials like skin using screen-space blur techniques. */
+// C4324: the aligned blurCBData member pads the struct
+#ifdef _MSC_VER
+#	pragma warning(push)
+#	pragma warning(disable: 4324)
+#endif
 struct SubsurfaceScattering : Feature
 {
 public:
@@ -228,3 +233,6 @@ public:
 		}
 	};
 };
+#ifdef _MSC_VER
+#	pragma warning(pop)
+#endif

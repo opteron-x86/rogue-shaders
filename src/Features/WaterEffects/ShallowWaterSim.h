@@ -106,6 +106,11 @@ namespace WaterEffectsSim
 	 * boundaries so camera motion scrolls waves without smearing. Collects impulses from wading and
 	 * swimming actors, rain precipitation, and optional wind-field excitation.
 	 */
+	// C4324: the aligned impulses array member pads the class
+#ifdef _MSC_VER
+#	pragma warning(push)
+#	pragma warning(disable: 4324)
+#endif
 	class ShallowWaterSim
 	{
 	public:
@@ -248,4 +253,7 @@ namespace WaterEffectsSim
 
 		SimStats stats{};
 	};
+#ifdef _MSC_VER
+#	pragma warning(pop)
+#endif
 }

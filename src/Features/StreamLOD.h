@@ -54,6 +54,11 @@
  *   - 3-tier GPU-instanced static object LOD, distant night lights, and distant animated VFX
  *   - Automatic VRAM-aware quality presets and runtime disk cache management
  */
+// C4324: aligned ActiveCellFadeState / CellFadeCB members pad StreamLOD types
+#ifdef _MSC_VER
+#	pragma warning(push)
+#	pragma warning(disable: 4324)
+#endif
 struct StreamLOD : Feature
 {
 public:
@@ -788,3 +793,6 @@ private:
 	// Opt-in automated verification driver (`StreamLOD/autotest.json`)
 	AutotestState autotest_{};
 };
+#ifdef _MSC_VER
+#	pragma warning(pop)
+#endif

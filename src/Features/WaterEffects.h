@@ -6,6 +6,11 @@
 #include "WaterEffects/ShallowWaterSim.h"
 
 /** @brief Enhances water rendering with real-time SWE local ripples, Snell-refracted caustics, and underwater lighting effects. */
+// C4324: the embedded ShallowWaterSim member pads the struct
+#ifdef _MSC_VER
+#	pragma warning(push)
+#	pragma warning(disable: 4324)
+#endif
 struct WaterEffects : Feature
 {
 public:
@@ -107,3 +112,6 @@ private:
 
 	Util::FrameChecker simFrameChecker;
 };
+#ifdef _MSC_VER
+#	pragma warning(pop)
+#endif

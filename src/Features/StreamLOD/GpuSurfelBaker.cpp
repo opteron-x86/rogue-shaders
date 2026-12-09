@@ -404,11 +404,19 @@ namespace streamlod::adapter
 			}
 		}
 
+		// C4324: the aligned GpuGaussianSurfel member pads the struct
+#ifdef _MSC_VER
+#	pragma warning(push)
+#	pragma warning(disable: 4324)
+#endif
 		struct SurfelWithImportance
 		{
 			GpuGaussianSurfel surfel{};
 			float importance = 0.0f;
 		};
+#ifdef _MSC_VER
+#	pragma warning(pop)
+#endif
 
 		// Recursively partitions sample indices via longest-axis spatial splits into `targetClusters`
 		// non-empty leaf spans, runs 3 fast local K-means passes inside sibling spatial buckets,
