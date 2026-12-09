@@ -371,8 +371,8 @@ public:
 
 	ConstantBuffer* strictLightDataCB = nullptr;
 
-	bool previousEnableLightsVisualisation = settings.EnableLightsVisualisation;
-	bool currentEnableLightsVisualisation = settings.EnableLightsVisualisation;
+	bool previousEnableLightsVisualisation = false;
+	bool currentEnableLightsVisualisation = false;
 
 	ID3D11ComputeShader* clusterBuildingCS = nullptr;
 	ID3D11ComputeShader* clusterCullingCS = nullptr;

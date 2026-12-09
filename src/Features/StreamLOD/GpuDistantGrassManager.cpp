@@ -32,7 +32,6 @@ constexpr std::uint32_t kSpeciesFlagResident = 1u << 3;
 constexpr std::uint32_t kLutFlagRoadOrExclusion = 1u << 0;
 constexpr std::uint32_t kLutFlagHasValidSpecies = 1u << 1;
 
-constexpr std::uint32_t kBladeFlagFitToSlope = 1u << 0;
 constexpr std::uint32_t kBladeFlagFromCache = 1u << 1;
 
 constexpr std::uint32_t kGenFlagFrustumCull = 1u << 0;

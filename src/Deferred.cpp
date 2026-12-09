@@ -649,7 +649,7 @@ void Deferred::OverrideBlendStates()
 
 						if (auto blendState = forwardBlendStates[a][b][c][d]) {
 							D3D11_BLEND_DESC blendDesc;
-							forwardBlendStates[a][b][c][d]->GetDesc(&blendDesc);
+							blendState->GetDesc(&blendDesc);
 
 							blendDesc.IndependentBlendEnable = true;
 

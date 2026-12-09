@@ -128,7 +128,7 @@ ImU32 ProfilingRenderer::GetGroupColor(const std::string& groupName)
 	if (it != groupColorMap.end())
 		return it->second;
 
-	float hue = std::fmod(nextColorIndex * kGoldenRatio, 1.0f);
+	float hue = std::fmod(static_cast<float>(nextColorIndex) * kGoldenRatio, 1.0f);
 	ImU32 color = HslToImU32(hue, kGroupColorSaturation, kGroupColorLightness);
 	groupColorMap[groupName] = color;
 	nextColorIndex++;

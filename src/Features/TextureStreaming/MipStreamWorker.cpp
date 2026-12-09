@@ -152,9 +152,9 @@ namespace texture_streaming
 		}
 
 		auto state = workerState_;
-		workerThread_ = std::thread([state = std::move(state)]() {
+		workerThread_ = std::thread([workerState = std::move(state)]() {
 			SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-			WorkerLoop(state);
+			WorkerLoop(workerState);
 		});
 	}
 

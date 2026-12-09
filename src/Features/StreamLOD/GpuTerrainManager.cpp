@@ -3609,7 +3609,6 @@ bool GpuTerrainManager::HasLandAtCell(std::int32_t cellX, std::int32_t cellY) co
 		return false;
 	}
 	const std::uint32_t cxCount = atlasMeta_.CellsX();
-	const std::uint32_t cyCount = atlasMeta_.CellsY();
 	if (cellX < atlasMeta_.minCell.x || cellX > atlasMeta_.maxCell.x ||
 		cellY < atlasMeta_.minCell.y || cellY > atlasMeta_.maxCell.y) {
 		return false;

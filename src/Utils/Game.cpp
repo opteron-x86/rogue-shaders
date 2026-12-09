@@ -139,9 +139,9 @@ namespace Util
 								data.y /= 255.0f;
 								data.z /= 255.0f;
 
-								data.x *= 0.5;
-								data.y *= 0.5;
-								data.z *= 0.5;
+								data.x *= 0.5f;
+								data.y *= 0.5f;
+								data.z *= 0.5f;
 								extraCellWater = true;
 							}
 						}
@@ -158,9 +158,9 @@ namespace Util
 								data.y /= 255.0f;
 								data.z /= 255.0f;
 
-								data.x *= 0.5;
-								data.y *= 0.5;
-								data.z *= 0.5;
+								data.x *= 0.5f;
+								data.y *= 0.5f;
+								data.z *= 0.5f;
 							}
 						}
 					}

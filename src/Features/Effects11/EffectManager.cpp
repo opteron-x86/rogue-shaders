@@ -916,12 +916,12 @@ void EffectManager::UpdateCommonData()
 		const float sunsetTime = settingManager.GetValue<float>(ids.sunsetTime);
 		const float duskDuration = settingManager.GetValue<float>(ids.duskDuration);
 
-		commonData.eInteriorFactor = Util::IsInterior();
+		commonData.eInteriorFactor = Util::IsInterior() ? 1.0f : 0.0f;
 
 		// Initialize and set factors
 		float factors[static_cast<int>(TimeOfDayFactorIndex::Count)] = { 0.0f };
 
-		if (!commonData.eInteriorFactor) {
+		if (commonData.eInteriorFactor == 0.0f) {
 			// Calculate transition points
 			const float dawnStart = sunriseTime - dawnDuration;
 			const float dawnMid = sunriseTime - (dawnDuration * 0.5f);

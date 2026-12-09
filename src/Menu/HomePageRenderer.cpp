@@ -523,7 +523,7 @@ namespace
 	 */
 	void RenderBottomStrip()
 	{
-		if (MenuLinks::kAll.empty()) {
+		if constexpr (MenuLinks::kAll.empty()) {
 			g_stripHeight = 0.0f;
 			return;
 		}

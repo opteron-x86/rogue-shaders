@@ -249,8 +249,8 @@ namespace streamlod::adapter
 			if (rgbaImg->width > kMaxDdsDecodeDim || rgbaImg->height > kMaxDdsDecodeDim) {
 				const float scale = static_cast<float>(kMaxDdsDecodeDim) /
 				                    static_cast<float>(std::max(rgbaImg->width, rgbaImg->height));
-				const std::size_t dstW = std::max<std::size_t>(1u, static_cast<std::size_t>(std::lround(rgbaImg->width * scale)));
-				const std::size_t dstH = std::max<std::size_t>(1u, static_cast<std::size_t>(std::lround(rgbaImg->height * scale)));
+				const std::size_t dstW = std::max<std::size_t>(1u, static_cast<std::size_t>(std::lround(static_cast<float>(rgbaImg->width) * scale)));
+				const std::size_t dstH = std::max<std::size_t>(1u, static_cast<std::size_t>(std::lround(static_cast<float>(rgbaImg->height) * scale)));
 				if (SUCCEEDED(DirectX::Resize(*rgbaImg, dstW, dstH, DirectX::TEX_FILTER_BOX, resized))) {
 					if (const DirectX::Image* r = resized.GetImage(0u, 0u, 0u)) {
 						rgbaImg = r;

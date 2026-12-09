@@ -102,10 +102,7 @@ void ExtendedTranslucency::DrawSettings()
 
 	static constexpr int AlphaModeSize = static_cast<int>(std::size(AlphaModeNames));
 
-	bool changed = false;
-	if (ImGui::Combo(T(TKEY("default_material_model"), "Default Material Model"), (int*)&settings.AlphaMode, AlphaModeNames, AlphaModeSize)) {
-		changed = true;
-	}
+	ImGui::Combo(T(TKEY("default_material_model"), "Default Material Model"), (int*)&settings.AlphaMode, AlphaModeNames, AlphaModeSize);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("default_material_model_tooltip"),
 							  "Anisotropic translucency will adjust the opacity based on your view angle to the translucent surface.\n"
@@ -114,53 +111,39 @@ void ExtendedTranslucency::DrawSettings()
 							  "  - Isotropic Fabric: Imaginary fabric weaved from threads in one direction, respect normal map, also works well for layer of glass panels.\n"
 							  "  - Anisotropic Fabric: Common fabric weaved from tangent and birnormal direction, ignores normal map.\n"));
 	}
-	if (ImGui::Checkbox(T(TKEY("skinned_mesh_only"), "Skinned Mesh Only"), &settings.SkinnedOnly)) {
-		changed = true;
-	}
+	ImGui::Checkbox(T(TKEY("skinned_mesh_only"), "Skinned Mesh Only"), &settings.SkinnedOnly);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("skinned_mesh_only_tooltip"), "Control if this effect should only apply to skinned mesh. Check this option if you are seeing undesired effects on random objects."));
 	}
 
-	if (ImGui::SliderFloat(T(TKEY("transparency_increase"), "Transparency Increase"), &settings.AlphaReduction, 0, 1.f, "%.3f", ImGuiSliderFlags_AlwaysClamp)) {
-		changed = true;
-	}
+	ImGui::SliderFloat(T(TKEY("transparency_increase"), "Transparency Increase"), &settings.AlphaReduction, 0, 1.f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("transparency_increase_tooltip"), "Translucent material will make the material more opaque on average, which could be different from the intent. Reduce the alpha to counter this effect and increase the dynamic range of the output."));
 	}
 
-	if (ImGui::SliderFloat(T(TKEY("softness"), "Softness"), &settings.AlphaSoftness, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp)) {
-		changed = true;
-	}
+	ImGui::SliderFloat(T(TKEY("softness"), "Softness"), &settings.AlphaSoftness, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("softness_tooltip"), "Control the softness of the alpha increase, increase the softness reduce the increased amount of alpha."));
 	}
 
-	if (ImGui::SliderFloat(T(TKEY("blend_weight"), "Blend Weight"), &settings.AlphaStrength, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp)) {
-		changed = true;
-	}
+	ImGui::SliderFloat(T(TKEY("blend_weight"), "Blend Weight"), &settings.AlphaStrength, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("blend_weight_tooltip"), "Control the blend weight of the effect applied to the final result."));
 	}
 
 	ImGui::SeparatorText(T(TKEY("stochastic_transparency"), "Stochastic Transparency"));
 
-	if (ImGui::Checkbox(T(TKEY("stochastic_hair_foliage"), "Hair & Foliage Blue-Noise Alpha"), &settings.StochasticHairFoliage)) {
-		changed = true;
-	}
+	ImGui::Checkbox(T(TKEY("stochastic_hair_foliage"), "Hair & Foliage Blue-Noise Alpha"), &settings.StochasticHairFoliage);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::TextWrapped("%s", T(TKEY("stochastic_hair_foliage_tooltip"), "Replaces harsh binary alpha cutout edges on hair and foliage with MIP-aware blue-noise stochastic coverage for smooth TAA/DLSS/FSR anti-aliasing while keeping solid interiors hole-free."));
 	}
 
-	if (ImGui::Checkbox(T(TKEY("stochastic_grass"), "Grass Blue-Noise Alpha"), &settings.StochasticGrass)) {
-		changed = true;
-	}
+	ImGui::Checkbox(T(TKEY("stochastic_grass"), "Grass Blue-Noise Alpha"), &settings.StochasticGrass);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::TextWrapped("%s", T(TKEY("stochastic_grass_tooltip"), "Applies blue-noise stochastic coverage to grass blade edges and distant grass fade-out so blades blend smoothly without harsh cutout aliasing or pop-in lines."));
 	}
 
-	if (ImGui::Checkbox(T(TKEY("stochastic_fur_shells"), "Fur Shells Salted Blue-Noise"), &settings.StochasticFurShells)) {
-		changed = true;
-	}
+	ImGui::Checkbox(T(TKEY("stochastic_fur_shells"), "Fur Shells Salted Blue-Noise"), &settings.StochasticFurShells);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::TextWrapped("%s", T(TKEY("stochastic_fur_shells_tooltip"), "Uses per-shell salted spatio-temporal blue noise for Fur Shells so stacked fur layers never share correlated dither masks."));
 	}
@@ -168,9 +151,7 @@ void ExtendedTranslucency::DrawSettings()
 	const bool anyStochasticActive = settings.StochasticHairFoliage || settings.StochasticGrass || settings.StochasticFurShells;
 	{
 		auto stochasticDisabled = Util::DisableGuard(!anyStochasticActive);
-		if (ImGui::Checkbox(T(TKEY("stochastic_temporal_jitter"), "Temporal Blue-Noise Jitter"), &settings.StochasticTemporalJitter)) {
-			changed = true;
-		}
+		ImGui::Checkbox(T(TKEY("stochastic_temporal_jitter"), "Temporal Blue-Noise Jitter"), &settings.StochasticTemporalJitter);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::TextWrapped("%s", T(TKEY("stochastic_temporal_jitter_tooltip"), "Animates the blue-noise dither pattern across frames using an R2 sequence so TAA, DLSS, or FSR resolves smooth transparency. Disable if running without temporal anti-aliasing to avoid shimmer."));
 		}
@@ -178,9 +159,7 @@ void ExtendedTranslucency::DrawSettings()
 
 	{
 		auto softnessDisabled = Util::DisableGuard(!(settings.StochasticHairFoliage || settings.StochasticGrass));
-		if (ImGui::SliderFloat(T(TKEY("stochastic_edge_softness"), "Cutout Edge Softness"), &settings.StochasticEdgeSoftness, 0.25f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp)) {
-			changed = true;
-		}
+		ImGui::SliderFloat(T(TKEY("stochastic_edge_softness"), "Cutout Edge Softness"), &settings.StochasticEdgeSoftness, 0.25f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::TextWrapped("%s", T(TKEY("stochastic_edge_softness_tooltip"), "Controls the transition band width around alpha cutout edges for hair, foliage, and grass. Lower values keep sharper silhouettes; higher values soften edges further for temporal upscalers."));
 		}

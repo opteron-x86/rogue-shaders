@@ -1329,8 +1329,8 @@ float SnowCover::GetEnvironmentSnowAmount(const RE::NiPoint3& a_position)
 	float map = 0.5f;
 	if (const auto* image = snowMapCpu.GetImage(0, 0, 0)) {
 		const float2 uv = float2(a_position.x, a_position.y) * wsettings.mapScale + wsettings.mapOffset;
-		const auto x = static_cast<size_t>(std::clamp(uv.x, 0.0f, 1.0f) * (image->width - 1) + 0.5f);
-		const auto y = static_cast<size_t>(std::clamp(uv.y, 0.0f, 1.0f) * (image->height - 1) + 0.5f);
+		const auto x = static_cast<size_t>(std::clamp(uv.x, 0.0f, 1.0f) * static_cast<float>(image->width - 1) + 0.5f);
+		const auto y = static_cast<size_t>(std::clamp(uv.y, 0.0f, 1.0f) * static_cast<float>(image->height - 1) + 0.5f);
 		map = image->pixels[y * image->rowPitch + x] / 255.0f;
 	}
 	return (a_position.z - settings.SnowHeightOffset + (map - 0.5f) * wsettings.mapZscale + perFrame.SeasonalAltitude) / std::max(wsettings.BlendSmoothness, 1.0f);

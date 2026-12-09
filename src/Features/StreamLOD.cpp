@@ -2975,7 +2975,7 @@ void StreamLOD::StartAsyncWorldDiscovery(bool forceRescan)
 		scanThread_.join();
 	}
 
-	scanThread_ = std::jthread([this, dataDir, rulesDir, indexPath, liveSlots = std::move(liveSlots), forceRescan](std::stop_token) {
+	scanThread_ = std::jthread([this, dataDir, rulesDir, indexPath, slots = std::move(liveSlots), forceRescan](std::stop_token) {
 		const auto t0 = std::chrono::steady_clock::now();
 		auto bundle = std::make_shared<WorldDataBundle>();
 
@@ -2986,7 +2986,7 @@ void StreamLOD::StartAsyncWorldDiscovery(bool forceRescan)
 			const streamlod::RuleLoadStats ruleStats = ruleCatalog->LoadDirectory(rulesDir);
 			const streamlod::ContentHash rulesHash = ruleCatalog->ComputeFingerprint();
 
-			const auto stamps = streamlod::PluginScanner::CollectPluginStamps(liveSlots);
+			const auto stamps = streamlod::PluginScanner::CollectPluginStamps(slots);
 			const streamlod::ContentHash loadOrderHash = streamlod::ComputeLoadOrderFingerprint(stamps);
 			streamlod::ContentHasher combinedHasher;
 			combinedHasher.Update(std::span<const std::uint8_t>(loadOrderHash.bytes));
@@ -3014,7 +3014,7 @@ void StreamLOD::StartAsyncWorldDiscovery(bool forceRescan)
 				opts.scanLandscape = true;
 				opts.scanGrass = true;
 				opts.rules = ruleCatalog.get();
-				auto scan = scanner.ScanLoadOrder(dataDir, liveSlots, opts);
+				auto scan = scanner.ScanLoadOrder(dataDir, slots, opts);
 				if (scan.ok) {
 					bundle->index = std::move(scan.index);
 					bundle->index.loadOrderFingerprint = liveFingerprint;
@@ -3023,8 +3023,8 @@ void StreamLOD::StartAsyncWorldDiscovery(bool forceRescan)
 			}
 
 			std::vector<std::string> pluginNames;
-			pluginNames.reserve(liveSlots.size());
-			for (const auto& s : liveSlots) {
+			pluginNames.reserve(slots.size());
+			for (const auto& s : slots) {
 				pluginNames.push_back(s.name);
 			}
 
@@ -3033,9 +3033,9 @@ void StreamLOD::StartAsyncWorldDiscovery(bool forceRescan)
 			auto pbrCatalog = std::make_shared<streamlod::TruePbrCatalog>(
 				streamlod::TruePbrCatalog::LoadFromVfs(*vfs));
 			auto bosCatalog = std::make_shared<streamlod::BosSwapCatalog>(
-				streamlod::BosSwapCatalog::LoadFromVfs(*vfs, liveSlots));
+				streamlod::BosSwapCatalog::LoadFromVfs(*vfs, slots));
 			auto seasonCatalog = std::make_shared<streamlod::SeasonSwapCatalog>(
-				streamlod::SeasonSwapCatalog::LoadFromVfs(*vfs, liveSlots));
+				streamlod::SeasonSwapCatalog::LoadFromVfs(*vfs, slots));
 
 			const auto t1 = std::chrono::steady_clock::now();
 			bundle->vfs = std::move(vfs);
@@ -3044,7 +3044,7 @@ void StreamLOD::StartAsyncWorldDiscovery(bool forceRescan)
 			bundle->ruleCatalog = std::move(ruleCatalog);
 			bundle->seasonCatalog = std::move(seasonCatalog);
 			bundle->loadedFromCache = loadedFromCache;
-			bundle->pluginsScanned = static_cast<uint32_t>(liveSlots.size());
+			bundle->pluginsScanned = static_cast<uint32_t>(slots.size());
 			bundle->bsasMounted = bsasMounted;
 			bundle->pbrRulesLoaded = static_cast<uint32_t>(bundle->pbrCatalog->RuleCount());
 			bundle->bosFilesParsed = static_cast<uint32_t>(bundle->bosCatalog->FilesParsed());
@@ -5535,7 +5535,7 @@ void StreamLOD::RenderWorldPass(
 	streamlod::FrustumPlanes frustum{};
 	streamlod::host::HiZSnapshot hiZ{};
 	const auto& vf = cam->GetRuntimeData2().viewFrustum;
-	const float projScale = isPrimaryView ? (screenH / (2.0f * std::max(0.01f, std::abs(vf.fTop)))) : 256.0f;
+	const float projScale = isPrimaryView ? (static_cast<float>(screenH) / (2.0f * std::max(0.01f, std::abs(vf.fTop)))) : 256.0f;
 	const bool allowHiZForStatics = isPrimaryView && settings.EnableHiZCulling &&
 	                                (!hasPrepassDepthThisFrame || (!prepassHasStatics_ && !fadeState.anyObjectInAttachHandoff));
 	const bool allowHiZForTrees = isPrimaryView && settings.EnableHiZCulling && !hasPrepassDepthThisFrame;
@@ -6310,7 +6310,7 @@ void StreamLOD::RenderTestScenePass(
 	const streamlod::FrustumPlanes frustum = streamlod::host::ComputeWorldCameraFrustum(*cam, 128.0f);
 	const auto& vf = cam->GetRuntimeData2().viewFrustum;
 	const auto [screenW, screenH] = globals::game::renderer->GetScreenSize();
-	const float projScale = deferredPass ? (screenH / (2.0f * std::max(0.01f, std::abs(vf.fTop)))) : 256.0f;
+	const float projScale = deferredPass ? (static_cast<float>(screenH) / (2.0f * std::max(0.01f, std::abs(vf.fTop)))) : 256.0f;
 
 	const streamlod::host::HiZSnapshot hiZ = deferredPass ? streamlod::host::AcquireHiZPyramid(localHiZ_, device, ctx, settings.EnableHiZCulling) : streamlod::host::HiZSnapshot{};
 
