@@ -1,5 +1,6 @@
 #include "StreamLOD.h"
 
+#include "Features/RemoteControl/DevFlags.h"
 #include "Menu.h"
 #include "Utils/DebugSection.h"
 
@@ -45,6 +46,7 @@ inline void to_json(nlohmann::json& j, const StreamLOD::Settings& s)
 		{ "Tree3DTriangleRatio", s.Tree3DTriangleRatio },
 		{ "MaxTree3DModels", s.MaxTree3DModels },
 		{ "RenderTree3DInReflections", s.RenderTree3DInReflections },
+		{ "ReflectionTreeDistanceScale", s.ReflectionTreeDistanceScale },
 		{ "TreeFarLodMode", s.TreeFarLodMode },
 		{ "SurfelBudgetPerTree", s.SurfelBudgetPerTree },
 		{ "SurfelScale", s.SurfelScale },
@@ -165,6 +167,7 @@ inline void from_json(const nlohmann::json& j, StreamLOD::Settings& s)
 	read("Tree3DTriangleRatio", s.Tree3DTriangleRatio, def.Tree3DTriangleRatio);
 	read("MaxTree3DModels", s.MaxTree3DModels, def.MaxTree3DModels);
 	read("RenderTree3DInReflections", s.RenderTree3DInReflections, def.RenderTree3DInReflections);
+	read("ReflectionTreeDistanceScale", s.ReflectionTreeDistanceScale, def.ReflectionTreeDistanceScale);
 	read("TreeFarLodMode", s.TreeFarLodMode, def.TreeFarLodMode);
 	read("SurfelBudgetPerTree", s.SurfelBudgetPerTree, def.SurfelBudgetPerTree);
 	read("SurfelScale", s.SurfelScale, def.SurfelScale);
@@ -271,6 +274,7 @@ namespace
 		if (s.MaxTree3DModels != 0u) {
 			s.MaxTree3DModels = std::clamp(s.MaxTree3DModels, 16u, 512u);
 		}
+		s.ReflectionTreeDistanceScale = std::isfinite(s.ReflectionTreeDistanceScale) ? std::clamp(s.ReflectionTreeDistanceScale, 0.0f, 1.0f) : StreamLOD::Settings{}.ReflectionTreeDistanceScale;
 		s.TreeFarLodMode = std::min(s.TreeFarLodMode, static_cast<uint32_t>(StreamLOD::TreeLodVisualMode::HybridMeshPlusSurfels));
 		s.SurfelBudgetPerTree = std::clamp(s.SurfelBudgetPerTree, 64u, 512u);
 		s.SurfelScale = std::clamp(s.SurfelScale, 0.5f, 2.0f);
@@ -1428,6 +1432,15 @@ void StreamLOD::DrawGeneralTab()
 		}
 
 		ImGui::Checkbox(T(TKEY("reflections"), "Render Distant LOD in Water Reflections"), &settings.EnableReflectionsPass);
+		{
+			auto reflectionGuard = Util::DisableGuard(!settings.EnableReflectionsPass);
+			ImGui::SliderFloat(T(TKEY("reflection_tree_distance"), "Tree Distance in Water Reflections"), &settings.ReflectionTreeDistanceScale, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("%s", T(TKEY("reflection_tree_distance_tooltip"),
+									  "Fraction of the tree draw distance drawn into water reflections. Reflections get no occlusion culling, "
+									  "so distant trees cost the most there. 0 leaves tree LOD out of reflections."));
+			}
+		}
 		if (ImGui::Checkbox(T(TKEY("enable_bos"), "Honor Base Object Swapper (*_SWAP.ini)"), &settings.EnableBosSwaps)) {
 			worldspaceDirty_ = true;
 		}
@@ -5180,6 +5193,38 @@ void StreamLOD::RenderReflections(RE::NiCamera* reflectionCamera)
 		return;
 	}
 
+	const uint32_t frame = globals::state ? globals::state->frameCount : 0u;
+	if (frame != reflectionCallFrame_) {
+		if (reflectionCallFrame_ != UINT32_MAX) {
+			reflectionCallsMax_ = std::max(reflectionCallsMax_, reflectionCallsThisFrame_);
+			if (++reflectionFramesSampled_ == 600u) {
+				const auto& a = reflectionCamSample_[0];
+				const auto& b = reflectionCamSample_[1];
+				logger::info(
+					"[StreamLOD] Water reflections over 600 frames: up to {} renders per frame, {} of {} renders after the depth prepass; "
+					"last frame render 1 at ({:.0f}, {:.0f}, {:.0f}) axis ({:.3f}, {:.3f}, {:.3f}), render 2 at ({:.0f}, {:.0f}, {:.0f}) axis ({:.3f}, {:.3f}, {:.3f})",
+					reflectionCallsMax_, reflectionCallsAfterPrepass_, reflectionCallsTotal_,
+					a[0], a[1], a[2], a[3], a[4], a[5], b[0], b[1], b[2], b[3], b[4], b[5]);
+			}
+		}
+		reflectionCallFrame_ = frame;
+		reflectionCallsThisFrame_ = 0u;
+	}
+	++reflectionCallsThisFrame_;
+	++reflectionCallsTotal_;
+	if (reflectionCallsThisFrame_ <= reflectionCamSample_.size()) {
+		const auto& w = cam->world;
+		reflectionCamSample_[reflectionCallsThisFrame_ - 1u] = { w.translate.x, w.translate.y, w.translate.z,
+			w.rotate.entry[0][0], w.rotate.entry[1][0], w.rotate.entry[2][0] };
+	}
+	if (prepassDepthFrame_ == frame)
+		++reflectionCallsAfterPrepass_;
+
+	// Candidate trim: draw distant LOD into the first reflection render of a frame only.
+	if (DEV_FLAG("streamlod.refl.oncePerFrame") && reflectionRenderedFrame_ == frame)
+		return;
+	reflectionRenderedFrame_ = frame;
+
 	const bool reverseZ = streamlod::host::IsReverseZActive();
 	if (settings.EnableTestScene) {
 		RenderTestScenePass(device, ctx, cam, false, reverseZ);
@@ -5187,7 +5232,12 @@ void StreamLOD::RenderReflections(RE::NiCamera* reflectionCamera)
 			   (settings.EnableTree3DMeshes && settings.RenderTree3DInReflections) ||
 			   settings.EnableTerrainLOD ||
 			   (settings.EnableStaticObjectLOD && settings.RenderStaticsInReflections)) {
+		// Every profiler pass inside RenderWorldPass is primary-view only, so this one does not nest.
+		if (globals::profiler)
+			globals::profiler->BeginPass("StreamLOD::Reflections");
 		RenderWorldPass(device, ctx, cam, TreePassKind::Reflections, reverseZ);
+		if (globals::profiler)
+			globals::profiler->EndPass();
 	}
 }
 
@@ -5211,11 +5261,17 @@ void StreamLOD::RenderWorldPass(
 	const bool isPrimaryView = isDepthPrepass || isDeferredColor;
 	const uint32_t currentFrame = globals::state ? globals::state->frameCount : 0u;
 
-	if (passKind == TreePassKind::Reflections) {
+	// Water reflections get no Hi-Z occlusion or adaptive scaling, so ReflectionTreeDistanceScale bounds
+	// their tree range; at 0 they draw no tree LOD and leave the depth-prepass tree cull intact.
+	const bool isReflections = (passKind == TreePassKind::Reflections);
+	const float reflTreeDistScale = isReflections ? settings.ReflectionTreeDistanceScale : 1.0f;
+	const bool reflNoTrees = isReflections && reflTreeDistScale <= 0.0f;
+
+	if (isReflections) {
 		// Reflections dispatches on shared GPU cull pipelines, invalidating cached DepthPrepass
 		// cull outputs (while keeping `prepassDepthFrame_` intact so DeferredColor still reuses
 		// exact timer/dither/fade parameters for bit-identical Early-Z parity).
-		if (settings.EnableTreeImpostors || (settings.EnableTree3DMeshes && settings.RenderTree3DInReflections)) {
+		if (!reflNoTrees && (settings.EnableTreeImpostors || (settings.EnableTree3DMeshes && settings.RenderTree3DInReflections))) {
 			prepassCullValid_ = false;
 		}
 		if (settings.EnableStaticObjectLOD && settings.RenderStaticsInReflections) {
@@ -5369,9 +5425,9 @@ void StreamLOD::RenderWorldPass(
 	ID3D11VertexShader* mesh3DVS = use3DMeshes ? GetTree3DVS() : nullptr;
 	ID3D11PixelShader* mesh3DPS = use3DMeshes ? (isDepthPrepass ? GetTree3DDepthPS(reverseZ) : GetTree3DPS(isDeferredColor, reverseZ)) : nullptr;
 
-	bool drawImpostors = useImpostors && impVS && impPS;
-	bool drawSurfels = useSurfels && surfelVS && surfelPS;
-	bool draw3DMeshes = use3DMeshes && mesh3DVS && mesh3DPS;
+	bool drawImpostors = useImpostors && impVS && impPS && !reflNoTrees;
+	bool drawSurfels = useSurfels && surfelVS && surfelPS && !reflNoTrees;
+	bool draw3DMeshes = use3DMeshes && mesh3DVS && mesh3DPS && !reflNoTrees;
 	if (!drawTerrain && !drawStatics && !drawImpostors && !drawSurfels && !draw3DMeshes) {
 		return;
 	}
@@ -5538,7 +5594,7 @@ void StreamLOD::RenderWorldPass(
 	// Major landmarks (Dragonsreach, Blue Palace, High Hrothgar, castles, towers, bridges, mountains)
 	// always keep the un-scaled base MaxDistance, base Mid/Far switch distances, and gentle MinPixelSize.
 	const auto& adapt = isPrimaryView ? adaptiveOut_ : streamlod::AdaptiveLodOutput{};
-	const float effectiveTreeMaxDist = std::max(8192.0f, settings.MaxRenderDistance * adapt.treeMaxDistScale);
+	const float effectiveTreeMaxDist = std::max(8192.0f, settings.MaxRenderDistance * adapt.treeMaxDistScale * reflTreeDistScale);
 	const float baseStaticMaxDist = (settings.StaticMaxDistance <= 0.0f) ? settings.MaxRenderDistance : std::min(settings.StaticMaxDistance, settings.MaxRenderDistance);
 	float staticMaxDist = baseStaticMaxDist;
 	if (adapt.staticMaxDistScale < 0.999f) {

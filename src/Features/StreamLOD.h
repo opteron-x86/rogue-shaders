@@ -119,6 +119,9 @@ public:
 		float Tree3DTriangleRatio = 0.35f;
 		uint32_t MaxTree3DModels = 96u;  // 0 = Unlimited (all unique models in active worldspace)
 		bool RenderTree3DInReflections = false;
+		// Fraction of the tree draw distance drawn into water reflections (0 leaves tree LOD out).
+		// Reflections get no Hi-Z occlusion, so every tree in range is drawn into each reflection render.
+		float ReflectionTreeDistanceScale = 0.25f;
 
 		// Phase 2A — Stochastic Deferred 2D Gaussian Surfel Foliage LODs & Shared World Scene Proxy
 		uint32_t TreeFarLodMode = static_cast<uint32_t>(TreeLodVisualMode::OctahedralImpostors);
@@ -670,6 +673,20 @@ private:
 	bool lastPrepassUsedFallbackPerFrame_ = false;
 	bool prepassDiagLogged_ = false;
 	bool prepassGuardSkipLogged_ = false;
+
+	// Water-reflection pass bookkeeping. BSCubeMapCamera::RenderCubemap can fire more than once a
+	// frame; the counters feed a one-time log of renders per frame and of how often a reflection
+	// render lands after the depth prepass (where it invalidates the prepass tree cull).
+	uint32_t reflectionRenderedFrame_ = UINT32_MAX;
+	uint32_t reflectionCallFrame_ = UINT32_MAX;
+	uint32_t reflectionCallsThisFrame_ = 0u;
+	uint32_t reflectionCallsMax_ = 0u;
+	uint32_t reflectionFramesSampled_ = 0u;
+	uint32_t reflectionCallsTotal_ = 0u;
+	uint32_t reflectionCallsAfterPrepass_ = 0u;
+	// Camera position and first rotation column of the first two reflection renders of the last frame,
+	// logged with the counters to tell a duplicate render from a second view.
+	std::array<std::array<float, 6>, 2> reflectionCamSample_{};
 	bool prepassVisReadbackLogged_ = false;
 	bool prepassToggleWasEnabled_ = false;
 

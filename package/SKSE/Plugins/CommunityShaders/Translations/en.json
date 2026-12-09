@@ -5176,6 +5176,8 @@
     "feature.stream_lod.quick_trees": "Distant Trees",
     "feature.stream_lod.quick_trees_3d": "Near 3D Trees",
     "feature.stream_lod.quick_vfx": "Distant Effects (Waterfalls & Fire)",
+    "feature.stream_lod.reflection_tree_distance": "Tree Distance in Water Reflections",
+    "feature.stream_lod.reflection_tree_distance_tooltip": "Fraction of the tree draw distance drawn into water reflections. Reflections get no occlusion culling, so distant trees cost the most there. 0 leaves tree LOD out of reflections.",
     "feature.stream_lod.reflections": "Render Distant LOD in Water Reflections",
     "feature.stream_lod.rescan_plugins": "Rescan Load Order",
     "feature.stream_lod.season_override": "Season Selection",
