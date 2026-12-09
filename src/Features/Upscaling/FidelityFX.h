@@ -106,7 +106,7 @@ public:
 	/** @brief Queries and caches available DX12 upscaler provider versions via ffx::Query(GetVersions). */
 	void QueryDX12UpscaleVersions();
 
-	/** @brief Creates FSR upscaling resources (DX12 FSR 4.x/3.1 via DX12Bridge, with DX11 FSR 3.1 fallback). */
+	/** @brief Probes DX12 upscaler provider versions eagerly; actual FSR context creation is deferred to PrepareForEncode()/Upscale() once real dynamic render resolution is known. */
 	void CreateFSRResources();
 
 	/** @brief Destroys active DX12 and DX11 FSR upscaling contexts and shared interop textures. */

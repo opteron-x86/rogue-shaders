@@ -1,6 +1,7 @@
 #include "FidelityFX.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <directx/d3dx12.h>
@@ -211,6 +212,141 @@ namespace
 		tex->GetDesc(&desc);
 		return ResolveConcreteDXGIFormat(desc.Format);
 	}
+
+	bool ResolveUpscaleDimensions(
+		ID3D11Resource* a_upscalingTexture,
+		uint32_t& a_outRenderWidth,
+		uint32_t& a_outRenderHeight,
+		uint32_t& a_outDisplayWidth,
+		uint32_t& a_outDisplayHeight) noexcept
+	{
+		if (!globals::game::graphicsState)
+			return false;
+
+		uint32_t displayWidth = static_cast<uint32_t>(globals::game::graphicsState->screenWidth);
+		uint32_t displayHeight = static_cast<uint32_t>(globals::game::graphicsState->screenHeight);
+
+		if (a_upscalingTexture) {
+			winrt::com_ptr<ID3D11Texture2D> tex;
+			if (SUCCEEDED(a_upscalingTexture->QueryInterface(IID_PPV_ARGS(tex.put()))) && tex) {
+				D3D11_TEXTURE2D_DESC desc{};
+				tex->GetDesc(&desc);
+				if (desc.Width > 0 && desc.Height > 0) {
+					displayWidth = desc.Width;
+					displayHeight = desc.Height;
+				}
+			}
+		}
+
+		if (displayWidth == 0 || displayHeight == 0)
+			return false;
+
+		const float2 displaySize{ static_cast<float>(displayWidth), static_cast<float>(displayHeight) };
+		const auto renderSize = Util::ConvertToDynamic(displaySize);
+
+		a_outDisplayWidth = displayWidth;
+		a_outDisplayHeight = displayHeight;
+		a_outRenderWidth = std::clamp(static_cast<uint32_t>(renderSize.x), 1u, displayWidth);
+		a_outRenderHeight = std::clamp(static_cast<uint32_t>(renderSize.y), 1u, displayHeight);
+		return true;
+	}
+
+	/** @brief RAII saver/restorer for all D3D11 pipeline state modified by CopyDepthToSharedR32F. */
+	class ScopedDepthCopyStateGuard
+	{
+	public:
+		explicit ScopedDepthCopyStateGuard(ID3D11DeviceContext* a_ctx) :
+			ctx(a_ctx)
+		{
+			if (!ctx) {
+				return;
+			}
+
+			ID3D11RenderTargetView* rawRTVs[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+			ctx->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rawRTVs, savedDSV.put());
+			for (UINT i = 0; i < D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT; ++i) {
+				savedRTVs[i].attach(rawRTVs[i]);
+			}
+
+			ctx->OMGetBlendState(savedBlendState.put(), savedBlendFactor, &savedSampleMask);
+			ctx->RSGetState(savedRasterizerState.put());
+			savedNumViewports = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+			ctx->RSGetViewports(&savedNumViewports, savedViewports);
+
+			ctx->IAGetInputLayout(savedInputLayout.put());
+			ctx->IAGetIndexBuffer(savedIndexBuffer.put(), &savedIndexFormat, &savedIndexOffset);
+			ctx->IAGetPrimitiveTopology(&savedTopology);
+
+			ctx->VSGetShader(savedVS.put(), nullptr, nullptr);
+			ctx->PSGetShader(savedPS.put(), nullptr, nullptr);
+			ctx->GSGetShader(savedGS.put(), nullptr, nullptr);
+			ctx->HSGetShader(savedHS.put(), nullptr, nullptr);
+			ctx->DSGetShader(savedDS.put(), nullptr, nullptr);
+			ctx->PSGetShaderResources(0u, 1u, savedPSSRV0.put());
+		}
+
+		~ScopedDepthCopyStateGuard()
+		{
+			if (!ctx) {
+				return;
+			}
+
+			// Unbind temporary depth SRV and shared-depth RTV first so sharedDepth is detached
+			// before DX12 reads it and restored RTVs/DSV/SRVs cannot hit D3D11 read-write hazards.
+			ID3D11ShaderResourceView* nullSRV = nullptr;
+			ctx->PSSetShaderResources(0u, 1u, &nullSRV);
+			ctx->OMSetRenderTargets(0u, nullptr, nullptr);
+
+			// Restore OM render targets/DSV before RS state and viewports so ReverseZ's
+			// OMSetRenderTargets hook updates g_reverseTargetBound before RSSetState/RSSetViewports remap.
+			ID3D11RenderTargetView* rawRTVs[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+			for (UINT i = 0; i < D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT; ++i) {
+				rawRTVs[i] = savedRTVs[i].get();
+			}
+			ctx->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rawRTVs, savedDSV.get());
+			ctx->OMSetBlendState(savedBlendState.get(), savedBlendFactor, savedSampleMask);
+			ctx->RSSetState(savedRasterizerState.get());
+			ctx->RSSetViewports(savedNumViewports, savedNumViewports > 0u ? savedViewports : nullptr);
+
+			ctx->IASetInputLayout(savedInputLayout.get());
+			ctx->IASetIndexBuffer(savedIndexBuffer.get(), savedIndexFormat, savedIndexOffset);
+			ctx->IASetPrimitiveTopology(savedTopology);
+
+			ctx->VSSetShader(savedVS.get(), nullptr, 0u);
+			ctx->PSSetShader(savedPS.get(), nullptr, 0u);
+			ctx->GSSetShader(savedGS.get(), nullptr, 0u);
+			ctx->HSSetShader(savedHS.get(), nullptr, 0u);
+			ctx->DSSetShader(savedDS.get(), nullptr, 0u);
+
+			ID3D11ShaderResourceView* psSRV0 = savedPSSRV0.get();
+			ctx->PSSetShaderResources(0u, 1u, &psSRV0);
+		}
+
+		ScopedDepthCopyStateGuard(const ScopedDepthCopyStateGuard&) = delete;
+		ScopedDepthCopyStateGuard& operator=(const ScopedDepthCopyStateGuard&) = delete;
+
+	private:
+		ID3D11DeviceContext* ctx = nullptr;
+		std::array<winrt::com_ptr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> savedRTVs{};
+		winrt::com_ptr<ID3D11DepthStencilView> savedDSV;
+		winrt::com_ptr<ID3D11BlendState> savedBlendState;
+		FLOAT savedBlendFactor[4]{};
+		UINT savedSampleMask = 0xFFFFFFFFu;
+		winrt::com_ptr<ID3D11RasterizerState> savedRasterizerState;
+		UINT savedNumViewports = 0u;
+		D3D11_VIEWPORT savedViewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
+		winrt::com_ptr<ID3D11InputLayout> savedInputLayout;
+		winrt::com_ptr<ID3D11Buffer> savedIndexBuffer;
+		DXGI_FORMAT savedIndexFormat = DXGI_FORMAT_UNKNOWN;
+		UINT savedIndexOffset = 0u;
+		D3D11_PRIMITIVE_TOPOLOGY savedTopology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+		winrt::com_ptr<ID3D11VertexShader> savedVS;
+		winrt::com_ptr<ID3D11PixelShader> savedPS;
+		winrt::com_ptr<ID3D11GeometryShader> savedGS;
+		winrt::com_ptr<ID3D11HullShader> savedHS;
+		winrt::com_ptr<ID3D11DomainShader> savedDS;
+		winrt::com_ptr<ID3D11ShaderResourceView> savedPSSRV0;
+	};
 
 	bool CopyTexture2DRegionSafe(
 		ID3D11DeviceContext* a_ctx,
@@ -942,7 +1078,9 @@ bool FidelityFX::EnsureDX12SharedTextures(
 	if (!bridge || !bridge->IsReady())
 		return false;
 
-	if (!globals::game::quitGame.load(std::memory_order_relaxed)) {
+	const bool hadExistingTextures = sharedColorIn.IsValid() || sharedColorOut.IsValid() || sharedDepth.IsValid() ||
+	                                 sharedMotionVectors.IsValid() || sharedReactiveMask.IsValid() || sharedTransparencyMask.IsValid();
+	if (hadExistingTextures && !globals::game::quitGame.load(std::memory_order_relaxed)) {
 		const uint64_t val = bridge->SignalQueue();
 		if (val > 0)
 			bridge->WaitForFenceOnCPU(val, 2000);
@@ -1114,21 +1252,14 @@ bool FidelityFX::EnsureFSRContext(
 
 void FidelityFX::CreateFSRResources()
 {
-	if (!globals::game::graphicsState)
-		return;
-
-	const float2 screenSize{
-		static_cast<float>(globals::game::graphicsState->screenWidth),
-		static_cast<float>(globals::game::graphicsState->screenHeight)
-	};
-	const auto renderSize = Util::ConvertToDynamic(screenSize);
-
-	const uint32_t displayWidth = static_cast<uint32_t>(screenSize.x);
-	const uint32_t displayHeight = static_cast<uint32_t>(screenSize.y);
-	const uint32_t renderWidth = std::clamp(static_cast<uint32_t>(renderSize.x), 1u, std::max(displayWidth, 1u));
-	const uint32_t renderHeight = std::clamp(static_cast<uint32_t>(renderSize.y), 1u, std::max(displayHeight, 1u));
-
-	EnsureFSRContext(renderWidth, renderHeight, displayWidth, displayHeight, globals::features::reverseZ.IsActive());
+	// Probe available DX12 upscaler provider versions eagerly so UI/Debug panels list them
+	// before the first rendered frame, while deferring heavy FSR context allocation until
+	// PrepareForEncode() / Upscale() once dynamic resolution scaling and real kMAIN dims
+	// are active (eliminating premature display-resolution ML context creation and frame-1
+	// WaitForFenceOnCPU destroy/rebuild stalls).
+	dx12RuntimeFaulted = false;
+	dx12DispatchErrorLogged.Reset();
+	QueryDX12UpscaleVersions();
 }
 
 void FidelityFX::DestroyFSRResources()
@@ -1153,22 +1284,12 @@ void FidelityFX::PrepareForEncode(ID3D11Resource* a_upscalingTexture, ID3D11Reso
 {
 	depthCopiedInEncode = false;
 
-	if (!globals::game::graphicsState)
+	uint32_t renderWidth = 0;
+	uint32_t renderHeight = 0;
+	uint32_t displayWidth = 0;
+	uint32_t displayHeight = 0;
+	if (!ResolveUpscaleDimensions(a_upscalingTexture, renderWidth, renderHeight, displayWidth, displayHeight))
 		return;
-
-	const float2 screenSize{
-		static_cast<float>(globals::game::graphicsState->screenWidth),
-		static_cast<float>(globals::game::graphicsState->screenHeight)
-	};
-	const auto renderSize = Util::ConvertToDynamic(screenSize);
-
-	const uint32_t displayWidth = static_cast<uint32_t>(screenSize.x);
-	const uint32_t displayHeight = static_cast<uint32_t>(screenSize.y);
-	if (displayWidth == 0 || displayHeight == 0)
-		return;
-
-	const uint32_t renderWidth = std::clamp(static_cast<uint32_t>(renderSize.x), 1u, displayWidth);
-	const uint32_t renderHeight = std::clamp(static_cast<uint32_t>(renderSize.y), 1u, displayHeight);
 
 	if (!EnsureFSRContext(renderWidth, renderHeight, displayWidth, displayHeight, globals::features::reverseZ.IsActive()))
 		return;
@@ -1244,6 +1365,11 @@ bool FidelityFX::CopyDepthToSharedR32F(ID3D11ShaderResourceView* a_depthSRV, uin
 	if (!context || !a_depthSRV || !vs || !ps || !rtv || !upscaling.upscaleRasterizerState || !upscaling.upscaleBlendState)
 		return false;
 
+	ScopedDepthCopyStateGuard stateGuard(context);
+
+	ID3D11RenderTargetView* rtvs[1] = { rtv };
+	context->OMSetRenderTargets(1, rtvs, nullptr);
+
 	D3D11_VIEWPORT viewport{};
 	viewport.TopLeftX = 0.0f;
 	viewport.TopLeftY = 0.0f;
@@ -1254,28 +1380,21 @@ bool FidelityFX::CopyDepthToSharedR32F(ID3D11ShaderResourceView* a_depthSRV, uin
 	context->RSSetViewports(1, &viewport);
 
 	context->IASetInputLayout(nullptr);
-	context->IASetVertexBuffers(0, 0, nullptr, nullptr, nullptr);
 	context->IASetIndexBuffer(nullptr, DXGI_FORMAT_UNKNOWN, 0);
 	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
 	context->VSSetShader(vs, nullptr, 0);
+	context->GSSetShader(nullptr, nullptr, 0);
+	context->HSSetShader(nullptr, nullptr, 0);
+	context->DSSetShader(nullptr, nullptr, 0);
 	context->RSSetState(upscaling.upscaleRasterizerState.get());
 	context->OMSetBlendState(upscaling.upscaleBlendState.get(), nullptr, 0xffffffff);
 
 	ID3D11ShaderResourceView* srvs[1] = { a_depthSRV };
 	context->PSSetShaderResources(0, 1, srvs);
 
-	ID3D11RenderTargetView* rtvs[1] = { rtv };
-	context->OMSetRenderTargets(1, rtvs, nullptr);
-
 	context->PSSetShader(ps, nullptr, 0);
 	context->Draw(3, 0);
-
-	ID3D11ShaderResourceView* nullSrvs[1] = { nullptr };
-	context->PSSetShaderResources(0, 1, nullSrvs);
-	context->OMSetRenderTargets(0, nullptr, nullptr);
-	context->PSSetShader(nullptr, nullptr, 0);
-	context->VSSetShader(nullptr, nullptr, 0);
 
 	return true;
 }
@@ -1498,18 +1617,11 @@ void FidelityFX::Upscale(
 
 	auto& depthTexture = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
 
-	const float2 screenSize{
-		static_cast<float>(globals::game::graphicsState->screenWidth),
-		static_cast<float>(globals::game::graphicsState->screenHeight)
-	};
-	const auto renderSize = Util::ConvertToDynamic(screenSize);
-
-	const uint32_t displayWidth = static_cast<uint32_t>(screenSize.x);
-	const uint32_t displayHeight = static_cast<uint32_t>(screenSize.y);
-	const uint32_t renderWidth = std::clamp(static_cast<uint32_t>(renderSize.x), 1u, std::max(displayWidth, 1u));
-	const uint32_t renderHeight = std::clamp(static_cast<uint32_t>(renderSize.y), 1u, std::max(displayHeight, 1u));
-
-	if (displayWidth == 0 || displayHeight == 0)
+	uint32_t renderWidth = 0;
+	uint32_t renderHeight = 0;
+	uint32_t displayWidth = 0;
+	uint32_t displayHeight = 0;
+	if (!ResolveUpscaleDimensions(a_upscalingTexture, renderWidth, renderHeight, displayWidth, displayHeight))
 		return;
 
 	const bool reverseZ = globals::features::reverseZ.IsActive();
