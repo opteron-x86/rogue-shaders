@@ -456,19 +456,8 @@ def compile_dll(sysroot: Path, enable_loopback_server: bool = False) -> tuple[Pa
     compat_shim_cpp = build_dir / "clang_compat_shims.cpp"
     write_if_changed(
         compat_shim_cpp,
-        '#include "Features/InteriorSun.h"\n'
-        '#include "Features/PhysicalSky.h"\n'
-        '#include "Globals.h"\n'
-        '\n'
         'namespace RE {\n'
         '    const char* TESModel::GetModel() const { return model.c_str(); }\n'
-        '}\n'
-        '\n'
-        'bool InteriorSun::IsInteriorWithSun(const RE::TESObjectCELL* cell)\n'
-        '{\n'
-        '    auto& physicalSky = globals::features::physicalSky;\n'
-        '    bool physicalSkyInteriorOverride = physicalSky.IsActive() && physicalSky.settings.forceEnableAllInteriorCells;\n'
-        '    return cell && (cell->cellFlags.all(RE::TESObjectCELL::Flag::kIsInteriorCell, RE::TESObjectCELL::Flag::kShowSky, RE::TESObjectCELL::Flag::kUseSkyLighting, static_cast<RE::TESObjectCELL::Flag>(CellFlagExt::kSunlightShadows)) || physicalSkyInteriorOverride);\n'
         '}\n',
     )
 
