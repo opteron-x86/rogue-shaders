@@ -37,13 +37,12 @@
 - **Upscaling** (`Release`) — Native DX12 bridge supporting AMD FSR 4.x / 3.1 + Frame Generation (via official signed AMD FidelityFX SDK 2.4.0 DLLs fetched with [`tools/fetch_fsr_sdk.py`](tools/fetch_fsr_sdk.py)), NVIDIA DLSS / DLAA / Reflex, and Intel XeSS.
 - **Texture Streaming** (`Beta`, CORE) — VRAM-aware background mip streaming and memory-pressure management.
 - **Shadow Optimizations** (`Release`, CORE) — Active shadow-pass performance optimizations.
-- **Glass Rail UI** — Frosted glass-rail overlay menu with Dual Kawase blur, compact search/filter controls, and Rogue Shaders branding.
 
-### Core Foundation (Inherited from Skyrim Community Shaders)
+### Core Foundation
 
 Light Limit Fix, TruePBR, Linear Lighting, Physical Sky (`Beta`), Sky Sync, Unified Water, Screen-Space Shadows, Screen-Space GI (lightweight fallback), Volumetric Lighting, Grass Lighting & Collision, Water Effects, Post-Processing, and more.
 
-### Opt-In Experimental (`Alpha`, Excluded from Default Shipping Packages)
+### Opt-In Experimental Features
 
 - **Sparse Volumetrics**
 - **Ray Traced GI**
