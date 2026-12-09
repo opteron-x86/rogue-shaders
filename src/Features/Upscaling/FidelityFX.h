@@ -224,6 +224,23 @@ private:
 	// Legacy DX11 FSR3 scratch buffer - freed in DestroyDX11FSRContext
 	void* fsrScratchBuffer = nullptr;
 
+	/** @brief Configuration for which DX11 FSR 3.1 context creation last failed. */
+	struct DX11CreateFailure
+	{
+		bool valid = false;
+		uint32_t renderWidth = 0;
+		uint32_t renderHeight = 0;
+		uint32_t displayWidth = 0;
+		uint32_t displayHeight = 0;
+		bool reverseZ = false;
+		bool hdr = false;
+	};
+	// A configuration whose DX11 FSR 3.1 creation failed is not retried: EnsureFSRContext() runs
+	// twice per frame, and each attempt allocates the full set of display-resolution SDK textures.
+	// Cleared by DestroyFSRResources() and NotifyBackendModeChanged(), so an explicit user change
+	// gets one fresh attempt.
+	DX11CreateFailure dx11CreateFailure;
+
 	// DX12 shared interop textures for native FSR 4.x / 3.1 execution via DX12Bridge
 	DX12SharedTexture sharedColorIn;
 	DX12SharedTexture sharedColorOut;

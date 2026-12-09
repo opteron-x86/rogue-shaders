@@ -6,6 +6,7 @@
 #include <cmath>
 #include <directx/d3dx12.h>
 #include <format>
+#include <optional>
 
 #include "../../DX12/DX12Bridge.h"
 #include "../../State.h"
@@ -457,6 +458,53 @@ namespace
 
 		return false;
 	}
+
+	// ffxFsr3ContextCreate() returns on the first error without releasing what it already created
+	// through the backend (its effect context, display-resolution textures and compiled pipelines).
+	// CreateDX11FSRContext() routes backend-context and pipeline creation through these recorders
+	// so a failed create can be unwound. The SDK keeps its own copy of the interface, so the
+	// recorders stay installed after creation and must keep forwarding when no create is running.
+	struct DX11CreateRecorder
+	{
+		std::optional<FfxUInt32> effectContextId;
+		std::vector<FfxPipelineState*> pipelines;
+	};
+
+	// DX11 backend entry points; identical for every interface ffxGetInterfaceDX11() returns.
+	FfxCreateBackendContextFunc g_dx11CreateBackendContext = nullptr;
+	FfxCreatePipelineFunc g_dx11CreatePipeline = nullptr;
+	// Set only while CreateDX11FSRContext() runs ffxFsr3ContextCreate() on the render thread.
+	DX11CreateRecorder* g_dx11CreateRecorder = nullptr;
+
+	FfxErrorCode RecordDX11CreateBackendContext(FfxInterface* a_interface, FfxUInt32* a_effectContextId)
+	{
+		const FfxErrorCode rc = g_dx11CreateBackendContext(a_interface, a_effectContextId);
+		if (rc == FFX_OK && a_effectContextId && g_dx11CreateRecorder)
+			g_dx11CreateRecorder->effectContextId = *a_effectContextId;
+		return rc;
+	}
+
+	FfxErrorCode RecordDX11CreatePipeline(FfxInterface* a_interface, FfxEffect a_effect, FfxPass a_pass, uint32_t a_permutationOptions,
+		const FfxPipelineDescription* a_description, FfxUInt32 a_effectContextId, FfxPipelineState* a_outPipeline)
+	{
+		const FfxErrorCode rc = g_dx11CreatePipeline(a_interface, a_effect, a_pass, a_permutationOptions, a_description, a_effectContextId, a_outPipeline);
+		if (rc == FFX_OK && a_outPipeline && g_dx11CreateRecorder)
+			g_dx11CreateRecorder->pipelines.push_back(a_outPipeline);
+		return rc;
+	}
+
+	/** Releases what a failed ffxFsr3ContextCreate() left behind, using the recorded backend calls. */
+	void UnwindFailedDX11Create(FfxInterface& a_interface, const DX11CreateRecorder& a_recorder)
+	{
+		// Failed before the backend context existed: the backend allocated nothing.
+		if (!a_recorder.effectContextId)
+			return;
+		const FfxUInt32 effectContextId = *a_recorder.effectContextId;
+		for (auto* pipeline : a_recorder.pipelines)
+			a_interface.fpDestroyPipeline(&a_interface, pipeline, effectContextId);
+		// Releases every resource registered to the effect context, then the backend's device references.
+		a_interface.fpDestroyBackendContext(&a_interface, effectContextId);
+	}
 }  // namespace
 
 void FidelityFX::LoadFFX()
@@ -788,6 +836,7 @@ bool FidelityFX::HasFSR4Provider() const
 void FidelityFX::NotifyBackendModeChanged()
 {
 	dx12RuntimeFaulted = false;
+	dx11CreateFailure = {};
 	dx12DispatchErrorLogged.Reset();
 	if (activeFSRPath != ActiveFSRPath::kNone) {
 		DestroyFSRResources();
@@ -964,6 +1013,14 @@ bool FidelityFX::CreateDX11FSRContext(
 {
 	DestroyDX11FSRContext();
 
+	const bool hdr = globals::features::hdrDisplay.loaded;
+	if (dx11CreateFailure.valid &&
+		dx11CreateFailure.renderWidth == a_renderWidth && dx11CreateFailure.renderHeight == a_renderHeight &&
+		dx11CreateFailure.displayWidth == a_displayWidth && dx11CreateFailure.displayHeight == a_displayHeight &&
+		dx11CreateFailure.reverseZ == a_reverseZ && dx11CreateFailure.hdr == hdr) {
+		return false;
+	}
+
 	auto fsrDevice = ffxGetDeviceDX11_Fsr31(globals::d3d::device);
 
 	const uint32_t numContexts = 1;
@@ -993,13 +1050,27 @@ bool FidelityFX::CreateDX11FSRContext(
 	contextDescription.flags = FFX_FSR3_ENABLE_UPSCALING_ONLY | FFX_FSR3_ENABLE_AUTO_EXPOSURE | FFX_FSR3_ENABLE_HIGH_DYNAMIC_RANGE;
 	if (a_reverseZ)
 		contextDescription.flags |= FFX_FSR3_ENABLE_DEPTH_INVERTED;
-	contextDescription.backBufferFormat = globals::features::hdrDisplay.loaded ? FFX_SURFACE_FORMAT_R10G10B10A2_UNORM : FFX_SURFACE_FORMAT_R8G8B8A8_UNORM;
+	contextDescription.backBufferFormat = hdr ? FFX_SURFACE_FORMAT_R10G10B10A2_UNORM : FFX_SURFACE_FORMAT_R8G8B8A8_UNORM;
+
+	g_dx11CreateBackendContext = fsrInterface.fpCreateBackendContext;
+	g_dx11CreatePipeline = fsrInterface.fpCreatePipeline;
+	fsrInterface.fpCreateBackendContext = &RecordDX11CreateBackendContext;
+	fsrInterface.fpCreatePipeline = &RecordDX11CreatePipeline;
 	contextDescription.backendInterfaceUpscaling = fsrInterface;
 
-	if (ffxFsr3ContextCreate(&fsrContext[0], &contextDescription) != FFX_OK) {
-		logger::critical("[FidelityFX] Failed to initialize DX11 FSR3 context!");
+	DX11CreateRecorder recorder;
+	g_dx11CreateRecorder = &recorder;
+	const FfxErrorCode createResult = ffxFsr3ContextCreate(&fsrContext[0], &contextDescription);
+	g_dx11CreateRecorder = nullptr;
+
+	if (createResult != FFX_OK) {
+		UnwindFailedDX11Create(fsrInterface, recorder);
 		free(fsrScratchBuffer);
 		fsrScratchBuffer = nullptr;
+		fsrContext[0] = {};
+		dx11CreateFailure = { true, a_renderWidth, a_renderHeight, a_displayWidth, a_displayHeight, a_reverseZ, hdr };
+		logger::critical("[FidelityFX] Failed to initialize DX11 FSR3 context (FfxErrorCode 0x{:08X}, Display: {}x{}, Render: {}x{}); not retrying this configuration",
+			static_cast<uint32_t>(createResult), a_displayWidth, a_displayHeight, a_renderWidth, a_renderHeight);
 		return false;
 	}
 
@@ -1247,6 +1318,17 @@ bool FidelityFX::EnsureFSRContext(
 		return true;
 	}
 
+	// DX11 FSR 3.1 was selected explicitly but cannot be created on this device: use the closest
+	// DX12 provider. activeBackendMode keeps the requested mode so the next frame's matchesCurrent
+	// check holds instead of recreating the context.
+	if (requestedMode == BackendMode::kFSR31DX11 &&
+		(TryCreateDX12Context(a_renderWidth, a_renderHeight, a_displayWidth, a_displayHeight, a_reverseZ, BackendMode::kFSR31DX12) ||
+			TryCreateDX12Context(a_renderWidth, a_renderHeight, a_displayWidth, a_displayHeight, a_reverseZ, BackendMode::kAuto))) {
+		activeBackendMode = requestedMode;
+		logger::warn("[FidelityFX] FSR 3.1 (DX11 Legacy) is unavailable on this device; using DX12 {} instead", activeVersionString);
+		return true;
+	}
+
 	return false;
 }
 
@@ -1274,6 +1356,7 @@ void FidelityFX::DestroyFSRResources()
 	activeRenderHeight = 0;
 	activeDisplayWidth = 0;
 	activeDisplayHeight = 0;
+	dx11CreateFailure = {};
 
 	// Reset crash logging flags when resources are destroyed
 	fsrDispatchCrashLogged.Reset();
