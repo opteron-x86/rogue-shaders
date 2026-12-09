@@ -39,10 +39,11 @@ cbuffer RenderParams : register(b0)
 	uint ActiveGridLength;
 	uint RenderFlags;        // bit 0 = reverseZ, bit 1 = inReflection
 	float4 ImpostorTuning;   // x = alphaCutoff, y = parallaxStrength, z = fadeInDuration, w = sheetResolution
-	float4 CrossFadeParams;  // x = fadeStart, y = invFadeWidth (0 if disabled), z = fadeEnd, w = unused
+	float4 CrossFadeParams;  // x = fadeStart, y = invFadeWidth (0 if disabled), z = fadeEnd, w = treeBrightness
 	float CurrentTimer;
 	uint DitherFrameCount;
-	float2 TimingReserved;
+	float PreviousTimer;     // TimingReserved.x (shared with StaticObject3D / DistantGrass)
+	float TreeGamma;         // TimingReserved.y
 };
 
 // Byte-for-byte match with `StreamLOD::CellFadeCB` (256 bytes).
@@ -409,8 +410,14 @@ PS_OUTPUT main(VS_OUTPUT input, bool isFrontFace : SV_IsFrontFace)
 
 	float3 baseAlbedo = StreamLODHost::AlbedoToWorking(rawAlbedo) * ao;
 
+	const bool debugCellMode = (FogFarColorAndDebug.w > 0.5f);
+	const float2 treeBrightnessGamma = float2(CrossFadeParams.w, TreeGamma);
+	if (!debugCellMode && (abs(treeBrightnessGamma.x - 1.0f) > 1e-4f || abs(treeBrightnessGamma.y - 1.0f) > 1e-4f)) {
+		baseAlbedo = pow(max(abs(baseAlbedo), float3(1e-5f, 1e-5f, 1e-5f)), max(treeBrightnessGamma.y, 0.01f)) * treeBrightnessGamma.x;
+	}
+
 	// M6 host parity: seasonal foliage tint & SnowCover canopy accumulation matching DistantTree.hlsl.
-	if (FogFarColorAndDebug.w <= 0.5f) {
+	if (!debugCellMode) {
 		const float viewDist = length(input.WorldPosition.xyz);
 		StreamLODHost::ApplyDistantTreeSnowCover(
 			input.WorldPosition.xyz,

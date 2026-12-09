@@ -40,6 +40,8 @@ inline void to_json(nlohmann::json& j, const StreamLOD::Settings& s)
 		{ "ImpostorParallaxStrength", s.ImpostorParallaxStrength },
 		{ "ImpostorFadeInSeconds", s.ImpostorFadeInSeconds },
 		{ "ActiveCellFadeSeconds", s.ActiveCellFadeSeconds },
+		{ "TreeBrightness", s.TreeBrightness },
+		{ "TreeGamma", s.TreeGamma },
 		{ "EnableTree3DMeshes", s.EnableTree3DMeshes },
 		{ "Tree3DMaxDistance", s.Tree3DMaxDistance },
 		{ "Tree3DFadeWidth", s.Tree3DFadeWidth },
@@ -161,6 +163,8 @@ inline void from_json(const nlohmann::json& j, StreamLOD::Settings& s)
 	read("ImpostorParallaxStrength", s.ImpostorParallaxStrength, def.ImpostorParallaxStrength);
 	read("ImpostorFadeInSeconds", s.ImpostorFadeInSeconds, def.ImpostorFadeInSeconds);
 	read("ActiveCellFadeSeconds", s.ActiveCellFadeSeconds, def.ActiveCellFadeSeconds);
+	read("TreeBrightness", s.TreeBrightness, def.TreeBrightness);
+	read("TreeGamma", s.TreeGamma, def.TreeGamma);
 	read("EnableTree3DMeshes", s.EnableTree3DMeshes, def.EnableTree3DMeshes);
 	read("Tree3DMaxDistance", s.Tree3DMaxDistance, def.Tree3DMaxDistance);
 	read("Tree3DFadeWidth", s.Tree3DFadeWidth, def.Tree3DFadeWidth);
@@ -264,6 +268,8 @@ namespace
 		s.DepthPrepassMode = std::min(s.DepthPrepassMode, 3u);
 		s.ImpostorQualityPreset = std::min(s.ImpostorQualityPreset, 2u);
 		s.ActiveCellFadeSeconds = std::clamp(s.ActiveCellFadeSeconds, 0.0f, 1.5f);
+		s.TreeBrightness = std::isfinite(s.TreeBrightness) ? std::clamp(s.TreeBrightness, 0.10f, 3.00f) : StreamLOD::Settings{}.TreeBrightness;
+		s.TreeGamma = std::isfinite(s.TreeGamma) ? std::clamp(s.TreeGamma, 0.10f, 3.00f) : StreamLOD::Settings{}.TreeGamma;
 		if (s.Tree3DMaxDistance > 0.0f) {
 			s.Tree3DMaxDistance = std::clamp(s.Tree3DMaxDistance, 8192.0f, 80000.0f);
 		} else {
@@ -1548,6 +1554,20 @@ void StreamLOD::DrawTreesTab()
 		}
 		settings.Tree3DMaxDistance = dist3D;
 		MarkPresetCustomIfDiverged();
+	}
+	ImGui::EndDisabled();
+
+	ImGui::Spacing();
+	ImGui::BeginDisabled(!settings.EnableTreeImpostors && !settings.EnableTree3DMeshes);
+	ImGui::SliderFloat(T(TKEY("tree_brightness"), "Tree Brightness"), &settings.TreeBrightness, 0.10f, 3.00f, "%.2f");
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("%s", T(TKEY("tree_brightness_tooltip"),
+							  "Adjusts brightness of Dynamic LOD distant trees (both near 3D meshes and far impostors/surfels) to match nearby loaded trees. 1.00 = neutral."));
+	}
+	ImGui::SliderFloat(T(TKEY("tree_gamma"), "Tree Gamma"), &settings.TreeGamma, 0.10f, 3.00f, "%.2f");
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("%s", T(TKEY("tree_gamma_tooltip"),
+							  "Adjusts the gamma curve of Dynamic LOD distant trees (both near 3D meshes and far impostors/surfels). Lower values lift dark foliage; 1.00 = neutral."));
 	}
 	ImGui::EndDisabled();
 
@@ -4828,8 +4848,11 @@ void StreamLOD::RenderWorldMapPass(
 	rcb.fogParam[2] = fog.fogParam[2];
 	rcb.fogParam[3] = fog.fogParam[3];
 	rcb.flags = reverseZ ? kRenderFlagReverseZ : 0u;
+	rcb.crossFadeParams[3] = settings.TreeBrightness;
 	rcb.currentTimer = globals::state ? globals::state->timer : 0.0f;
 	rcb.ditherFrameCount = globals::state ? globals::state->frameCount : 0u;
+	rcb.previousTimer = previousTimer_;
+	rcb.treeGamma = settings.TreeGamma;
 	renderParamsCB_->Update(rcb);
 
 	CellFadeCB fadeCB{};
@@ -5531,8 +5554,11 @@ void StreamLOD::RenderWorldPass(
 		terrainRcb.activeGridOriginY = terrainCullGrid.originCellY;
 		terrainRcb.activeGridLength = terrainCullGrid.gridLength;
 		terrainRcb.flags = reverseZ ? kRenderFlagReverseZ : 0u;
+		terrainRcb.crossFadeParams[3] = settings.TreeBrightness;
 		terrainRcb.currentTimer = passTimer;
 		terrainRcb.ditherFrameCount = passDitherFrame;
+		terrainRcb.previousTimer = previousTimer_;
+		terrainRcb.treeGamma = settings.TreeGamma;
 		renderParamsCB_->Update(terrainRcb);
 		terrainCellFadeCB_->Update(terrainFadeCB);
 
@@ -5814,11 +5840,11 @@ void StreamLOD::RenderWorldPass(
 		rcb.crossFadeParams[0] = crossFadeStart;
 		rcb.crossFadeParams[1] = crossFadeInvWidth;
 		rcb.crossFadeParams[2] = crossFadeEnd;
-		rcb.crossFadeParams[3] = 0.0f;
+		rcb.crossFadeParams[3] = settings.TreeBrightness;
 		rcb.currentTimer = passTimer;
 		rcb.ditherFrameCount = passDitherFrame;
-		rcb.timingReserved[0] = previousTimer_;
-		rcb.timingReserved[1] = 0.0f;
+		rcb.previousTimer = previousTimer_;
+		rcb.treeGamma = settings.TreeGamma;
 		renderParamsCB_->Update(rcb);
 		cellFadeCB_->Update(fadeCB);
 		terrainCellFadeCB_->Update(terrainFadeCB);
@@ -6317,6 +6343,9 @@ void StreamLOD::RenderTestScenePass(
 		rcb.activeGridOriginY = activeCells.originCellY;
 		rcb.activeGridLength = activeCells.gridLength;
 		rcb.flags = (reverseZ ? kRenderFlagReverseZ : 0u) | (deferredPass ? 0u : kRenderFlagInReflection);
+		rcb.crossFadeParams[3] = settings.TreeBrightness;
+		rcb.previousTimer = previousTimer_;
+		rcb.treeGamma = settings.TreeGamma;
 		renderParamsCB_->Update(rcb);
 
 		if (deferredPass) {

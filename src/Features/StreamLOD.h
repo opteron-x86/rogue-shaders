@@ -111,6 +111,8 @@ public:
 		float ImpostorParallaxStrength = 0.65f;
 		float ImpostorFadeInSeconds = 0.35f;
 		float ActiveCellFadeSeconds = 0.35f;  // Smooth screen-door fade-out across 5x5 cell handoff (0 = instant)
+		float TreeBrightness = 1.0f;          // Zero-fetch tree albedo brightness multiplier (0.10..3.00)
+		float TreeGamma = 1.0f;               // Zero-fetch tree albedo gamma exponent (0.10..3.00)
 
 		// Milestone 1b — Tier-0 Near-Ring 3D Tree Mesh LOD (5-12 cells)
 		bool EnableTree3DMeshes = true;
@@ -322,7 +324,7 @@ private:
 		Reflections = 2
 	};
 
-	// Constant buffer shared byte-for-byte with `StreamLODTest.hlsl`, `TreeImpostor.hlsl`, & `Tree3D.hlsl` (`cbuffer RenderParams : register(b0)`).
+	// Constant buffer shared byte-for-byte across StreamLOD shaders (`cbuffer RenderParams : register(b0)`, 112 bytes).
 	struct alignas(16) RenderParamsCB
 	{
 		float fogNearColor[4]{};  // rgb = near fog color, w = fogValid (0/1)
@@ -331,14 +333,16 @@ private:
 		int32_t activeGridOriginX = 0;
 		int32_t activeGridOriginY = 0;
 		uint32_t activeGridLength = 0u;
-		uint32_t flags = 0u;         // bit 0 = reverseZ, bit 1 = inReflection, bit 2 = eyeRight (VR stereo)
-		float impostorTuning[4]{};   // x = alphaCutoff, y = parallaxStrength, z = fadeInSeconds, w = sheetResolution
-		float crossFadeParams[4]{};  // x = fadeStart, y = invFadeWidth (0=off), z = fadeEnd, w = unused
+		uint32_t flags = 0u;                                 // bit 0 = reverseZ, bit 1 = inReflection, bit 2 = eyeRight (VR stereo)
+		float impostorTuning[4]{};                           // x = alphaCutoff, y = parallaxStrength, z = fadeInSeconds, w = sheetResolution
+		float crossFadeParams[4]{ 0.0f, 0.0f, 0.0f, 1.0f };  // x = fadeStart, y = invFadeWidth (0=off), z = fadeEnd, w = treeBrightness
 		float currentTimer = 0.0f;
 		uint32_t ditherFrameCount = 0u;
-		float timingReserved[2]{};
+		float previousTimer = 0.0f;  // TimingReserved.x (used by StaticObject3D & DistantGrass motion vectors)
+		float treeGamma = 1.0f;      // TimingReserved.y
 	};
 	STATIC_ASSERT_ALIGNAS_16(RenderParamsCB);
+	static_assert(sizeof(RenderParamsCB) == 112);
 
 	// Per-active-cell smooth fade-out factors packed as float4[16] (`cbuffer CellFadeParams : register(b2)`).
 	struct alignas(16) CellFadeCB
