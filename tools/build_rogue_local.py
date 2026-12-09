@@ -7,6 +7,7 @@ Uses 32-thread clang-cl + lld-link + ninja against xwin + prebuilt vcpkg/CommonL
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -521,6 +522,50 @@ def compile_dll(sysroot: Path) -> tuple[Path, Path]:
     return dll_out, pdb_out
 
 
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest().lower()
+
+
+def _collect_preserved_fsr_dlls(deploy_dir: Path) -> dict[Path, str]:
+    """Returns resolved destination paths of fetch_fsr_sdk.py-installed DLLs to preserve across deploys."""
+    ffx_dir = deploy_dir / "Shaders" / "Upscaling" / "FidelityFX"
+    manifest_path = ffx_dir / "fsr_sdk_manifest.json"
+    if not manifest_path.is_file():
+        return {}
+
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"[ROGUE SHADERS] Warning: could not parse {manifest_path} ({exc}); deploying repo FidelityFX files")
+        return {}
+
+    files = manifest.get("files")
+    if not isinstance(files, dict):
+        return {}
+
+    release_tag = str(manifest.get("release_tag") or "unknown")
+    preserved: dict[Path, str] = {}
+    for filename, meta in files.items():
+        if not isinstance(filename, str) or not filename:
+            continue
+        dst_file = ffx_dir / filename
+        if not dst_file.is_file():
+            continue
+        expected_sha = str(meta.get("sha256", "")).strip().lower() if isinstance(meta, dict) else ""
+        if expected_sha:
+            actual_sha = _sha256_file(dst_file)
+            if actual_sha != expected_sha:
+                continue
+            preserved[dst_file.resolve()] = f"{release_tag}, sha256={actual_sha[:12]}..."
+        else:
+            preserved[dst_file.resolve()] = release_tag
+    return preserved
+
+
 def deploy_to_mo2(dll_path: Path, pdb_path: Path, deploy_dir: Path, fresh_base: bool = False) -> None:
     if fresh_base or not (deploy_dir / "Shaders" / "Upscaling").is_dir():
         if not CS203_AIO_7Z.is_file():
@@ -528,17 +573,32 @@ def deploy_to_mo2(dll_path: Path, pdb_path: Path, deploy_dir: Path, fresh_base: 
         deploy_dir.mkdir(parents=True, exist_ok=True)
         subprocess.run(["7z", "x", "-y", str(CS203_AIO_7Z), f"-o{deploy_dir}"], check=True, stdout=subprocess.DEVNULL)
 
+    preserved_fsr = _collect_preserved_fsr_dlls(deploy_dir)
+    logged_preserved: set[Path] = set()
+
+    def copy_preserving_fsr(src: str, dst: str) -> str:
+        dst_resolved = Path(dst).resolve()
+        if dst_resolved in preserved_fsr:
+            if dst_resolved not in logged_preserved:
+                logged_preserved.add(dst_resolved)
+                print(
+                    f"[ROGUE SHADERS] Preserved fetch_fsr_sdk.py DLL: {dst_resolved.name} "
+                    f"({preserved_fsr[dst_resolved]})"
+                )
+            return dst
+        return shutil.copy2(src, dst)
+
     # Sync package/ and all features/*/ runtime assets from repo
     pkg = REPO_ROOT / "package"
     if pkg.is_dir():
-        shutil.copytree(pkg, deploy_dir, dirs_exist_ok=True)
+        shutil.copytree(pkg, deploy_dir, dirs_exist_ok=True, copy_function=copy_preserving_fsr)
     for feat_dir in sorted((REPO_ROOT / "features").iterdir()):
         if not feat_dir.is_dir():
             continue
         for sub in ("Shaders", "SKSE", "Textures", "Interface", "meshes", "ParticleLights"):
             src_sub = feat_dir / sub
             if src_sub.is_dir():
-                shutil.copytree(src_sub, deploy_dir / sub, dirs_exist_ok=True)
+                shutil.copytree(src_sub, deploy_dir / sub, dirs_exist_ok=True, copy_function=copy_preserving_fsr)
         area_lights_dir = feat_dir / "AreaLights"
         if area_lights_dir.is_dir():
             shutil.copytree(
