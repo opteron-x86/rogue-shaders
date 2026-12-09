@@ -36,6 +36,9 @@ static_assert(sizeof(WindFieldCBData) == 176 && sizeof(WindFieldCBData) % 16 == 
  * Updates once per frame via WindFieldUpdateCS.hlsl before shadow/depth/color passes so trees, grass,
  * particles, and external systems (SWE water, volumetrics) sample a coherent, world-locked wind vector field.
  */
+// C4324: the aligned cbData member pads the class
+#pragma warning(push)
+#pragma warning(disable: 4324)
 class WindFieldVolume
 {
 public:
@@ -243,3 +246,4 @@ private:
 	int debugSliceZ = static_cast<int>(kDimZ / 2);
 	DebugStats debugStats{};
 };
+#pragma warning(pop)
