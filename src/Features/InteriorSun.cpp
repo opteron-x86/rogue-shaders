@@ -94,7 +94,7 @@ void InteriorSun::EarlyPrepass()
 	}
 }
 
-inline bool InteriorSun::IsInteriorWithSun(const RE::TESObjectCELL* cell)
+bool InteriorSun::IsInteriorWithSun(const RE::TESObjectCELL* cell)
 {
 	auto& physicalSky = globals::features::physicalSky;
 	bool physicalSkyInteriorOverride = physicalSky.IsActive() && physicalSky.settings.forceEnableAllInteriorCells;
