@@ -108,8 +108,10 @@ static_assert(sizeof(TerrainQuadPalette) == 8,
 struct WorldTerrainAtlas
 {
     static constexpr std::uint32_t kMagic = 0x52544C53u; // 'SLTR'
-    static constexpr std::uint32_t kFormatVersion = 2u;
+    static constexpr std::uint32_t kFormatVersion = 3u;
     static constexpr std::uint32_t kSplatSamplesPerQuad = 9u;
+    static constexpr std::uint32_t kLiftSamplesPerCell = 8u;
+    static constexpr float kMaxDistantWaterLift = 128.0f;
 
     WorldspaceId worldspaceId = kInvalidFormId;
     CellCoord minCell{};
@@ -146,17 +148,30 @@ struct WorldTerrainAtlas
     std::uint32_t splatHeight = 0u;
     std::vector<std::uint8_t> splatWeightsRgba8;
 
+    // Quarter-res smooth distant terrain lift field (`liftWidth = cellsX * 8 + 1`, `liftHeight = cellsY * 8 + 1`,
+    // 512u spacing) encoding 0..255 -> 0.0f..128.0f world units -> DXGI_FORMAT_R8_UNORM.
+    // Prevents shallow terraced-water valleys and stepped cell-border water cliffs from bleeding through
+    // distant CDLOD terrain without affecting active cells, deep rivers, lakes, or oceans.
+    std::uint32_t liftWidth = 0u;
+    std::uint32_t liftHeight = 0u;
+    std::vector<std::uint8_t> distantWaterLiftU8;
+
     // Resolved unique materials referenced by quadPalettes (LTEX -> TXST + optional TruePbrCatalog).
     std::vector<TerrainLayerMaterial> materials;
 
     [[nodiscard]] bool IsValid() const noexcept
     {
+        const bool liftValid =
+            (liftWidth == 0u && liftHeight == 0u && distantWaterLiftU8.empty()) ||
+            (liftWidth >= 2u && liftHeight >= 2u &&
+             distantWaterLiftU8.size() == static_cast<std::size_t>(liftWidth) * liftHeight);
         return width >= 2u && height >= 2u &&
                heightU16.size() == static_cast<std::size_t>(width) * height &&
                normalRg8.size() == static_cast<std::size_t>(width) * height * 2u &&
                vertexColorRgba8.size() == static_cast<std::size_t>(width) * height * 4u &&
                quadPalettes.size() == static_cast<std::size_t>(quadsX) * quadsY &&
-               splatWeightsRgba8.size() == static_cast<std::size_t>(splatWidth) * splatHeight * 4u;
+               splatWeightsRgba8.size() == static_cast<std::size_t>(splatWidth) * splatHeight * 4u &&
+               liftValid;
     }
 
     [[nodiscard]] std::uint32_t CellsX() const noexcept

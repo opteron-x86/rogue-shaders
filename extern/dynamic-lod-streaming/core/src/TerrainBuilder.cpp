@@ -1001,6 +1001,192 @@ WorldTerrainAtlas TerrainBuilder::BuildWorldTerrain(
         }
     }
 
+    // 6. Build quarter-res smooth distantWaterLiftU8 field (8 samples/cell = 512u spacing,
+    //    0..255 -> 0..128u) to suppress blocky stepped-water bleed in shallow terraced valleys
+    //    (e.g. Eastmarch volcanic hot springs) while leaving deep rivers, lakes, and oceans untouched.
+    {
+        constexpr std::uint32_t kLiftSpc = WorldTerrainAtlas::kLiftSamplesPerCell;
+        constexpr float kLiftStepWorld = kCellSize / static_cast<float>(kLiftSpc); // 512.0f
+        atlas.liftWidth = cellsX * kLiftSpc + 1u;
+        atlas.liftHeight = cellsY * kLiftSpc + 1u;
+        const std::size_t liftCount = static_cast<std::size_t>(atlas.liftWidth) * atlas.liftHeight;
+
+        const std::size_t cellGridCount = static_cast<std::size_t>(cellsX) * cellsY;
+        std::vector<float> cellWaterHeight(cellGridCount, std::numeric_limits<float>::quiet_NaN());
+        const bool defaultWaterFinite =
+            std::isfinite(atlas.defaultWaterHeight) && std::abs(atlas.defaultWaterHeight) <= 500000.0f;
+
+        for (const LandCellData* lc : activeCells)
+        {
+            if (std::isfinite(lc->waterHeight) && std::abs(lc->waterHeight) <= 500000.0f)
+            {
+                const std::uint32_t rx = static_cast<std::uint32_t>(lc->cell.x - minCell.x);
+                const std::uint32_t ry = static_cast<std::uint32_t>(lc->cell.y - minCell.y);
+                cellWaterHeight[static_cast<std::size_t>(ry) * cellsX + rx] = lc->waterHeight;
+            }
+        }
+
+        auto isInlandWater = [&](float wh) noexcept -> bool {
+            if (!std::isfinite(wh))
+            {
+                return false;
+            }
+            return !defaultWaterFinite || (wh > atlas.defaultWaterHeight + 64.0f);
+        };
+
+        auto isSteppedNeighbor = [&](std::int32_t nrx, std::int32_t nry, float wl) noexcept -> bool {
+            if (nrx < 0 || nry < 0 ||
+                nrx >= static_cast<std::int32_t>(cellsX) ||
+                nry >= static_cast<std::int32_t>(cellsY))
+            {
+                return true;
+            }
+            const float nwh = cellWaterHeight[static_cast<std::size_t>(nry) * cellsX + static_cast<std::size_t>(nrx)];
+            if (!std::isfinite(nwh))
+            {
+                return true;
+            }
+            return nwh < (wl - 64.0f);
+        };
+
+        std::vector<float> liftGrid(liftCount, 0.0f);
+        std::vector<float> wetDepths;
+        wetDepths.reserve(kLandVertCount);
+        bool anyLift = false;
+
+        for (const LandCellData* lc : activeCells)
+        {
+            if (!lc->hasHeights || !isInlandWater(lc->waterHeight))
+            {
+                continue;
+            }
+            const float wl = lc->waterHeight;
+
+            wetDepths.clear();
+            float maxDepth = 0.0f;
+            for (const float h : lc->heights)
+            {
+                if (std::isfinite(h) && h < wl)
+                {
+                    const float d = wl - h;
+                    wetDepths.push_back(d);
+                    maxDepth = std::max(maxDepth, d);
+                }
+            }
+            if (wetDepths.empty())
+            {
+                continue;
+            }
+
+            std::nth_element(wetDepths.begin(), wetDepths.begin() + wetDepths.size() / 2u, wetDepths.end());
+            const float medianDepth = wetDepths[wetDepths.size() / 2u];
+            const bool isShallowShelf = (medianDepth <= 64.0f && maxDepth <= 176.0f);
+
+            const std::int32_t rx = lc->cell.x - minCell.x;
+            const std::int32_t ry = lc->cell.y - minCell.y;
+            const bool stepW = isSteppedNeighbor(rx - 1, ry, wl);
+            const bool stepE = isSteppedNeighbor(rx + 1, ry, wl);
+            const bool stepS = isSteppedNeighbor(rx, ry - 1, wl);
+            const bool stepN = isSteppedNeighbor(rx, ry + 1, wl);
+
+            if (!isShallowShelf && !stepW && !stepE && !stepS && !stepN)
+            {
+                continue;
+            }
+
+            const std::uint32_t baseGx = static_cast<std::uint32_t>(rx) * kLiftSpc;
+            const std::uint32_t baseGy = static_cast<std::uint32_t>(ry) * kLiftSpc;
+
+            for (std::uint32_t ly = 0u; ly <= kLiftSpc; ++ly)
+            {
+                const std::uint32_t vy = ly * 4u;
+                const std::uint32_t gy = baseGy + ly;
+                const std::size_t liftRow = static_cast<std::size_t>(gy) * atlas.liftWidth;
+
+                for (std::uint32_t lx = 0u; lx <= kLiftSpc; ++lx)
+                {
+                    const std::uint32_t vx = lx * 4u;
+                    const float h = lc->heights[static_cast<std::size_t>(vy) * kLandVertsPerSide + vx];
+                    if (!std::isfinite(h) || h >= wl)
+                    {
+                        continue;
+                    }
+
+                    const float d = wl - h;
+                    float lift = 0.0f;
+
+                    float bdist = std::numeric_limits<float>::infinity();
+                    if (stepW) bdist = std::min(bdist, static_cast<float>(lx) * kLiftStepWorld);
+                    if (stepE) bdist = std::min(bdist, static_cast<float>(kLiftSpc - lx) * kLiftStepWorld);
+                    if (stepS) bdist = std::min(bdist, static_cast<float>(ly) * kLiftStepWorld);
+                    if (stepN) bdist = std::min(bdist, static_cast<float>(kLiftSpc - ly) * kLiftStepWorld);
+
+                    if (bdist < 512.0f && d <= 112.0f)
+                    {
+                        const float t = 1.0f - (bdist / 512.0f);
+                        lift = std::max(lift, std::min(d + 10.0f, 112.0f) * t);
+                    }
+                    if (isShallowShelf)
+                    {
+                        lift = std::max(lift, std::min(d + 8.0f, 56.0f));
+                    }
+
+                    if (lift > 0.0f)
+                    {
+                        const std::size_t gIdx = liftRow + (baseGx + lx);
+                        liftGrid[gIdx] = std::max(liftGrid[gIdx], lift);
+                        anyLift = true;
+                    }
+                }
+            }
+        }
+
+        // Smooth with 2 passes of separable 3x3 [1, 2, 1] / 4 blur so transitions across cell borders
+        // and shallow/deep pools have zero cracks or hard steps.
+        if (anyLift)
+        {
+            std::vector<float> liftTemp(liftCount, 0.0f);
+            const std::uint32_t lw = atlas.liftWidth;
+            const std::uint32_t lh = atlas.liftHeight;
+            for (int pass = 0; pass < 2; ++pass)
+            {
+                for (std::uint32_t y = 0u; y < lh; ++y)
+                {
+                    const std::size_t row = static_cast<std::size_t>(y) * lw;
+                    for (std::uint32_t x = 0u; x < lw; ++x)
+                    {
+                        const std::uint32_t xm = (x > 0u) ? (x - 1u) : 0u;
+                        const std::uint32_t xp = (x + 1u < lw) ? (x + 1u) : (lw - 1u);
+                        liftTemp[row + x] =
+                            0.25f * (liftGrid[row + xm] + 2.0f * liftGrid[row + x] + liftGrid[row + xp]);
+                    }
+                }
+                for (std::uint32_t y = 0u; y < lh; ++y)
+                {
+                    const std::size_t rowM = static_cast<std::size_t>((y > 0u) ? (y - 1u) : 0u) * lw;
+                    const std::size_t rowC = static_cast<std::size_t>(y) * lw;
+                    const std::size_t rowP = static_cast<std::size_t>((y + 1u < lh) ? (y + 1u) : (lh - 1u)) * lw;
+                    for (std::uint32_t x = 0u; x < lw; ++x)
+                    {
+                        liftGrid[rowC + x] =
+                            0.25f * (liftTemp[rowM + x] + 2.0f * liftTemp[rowC + x] + liftTemp[rowP + x]);
+                    }
+                }
+            }
+        }
+
+        atlas.distantWaterLiftU8.assign(liftCount, 0u);
+        if (anyLift)
+        {
+            constexpr float kInvMaxLift = 1.0f / WorldTerrainAtlas::kMaxDistantWaterLift;
+            for (std::size_t i = 0u; i < liftCount; ++i)
+            {
+                const float norm = std::clamp(liftGrid[i] * kInvMaxLift, 0.0f, 1.0f);
+                atlas.distantWaterLiftU8[i] = static_cast<std::uint8_t>(std::lround(norm * 255.0f));
+            }
+        }
+    }
+
     return atlas;
 }
 
@@ -1073,6 +1259,8 @@ std::vector<std::uint8_t> TerrainBuilder::SerializeAtlas(const WorldTerrainAtlas
     writer.WritePod(atlas.quadsY);
     writer.WritePod(atlas.splatWidth);
     writer.WritePod(atlas.splatHeight);
+    writer.WritePod(atlas.liftWidth);
+    writer.WritePod(atlas.liftHeight);
 
     // Planar delta-encoded 16-bit heights (high-byte plane + low-byte plane) -> 100% lossless, much tighter LZ4.
     const std::uint32_t heightCount = static_cast<std::uint32_t>(atlas.heightU16.size());
@@ -1124,6 +1312,7 @@ std::vector<std::uint8_t> TerrainBuilder::SerializeAtlas(const WorldTerrainAtlas
     writer.WriteBytes(atlas.quadPalettes.data(), atlas.quadPalettes.size() * sizeof(TerrainQuadPalette));
 
     writePlanarDeltaBytes(atlas.splatWeightsRgba8, 4u);
+    writePlanarDeltaBytes(atlas.distantWaterLiftU8, 1u);
 
     writer.WritePod(static_cast<std::uint32_t>(atlas.materials.size()));
     for (const TerrainLayerMaterial& mat : atlas.materials)
@@ -1221,7 +1410,9 @@ std::optional<WorldTerrainAtlas> TerrainBuilder::DeserializeAtlas(std::span<cons
         !reader.ReadPod(atlas.quadsX) ||
         !reader.ReadPod(atlas.quadsY) ||
         !reader.ReadPod(atlas.splatWidth) ||
-        !reader.ReadPod(atlas.splatHeight))
+        !reader.ReadPod(atlas.splatHeight) ||
+        !reader.ReadPod(atlas.liftWidth) ||
+        !reader.ReadPod(atlas.liftHeight))
     {
         return std::nullopt;
     }
@@ -1304,7 +1495,17 @@ std::optional<WorldTerrainAtlas> TerrainBuilder::DeserializeAtlas(std::span<cons
         return std::nullopt;
     }
 
-    if (!readPlanarDeltaBytes(atlas.splatWeightsRgba8, 4u))
+    if (!readPlanarDeltaBytes(atlas.splatWeightsRgba8, 4u) ||
+        !readPlanarDeltaBytes(atlas.distantWaterLiftU8, 1u))
+    {
+        return std::nullopt;
+    }
+
+    const bool liftValid =
+        (atlas.liftWidth == 0u && atlas.liftHeight == 0u && atlas.distantWaterLiftU8.empty()) ||
+        (atlas.liftWidth >= 2u && atlas.liftHeight >= 2u &&
+         static_cast<std::uint64_t>(atlas.liftWidth) * atlas.liftHeight == atlas.distantWaterLiftU8.size());
+    if (!liftValid)
     {
         return std::nullopt;
     }

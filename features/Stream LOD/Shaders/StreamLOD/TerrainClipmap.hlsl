@@ -187,6 +187,7 @@ float3 UnpackWorldNormalRG(float2 rg)
 SamplerState LinearClampSampler : register(s0);
 Texture2D<unorm float> TexHeightmap : register(t0);
 Texture2D<float4> TexVertexColor : register(t2);
+Texture2D<unorm float> TexDistantLift : register(t3);
 
 VS_OUTPUT main(uint vertexID : SV_VertexID)
 {
@@ -230,12 +231,33 @@ VS_OUTPUT main(uint vertexID : SV_VertexID)
 	float finalZ = rawZ;
 	if (isWaterPass) {
 		finalZ = DefaultWaterHeight;
-	} else if ((TerrainFlags & kTerrainFlagActiveCellCutout) != 0u && ActiveGridLength > 0u) {
-		// Vertices strictly inside attached active cells dip gently beneath loaded TESObjectLAND
-		// so the 96-unit overlap margin seals steep cliffs with zero Z-fighting while boundary
-		// vertices stay at exact VHGT height.
-		const float vVis = EvaluateConservativeActiveCutout(worldXY, 32.0f);
-		finalZ -= (1.0f - vVis) * ActiveCellSkirtDepress;
+	} else {
+		float activeLiftGate = 1.0f;
+		if ((TerrainFlags & kTerrainFlagActiveCellCutout) != 0u && ActiveGridLength > 0u) {
+			// Vertices strictly inside attached active cells dip gently beneath loaded TESObjectLAND
+			// so the 96-unit overlap margin seals steep cliffs with zero Z-fighting while boundary
+			// vertices stay at exact VHGT height.
+			const float vVis = EvaluateConservativeActiveCutout(worldXY, 32.0f);
+			finalZ -= (1.0f - vVis) * ActiveCellSkirtDepress;
+			const float2 activeMinXY = float2(ActiveGridOrigin) * 4096.0f;
+			const float2 activeMaxXY = activeMinXY + float2((float)ActiveGridLength, (float)ActiveGridLength) * 4096.0f;
+			const float2 outsideDelta = max(max(activeMinXY - worldXY, worldXY - activeMaxXY), float2(0.0f, 0.0f));
+			const float distOutsideActive = max(outsideDelta.x, outsideDelta.y);
+			activeLiftGate = vVis * smoothstep(0.0f, 2048.0f, distOutsideActive);
+		}
+		if (inAtlas) {
+			const float worldDistCam = max(abs(worldXY.x - camXY.x), abs(worldXY.y - camXY.y));
+			const float distantLiftFade = smoothstep(11264.0f, 18432.0f, worldDistCam) * activeLiftGate;
+			if (distantLiftFade > 0.001f) {
+				uint liftW = 1u;
+				uint liftH = 1u;
+				TexDistantLift.GetDimensions(liftW, liftH);
+				const float2 liftSize = max(float2((float)liftW, (float)liftH), float2(1.0f, 1.0f));
+				const float2 liftNorm = saturate((worldXY - AtlasWorldMin) * AtlasInvWorldSize);
+				const float2 liftUV = (liftNorm * (liftSize - 1.0f) + 0.5f) / liftSize;
+				finalZ += TexDistantLift.SampleLevel(LinearClampSampler, liftUV, 0.0f) * 128.0f * distantLiftFade;
+			}
+		}
 	}
 
 	const float3 absWorldPos = float3(worldXY.x, worldXY.y, finalZ);

@@ -618,6 +618,8 @@ private:
 	winrt::com_ptr<ID3D11ShaderResourceView> srvSplatWeights_;
 	winrt::com_ptr<ID3D11Texture2D> texQuadPalettes_;
 	winrt::com_ptr<ID3D11ShaderResourceView> srvQuadPalettes_;
+	winrt::com_ptr<ID3D11Texture2D> texDistantLift_;
+	winrt::com_ptr<ID3D11ShaderResourceView> srvDistantLift_;
 	winrt::com_ptr<ID3D11Texture2D> texTerrainShadowsHeight_; // North-at-top R16_UNORM (<= 2048px) for live TerrainShadows
 	std::vector<std::uint8_t> landCellMask_;                  // Compact per-cell LAND validity mask for O(1) coverage queries
 	std::atomic<std::uint64_t> atlasUploadGeneration_{ 0u };
@@ -652,6 +654,7 @@ private:
 	winrt::com_ptr<ID3D11ShaderResourceView> fallbackDiffuseSRV_;
 	winrt::com_ptr<ID3D11ShaderResourceView> fallbackFlatNormalSRV_;
 	winrt::com_ptr<ID3D11ShaderResourceView> fallbackRmaosSRV_;
+	winrt::com_ptr<ID3D11ShaderResourceView> fallbackZeroR8SRV_;
 
 	// Constant buffers & D3D11 pipeline states
 	std::unique_ptr<ConstantBuffer> terrainParamsCB_;

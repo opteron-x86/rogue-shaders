@@ -100,6 +100,33 @@ constexpr std::uint32_t kMaxHeightmapMips = 5u;       // Levels 0..4 (128u -> 20
 	return srv;
 }
 
+[[nodiscard]] winrt::com_ptr<ID3D11ShaderResourceView> CreateSolid1x1R8SRV(
+	ID3D11Device* device,
+	std::uint8_t value,
+	const char* debugName)
+{
+	if (!device) {
+		return nullptr;
+	}
+	D3D11_TEXTURE2D_DESC td{};
+	td.Width = 1u;
+	td.Height = 1u;
+	td.MipLevels = 1u;
+	td.ArraySize = 1u;
+	td.Format = DXGI_FORMAT_R8_UNORM;
+	td.SampleDesc.Count = 1u;
+	td.Usage = D3D11_USAGE_IMMUTABLE;
+	td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+	D3D11_SUBRESOURCE_DATA init{ &value, 1u, 1u };
+	winrt::com_ptr<ID3D11Texture2D> tex;
+	winrt::com_ptr<ID3D11ShaderResourceView> srv;
+	if (SUCCEEDED(device->CreateTexture2D(&td, &init, tex.put())) && tex) {
+		Util::SetResourceName(tex.get(), debugName);
+		(void)device->CreateShaderResourceView(tex.get(), nullptr, srv.put());
+	}
+	return srv;
+}
+
 [[nodiscard]] winrt::com_ptr<ID3D11ShaderResourceView> CreateClampedSrvFromDdsBytes(
 	ID3D11Device* device,
 	std::span<const std::uint8_t> ddsBytes,
@@ -334,12 +361,16 @@ bool GpuTerrainManager::CreateStaticPipelineResources(ID3D11Device* device)
 	if (!fallbackRmaosSRV_) {
 		fallbackRmaosSRV_ = CreateSolid1x1SRV(device, 0x00FF00DCu, "StreamLOD::TerrainFallbackRmaos");
 	}
+	// Zero 1x1 R8_UNORM fallback when an atlas has no distant water lift field.
+	if (!fallbackZeroR8SRV_) {
+		fallbackZeroR8SRV_ = CreateSolid1x1R8SRV(device, 0u, "StreamLOD::TerrainFallbackDistantLift");
+	}
 
 	return terrainParamsCB_ && rvtBakeCB_ &&
-	       dsStateStandardZ_ && dsStateReverseZ_ && dsStateDisabled_ &&
-	       rsStateSolid_ && rsStateDoubleSided_ && blendStateOpaque_ &&
-	       linearClampSampler_ && anisoWrapSampler_ &&
-	       fallbackDiffuseSRV_ && fallbackFlatNormalSRV_ && fallbackRmaosSRV_;
+		   dsStateStandardZ_ && dsStateReverseZ_ && dsStateDisabled_ &&
+		   rsStateSolid_ && rsStateDoubleSided_ && blendStateOpaque_ &&
+		   linearClampSampler_ && anisoWrapSampler_ &&
+		   fallbackDiffuseSRV_ && fallbackFlatNormalSRV_ && fallbackRmaosSRV_ && fallbackZeroR8SRV_;
 }
 
 bool GpuTerrainManager::BuildClipmapIndexBuffers(ID3D11Device* device)
@@ -745,6 +776,8 @@ void GpuTerrainManager::Release()
 	texSplatWeights_ = nullptr;
 	srvQuadPalettes_ = nullptr;
 	texQuadPalettes_ = nullptr;
+	srvDistantLift_ = nullptr;
+	texDistantLift_ = nullptr;
 	texTerrainShadowsHeight_ = nullptr;
 	landCellMask_.clear();
 
@@ -761,6 +794,7 @@ void GpuTerrainManager::Release()
 	fallbackDiffuseSRV_ = nullptr;
 	fallbackFlatNormalSRV_ = nullptr;
 	fallbackRmaosSRV_ = nullptr;
+	fallbackZeroR8SRV_ = nullptr;
 	terrainParamsCB_.reset();
 	rvtBakeCB_.reset();
 
@@ -1219,6 +1253,7 @@ bool GpuTerrainManager::UploadWorldspaceAtlas(
 
 					std::uint64_t landSum = 0u;
 					std::uint32_t landCnt = 0u;
+					std::uint16_t landMax = 0u;
 					std::uint64_t allSum = 0u;
 					std::uint32_t allCnt = 0u;
 
@@ -1231,6 +1266,7 @@ bool GpuTerrainManager::UploadWorldspaceAtlas(
 							++allCnt;
 							if (srcV[si] != 0u) {
 								landSum += hv;
+								landMax = std::max(landMax, hv);
 								++landCnt;
 							}
 						}
@@ -1238,7 +1274,12 @@ bool GpuTerrainManager::UploadWorldspaceAtlas(
 
 					const std::size_t di = dstRow + dx;
 					if (landCnt > 0u) {
-						dstH[di] = static_cast<std::uint16_t>((landSum + (landCnt / 2u)) / landCnt);
+						// Ridge-preserving blend (45% mean + 55% max) on Mips 1..4 ONLY keeps distant
+						// valleys & ridges from sinking downward beneath opaque distant water quads
+						// while keeping Mip 0 100% bit-exact VHGT.
+						const std::uint64_t landMean = (landSum + (landCnt / 2u)) / landCnt;
+						dstH[di] = static_cast<std::uint16_t>(
+							(45ull * landMean + 55ull * static_cast<std::uint64_t>(landMax) + 50ull) / 100ull);
 						dstV[di] = 1u;
 					} else {
 						dstH[di] = (allCnt > 0u) ? static_cast<std::uint16_t>((allSum + (allCnt / 2u)) / allCnt) : 0u;
@@ -1313,6 +1354,29 @@ bool GpuTerrainManager::UploadWorldspaceAtlas(
 			"StreamLOD::TerrainQuadPalettes",
 			texQuadPalettes_,
 			srvQuadPalettes_);
+	}
+
+	// Upload quarter-res distant water lift texture (DXGI_FORMAT_R8_UNORM), falling back to 1x1 0x00 SRV.
+	texDistantLift_ = nullptr;
+	srvDistantLift_ = nullptr;
+	if (atlas.liftWidth >= 2u && atlas.liftHeight >= 2u &&
+		atlas.distantWaterLiftU8.size() == static_cast<std::size_t>(atlas.liftWidth) * atlas.liftHeight) {
+		if (!uploadTex2D(
+				atlas.liftWidth,
+				atlas.liftHeight,
+				DXGI_FORMAT_R8_UNORM,
+				atlas.distantWaterLiftU8.data(),
+				atlas.liftWidth,
+				"StreamLOD::TerrainDistantLift",
+				texDistantLift_,
+				srvDistantLift_)) {
+			logger::warn("[StreamLOD] M2 Failed to upload distant water lift texture; falling back to zero lift");
+			texDistantLift_ = nullptr;
+			srvDistantLift_ = nullptr;
+		}
+	}
+	if (!srvDistantLift_) {
+		srvDistantLift_ = fallbackZeroR8SRV_;
 	}
 
 	// M6: Build compact per-cell LAND validity mask (1 byte/cell) for O(1) coverage-aware
@@ -1449,6 +1513,8 @@ bool GpuTerrainManager::UploadWorldspaceAtlas(
 	atlasMeta_.vertexColorRgba8.shrink_to_fit();
 	atlasMeta_.splatWeightsRgba8.clear();
 	atlasMeta_.splatWeightsRgba8.shrink_to_fit();
+	atlasMeta_.distantWaterLiftU8.clear();
+	atlasMeta_.distantWaterLiftU8.shrink_to_fit();
 
 	ResetRvtPoolVirtualState(ctx, farRvt_);
 	if (nearRvt_.IsReadyForSampling()) {
@@ -1623,6 +1689,12 @@ void GpuTerrainManager::BuildTileHeightBounds(const WorldTerrainAtlas& atlas)
 	const std::uint32_t spc = std::max(1u, atlas.samplesPerCell);
 	const std::uint32_t step = std::max(1u, spc / 8u); // 8 samples/cell = exact 512u bounds scan (<2 ms for Tamriel)
 	const bool oceanValid = IsWaterHeightValid(atlas);
+	const bool hasAnyLift = !atlas.distantWaterLiftU8.empty();
+	const bool hasLiftGrid =
+		hasAnyLift &&
+		atlas.liftWidth == (cellsX * WorldTerrainAtlas::kLiftSamplesPerCell + 1u) &&
+		atlas.liftHeight == (cellsY * WorldTerrainAtlas::kLiftSamplesPerCell + 1u) &&
+		atlas.distantWaterLiftU8.size() == static_cast<std::size_t>(atlas.liftWidth) * atlas.liftHeight;
 
 	for (std::uint32_t ty = 0u; ty < boundsGridH_; ++ty) {
 		const std::uint32_t sy0 = std::min(ty * boundsCellsPerTile_ * spc, atlas.height - 1u);
@@ -1655,6 +1727,25 @@ void GpuTerrainManager::BuildTileHeightBounds(const WorldTerrainAtlas& atlas)
 
 			float lo = atlas.minHeight + static_cast<float>(minU16) * inv65535;
 			float hi = atlas.minHeight + static_cast<float>(maxU16) * inv65535;
+			if (hasLiftGrid) {
+				const std::uint32_t liftSpc = WorldTerrainAtlas::kLiftSamplesPerCell;
+				const std::uint32_t lx0 = std::min(tx * boundsCellsPerTile_ * liftSpc, atlas.liftWidth - 1u);
+				const std::uint32_t lx1 = std::min((tx + 1u) * boundsCellsPerTile_ * liftSpc, atlas.liftWidth - 1u);
+				const std::uint32_t ly0 = std::min(ty * boundsCellsPerTile_ * liftSpc, atlas.liftHeight - 1u);
+				const std::uint32_t ly1 = std::min((ty + 1u) * boundsCellsPerTile_ * liftSpc, atlas.liftHeight - 1u);
+				std::uint8_t maxLiftU8 = 0u;
+				for (std::uint32_t ly = ly0; ly <= ly1; ++ly) {
+					const std::size_t liftRow = static_cast<std::size_t>(ly) * atlas.liftWidth;
+					for (std::uint32_t lx = lx0; lx <= lx1; ++lx) {
+						maxLiftU8 = std::max(maxLiftU8, atlas.distantWaterLiftU8[liftRow + lx]);
+					}
+				}
+				if (maxLiftU8 > 0u) {
+					hi += std::ceil(static_cast<float>(maxLiftU8) * (WorldTerrainAtlas::kMaxDistantWaterLift / 255.0f));
+				}
+			} else if (hasAnyLift) {
+				hi += WorldTerrainAtlas::kMaxDistantWaterLift;
+			}
 			if (oceanValid) {
 				lo = std::min(lo, atlas.defaultWaterHeight);
 				hi = std::max(hi, atlas.defaultWaterHeight);
@@ -3171,10 +3262,11 @@ void GpuTerrainManager::Render(ID3D11DeviceContext* ctx, const TerrainRenderInpu
 		globals::state->featureDataCB->CB()
 	};
 
-	ID3D11ShaderResourceView* vsSRVs[3]{
+	ID3D11ShaderResourceView* vsSRVs[4]{
 		srvHeightmap_.get(),
 		srvWorldNormal_.get(),
-		srvVertexColor_.get()
+		srvVertexColor_.get(),
+		srvDistantLift_ ? srvDistantLift_.get() : fallbackZeroR8SRV_.get()
 	};
 	ID3D11ShaderResourceView* psSRVs[11]{
 		srvHeightmap_.get(),
@@ -3199,7 +3291,7 @@ void GpuTerrainManager::Render(ID3D11DeviceContext* ctx, const TerrainRenderInpu
 	ctx->VSSetConstantBuffers(0, 3, vsCBs012);
 	ctx->VSSetConstantBuffers(5, 1, sharedCB);
 	ctx->VSSetConstantBuffers(12, 1, perFrameCB);
-	ctx->VSSetShaderResources(0, 3, vsSRVs);
+	ctx->VSSetShaderResources(0, 4, vsSRVs);
 	ctx->VSSetSamplers(0, 1, linearSamp);
 
 	ctx->PSSetShader(ps, nullptr, 0);
@@ -3496,10 +3588,10 @@ void GpuTerrainManager::Render(ID3D11DeviceContext* ctx, const TerrainRenderInpu
 		drawRingPass(true);
 	}
 
-	// Cleanly unbind all SRV slots (t0..t10 including Macro Atlas) so downstream passes & next frame's
-	// macro/RVT bakes never hit D3D11 RTV/SRV hazards.
+	// Cleanly unbind all SRV slots (VS t0..t3, PS t0..t10 including Macro Atlas) so downstream passes &
+	// next frame's macro/RVT bakes never hit D3D11 RTV/SRV hazards.
 	ID3D11ShaderResourceView* nullSRVs11[11]{};
-	ctx->VSSetShaderResources(0, 3, nullSRVs11);
+	ctx->VSSetShaderResources(0, 4, nullSRVs11);
 	ctx->PSSetShaderResources(0, 11, nullSRVs11);
 
 	if (isPrimaryView) {
