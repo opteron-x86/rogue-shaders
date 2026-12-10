@@ -402,7 +402,7 @@ void AdvancedSettingsRenderer::RenderActiveShadersSection()
 		}
 	};
 
-	auto onRowRightClick = [shaderCache](const ShaderRow& row) {
+	auto onRowRightClick = [](const ShaderRow& row) {
 		ImGui::SetClipboardText(DescribeShader(row.shader).c_str());
 	};
 	auto getRowTooltip = [shaderCache](const ShaderRow& row) {

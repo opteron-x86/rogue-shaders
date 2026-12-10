@@ -357,8 +357,8 @@ namespace TreeShapes
 		if (!builder)
 			builder = std::make_unique<BS::thread_pool<>>(1);
 		const uint64_t id = job.id;
-		builder->detach_task([this, job = std::move(job)] {
-			auto result = Build(job);
+		builder->detach_task([this, taskJob = std::move(job)] {
+			auto result = Build(taskJob);
 			std::scoped_lock lock(resultsMutex);
 			results.push_back(std::move(result));
 		});
@@ -733,8 +733,8 @@ namespace TreeShapes
 		std::erase_if(blockGenerations, [&liveBlocks](const auto& a_block) { return !liveBlocks.contains(a_block.first); });
 		// Builds queued from here on run after this, so they never lose a block they just made
 		if (builder)
-			builder->detach_task([this, liveBlocks = std::move(liveBlocks)] {
-				std::erase_if(blocks, [&liveBlocks](const auto& a_block) { return !liveBlocks.contains(a_block.first); });
+			builder->detach_task([this, retainedBlocks = std::move(liveBlocks)] {
+				std::erase_if(blocks, [&retainedBlocks](const auto& a_block) { return !retainedBlocks.contains(a_block.first); });
 			});
 	}
 }

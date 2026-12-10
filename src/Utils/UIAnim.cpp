@@ -115,9 +115,9 @@ namespace Util::Anim
 		return { ImVec2(value[0] + origin.x, value[1] + origin.y), ImVec2(value[2] + origin.x, value[3] + origin.y) };
 	}
 
-	EnterGroup::EnterGroup(ImGuiID groupId, float stagger) :
-		groupId(groupId),
-		stagger(stagger > 0.0f ? stagger : Constants::ANIM_CARD_STAGGER_SECONDS)
+	EnterGroup::EnterGroup(ImGuiID a_groupId, float a_stagger) :
+		groupId(a_groupId),
+		stagger(a_stagger > 0.0f ? a_stagger : Constants::ANIM_CARD_STAGGER_SECONDS)
 	{}
 
 	float EnterGroup::Next(ImGuiID memberId)

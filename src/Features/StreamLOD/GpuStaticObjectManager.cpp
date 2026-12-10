@@ -3071,11 +3071,11 @@ namespace streamlod::adapter
 				}
 			}
 
-			const std::uint32_t last = static_cast<std::uint32_t>(residentSubmeshes_.size() - 1u);
-			if (slot != last) {
-				residentSubmeshes_[slot] = std::move(residentSubmeshes_[last]);
+			const std::uint32_t lastSlot = static_cast<std::uint32_t>(residentSubmeshes_.size() - 1u);
+			if (slot != lastSlot) {
+				residentSubmeshes_[slot] = std::move(residentSubmeshes_[lastSlot]);
 				const std::uint32_t dstBase = slot * kStaticLodTierCount;
-				const std::uint32_t srcBase = last * kStaticLodTierCount;
+				const std::uint32_t srcBase = lastSlot * kStaticLodTierCount;
 				if (srcBase + (kStaticLodTierCount - 1u) < submeshDescsCPU_.size()) {
 					for (std::uint32_t t = 0u; t < kStaticLodTierCount; ++t) {
 						submeshDescsCPU_[dstBase + t] = submeshDescsCPU_[srcBase + t];
@@ -3089,7 +3089,7 @@ namespace streamlod::adapter
 				const std::uint32_t movedVarId = residentSubmeshes_[slot].variantId;
 				if (movedVarId < variants_.size()) {
 					for (std::uint32_t& s : variants_[movedVarId].submeshSlots) {
-						if (s == last) {
+						if (s == lastSlot) {
 							s = slot;
 							break;
 						}

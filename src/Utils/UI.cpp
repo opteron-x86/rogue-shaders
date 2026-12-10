@@ -159,8 +159,8 @@ namespace Util
 			ImGui::EndPopup();
 	}
 
-	DisableGuard::DisableGuard(bool disable) :
-		disable(disable)
+	DisableGuard::DisableGuard(bool a_disable) :
+		disable(a_disable)
 	{
 		if (disable)
 			ImGui::BeginDisabled();

@@ -15,14 +15,14 @@ namespace Util
 		}
 		globals::shaderCache->EnqueueStandaloneShaderCompile(std::move(a_path), std::move(a_entry), std::move(a_defines),
 			static_cast<SIE::ShaderCache::StandaloneShaderClass>(a_stage),
-			[shared = shared, generation, assign = std::move(a_assign)](ID3D11DeviceChild* a_shader) mutable {
-				std::scoped_lock lock(shared->mutex);
-				if (shared->generation != generation) {
+			[state = shared, generation, assign = std::move(a_assign)](ID3D11DeviceChild* a_shader) mutable {
+				std::scoped_lock lock(state->mutex);
+				if (state->generation != generation) {
 					if (a_shader)
 						a_shader->Release();
 					return;
 				}
-				shared->finished.push_back({ std::move(assign), a_shader });
+				state->finished.push_back({ std::move(assign), a_shader });
 			});
 	}
 

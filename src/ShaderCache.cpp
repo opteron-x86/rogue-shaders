@@ -2903,9 +2903,9 @@ namespace SIE
 		static_assert(static_cast<size_t>(StandaloneShaderClass::Compute) + 1 == kProfiles.size());
 		standalonePending.fetch_add(1, std::memory_order_relaxed);
 		compilationSet.EnqueueAux(
-			[this, sourcePath = std::move(sourcePath), entryPoint = std::move(entryPoint), defines = std::move(defines),
-				profile = kProfiles[static_cast<size_t>(shaderClass)], onReady = std::move(onReady)]() {
-				onReady(globals::d3d::device && globals::state ? Util::CompileShader(sourcePath.c_str(), defines, profile, entryPoint.c_str()) : nullptr);
+			[this, path = std::move(sourcePath), entry = std::move(entryPoint), macroDefines = std::move(defines),
+				profile = kProfiles[static_cast<size_t>(shaderClass)], readyCb = std::move(onReady)]() {
+				readyCb(globals::d3d::device && globals::state ? Util::CompileShader(path.c_str(), macroDefines, profile, entry.c_str()) : nullptr);
 				standalonePending.fetch_sub(1, std::memory_order_relaxed);
 			});
 	}
@@ -2918,8 +2918,8 @@ namespace SIE
 	{
 		EnqueueStandaloneShaderCompile(std::move(sourcePath), std::move(entryPoint), std::move(defines),
 			StandaloneShaderClass::Compute,
-			[onReady = std::move(onReady)](ID3D11DeviceChild* shader) {
-				onReady(static_cast<ID3D11ComputeShader*>(shader));
+			[readyCb = std::move(onReady)](ID3D11DeviceChild* shader) {
+				readyCb(static_cast<ID3D11ComputeShader*>(shader));
 			});
 	}
 
@@ -3620,9 +3620,9 @@ namespace SIE
 				if constexpr (std::is_same_v<T, ShaderCompilationTask>) {
 					compilationPool.detach_task([this, stoken, t = work] { ProcessCompilationSet(stoken, t); });
 				} else {
-					compilationPool.detach_task([this, work = std::move(work)]() mutable {
+					compilationPool.detach_task([this, taskWork = std::move(work)]() mutable {
 						const SKSE::stl::scope_exit releaseSlot([this]() noexcept { compilationSet.ReleaseDispatchSlot(); });
-						work();
+						taskWork();
 					});
 				}
 			},
@@ -4119,7 +4119,7 @@ namespace SIE
 		heavyTasksInFlight = 0;
 		QueryPerformanceCounter(&lastReset);
 		QueryPerformanceCounter(&lastCalculation);
-		completionTime = { 0 };  // Reset completion time
+		completionTime.store(0, std::memory_order_relaxed);  // Reset completion time
 		totalTime = { 0 };
 		{
 			std::lock_guard slowLock(slowTasksMutex);

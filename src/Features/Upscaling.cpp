@@ -1422,12 +1422,12 @@ void Upscaling::TimerSleepQPC(int64_t targetQPC, int64_t frequency)
 
 	LARGE_INTEGER currentQPC;
 	QueryPerformanceCounter(&currentQPC);
-	const int64_t duration = targetQPC - currentQPC.QuadPart;
-	if (duration <= 0)
+	const int64_t durationTicks = targetQPC - currentQPC.QuadPart;
+	if (durationTicks <= 0)
 		return;
 
 	// Spin the tail like DXVK; timer wakes land late, more so on long waits
-	const int64_t spinTicks = frequency / 500 + duration / 6;
+	const int64_t spinTicks = frequency / 500 + durationTicks / 6;
 	while (timer) {
 		const int64_t sleepTicks = targetQPC - currentQPC.QuadPart - spinTicks;
 		LARGE_INTEGER due;

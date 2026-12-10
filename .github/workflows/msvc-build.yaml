@@ -36,6 +36,7 @@ jobs:
                   persist-credentials: false
 
             - name: Setup Build Environment
+              id: setup
               uses: ./.github/actions/setup-build-environment
               with:
                   cache-key-suffix: "rogue-msvc-${{ inputs.cmake_preset || 'ALL' }}"
@@ -47,6 +48,14 @@ jobs:
               with:
                   configurePreset: ${{ inputs.cmake_preset || 'ALL' }}
                   buildPreset: ${{ inputs.cmake_preset || 'ALL' }}
+
+            - name: Save build cache on failure
+              if: failure()
+              continue-on-error: true
+              uses: actions/cache/save@v5
+              with:
+                  path: build/${{ inputs.cmake_preset || 'ALL' }}
+                  key: ${{ runner.os }}-cmake-msvc-${{ steps.setup.outputs.msvc-version }}-rogue-msvc-${{ inputs.cmake_preset || 'ALL' }}-default-partial-${{ github.run_id }}
 
             - name: Verify MSVC DLL, PE imports & SHA-256
               shell: pwsh

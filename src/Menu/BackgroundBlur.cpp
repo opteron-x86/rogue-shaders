@@ -747,8 +747,8 @@ namespace BackgroundBlur
 		for (ImGuiWindow* window : ctx->Windows) {
 			if (!IsBlurredWindow(window))
 				continue;
-			const auto floor = fillAlphaFloor.find(window->ID);
-			const float keepAlpha = floor != fillAlphaFloor.end() && floor->second >= ThemeManager::Constants::OVERLAP_ALPHA_EPSILON ? floor->second : 0.0f;
+			const auto floorIt = fillAlphaFloor.find(window->ID);
+			const float keepAlpha = floorIt != fillAlphaFloor.end() && floorIt->second >= ThemeManager::Constants::OVERLAP_ALPHA_EPSILON ? floorIt->second : 0.0f;
 			if (SetWindowFillAlpha(*window, fillRGB, keepAlpha))
 				glassWindows.push_back(window->ID);
 		}

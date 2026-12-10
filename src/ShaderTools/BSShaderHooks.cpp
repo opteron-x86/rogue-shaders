@@ -13,10 +13,6 @@ namespace BSShaderHooks
 			const auto shaderDir = std::filesystem::current_path() /= "Data/SKSE/plugins/shaders/"sv;
 
 			if (std::filesystem::exists(shaderDir)) {
-				std::size_t foundCount = 0;
-				std::size_t successCount = 0;
-				std::size_t failedCount = 0;
-
 				for (const auto& entry : std::filesystem::directory_iterator(shaderDir)) {
 					if (entry.path().extension().generic_string() != ".hlsl"sv)
 						continue;
@@ -25,7 +21,6 @@ namespace BSShaderHooks
 					auto techniqueIdStr = filenameStr.substr(0, filenameStr.find('_'));
 					const std::uint32_t techniqueId = std::strtoul(techniqueIdStr.c_str(), nullptr, 16);
 					logger::info("found shader technique id {:08x} with path {}", techniqueId, entry.path().generic_string());
-					foundCount++;
 					techniqueFileMap.insert(std::make_pair(techniqueId, absolute(entry.path()).wstring()));
 				}
 
@@ -34,10 +29,7 @@ namespace BSShaderHooks
 					if (tFileIt != techniqueFileMap.end()) {
 						if (const auto shader = ShaderCompiler::CompileAndRegisterPixelShader(tFileIt->second)) {
 							logger::info("shader compiled successfully, replacing old shader");
-							successCount++;
 							entry->shader = reinterpret_cast<REX::W32::ID3D11PixelShader*>(shader);
-						} else {
-							failedCount++;
 						}
 					}
 				}
