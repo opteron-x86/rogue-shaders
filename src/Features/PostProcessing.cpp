@@ -325,6 +325,7 @@ void PostProcessing::DrawSettings()
 				drawLinked(FeaturePipelineIndex::PhysicalLens, "Physical Lens");
 				drawLinked(FeaturePipelineIndex::PhysicalGlare, "Physical Glare");
 				drawLinked(FeaturePipelineIndex::Vignette, "Vignette");
+				drawLinked(FeaturePipelineIndex::CODBloom, "COD Bloom");
 				drawLinked(FeaturePipelineIndex::MotionBlur, "Motion Blur");
 				drawLinked(FeaturePipelineIndex::AutoExposure, "Histogram Auto Exposure");
 				drawLinked(FeaturePipelineIndex::Camera, "Camera");

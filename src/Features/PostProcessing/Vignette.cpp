@@ -12,6 +12,7 @@
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	Vignette::Settings,
 	FocalLength,
+	Anamorphism,
 	Power)
 
 void Vignette::DrawSettings()
@@ -37,7 +38,19 @@ void Vignette::DrawSettings()
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextUnformatted(T("feature.post_processing.vignette.the_focal_length_of_the_lens_relative_to", "The focal length of the lens, relative to image width."));
 
-	ImGui::SliderFloat(T("feature.post_processing.vignette.anamorphic_squeeze", "Anamorphic Squeeze"), &settings.Anamorphism, 0.1f, 1.f, "%.2f");
+	// The Cinematic Camera lens owns the squeeze while active so the vignette,
+	// bokeh, flare and bloom all share one anamorphic ratio.
+	float anamorphism = settings.Anamorphism;
+	if (cam)
+		anamorphism = cam->AnamorphicSqueeze;
+	ImGui::BeginDisabled(cam != nullptr);
+	{
+		const SceneWidgetInterceptor::ProxyScope proxy(&settings.Anamorphism, 1.0f);
+		ImGui::SliderFloat(T("feature.post_processing.vignette.anamorphic_squeeze", "Anamorphic Squeeze"), &anamorphism, 0.1f, 1.f, "%.2f");
+	}
+	ImGui::EndDisabled();
+	if (!cam && !SceneWidgetInterceptor::IsArmed())
+		settings.Anamorphism = anamorphism;
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextUnformatted(T("feature.post_processing.vignette.how_flat_the_vignette_looks_simulating_anamorphic_lens", "How flat the vignette looks, simulating anamorphic lens."));
 
@@ -57,6 +70,7 @@ void Vignette::RestoreDefaultSettings()
 void Vignette::LoadSettings(json& o_json)
 {
 	settings = o_json;
+	settings.Anamorphism = std::isfinite(settings.Anamorphism) ? std::clamp(settings.Anamorphism, 0.1f, 1.0f) : 1.0f;
 }
 
 void Vignette::SaveSettings(json& o_json)
@@ -68,7 +82,7 @@ void Vignette::SetupResources()
 {
 	logger::debug("Creating buffers...");
 	{
-		vignetteCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<VignetteCB>());
+		vignetteCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<VignetteCB>(), "PostProcessing::Vignette::Constants");
 	}
 
 	CompileRasterShaders();
@@ -119,7 +133,9 @@ void Vignette::Draw(TextureInfo& inout_tex)
 	Settings effective = settings;
 	if (const auto* cam = owner ? owner->GetActivePhysicalCameraState() : nullptr) {
 		effective.FocalLength = std::clamp(cam->FocalLengthMM / std::max(cam->EffectiveSensorWidthMM, 0.1f), 0.1f, 2.0f);
+		effective.Anamorphism = cam->AnamorphicSqueeze;
 	}
+	effective.Anamorphism = std::max(effective.Anamorphism, 0.1f);
 
 	float2 res = { (float)texOutput->desc.Width, (float)texOutput->desc.Height };
 	res = Util::ConvertToDynamic(res);

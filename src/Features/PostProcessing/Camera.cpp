@@ -53,7 +53,10 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	EnableDithering,
 	SharpenEnabled,
 	SharpenStrength,
-	SharpenDepthFade)
+	SharpenDepthFade,
+	EnableLensRaindrops,
+	RaindropStrength,
+	RaindropSpeed)
 
 void Camera::DrawSettings()
 {
@@ -139,6 +142,21 @@ void Camera::DrawSettings()
 	ImGui::Checkbox(T(TKEY("enable_dithering"), "Perceptual dithering"), &settings.EnableDithering);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextUnformatted(T(TKEY("enable_dithering_tooltip"), "Applies triangular-PDF interleaved gradient noise scaled for 8-bit SDR or 10-bit HDR10 output to eliminate dark night-sky and fog banding."));
+
+	ImGui::SeparatorText(T(TKEY("weather_optics"), "Lens Raindrops & Condensation"));
+	ImGui::Checkbox(T(TKEY("enable_lens_raindrops"), "Enable lens raindrops"), &settings.EnableLensRaindrops);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted(T(TKEY("enable_lens_raindrops_tooltip"), "Fuses procedural refractive raindrops, gravity streaks, and peripheral condensation into the camera finish pass during exterior rain. Clears smoothly indoors or when looking down."));
+	{
+		Util::DisableGuard disableRaindrops(!settings.EnableLensRaindrops);
+		ImGui::SliderFloat(T(TKEY("raindrop_strength"), "Raindrop strength"), &settings.RaindropStrength, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextUnformatted(T(TKEY("raindrop_strength_tooltip"), "Controls droplet refraction intensity, trail visibility, and wet condensation haze."));
+
+		ImGui::SliderFloat(T(TKEY("raindrop_speed"), "Raindrop speed"), &settings.RaindropSpeed, 0.1f, 3.0f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextUnformatted(T(TKEY("raindrop_speed_tooltip"), "Controls how quickly droplets slide down the lens and bead up during rain."));
+	}
 }
 
 void Camera::RestoreDefaultSettings()
@@ -163,6 +181,8 @@ void Camera::LoadSettings(json& o_json)
 	settings.GrainColor = std::clamp(settings.GrainColor, 0.0f, 1.0f);
 	settings.SharpenStrength = std::clamp(settings.SharpenStrength, 0.0f, 1.0f);
 	settings.SharpenDepthFade = std::clamp(settings.SharpenDepthFade, 0.0f, 1.0f);
+	settings.RaindropStrength = std::isfinite(settings.RaindropStrength) ? std::clamp(settings.RaindropStrength, 0.0f, 1.0f) : 0.5f;
+	settings.RaindropSpeed = std::isfinite(settings.RaindropSpeed) ? std::clamp(settings.RaindropSpeed, 0.1f, 3.0f) : 1.0f;
 }
 
 void Camera::SaveSettings(json& o_json)
@@ -265,6 +285,27 @@ void Camera::Draw(TextureInfo& inout_tex)
 	const bool sharpenActive = settings.SharpenEnabled && settings.SharpenStrength > 0.0f && !upscalingRCASActive;
 	const float sharpenDepthFade = (sharpenActive && depthSRV != nullptr) ? settings.SharpenDepthFade : 0.0f;
 
+	CinematicCamera::WeatherOpticalState weatherState{};
+	if (settings.EnableLensRaindrops && !inMainLoadingMenu) {
+		const bool resetWeather = lastRainFrame == ~0u || globals::state->frameCount != lastRainFrame + 1 || globals::state->ShouldResetHistory();
+		weatherState = CinematicCamera::SampleExteriorRainWetness();
+		const float dt = std::clamp(*globals::game::deltaTime, 0.0f, 0.25f);
+		smoothedRainWetness = CinematicCamera::SmoothWeatherExposure(smoothedRainWetness, weatherState.targetExposure, dt, resetWeather);
+		if (smoothedRainWetness > 1e-4f && (!globals::game::ui || !globals::game::ui->GameIsPaused())) {
+			raindropTime = std::fmod(raindropTime + dt * std::clamp(settings.RaindropSpeed, 0.1f, 3.0f), 10000.0f);
+		}
+		lastRainFrame = globals::state->frameCount;
+	} else {
+		smoothedRainWetness = 0.0f;
+		lastRainFrame = ~0u;
+	}
+	const float effectiveRaindropStrength = (settings.EnableLensRaindrops && !inMainLoadingMenu) ?
+	                                            std::clamp(settings.RaindropStrength * smoothedRainWetness, 0.0f, 1.0f) :
+	                                            0.0f;
+	const float condensationHaze = effectiveRaindropStrength > 1e-4f ?
+	                                   std::clamp(std::max(smoothedRainWetness, weatherState.wetness * 0.65f), 0.0f, 1.0f) :
+	                                   0.0f;
+
 	const bool needsLensPass =
 		std::abs(settings.LensDistortion) > 1e-6f ||
 		std::abs(settings.ChromaticAberration.x) > 1e-6f ||
@@ -272,8 +313,10 @@ void Camera::Draw(TextureInfo& inout_tex)
 		std::abs(settings.ChromaticAberration.z) > 1e-6f;
 
 	const bool needsSoftness = settings.BlurRadius > 0.0f && settings.BlurStrength > 0.0f;
+	const bool needsRaindrops = effectiveRaindropStrength > 1e-4f;
 	const bool needsFinishPass =
 		needsSoftness ||
+		needsRaindrops ||
 		sharpenActive ||
 		settings.GrainIntensity > 0.0f ||
 		settings.EnableDithering ||
@@ -335,7 +378,8 @@ void Camera::Draw(TextureInfo& inout_tex)
 		.Grain = { settings.GrainSize, settings.GrainColor, settings.GrainIntensity, hdrPaperWhite },
 		.Sharpen = { sharpenWeight, sharpenDepthFade, ditherStep, borderDrawActive ? 1.0f : 0.0f },
 		.BorderColor = borderColorData,
-		.BorderScale = borderScaleData
+		.BorderScale = borderScaleData,
+		.Raindrops = { effectiveRaindropStrength, raindropTime, condensationHaze, weatherState.cameraPitchSin }
 	};
 
 	cameraCB->Update(data);

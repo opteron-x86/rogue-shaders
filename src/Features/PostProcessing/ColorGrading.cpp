@@ -16,6 +16,8 @@
 #include <DirectXPackedVector.h>
 #include <DirectXTex.h>
 
+#include <numbers>
+
 #include "IconsFontAwesome5.h"
 #include "IconsTabler.h"
 #include "Menu/Icons/helpers/IconFonts.h"
@@ -46,6 +48,10 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	shadowsOffset,
 	midtonesOffset,
 	highlightsOffset,
+	skinProtection,
+	skinHueCenter,
+	skinHueWidth,
+	skinChromaLimit,
 	useOpenDrt,
 	currentTonemapper,
 	tonemapParams,
@@ -106,6 +112,31 @@ void drawHDRStatus()
 		ImGui::Text(T("feature.post_processing.color_grading.peak_brightness_nits_from_hdr_settings", "Peak Brightness: %.0f nits (from HDR settings)"), static_cast<float>(hdr.settings.hdrPeakNits));
 	} else {
 		ImGui::TextColored(Util::Colors::GetDisabled(), "%s", T("feature.post_processing.color_grading.sdr_output_hdr_display_not_enabled", "SDR Output (HDR Display not enabled)"));
+	}
+}
+
+namespace
+{
+	constexpr float kDegToRad = std::numbers::pi_v<float> / 180.f;
+
+	/** @brief A finite value clamped into [lo, hi], or the fallback when the input is NaN/Inf. */
+	float SanitizeFloat(float value, float fallback, float lo, float hi)
+	{
+		return std::isfinite(value) ? std::clamp(value, lo, hi) : fallback;
+	}
+
+	/**
+	 * @brief Packs the skin-tone qualifier for ColorCB: strength, hue centre and half-width in radians,
+	 *        and the relative chroma (C / L) limit. Ranges mirror the UI sliders, so hand-edited JSON
+	 *        cannot feed the shader a zero-width or negative window.
+	 */
+	float4 MakeSkinProtectionParams(const ColorGrading::Settings& s)
+	{
+		const float strength = SanitizeFloat(s.skinProtection, 0.f, 0.f, 1.f);
+		const float hueCenter = SanitizeFloat(s.skinHueCenter, 42.f, 0.f, 360.f);
+		const float hueWidth = SanitizeFloat(s.skinHueWidth, 25.f, 5.f, 90.f);
+		const float chromaLimit = SanitizeFloat(s.skinChromaLimit, 0.25f, 0.05f, 1.f);
+		return float4{ strength, hueCenter * kDegToRad, hueWidth * kDegToRad, chromaLimit };
 	}
 }
 
@@ -421,6 +452,28 @@ void ColorGrading::DrawSettings()
 			ImGui::DragFloat4(T(TKEY("lift"), "Lift"), &settings.lift.x, 1e-3f, -1.f, 1.f, "%.3f");
 			ImGui::DragFloat4(T(TKEY("gamma"), "Gamma"), &settings.gamma.x, 1e-3f, -1.5f, 1.5f, "%.3f");
 			ImGui::DragFloat4(T(TKEY("gain"), "Gain"), &settings.gain.x, 1e-3f, 0.f, 2.f, "%.3f");
+			ImGui::TreePop();
+		}
+
+		ImGui::Spacing();
+		ImGui::TextDisabled("%s", T(TKEY("qualifiers"), "Qualifiers"));
+		if (ImGui::TreeNode(T(TKEY("skin_tone_protection"), "Skin Tone Protection"))) {
+			Util::SettingHint(T(TKEY("skin_tone_protection_hint"),
+								  "Keeps natural skin hue and saturation through aggressive OKLCH, CDL, Shadows/Midtones/Highlights, LUT and tonemapper looks. "
+								  "Baked into the 64^3 grading LUT, so it adds no per-pixel cost unless Skip LUT is enabled."),
+				false);
+			ImGui::SliderFloat(T(TKEY("skin_protection"), "Protection"), &settings.skinProtection, 0.f, 1.f, "%.2f");
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::TextUnformatted(T(TKEY("skin_protection_tooltip"), "0 = off. 1 = skin tones keep their pre-grade OKLCH hue and relative chroma; lightness still follows the grade."));
+			ImGui::SliderFloat(T(TKEY("skin_hue_center"), "Skin Hue"), &settings.skinHueCenter, 0.f, 360.f, "%.0f deg");
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::TextUnformatted(T(TKEY("skin_hue_center_tooltip"), "OKLCH hue of the protected skin line. Human skin of every complexion sits near 40-60 degrees."));
+			ImGui::SliderFloat(T(TKEY("skin_hue_width"), "Hue Width"), &settings.skinHueWidth, 5.f, 90.f, "%.0f deg");
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::TextUnformatted(T(TKEY("skin_hue_width_tooltip"), "Half-width of the smooth hue falloff around the skin line."));
+			ImGui::SliderFloat(T(TKEY("skin_chroma_limit"), "Chroma Limit"), &settings.skinChromaLimit, 0.05f, 1.f, "%.2f");
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::TextUnformatted(T(TKEY("skin_chroma_limit_tooltip"), "Highest relative chroma (OKLCH C / L) still treated as skin. Lower values leave saturated oranges and reds free to be graded."));
 			ImGui::TreePop();
 		}
 	}
@@ -970,6 +1023,14 @@ void ColorGrading::ReleaseActiveShaders()
 void ColorGrading::ClearShaderCache()
 {
 	ReleaseActiveShaders();
+	{
+		// The scope shaders compile lazily from the Debug section; drop them so they rebuild from disk on next use.
+		std::lock_guard lock(shaderMutex);
+		scopeAccumulateCS = nullptr;
+		scopeResolveCS = nullptr;
+		scopeFalseColorCS = nullptr;
+	}
+	scopeCompileGeneration = UINT64_MAX;
 	CompileShaders();
 }
 
@@ -1072,6 +1133,7 @@ void ColorGrading::UpdateConstantsAndLUT()
 		.cinematic = float4{ std::lerp(1.f, imageSpaceData.baseData.cinematic.saturation, settings.gameCinematicBlend.x), std::lerp(1.f, imageSpaceData.baseData.cinematic.brightness, settings.gameCinematicBlend.y), std::lerp(1.f, imageSpaceData.baseData.cinematic.contrast, settings.gameCinematicBlend.z), imageSpaceData.baseAmount },
 		.fade = float4{ imageSpaceData.modData.data[RE::ImageSpaceModData::kFadeR], imageSpaceData.modData.data[RE::ImageSpaceModData::kFadeG], imageSpaceData.modData.data[RE::ImageSpaceModData::kFadeB], imageSpaceData.modData.data[RE::ImageSpaceModData::kFadeAmount] * settings.gameFadeBlend },
 		.tint = float4{ imageSpaceData.baseData.tint.color.red, imageSpaceData.baseData.tint.color.green, imageSpaceData.baseData.tint.color.blue, imageSpaceData.baseData.tint.amount * settings.gameTintBlend },
+		.skinProtectionParams = MakeSkinProtectionParams(settings),
 		// Tonemappers and their gamut matrices require scene-linear input.
 		.logType = settings.useLog ? ((1u << settings.logType) | ((settings.invertLog || settings.enableTonemap) ? (1u << 3u) : 0u)) : 0u,
 		.skipLDR = settings.skipLDR,
@@ -1258,6 +1320,14 @@ void ColorGrading::FinishDraw(const Texture2D& colorOutput)
 			}
 		}
 	}
+
+	// Debug: grading scopes, only while the Debug section showed them this frame or the last.
+	// FinishDraw runs for both the standalone pass and the Composite-fused pass, so both are covered.
+	const bool scopesActive =
+		scopesRequestFrame >= 0 && ImGui::GetCurrentContext() &&
+		scopesRequestFrame >= static_cast<int64_t>(globals::state->frameCount) - 1;
+	if (scopesActive)
+		DispatchScopes(colorOutput);
 }
 
 void ColorGrading::OutputTextures(const Texture2D& colorOutput)
@@ -1285,6 +1355,241 @@ void ColorGrading::OutputTextures(const Texture2D& colorOutput)
 
 	DX::ThrowIfFailed(SaveToDDSFile(lutImage.GetImages(), lutImage.GetImageCount(), lutImage.GetMetadata(), DirectX::DDS_FLAGS::DDS_FLAGS_NONE, lutPath.c_str()));
 	DX::ThrowIfFailed(SaveToDDSFile(colorImage.GetImages(), colorImage.GetImageCount(), colorImage.GetMetadata(), DirectX::DDS_FLAGS::DDS_FLAGS_NONE, colorPath.c_str()));
+}
+
+bool ColorGrading::EnsureScopeShaders()
+{
+	std::vector<ComputeShaderCompileInfo> missing;
+	{
+		std::lock_guard lock(shaderMutex);
+		if (!scopeAccumulateCS)
+			missing.push_back({ &scopeAccumulateCS, "scopes.cs.hlsl", {}, "CSScopeAccumulate" });
+		if (!scopeResolveCS)
+			missing.push_back({ &scopeResolveCS, "scopes.cs.hlsl", {}, "CSScopeResolve" });
+		if (!scopeFalseColorCS)
+			missing.push_back({ &scopeFalseColorCS, "scopes.cs.hlsl", {}, "CSFalseColor" });
+	}
+	if (missing.empty())
+		return true;
+
+	// A tonemapper recompile bumps shaderGeneration and discards in-flight results, so re-queue once per
+	// generation. A failed compile leaves the shader null without re-queueing until the next generation.
+	const uint64_t generation = shaderGeneration.load(std::memory_order_relaxed);
+	if (scopeCompileGeneration != generation) {
+		scopeCompileGeneration = generation;
+		CompileComputeShadersAsync(L"Data\\Shaders\\PostProcessing\\ColorGrading", missing);
+	}
+	return false;
+}
+
+void ColorGrading::EnsureScopeResources(uint sourceWidth, uint sourceHeight)
+{
+	if (!scopeCB)
+		scopeCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<ScopeCB>(), "ColorGrading::ScopeCB");
+
+	const auto makeTexture = [](uint width, uint height, DXGI_FORMAT format, const char* name) {
+		D3D11_TEXTURE2D_DESC desc = {
+			.Width = width,
+			.Height = height,
+			.MipLevels = 1,
+			.ArraySize = 1,
+			.Format = format,
+			.SampleDesc = { .Count = 1 },
+			.Usage = D3D11_USAGE_DEFAULT,
+			.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
+		};
+		auto texture = eastl::make_unique<Texture2D>(desc, name);
+		texture->CreateSRV({ .Format = format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = { .MostDetailedMip = 0, .MipLevels = 1 } });
+		texture->CreateUAV({ .Format = format, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D, .Texture2D = { .MipSlice = 0 } });
+		return texture;
+	};
+
+	if (!texScopeWaveformAccum) {
+		texScopeWaveformAccum = makeTexture(ScopeWidth, ScopeHeight * 4, DXGI_FORMAT_R32_UINT, "ColorGrading::ScopeWaveformAccum");
+		texScopeVectorAccum = makeTexture(VectorscopeSize, VectorscopeSize, DXGI_FORMAT_R32_UINT, "ColorGrading::ScopeVectorAccum");
+		texScopeWaveform = makeTexture(ScopeWidth, ScopeHeight, DXGI_FORMAT_R8G8B8A8_UNORM, "ColorGrading::ScopeWaveform");
+		texScopeParade = makeTexture(ScopeWidth * 3, ScopeHeight, DXGI_FORMAT_R8G8B8A8_UNORM, "ColorGrading::ScopeParade");
+		texScopeVectorscope = makeTexture(VectorscopeSize, VectorscopeSize, DXGI_FORMAT_R8G8B8A8_UNORM, "ColorGrading::ScopeVectorscope");
+	}
+
+	const uint falseColorHeight = std::clamp<uint>(static_cast<uint>(std::lround(static_cast<double>(FalseColorWidth) * sourceHeight / std::max(sourceWidth, 1u))), 1u, FalseColorWidth * 2);
+	if (!texScopeFalseColor || texScopeFalseColor->desc.Height != falseColorHeight) {
+		texScopeFalseColor = makeTexture(FalseColorWidth, falseColorHeight, DXGI_FORMAT_R8G8B8A8_UNORM, "ColorGrading::ScopeFalseColor");
+		falseColorRendered = false;
+	}
+}
+
+void ColorGrading::DispatchScopes(const Texture2D& colorOutput)
+{
+	const uint width = colorOutput.desc.Width;
+	const uint height = colorOutput.desc.Height;
+	if (!colorOutput.srv || width == 0 || height == 0 || !EnsureScopeShaders())
+		return;
+	EnsureScopeResources(width, height);
+
+	auto* context = globals::d3d::context;
+	auto& hdr = globals::features::hdrDisplay;
+	const bool hdrEnabled = hdr.loaded && hdr.settings.enableHDR;
+	const float4 skin = MakeSkinProtectionParams(settings);
+	const uint sampleWidth = std::min(width, ScopeMaxSampleWidth);
+	const uint sampleHeight = std::max(1u, static_cast<uint>(std::lround(static_cast<double>(sampleWidth) * height / width)));
+
+	const ScopeCB cbData = {
+		.SourceSize = { width, height },
+		.SampleGrid = { sampleWidth, sampleHeight },
+		.FalseColorSize = { texScopeFalseColor->desc.Width, texScopeFalseColor->desc.Height },
+		.EnableHDR = hdrEnabled ? 1u : 0u,
+		.Pad0 = 0u,
+		.PaperWhiteNits = hdrEnabled ? std::max(static_cast<float>(hdr.settings.hdrPaperWhite), 1.f) : 100.f,
+		.PeakNits = hdrEnabled ? std::max(static_cast<float>(hdr.settings.hdrPeakNits), 1.f) : 100.f,
+		.Brightness = std::clamp(scopeBrightness, 0.25f, 4.f),
+		// The vectorscope plots Oklab a/b, whose hue matches the qualifier's OKLCH hue.
+		.SkinHueCenter = skin.y,
+		.SkinHueWidth = skin.z,
+		.Pad1 = { 0.f, 0.f, 0.f },
+	};
+	scopeCB->Update(cbData);
+
+	globals::state->BeginPerfEvent("Color Grading Scopes");
+
+	ID3D11ShaderResourceView* srv = colorOutput.srv.get();
+	ID3D11Buffer* cb = scopeCB->CB();
+	std::array<ID3D11UnorderedAccessView*, 6> uavs = {
+		texScopeWaveformAccum->uav.get(),
+		texScopeVectorAccum->uav.get(),
+		texScopeWaveform->uav.get(),
+		texScopeParade->uav.get(),
+		texScopeVectorscope->uav.get(),
+		texScopeFalseColor->uav.get(),
+	};
+	context->CSSetShaderResources(0, 1, &srv);
+	context->CSSetConstantBuffers(1, 1, &cb);
+	context->CSSetUnorderedAccessViews(0, static_cast<UINT>(uavs.size()), uavs.data(), nullptr);
+
+	if (scopeView == ScopeView::FalseColor) {
+		context->CSSetShader(scopeFalseColorCS.get(), nullptr, 0);
+		context->Dispatch((texScopeFalseColor->desc.Width + 7) / 8, (texScopeFalseColor->desc.Height + 7) / 8, 1);
+		falseColorRendered = true;
+	} else {
+		constexpr std::array<UINT, 4> zero = { 0u, 0u, 0u, 0u };
+		context->ClearUnorderedAccessViewUint(texScopeWaveformAccum->uav.get(), zero.data());
+		context->ClearUnorderedAccessViewUint(texScopeVectorAccum->uav.get(), zero.data());
+		context->CSSetShader(scopeAccumulateCS.get(), nullptr, 0);
+		context->Dispatch((sampleWidth + 7) / 8, (sampleHeight + 7) / 8, 1);
+		context->CSSetShader(scopeResolveCS.get(), nullptr, 0);
+		context->Dispatch(std::max(ScopeWidth, VectorscopeSize) / 8, std::max(ScopeHeight, VectorscopeSize) / 8, 1);
+		waveformScopesRendered = true;
+	}
+
+	uavs.fill(nullptr);
+	srv = nullptr;
+	cb = nullptr;
+	context->CSSetUnorderedAccessViews(0, static_cast<UINT>(uavs.size()), uavs.data(), nullptr);
+	context->CSSetShaderResources(0, 1, &srv);
+	context->CSSetConstantBuffers(1, 1, &cb);
+	context->CSSetShader(nullptr, nullptr, 0);
+
+	globals::state->EndPerfEvent();
+}
+
+void ColorGrading::DrawDebugSection()
+{
+	// Drawn inside PostProcessing's Debug section, so scopes run only while it is open on this page.
+	scopesRequestFrame = static_cast<int64_t>(globals::state->frameCount);
+
+	Util::SectionCard card("##ColorGradingScopes", ICON_TI_CHART_BAR, T(TKEY("debug_card_scopes"), "Grading Scopes"));
+	Util::SettingHint(T(TKEY("scopes_hint"), "Live GPU scopes of the graded output. They run only while this section is visible."), false);
+	if (scopeView != ScopeView::FalseColor)
+		ImGui::SliderFloat(T(TKEY("scope_brightness"), "Scope Brightness"), &scopeBrightness, 0.25f, 4.f, "%.2f");
+
+	DrawScopes();
+}
+
+void ColorGrading::DrawScopes()
+{
+	const auto drawImage = [](const eastl::unique_ptr<Texture2D>& texture) {
+		if (!texture || !texture->srv)
+			return;
+		const float availableWidth = ImGui::GetContentRegionAvail().x;
+		const float scale = std::max(availableWidth / static_cast<float>(texture->desc.Width), 0.25f);
+		ImGui::Image(texture->srv.get(), ImVec2(texture->desc.Width * scale, texture->desc.Height * scale));
+	};
+
+	const auto legendEntry = [](const ImVec4& color, const char* label) {
+		const float swatchSize = ImGui::GetTextLineHeight() * 0.75f;
+		const float yOffset = (ImGui::GetTextLineHeight() - swatchSize) * 0.5f;
+		const ImVec2 pos = ImGui::GetCursorScreenPos();
+		ImGui::GetWindowDrawList()->AddRectFilled(
+			ImVec2(pos.x, pos.y + yOffset),
+			ImVec2(pos.x + swatchSize, pos.y + yOffset + swatchSize),
+			ImGui::GetColorU32(color),
+			2.f);
+		ImGui::Dummy(ImVec2(swatchSize, ImGui::GetTextLineHeight()));
+		ImGui::SameLine(0.f, ImGui::GetStyle().ItemInnerSpacing.x);
+		ImGui::TextUnformatted(label);
+	};
+
+	auto& hdr = globals::features::hdrDisplay;
+	const bool hdrEnabled = hdr.loaded && hdr.settings.enableHDR;
+
+	bool activeViewReady = false;
+	if (Util::BeginPillTabBar("##ColorGradingScopeTabs")) {
+		if (Util::BeginPillTabItem(T(TKEY("scope_waveform"), "Luma Waveform"))) {
+			scopeView = ScopeView::Waveform;
+			activeViewReady = waveformScopesRendered;
+			if (waveformScopesRendered)
+				drawImage(texScopeWaveform);
+			if (hdrEnabled)
+				ImGui::TextDisabled(T(TKEY("scope_axis_hdr"), "Vertical: PQ signal, top = %.0f nits peak. Amber line = %.0f nits paper white."),
+					static_cast<float>(hdr.settings.hdrPeakNits), static_cast<float>(hdr.settings.hdrPaperWhite));
+			else
+				ImGui::TextDisabled("%s", T(TKEY("scope_axis_sdr"), "Vertical: sRGB signal 0-100% in 25% steps. Green line = 18% middle grey."));
+			Util::EndPillTabItem();
+		}
+		if (Util::BeginPillTabItem(T(TKEY("scope_parade"), "RGB Parade"))) {
+			scopeView = ScopeView::Parade;
+			activeViewReady = waveformScopesRendered;
+			if (waveformScopesRendered)
+				drawImage(texScopeParade);
+			ImGui::TextDisabled("%s", T(TKEY("scope_parade_hint"), "Red, green and blue waveforms side by side; matched traces on neutrals mean a neutral balance."));
+			Util::EndPillTabItem();
+		}
+		if (Util::BeginPillTabItem(T(TKEY("scope_vectorscope"), "OKLCH Vectorscope"))) {
+			scopeView = ScopeView::Vectorscope;
+			activeViewReady = waveformScopesRendered;
+			if (waveformScopesRendered) {
+				const float availableWidth = ImGui::GetContentRegionAvail().x;
+				const float edge = std::min(availableWidth, static_cast<float>(VectorscopeSize) * 2.f);
+				if (texScopeVectorscope && texScopeVectorscope->srv)
+					ImGui::Image(texScopeVectorscope->srv.get(), ImVec2(edge, edge));
+			}
+			ImGui::TextDisabled(T(TKEY("scope_vectorscope_hint"), "OKLCH hue around, chroma outward (rings every 0.1). Peach line = skin hue %.0f deg."),
+				std::isfinite(settings.skinHueCenter) ? settings.skinHueCenter : 42.f);
+			Util::EndPillTabItem();
+		}
+		if (Util::BeginPillTabItem(T(TKEY("scope_false_color"), "False Color"))) {
+			scopeView = ScopeView::FalseColor;
+			activeViewReady = falseColorRendered;
+			if (falseColorRendered)
+				drawImage(texScopeFalseColor);
+			legendEntry(ImVec4(0.45f, 0.1f, 0.6f, 1.f), T(TKEY("false_color_crushed"), "Crushed blacks (< 0.2%)"));
+			legendEntry(ImVec4(0.1f, 0.25f, 0.85f, 1.f), T(TKEY("false_color_shadows"), "Deep shadows (< 1.2%)"));
+			legendEntry(ImVec4(0.15f, 0.75f, 0.2f, 1.f), T(TKEY("false_color_middle_grey"), "Middle grey (18% +-1/3 stop)"));
+			if (hdrEnabled) {
+				legendEntry(ImVec4(0.95f, 0.6f, 0.8f, 1.f), T(TKEY("false_color_paper_white"), "Paper white (+-1/6 stop)"));
+				legendEntry(ImVec4(1.f, 0.7f, 0.15f, 1.f), T(TKEY("false_color_hdr_highlights"), "HDR highlights (paper white to peak)"));
+				legendEntry(ImVec4(0.95f, 0.1f, 0.1f, 1.f), T(TKEY("false_color_peak_clip"), "At display peak (clipping)"));
+			} else {
+				legendEntry(ImVec4(1.f, 0.85f, 0.15f, 1.f), T(TKEY("false_color_near_white"), "Near SDR white (> 90%)"));
+				legendEntry(ImVec4(0.95f, 0.1f, 0.1f, 1.f), T(TKEY("false_color_sdr_clip"), "SDR white clip"));
+			}
+			Util::EndPillTabItem();
+		}
+		Util::EndPillTabBar();
+	}
+
+	if (!activeViewReady)
+		ImGui::TextDisabled("%s", T(TKEY("scopes_waiting"), "Scopes start on the next graded frame (shaders compile on first use)."));
 }
 
 #undef I18N_KEY_PREFIX

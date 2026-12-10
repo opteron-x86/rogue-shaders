@@ -1393,7 +1393,7 @@ class SceneSettingsCatalogGeneratorTests(unittest.TestCase):
         entries = [entry for entry in self.entries
                    if entry["feature"] == "PostProcessing" and
                    entry["path"].split("/")[0] == "cinematic_camera"]
-        self.assertEqual(len(entries), 22)
+        self.assertEqual(len(entries), 24)
         for entry in entries:
             with self.subTest(path=entry["path"], key=entry["key"]):
                 self.assertTrue(entry["addressable"])
@@ -1402,6 +1402,12 @@ class SceneSettingsCatalogGeneratorTests(unittest.TestCase):
                 self.assertNotIn("Hidden", entry["flags"])
         enabled = self.entries_by_id[("PostProcessing", "cinematic_camera", "Enabled")]
         self.assertEqual(enabled["editorSemantic"], "Toggle")
+        anamorphic = self.entries_by_id[("PostProcessing", "cinematic_camera/Lens", "AnamorphicSqueeze")]
+        self.assertEqual(anamorphic["type"], "Float")
+        self.assertEqual(anamorphic["access"], "cinematicCamera.settings.Lens.AnamorphicSqueeze")
+        click_to_focus = self.entries_by_id[("PostProcessing", "cinematic_camera/Focus", "ClickToFocus")]
+        self.assertEqual(click_to_focus["editorSemantic"], "Toggle")
+        self.assertEqual(click_to_focus["access"], "cinematicCamera.settings.Focus.ClickToFocus")
         for axis in ("x", "y"):
             focus = self.entries_by_id[("PostProcessing", "cinematic_camera/Focus/ScreenPointUV", axis)]
             self.assertEqual(focus["serializedPath"], "cinematic_camera/Focus")
@@ -1418,11 +1424,12 @@ class SceneSettingsCatalogGeneratorTests(unittest.TestCase):
         for path, keys in (("Depth of Field/settings", ("FocalLength", "FNumber", "SensorWidthMM",
                                                        "ManualFocusPlane", "TransitionSpeed",
                                                        "BokehBladeCount", "BokehBladeRoundness",
-                                                       "HighlightShapeRotationAngle")),
+                                                       "HighlightShapeRotationAngle", "AnamorphicSqueeze")),
                            ("Camera/settings", ("LensFOV",)),
-                           ("Lens Flare/settings", ("ApertureBlades", "FStop", "ApertureRotation")),
+                           ("COD Bloom/settings", ("AnamorphicSqueeze",)),
+                           ("Lens Flare/settings", ("ApertureBlades", "FStop", "ApertureRotation", "AnamorphicSqueeze")),
                            ("Physical Glare/settings", ("ApertureBlades", "FStop", "ApertureRotation")),
-                           ("Vignette/settings", ("FocalLength",))):
+                           ("Vignette/settings", ("FocalLength", "Anamorphism"))):
             for key in keys:
                 with self.subTest(path=path, key=key):
                     entry = self.entries_by_id[("PostProcessing", path, key)]

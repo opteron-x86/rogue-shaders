@@ -6,6 +6,9 @@ static const int NUM_GHOSTS = 8;
 
 // Resources
 Texture2D<float4> InputTexture : register(t0);
+Texture2D<float> TexVolTr : register(t2);
+Texture2D<float4> TexTrLut : register(t3);
+Texture2D<float> TexDepth : register(t4);
 SamplerState ColorSampler : register(s0);
 SamplerState BorderSampler : register(s1);
 RWTexture2D<float4> OutputTexture : register(u0);
@@ -45,7 +48,18 @@ cbuffer LensFlareConstants : register(b1)
 
 	uint ActiveGhostMask;
 	float ApertureSize;
-	float2 _pad0;
+	float AnamorphicSqueeze;
+	uint SunFlags;
+
+	float2 SunUV;
+	float2 SunTrLutUV;
+
+	float3 SunColor;
+	float SunCoupling;
+
+	float2 SunDynResScale;
+	float SunOffscreenFade;
+	float _pad1;
 
 	// Ghost data
 	float4 GhostColors[NUM_GHOSTS];
@@ -78,6 +92,103 @@ float2 FisheyeUV(float2 uv, float compression, float zoom)
 float DiscMask(float2 screenPos)
 {
 	return saturate(1.0f - dot(screenPos, screenPos));
+}
+
+// Evaluates PhysicalSky atmospheric transmittance, volumetric cloud occlusion, and depth sky
+// visibility at the projected sun position (with clamped border continuity in the offscreen margin).
+float3 EvaluateAnalyticSunRadiance(SamplerState linearSampler)
+{
+	if ((SunFlags & 1u) == 0u || SunCoupling <= EPSILON)
+		return 0.0f;
+
+	float3 radiance = SunColor * SunCoupling;
+
+	[branch] if ((SunFlags & 2u) != 0u)
+	{
+		radiance *= max(TexTrLut.SampleLevel(linearSampler, SunTrLutUV, 0).rgb, 0.0f);
+	}
+
+	float2 clampedSunUV = clamp(SunUV, 0.005f, 0.995f);
+
+	[branch] if ((SunFlags & 4u) != 0u)
+	{
+		float2 volOff = float2(0.012f, 0.012f * AspectRatio);
+		float cloudTr = TexVolTr.SampleLevel(linearSampler, clampedSunUV * SunDynResScale, 0).r * 0.4f;
+		cloudTr += TexVolTr.SampleLevel(linearSampler, clamp(clampedSunUV + float2(volOff.x, 0.0f), 0.002f, 0.998f) * SunDynResScale, 0).r * 0.15f;
+		cloudTr += TexVolTr.SampleLevel(linearSampler, clamp(clampedSunUV - float2(volOff.x, 0.0f), 0.002f, 0.998f) * SunDynResScale, 0).r * 0.15f;
+		cloudTr += TexVolTr.SampleLevel(linearSampler, clamp(clampedSunUV + float2(0.0f, volOff.y), 0.002f, 0.998f) * SunDynResScale, 0).r * 0.15f;
+		cloudTr += TexVolTr.SampleLevel(linearSampler, clamp(clampedSunUV - float2(0.0f, volOff.y), 0.002f, 0.998f) * SunDynResScale, 0).r * 0.15f;
+		radiance *= saturate(cloudTr);
+	}
+
+	[branch] if ((SunFlags & 8u) != 0u)
+	{
+		uint depthW = 0u;
+		uint depthH = 0u;
+		TexDepth.GetDimensions(depthW, depthH);
+		if (depthW > 0u && depthH > 0u) {
+			bool isReverseZ = (SunFlags & 16u) != 0u;
+			float2 depthOff = float2(0.007f, 0.007f * AspectRatio);
+			float2 taps[5] = {
+				clampedSunUV,
+				clamp(clampedSunUV + float2(depthOff.x, 0.0f), 0.002f, 0.998f),
+				clamp(clampedSunUV - float2(depthOff.x, 0.0f), 0.002f, 0.998f),
+				clamp(clampedSunUV + float2(0.0f, depthOff.y), 0.002f, 0.998f),
+				clamp(clampedSunUV - float2(0.0f, depthOff.y), 0.002f, 0.998f)
+			};
+			int2 maxPx = int2(depthW - 1u, depthH - 1u);
+			float skyVis = 0.0f;
+			[unroll] for (uint k = 0u; k < 5u; ++k)
+			{
+				int2 px = clamp(int2(taps[k] * float2(depthW, depthH)), int2(0, 0), maxPx);
+				float d = TexDepth.Load(int3(px, 0));
+				skyVis += isReverseZ ? (d < 1e-4f ? 0.2f : 0.0f) : (d > (1.0f - 1e-4f) ? 0.2f : 0.0f);
+			}
+			radiance *= skyVis;
+		}
+	}
+
+	float baseEnergy = PreExposure::Encode(max(ThresholdLevel * 1.25f, 0.25f));
+	return radiance * baseEnergy;
+}
+
+float3 EvaluateAnalyticSunGhost(float2 ghostVector, float ghostScale, float squeeze, float3 sunRadiance)
+{
+	float2 sunOffset = SunUV - 0.5f;
+	float2 delta = ghostVector - sunOffset;
+	float2 anamScale = float2(AspectRatio * squeeze, 1.0f);
+	float2 anamDelta = delta * anamScale;
+
+	float ghostSize = clamp(0.032f * max(abs(ghostScale), 0.35f), 0.022f, 0.22f);
+	float invSigma2 = rcp(max(ghostSize * ghostSize, 1e-5f));
+
+	float2 chromaDir = normalize(ghostVector + float2(1e-5f, 0.0f));
+	float2 chromaVec = chromaDir * anamScale * (GhostChromaShift * 0.45f);
+	float2 dR = anamDelta + chromaVec;
+	float2 dG = anamDelta;
+	float2 dB = anamDelta - chromaVec;
+
+	float3 disc = float3(
+		exp(-dot(dR, dR) * invSigma2),
+		exp(-dot(dG, dG) * invSigma2),
+		exp(-dot(dB, dB) * invSigma2));
+
+	float sunWeight = saturate(1.0f - length(float2(ghostVector.x * squeeze, ghostVector.y)) * 0.72f);
+	return sunRadiance * disc * sunWeight;
+}
+
+float3 EvaluateAnalyticSunHalo(float2 uvR, float2 uvG, float2 uvB, float squeeze, float3 sunRadiance)
+{
+	float2 anamScale = float2(AspectRatio * squeeze, 1.0f);
+	float2 dR = (uvR - SunUV) * anamScale;
+	float2 dG = (uvG - SunUV) * anamScale;
+	float2 dB = (uvB - SunUV) * anamScale;
+	float invSigma2 = rcp(0.0085f);
+	float3 halo = float3(
+		exp(-dot(dR, dR) * invSigma2),
+		exp(-dot(dG, dG) * invSigma2),
+		exp(-dot(dB, dB) * invSigma2));
+	return sunRadiance * halo * 0.65f;
 }
 
 // ============================================================
@@ -133,6 +244,9 @@ float DiscMask(float2 screenPos)
 	float2 uv = (DTid.xy + 0.5f) / float2(OutputWidth, OutputHeight);
 	float3 color = 0;
 	float2 radiantVector = uv - 0.5f;
+	float squeeze = clamp(AnamorphicSqueeze, 0.25f, 1.0f);
+	float3 analyticSunRadiance = EvaluateAnalyticSunRadiance(ColorSampler);
+	bool hasAnalyticSun = any(analyticSunRadiance > 1e-6f);
 
 	// --- Ghosts ---
 	[branch] if (GhostStrength > EPSILON)
@@ -147,20 +261,40 @@ float DiscMask(float2 screenPos)
 
 			float2 ghostVector = radiantVector * ghostScale;
 
-			// Local mask
-			float distanceMask = 1.0f - length(ghostVector);
+			// Local mask (anamorphic-aware so horizontal streaks stay unclipped)
+			float distanceMask = 1.0f - length(float2(ghostVector.x * squeeze, ghostVector.y));
 			float weight;
 			if (GLocalMask) {
 				float mask1 = smoothstep(0.5f, 0.9f, distanceMask);
 				float mask2 = smoothstep(0.75f, 1.0f, distanceMask) * 0.95f + 0.05f;
 				weight = mask1 * mask2;
-				[branch] if (weight == 0.0) continue;
 			} else {
-				weight = distanceMask;
+				weight = saturate(distanceMask);
 			}
 
-			float4 s = SampleCA(InputTexture, BorderSampler, ghostVector + 0.5f, 8.0f * GhostChromaShift, 0);
-			color += s.rgb * ghostColor.rgb * ghostColor.a * weight;
+			if (weight > 0.0f) {
+				float2 sampleUV = ghostVector + 0.5f;
+				float4 s;
+				[branch] if (squeeze < 0.999f)
+				{
+					// Energy-preserving 5-tap horizontal anamorphic stretch in Fast mode.
+					float streakHalf = (1.0f - squeeze) * 0.035f;
+					s = SampleCA(InputTexture, BorderSampler, sampleUV, 8.0f * GhostChromaShift, 0) * 0.32f;
+					s += SampleCA(InputTexture, BorderSampler, sampleUV + float2(streakHalf * 0.5f, 0.0f), 8.0f * GhostChromaShift, 0) * 0.22f;
+					s += SampleCA(InputTexture, BorderSampler, sampleUV - float2(streakHalf * 0.5f, 0.0f), 8.0f * GhostChromaShift, 0) * 0.22f;
+					s += SampleCA(InputTexture, BorderSampler, sampleUV + float2(streakHalf, 0.0f), 8.0f * GhostChromaShift, 0) * 0.12f;
+					s += SampleCA(InputTexture, BorderSampler, sampleUV - float2(streakHalf, 0.0f), 8.0f * GhostChromaShift, 0) * 0.12f;
+				}
+				else
+				{
+					s = SampleCA(InputTexture, BorderSampler, sampleUV, 8.0f * GhostChromaShift, 0);
+				}
+				color += s.rgb * ghostColor.rgb * ghostColor.a * weight;
+			}
+
+			if (hasAnalyticSun) {
+				color += EvaluateAnalyticSunGhost(ghostVector, ghostScale, squeeze, analyticSunRadiance) * ghostColor.rgb * ghostColor.a;
+			}
 		}
 
 		// Screen border mask
@@ -169,14 +303,16 @@ float DiscMask(float2 screenPos)
 		color *= screenBorderMask * GhostStrength;
 	}
 
-	// --- Halo with fisheye distortion ---
+	// --- Halo with fisheye distortion and anamorphic horizontal stretch ---
 	if (HaloStrength > EPSILON) {
-		float2 fishUV = FisheyeUV(uv, HaloCompression, 1.0f);
-		float2 haloVector = normalize(0.5f - uv) * HaloWidth;
+		float2 anamCentered = float2(radiantVector.x * squeeze, radiantVector.y);
+		float2 anamUV = anamCentered + 0.5f;
+		float2 fishUV = FisheyeUV(anamUV, HaloCompression, 1.0f);
+		float anamLen = length(anamCentered);
+		float2 haloVector = (anamLen > EPSILON ? (-anamCentered / anamLen) : float2(0.0f, 0.0f)) * HaloWidth;
 
 		// Halo mask
-		float haloMask = distance(uv, 0.5f);
-		haloMask = saturate(haloMask * 2.0f);
+		float haloMask = saturate(anamLen * 2.0f);
 		haloMask = smoothstep(HaloRadius, 1.0f, haloMask);
 
 		// Screen border mask
@@ -193,6 +329,10 @@ float DiscMask(float2 screenPos)
 		haloColor.r = InputTexture.SampleLevel(BorderSampler, uvR, 0).r;
 		haloColor.g = InputTexture.SampleLevel(BorderSampler, uvG, 0).g;
 		haloColor.b = InputTexture.SampleLevel(BorderSampler, uvB, 0).b;
+
+		if (hasAnalyticSun) {
+			haloColor += EvaluateAnalyticSunHalo(uvR, uvG, uvB, squeeze, analyticSunRadiance);
+		}
 
 		color += haloColor * screenBorderMask * haloMask * HaloStrength;
 	}

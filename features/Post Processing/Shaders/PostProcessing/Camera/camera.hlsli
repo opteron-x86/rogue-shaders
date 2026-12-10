@@ -11,6 +11,7 @@ cbuffer CameraCB : register(b1)
 	float4 CameraSharpen;
 	float4 CameraBorderColor;
 	float4 CameraBorderScale;
+	float4 CameraRaindrops;
 }
 
 Texture2D<float4> InputTexture : register(t0);

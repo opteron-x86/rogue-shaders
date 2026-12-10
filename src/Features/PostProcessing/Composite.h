@@ -33,9 +33,21 @@ struct Composite : public PostProcessFeature
 		float BloomIntensity;
 		float HasPhysicalFlare;
 		float HasPhysicalLens;
+		float BloomTint[3];
+		float BloomSaturation;
+		float BloomAnamorphicScaleX;
+		float BloomDirtIntensity;
+		float HasHalation;
+		float CompositePadding;
 	};
+	static_assert(sizeof(CompositeCB) == 80);
+	static_assert(offsetof(CompositeCB, FlareTint) == 16);
+	static_assert(offsetof(CompositeCB, BloomRadius) == 32);
+	static_assert(offsetof(CompositeCB, BloomTint) == 48);
+	static_assert(offsetof(CompositeCB, BloomAnamorphicScaleX) == 64);
 	std::unique_ptr<ConstantBuffer> compositeCB = nullptr;
 	std::unique_ptr<ConstantBuffer> emptyWaveCB;
+	winrt::com_ptr<ID3D11SamplerState> linearClampSampler = nullptr;
 
 	// Bit flags for shader permutation selection
 	enum CompositeFlags : uint

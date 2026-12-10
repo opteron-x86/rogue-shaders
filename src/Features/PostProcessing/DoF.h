@@ -16,6 +16,8 @@ struct DoF : public PostProcessFeature
 	struct Settings
 	{
 		bool AutoFocus = true;
+		// Auto Focus: a viewport click while the menu is open moves Focus Point.
+		bool ClickToFocus = true;
 		float TransitionSpeed = 0.5f;
 		float2 FocusCoord = float2(0.5f, 0.5f);
 		float ManualFocusPlane = 0.4f;
@@ -43,6 +45,8 @@ struct DoF : public PostProcessFeature
 		bool targetFocus = false;
 		float targetFocusFocalLength = 50.0f;
 		bool consoleSelection = true;
+		// Oval bokeh squeeze (1 = spherical); Cinematic Camera's lens overrides it while active.
+		float AnamorphicSqueeze = 1.0f;
 	} settings;
 
 	struct alignas(16) DoFCB
@@ -79,8 +83,12 @@ struct DoF : public PostProcessFeature
 		float BokehBladeRoundness;
 		float ProceduralBokehAreaScale;
 		float SensorWidthMM;
+		// packs as HLSL `float2 AnamorphicScale; float2 _pad;`
+		float AnamorphicScaleX;  // sqrt(squeeze): narrows the aperture horizontally
+		float AnamorphicScaleY;  // 1 / sqrt(squeeze): stretches it vertically, preserving area
+		float pad0[2];
 	};
-	static_assert(sizeof(DoFCB) == 128, "DoFCB must match the cbuffer layout in dof.cs.hlsl");
+	static_assert(sizeof(DoFCB) == 144, "DoFCB must match the cbuffer layout in dof.cs.hlsl");
 
 	eastl::unique_ptr<ConstantBuffer> dofCB = nullptr;
 	eastl::unique_ptr<StructuredBuffer> proceduralBokehSamples = nullptr;

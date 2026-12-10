@@ -33,6 +33,9 @@ Texture2DArray<float4> TexPhysicalLens : register(t9);
 
 #ifdef HAS_BLOOM
 Texture2D<float4> TexBloom : register(t1);
+// t17 is reserved by SharedData::DepthTexture; dirt and halation sit on t16 and t18.
+Texture2D<float4> TexBloomDirt : register(t16);
+Texture2D<float4> TexHalation : register(t18);
 #endif
 
 #ifdef HAS_LENS_FLARE
@@ -235,28 +238,80 @@ SamplerState LinearSampler : register(s0);
 SamplerState BloomSampler : register(s1);
 cbuffer CompositeCB : register(b3)
 {
-	float2 OutputSize;
-	float2 FlareSize;
-	float3 FlareTint;
-	float FlareIntensity;
-	float BloomRadius;
-	float BloomIntensity;
+	float2 OutputSize : packoffset(c0.x);
+	float2 FlareSize : packoffset(c0.z);
+	float3 FlareTint : packoffset(c1.x);
+	float FlareIntensity : packoffset(c1.w);
+	float BloomRadius : packoffset(c2.x);
+	float BloomIntensity : packoffset(c2.y);
 #ifdef HAS_PHYSICAL_LENS
-	float HasPhysicalFlare;
-	float HasPhysicalLens;
+	float HasPhysicalFlare : packoffset(c2.z);
+	float HasPhysicalLens : packoffset(c2.w);
 #else
-	float2 CompositePadding;
+	float2 PhysicalLensPadding : packoffset(c2.z);
 #endif
+	float3 BloomTint : packoffset(c3.x);
+	float BloomSaturation : packoffset(c3.w);
+	float BloomAnamorphicScaleX : packoffset(c4.x);
+	float BloomDirtIntensity : packoffset(c4.y);
+	float HasHalation : packoffset(c4.z);
+	float CompositePadding : packoffset(c4.w);
 };
 
 #ifdef HAS_BLOOM
-float3 SampleBloom(float2 uv, float2 pixelSize)
+// Variance-matched 5x3 binomial tent weights (s = r / sqrt(2)) avoid 3-blob horizontal ghosting under anamorphic stretch.
+static const float kBloomAnamorphicWeightsX[5] = { 0.0625, 0.25, 0.375, 0.25, 0.0625 };
+static const float kBloomAnamorphicWeightsY[3] = { 0.25, 0.5, 0.25 };
+
+float3 UpsampleBloom(float2 uv, float2 pixelSize)
 {
+	float2 baseRadius = pixelSize * BloomRadius;
 	float3 result = 0;
-	for (int x = -1; x <= 1; ++x)
-		for (int y = -1; y <= 1; ++y)
-			result += (1 << (!x + !y)) * 0.0625 * TexBloom.SampleLevel(BloomSampler, uv + float2(x, y) * pixelSize * BloomRadius, 0).rgb;
-	return f16tof32(f32tof16(result * BloomIntensity));
+	[branch] if (BloomAnamorphicScaleX <= 1.001)
+	{
+		[unroll] for (int x = -1; x <= 1; ++x)
+			[unroll] for (int y = -1; y <= 1; ++y)
+				result += (1 << (!x + !y)) * 0.0625 * TexBloom.SampleLevel(BloomSampler, uv + float2(x, y) * baseRadius, 0).rgb;
+	}
+	else
+	{
+		float2 stepXY = float2(baseRadius.x * BloomAnamorphicScaleX * 0.70710678, baseRadius.y);
+		[unroll] for (int x = -2; x <= 2; ++x)
+			[unroll] for (int y = -1; y <= 1; ++y)
+				result += (kBloomAnamorphicWeightsX[x + 2] * kBloomAnamorphicWeightsY[y + 1]) * TexBloom.SampleLevel(BloomSampler, uv + float2(x, y) * stepXY, 0).rgb;
+	}
+	return result;
+}
+
+float3 SampleBloom(float2 bloomUV, float2 screenUV, float2 pixelSize, float2 screenDdx, float2 screenDdy)
+{
+	float3 bloom = 0;
+	[branch] if (BloomIntensity > 0.0)
+	{
+		bloom = UpsampleBloom(bloomUV, pixelSize);
+
+		// Linear HDR saturation and tint (no upper clamp > 1.0).
+		if (abs(BloomSaturation - 1.0) > 1e-4) {
+			float luma = Color::RGBToLuminance(bloom);
+			bloom = max(lerp(luma.xxx, bloom, BloomSaturation), 0.0);
+		}
+		bloom *= BloomTint * BloomIntensity;
+
+		// Screen-space lens dirt mask (zero texture fetches when unloaded or DirtIntensity <= 0).
+		[branch] if (BloomDirtIntensity > 0.0)
+		{
+			float3 dirt = TexBloomDirt.SampleGrad(LinearSampler, screenUV, screenDdx, screenDdy).rgb;
+			bloom *= 1.0 + max(dirt, 0.0) * BloomDirtIntensity;
+		}
+	}
+
+	// Physical film halation (pre-exposed linear HDR from CODBloom mips 1-3, independent of bloom tint/dirt).
+	[branch] if (HasHalation > 0.0)
+	{
+		bloom += max(TexHalation.SampleLevel(BloomSampler, bloomUV, 0).rgb, 0.0);
+	}
+
+	return bloom;
 }
 #endif
 
@@ -372,10 +427,13 @@ float4 PSComposite(FullscreenTriangleVSOutput input) :
 	float3 bloomContrib = 0;
 
 #ifdef HAS_BLOOM
+	float2 bloomDdx = ddx(input.TexCoord);
+	float2 bloomDdy = ddy(input.TexCoord);
+	float2 bloomPixelSize = abs(bloomDdx) + abs(bloomDdy);
 #	ifdef HAS_PHYSICAL_LENS
-	bloomContrib += SampleBloom(sceneUV, fwidth(input.TexCoord));
+	bloomContrib += SampleBloom(sceneUV, input.TexCoord, bloomPixelSize, bloomDdx, bloomDdy);
 #	else
-	bloomContrib += SampleBloom(input.TexCoord, fwidth(input.TexCoord));
+	bloomContrib += SampleBloom(input.TexCoord, input.TexCoord, bloomPixelSize, bloomDdx, bloomDdy);
 #	endif
 #endif
 

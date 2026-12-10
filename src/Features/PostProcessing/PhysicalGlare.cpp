@@ -69,7 +69,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	ScratchCount,
 	ScratchOpacity,
 	ScratchLength,
-	ScratchWidth)
+	ScratchWidth,
+	WeatherTearFilmBoost)
 
 void PhysicalGlare::DrawSettings()
 {
@@ -315,6 +316,12 @@ void PhysicalGlare::DrawSettings()
 				"1.0 = default. Smaller = more concentrated glare.\n"
 				"Does not affect aperture physics."));
 
+	ImGui::SeparatorText(T("feature.post_processing.physical_glare.section_weather", "Weather Optics"));
+	ImGui::SliderFloat(T("feature.post_processing.physical_glare.weather_tear_film_boost", "Rain Tear-Film / Wet Boost"), &settings.WeatherTearFilmBoost, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted(T("feature.post_processing.physical_glare.weather_tear_film_boost_desc",
+			"Boosts corneal tear-film breakup in Eye mode and wet-lens scatter in Lens mode during exterior rain, drying smoothly indoors or when looking down. 0 disables weather modulation."));
+
 	ImGui::SeparatorText(T("feature.post_processing.physical_glare.section_quality", "Quality"));
 	{
 		const char* resNames[] = { "128", "256", "512", "1024" };
@@ -380,6 +387,7 @@ void PhysicalGlare::RestoreDefaultSettings()
 void PhysicalGlare::LoadSettings(json& o_json)
 {
 	settings = o_json;
+	settings.WeatherTearFilmBoost = std::isfinite(settings.WeatherTearFilmBoost) ? std::clamp(settings.WeatherTearFilmBoost, 0.f, 1.f) : 0.f;
 }
 
 void PhysicalGlare::SaveSettings(json& o_json)
@@ -612,6 +620,22 @@ PhysicalGlare::Settings PhysicalGlare::GetEffectiveSettings() const
 			effective.FStop = cam->FNumber;
 			effective.ApertureBlades = cam->ApertureBladeCount;
 			effective.ApertureRotation = cam->ApertureBladeRotationDeg;
+		}
+	}
+
+	// Exterior rain/wetness coupling: boosts tear-film breakup in Eye mode (no static
+	// aperture rebuild) and wet-scatter + quantized droplet particulates in Lens mode.
+	if (effective.WeatherTearFilmBoost > 0.f && smoothedWeatherWetness > 0.f) {
+		const float boost = effective.WeatherTearFilmBoost * smoothedWeatherWetness;
+		if (effective.ApertureMode == 1) {
+			effective.TearFilmStrength = std::clamp(effective.TearFilmStrength + boost * (1.f - effective.TearFilmStrength * 0.35f), 0.f, 1.f);
+			effective.TearFilmSpeed = std::clamp(effective.TearFilmSpeed + boost * 1.5f, 0.1f, 8.f);
+			effective.Intensity *= (1.f + boost * 0.35f);
+		} else {
+			effective.Intensity *= (1.f + boost * 0.55f);
+			const float quantizedBoost = std::round(boost * 8.f) / 8.f;
+			effective.DustCount = std::clamp(effective.DustCount + static_cast<int>(std::lround(quantizedBoost * 240.f)), 0, 1000);
+			effective.DustSize = std::clamp(effective.DustSize + quantizedBoost * 1.2f, 0.5f, 5.f);
 		}
 	}
 	return effective;
@@ -943,6 +967,13 @@ void PhysicalGlare::Draw(TextureInfo& inout_tex)
 	}
 
 	state->BeginPerfEvent("Physical Glare");
+
+	{
+		const bool resetWeather = lastWeatherFrame == ~0u || state->frameCount != lastWeatherFrame + 1 || state->ShouldResetHistory();
+		const float targetWetness = settings.WeatherTearFilmBoost > 0.f ? CinematicCamera::SampleExteriorRainWetness().targetExposure : 0.f;
+		smoothedWeatherWetness = CinematicCamera::SmoothWeatherExposure(smoothedWeatherWetness, targetWetness, *globals::game::deltaTime, resetWeather);
+		lastWeatherFrame = state->frameCount;
+	}
 
 	// Cinematic Camera adapter: effective settings carry the unified aperture
 	// while Lens mode is active; saved settings stay untouched.

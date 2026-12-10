@@ -15,6 +15,11 @@
 #include <DirectXTex.h>
 
 #include "I18n/I18n.h"
+#include "IconsTabler.h"
+#include "Menu/Icons/helpers/IconFonts.h"
+#include "Utils/FileSystem.h"
+#include "Utils/UI.h"
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -24,6 +29,7 @@
 #include <fstream>
 #include <imgui_stdlib.h>
 #include <string_view>
+#include <unordered_set>
 
 #define I18N_KEY_PREFIX "feature.post_processing.lut."
 
@@ -45,6 +51,100 @@ namespace
 	std::string GetLowercaseExtension(const std::filesystem::path& path)
 	{
 		return Util::ToLower(path.extension().string());
+	}
+
+	bool IsSupportedLutExtension(const std::filesystem::path& path)
+	{
+		const auto ext = GetLowercaseExtension(path);
+		return ext == ".cube" || ext == ".dds" || ext == ".png" || ext == ".bmp";
+	}
+
+	std::string NormalizeLutPathKey(std::string_view path)
+	{
+		std::string normalized(path);
+		for (char& ch : normalized) {
+			if (ch == '\\')
+				ch = '/';
+			else
+				ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+		}
+		return normalized;
+	}
+
+	bool IsPackArtworkFile(const std::filesystem::path& filePath, const UnifiedPresetCatalog::PackInfo* packInfo)
+	{
+		const std::string stem = Util::ToLower(Util::PathHelpers::ToUtf8(filePath.stem()));
+		if (stem == "logo" || stem == "cover")
+			return true;
+		if (packInfo) {
+			std::error_code ec;
+			if (!packInfo->logoPath.empty() && std::filesystem::equivalent(filePath, packInfo->logoPath, ec))
+				return true;
+			if (!packInfo->coverPath.empty() && std::filesystem::equivalent(filePath, packInfo->coverPath, ec))
+				return true;
+		}
+		return false;
+	}
+
+	void ScanLutDirectory(
+		const std::filesystem::path& rootDir,
+		std::string_view relativePrefix,
+		bool fromActivePack,
+		bool recursive,
+		bool skipArtwork,
+		const UnifiedPresetCatalog::PackInfo* packInfo,
+		std::unordered_set<std::string>& seenKeys,
+		std::vector<LUT::DiscoveredLut>& outEntries)
+	{
+		std::error_code ec;
+		if (rootDir.empty() || !std::filesystem::is_directory(rootDir, ec))
+			return;
+
+		const auto tryAddEntry = [&](const std::filesystem::directory_entry& entry) {
+			std::error_code entryEc;
+			if (!entry.is_regular_file(entryEc))
+				return;
+			const auto& filePath = entry.path();
+			if (Util::PathHelpers::IsHiddenLibraryEntry(filePath.filename()))
+				return;
+			if (!IsSupportedLutExtension(filePath))
+				return;
+			if (skipArtwork && IsPackArtworkFile(filePath, packInfo))
+				return;
+
+			const auto relPath = std::filesystem::relative(filePath, rootDir, entryEc);
+			if (entryEc || relPath.empty())
+				return;
+
+			const std::string displayName = Util::PathHelpers::ToGenericUtf8(relPath);
+			std::string relativePath = relativePrefix.empty() ? displayName : std::format("{}/{}", relativePrefix, displayName);
+			if (!seenKeys.insert(NormalizeLutPathKey(relativePath)).second)
+				return;
+
+			outEntries.push_back(LUT::DiscoveredLut{
+				.relativePath = std::move(relativePath),
+				.displayName = displayName,
+				.fromActivePack = fromActivePack,
+			});
+		};
+
+		if (recursive) {
+			std::filesystem::recursive_directory_iterator it(rootDir, std::filesystem::directory_options::skip_permission_denied, ec);
+			std::filesystem::recursive_directory_iterator end;
+			for (; !ec && it != end; it.increment(ec)) {
+				std::error_code dirEc;
+				if (it->is_directory(dirEc) && Util::PathHelpers::IsHiddenLibraryEntry(it->path().filename())) {
+					it.disable_recursion_pending();
+					continue;
+				}
+				tryAddEntry(*it);
+			}
+		} else {
+			std::filesystem::directory_iterator it(rootDir, std::filesystem::directory_options::skip_permission_denied, ec);
+			std::filesystem::directory_iterator end;
+			for (; !ec && it != end; it.increment(ec))
+				tryAddEntry(*it);
+		}
 	}
 
 	std::string_view TrimAsciiWhitespace(std::string_view s)
@@ -381,9 +481,166 @@ int LUT::ResolveEffectiveLutType(const LutResource& res) const
 	return res.lutType;
 }
 
+void LUT::RefreshDiscoveredLuts()
+{
+	auto& catalog = UnifiedPresetCatalog::GetSingleton();
+	lutCatalogPackId = catalog.GetActivePackId();
+	lutCatalogScanned = true;
+	discoveredLuts.clear();
+
+	std::unordered_set<std::string> seenKeys;
+
+	const auto packRoot = catalog.GetActivePackRoot();
+	if (!packRoot.empty()) {
+		const auto* packInfo = catalog.FindPack(lutCatalogPackId);
+		ScanLutDirectory(packRoot / "LUTs", "LUTs", true, true, false, packInfo, seenKeys, discoveredLuts);
+		ScanLutDirectory(packRoot, "", true, false, true, packInfo, seenKeys, discoveredLuts);
+	}
+
+	ScanLutDirectory(
+		Util::PathHelpers::GetCommunityShaderPath() / "LUTs",
+		"Data/SKSE/Plugins/CommunityShaders/LUTs",
+		false,
+		true,
+		false,
+		nullptr,
+		seenKeys,
+		discoveredLuts);
+
+	std::ranges::sort(discoveredLuts, [](const DiscoveredLut& a, const DiscoveredLut& b) {
+		if (a.fromActivePack != b.fromActivePack)
+			return a.fromActivePack;
+		const std::string aName = NormalizeLutPathKey(a.displayName);
+		const std::string bName = NormalizeLutPathKey(b.displayName);
+		if (aName != bName)
+			return aName < bName;
+		return NormalizeLutPathKey(a.relativePath) < NormalizeLutPathKey(b.relativePath);
+	});
+}
+
+const std::vector<LUT::DiscoveredLut>& LUT::GetDiscoveredLuts()
+{
+	const auto& activePackId = UnifiedPresetCatalog::GetSingleton().GetActivePackId();
+	if (!lutCatalogScanned || lutCatalogPackId != activePackId)
+		RefreshDiscoveredLuts();
+	return discoveredLuts;
+}
+
+bool LUT::DrawLutPicker(std::string_view currentPath, bool disabled, const char* disabledTooltip)
+{
+	const auto& luts = GetDiscoveredLuts();
+	const std::string_view effectivePath = !currentPath.empty() ? currentPath : std::string_view(tempPath);
+	const std::string normalizedEffective = NormalizeLutPathKey(effectivePath);
+
+	std::string previewText;
+	for (const auto& entry : luts) {
+		if (NormalizeLutPathKey(entry.relativePath) == normalizedEffective) {
+			previewText = entry.displayName;
+			break;
+		}
+	}
+	if (previewText.empty()) {
+		if (!effectivePath.empty()) {
+			const auto fileName = Util::PathHelpers::FromUtf8(effectivePath).filename();
+			previewText = fileName.empty() ? std::string(effectivePath) : Util::PathHelpers::ToUtf8(fileName);
+		} else if (luts.empty()) {
+			previewText = T(TKEY("lut_picker_empty"), "No LUT files found");
+		} else {
+			previewText = T(TKEY("lut_picker_placeholder"), "Select a LUT...");
+		}
+	}
+
+	const float spacing = ImGui::GetStyle().ItemInnerSpacing.x;
+	const float refreshWidth = Util::IconButtonSize();
+	const float comboWidth = std::max(ImGui::CalcItemWidth() - refreshWidth - spacing, ImGui::GetFrameHeight() * 4.f);
+
+	bool picked = false;
+	ImGui::BeginDisabled(disabled);
+	ImGui::SetNextItemWidth(comboWidth);
+	if (ImGui::BeginCombo("##LutFilePicker", previewText.c_str(), ImGuiComboFlags_HeightLarge)) {
+		if (ImGui::IsWindowAppearing())
+			lutPickerSearch.clear();
+
+		if (luts.empty()) {
+			ImGui::PushStyleColor(ImGuiCol_Text, Util::Colors::GetDisabled());
+			ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24.f);
+			ImGui::TextUnformatted(T(TKEY("lut_picker_no_files_hint"),
+				"Place .cube, .dds, .png or .bmp files in Data/SKSE/Plugins/CommunityShaders/LUTs/ or the active preset pack's LUTs/ folder."));
+			ImGui::PopTextWrapPos();
+			ImGui::PopStyleColor();
+		} else {
+			if (luts.size() > 6) {
+				ImGui::SetNextItemWidth(-FLT_MIN);
+				ImGui::InputTextWithHint("##LutPickerSearch", T(TKEY("lut_picker_search"), "Filter LUTs..."), &lutPickerSearch);
+				ImGui::Separator();
+			}
+
+			const std::string query = NormalizeLutPathKey(lutPickerSearch);
+			const auto matchesFilter = [&](const DiscoveredLut& entry) {
+				if (query.empty())
+					return true;
+				return NormalizeLutPathKey(entry.displayName).contains(query) ||
+				       NormalizeLutPathKey(entry.relativePath).contains(query);
+			};
+
+			auto drawGroup = [&](bool fromPack, const char* header) {
+				bool headerDrawn = false;
+				for (const auto& entry : luts) {
+					if (entry.fromActivePack != fromPack || !matchesFilter(entry))
+						continue;
+					if (!headerDrawn) {
+						ImGui::SeparatorText(header);
+						headerDrawn = true;
+					}
+					ImGui::PushID(entry.relativePath.c_str());
+					const bool selected = !normalizedEffective.empty() && NormalizeLutPathKey(entry.relativePath) == normalizedEffective;
+					if (Util::Selectable(entry.displayName.c_str(), selected)) {
+						tempPath = entry.relativePath;
+						picked = true;
+					}
+					if (selected)
+						ImGui::SetItemDefaultFocus();
+					if (auto _tt = Util::HoverTooltipWrapper())
+						ImGui::TextUnformatted(entry.relativePath.c_str());
+					ImGui::PopID();
+				}
+				return headerDrawn;
+			};
+
+			const bool drewPack = drawGroup(true, T(TKEY("lut_picker_group_active_pack"), "Active Preset Pack"));
+			const bool drewGlobal = drawGroup(false, T(TKEY("lut_picker_group_global"), "Community Shaders LUTs"));
+			if (!drewPack && !drewGlobal)
+				ImGui::TextDisabled("%s", T(TKEY("lut_picker_no_matches"), "No matching LUTs."));
+		}
+		ImGui::EndCombo();
+	}
+	ImGui::EndDisabled();
+	if (disabled && disabledTooltip)
+		Util::AddTooltip(disabledTooltip, Util::kTooltipWhenDisabled);
+
+	ImGui::SameLine(0.f, spacing);
+	if (Util::IconButton("##LutPickerRefresh", Icons::TI(ICON_TI_REFRESH),
+			T(TKEY("lut_picker_refresh_tooltip"), "Rescan LUT folders for .cube, .dds, .png and .bmp files."))) {
+		RefreshDiscoveredLuts();
+	}
+
+	ImGui::SameLine(0.f, spacing);
+	ImGui::AlignTextToFramePadding();
+	ImGui::TextUnformatted(T(TKEY("lut_file_picker"), "LUT File"));
+
+	return picked;
+}
+
 void LUT::DrawSettings()
 {
 	ImGui::SeparatorText(T(TKEY("section_texture"), "Texture"));
+	if (!CustomSceneControls::DrawLutScenePicker(*this)) {
+		if (DrawLutPicker(activePathA)) {
+			ReadTexture(tempPath);
+			CustomSceneControls::RecordLutBaselineEdit(*this);
+		}
+	}
+
 	ImGui::InputText(T(TKEY("lut_texture_path"), "LUT Texture Path"), &tempPath);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextUnformatted(T(TKEY("relative_path_starts_from_game_executable_directory_supports"),

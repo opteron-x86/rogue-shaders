@@ -5,6 +5,9 @@ struct LUT;
 /// Scene authoring for settings whose feature UI the widget interceptor cannot bind.
 namespace CustomSceneControls
 {
+	/** @brief Draws the LUT file picker dropdown for the armed scene context, immediately applying selections. @return false when no scene is armed. */
+	bool DrawLutScenePicker(LUT& lut);
+
 	/** @brief Draws LUT Load/Clear for the armed scene context. @return false when no scene is armed, so the feature draws its own controls. */
 	bool DrawLutSceneControls(LUT& lut);
 

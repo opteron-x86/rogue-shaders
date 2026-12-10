@@ -53,6 +53,8 @@ cbuffer ColorCB : register(COLOR_GRADING_CB)
 	float4 fade;       // color
 	float4 tint;       // color
 
+	float4 skinProtectionParams;  // .x = strength, .y = hue centre (rad), .z = hue half-width (rad), .w = relative chroma limit
+
 	uint logType;
 	uint skipLDR;
 	uint skipLUT;

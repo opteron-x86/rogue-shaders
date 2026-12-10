@@ -97,6 +97,9 @@ struct PhysicalGlare : public PostProcessFeature
 		float ScratchOpacity = 0.31f;
 		float ScratchLength = 0.79f;
 		float ScratchWidth = 2.f;
+
+		// --- Weather optics ---
+		float WeatherTearFilmBoost = 0.f;  // Opt-in rain/wetness boost to tear-film & wet-scatter response [0..1]
 	} settings;
 
 	struct alignas(16) GlareCB
@@ -260,6 +263,8 @@ struct PhysicalGlare : public PostProcessFeature
 	bool psfDirty = true;
 	bool apertureDirty = true;
 	float tearFilmTimeAccum = 0.f;
+	float smoothedWeatherWetness = 0.f;
+	unsigned lastWeatherFrame = ~0u;
 
 	uint currentFFTResolution = 0;
 	std::chrono::steady_clock::time_point nextTargetAttempt{};

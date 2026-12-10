@@ -182,6 +182,10 @@ cbuffer DoFCB : register(b1)
 	float BokehBladeRoundness;
 	float ProceduralBokehAreaScale;
 	float SensorWidthMM;
+	// Anamorphic aperture scale: (sqrt(squeeze), 1 / sqrt(squeeze)). Area preserving, so the
+	// gather normalisation is unchanged; (1, 1) for a spherical lens. Mirrors DoF::DoFCB.
+	float2 AnamorphicScale;
+	float2 _AnamorphicPad;
 };
 
 // One CoC tile covers exactly one gather thread group: 8x8 half res pixels == 16x16 full res pixels.
@@ -285,6 +289,13 @@ float3 AccentuateWhites(float3 fragment)
 
 // returns 2 vectors, (x,y) are up vector, (z,w) are right vector.
 // In: pixelVector which is the current pixel converted into a vector where (0,0) is the center of the screen.
+// Squeezes an aperture-space offset into the vertically elongated oval of an anamorphic lens.
+// Applied after the blade rotation: the squeeze belongs to the lens, not the iris.
+float2 ApplyAnamorphicSqueeze(float2 pointOffset)
+{
+	return pointOffset * AnamorphicScale;
+}
+
 float2 ApplyPetzvalMorph(float2 pointOffset, float2 texcoord)
 {
 	float2 centeredUV = texcoord;
@@ -689,7 +700,7 @@ AdaptiveBokehSample GetAdaptiveBokehSample(uint sampleIndex, float2 rotation)
 	}
 
 	// Convolution is evaluated as gather, so the aperture sample is reflected around its centre.
-	sample.offset = RotateBokehOffset(-sample.offset, rotation);
+	sample.offset = ApplyAnamorphicSqueeze(RotateBokehOffset(-sample.offset, rotation));
 	return sample;
 }
 
@@ -916,7 +927,7 @@ void AccumulateNearGatherSample(
 			// shapeLuma is in Alpha
 			if (useShape)
 				shapeTap = GetShapeTap(angle, shapeRingDistance);
-			pointOffset = ApplyPetzvalMorph(pointOffset, texcoord);
+			pointOffset = ApplyPetzvalMorph(ApplyAnamorphicSqueeze(pointOffset), texcoord);
 			float2 tapCoords = float2(texcoord + (pointOffset * currentRingRadiusCoords));
 			float sampleRadius = TexCoCHalf.SampleLevel(LinearSampler, tapCoords, 0).r;
 			float4 tap = 0;
@@ -984,7 +995,7 @@ void AccumulateNearGatherSample(
 			// shapeLuma is in Alpha
 			if (useShape)
 				shapeTap = GetShapeTap(angle, shapeRingDistance);
-			pointOffset = ApplyPetzvalMorph(pointOffset, texcoord);
+			pointOffset = ApplyPetzvalMorph(ApplyAnamorphicSqueeze(pointOffset), texcoord);
 			float2 tapCoords = float2(texcoord + (pointOffset * currentRingRadiusCoords));
 			float sampleWeight = weight * (shapeTap.a > 0.01 ? 1.0f : 0.0f);
 			if (sampleWeight > 0) {

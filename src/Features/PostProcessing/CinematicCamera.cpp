@@ -1,10 +1,15 @@
 #include "CinematicCamera.h"
 
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
+#include "Features/PhysicalSky.h"
+#include "Features/SkySync.h"
+#include "Features/WetnessEffects.h"
 #include "I18n/I18n.h"
+#include "Menu.h"
 #include "PhysicalLens.h"
 #include "Util.h"
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 
@@ -23,14 +28,16 @@ namespace CinematicCamera
 		FNumber,
 		ApertureBladeCount,
 		ApertureBladeRotationDeg,
-		ApertureRoundness)
+		ApertureRoundness,
+		AnamorphicSqueeze)
 
 	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 		CinematicCamera::FocusSettings,
 		Mode,
 		ManualDistanceM,
 		ScreenPointUV,
-		TransitionSpeed)
+		TransitionSpeed,
+		ClickToFocus)
 
 	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 		CinematicCamera::ExposureSettings,
@@ -56,6 +63,248 @@ namespace CinematicCamera
 	// FOV comparisons use a small epsilon so float round-trips through the
 	// game never look like an external takeover.
 	constexpr float kFovEpsilon = 1e-3f;
+
+	bool PollViewportClick(float2& a_uv)
+	{
+		// Same visibility and capture rules as Effects11's EffectManager::UpdateCursorData:
+		// the cursor is only on screen while the menu is open, and clicks over any ImGui
+		// window belong to that window.
+		const auto* menu = globals::menu;
+		if (!menu || !menu->IsOpen() || !ImGui::GetCurrentContext() || SceneWidgetInterceptor::IsArmed())
+			return false;
+
+		const auto& io = ImGui::GetIO();
+		if (io.WantCaptureMouse || !io.MouseClicked[0] || io.DisplaySize.x <= 0.0f || io.DisplaySize.y <= 0.0f)
+			return false;
+		if (!std::isfinite(io.MousePos.x) || !std::isfinite(io.MousePos.y))
+			return false;
+
+		a_uv = float2(std::clamp(io.MousePos.x / io.DisplaySize.x, 0.0f, 1.0f),
+			std::clamp(io.MousePos.y / io.DisplaySize.y, 0.0f, 1.0f));
+		return true;
+	}
+
+	namespace
+	{
+		float SmoothStepScalar(float a_edge0, float a_edge1, float a_x)
+		{
+			if (a_edge1 <= a_edge0)
+				return a_x >= a_edge1 ? 1.0f : 0.0f;
+			const float t = std::clamp((a_x - a_edge0) / (a_edge1 - a_edge0), 0.0f, 1.0f);
+			return t * t * (3.0f - 2.0f * t);
+		}
+
+		float LinearStepScalar(float a_edge0, float a_edge1, float a_x)
+		{
+			if (a_edge1 <= a_edge0)
+				return a_x >= a_edge1 ? 1.0f : 0.0f;
+			return std::clamp((a_x - a_edge0) / (a_edge1 - a_edge0), 0.0f, 1.0f);
+		}
+
+		float3 GetCameraForwardWorld()
+		{
+			const auto invViewT = globals::game::frameBufferCached.GetCameraViewInverse().Transpose();
+			float3 fwd = { invViewT._31, invViewT._32, invViewT._33 };
+			const float lenSq = fwd.x * fwd.x + fwd.y * fwd.y + fwd.z * fwd.z;
+			if (!std::isfinite(lenSq) || lenSq <= 1e-8f)
+				return { 0.0f, 1.0f, 0.0f };
+			const float invLen = 1.0f / std::sqrt(lenSq);
+			return { fwd.x * invLen, fwd.y * invLen, fwd.z * invLen };
+		}
+
+		// Mirrors PhysSky::TrLutUv in features/Physical Sky/Shaders/PhysicalSky/Common.hlsli.
+		float2 ComputePhysicalSkyTrLutUV(float a_radius, float a_cosSunZenith, float a_rPlanet, float a_rAtmosphere)
+		{
+			const float rPlanet = std::max(a_rPlanet, 1.0f);
+			const float rAtmosphere = std::max(a_rAtmosphere, rPlanet + 1.0f);
+			const float r = std::clamp(a_radius, rPlanet, rAtmosphere);
+			const float atmHorizon = std::sqrt((rAtmosphere - rPlanet) * (rAtmosphere + rPlanet));
+			const float localHorizon = std::sqrt(std::max(0.0f, (r - rPlanet) * (r + rPlanet)));
+			const float mu = std::max(a_cosSunZenith, -localHorizon / r);
+			const float rMu = r * mu;
+			const float dist = std::max(0.0f, std::sqrt(std::max(0.0f, rMu * rMu + (rAtmosphere - r) * (rAtmosphere + r))) - rMu);
+			const float nearest = rAtmosphere - r;
+			const float farthest = localHorizon + atmHorizon;
+			const float uUnit = std::clamp((dist - nearest) / std::max(farthest - nearest, 1.0f), 0.0f, 1.0f);
+			const float vUnit = std::clamp(localHorizon / std::max(atmHorizon, 1.0f), 0.0f, 1.0f);
+			constexpr float texelX = 1.0f / static_cast<float>(PhysicalSky::kTrLutW);
+			constexpr float texelY = 1.0f / static_cast<float>(PhysicalSky::kTrLutH);
+			return {
+				0.5f * texelX + uUnit * (1.0f - texelX),
+				0.5f * texelY + vUnit * (1.0f - texelY)
+			};
+		}
+	}
+
+	WeatherOpticalState SampleExteriorRainWetness()
+	{
+		WeatherOpticalState out{};
+		const float3 camForward = GetCameraForwardWorld();
+		out.cameraPitchSin = std::clamp(camForward.z, -1.0f, 1.0f);
+
+		if (Util::IsInterior())
+			return out;
+
+		auto* sky = globals::game::sky;
+		if (!sky || sky->mode.get() != RE::Sky::Mode::kFull)
+			return out;
+
+		out.exterior = true;
+
+		float rawRain = 0.0f;
+		float rawWetness = 0.0f;
+		const auto& wetnessEffects = globals::features::wetnessEffects;
+		if (wetnessEffects.loaded && wetnessEffects.settings.EnableWetnessEffects) {
+			const auto wetData = wetnessEffects.GetCommonBufferData();
+			rawRain = std::isfinite(wetData.Raining) ? std::clamp(wetData.Raining, 0.0f, 1.0f) : 0.0f;
+			rawWetness = std::isfinite(wetData.Wetness) ? std::clamp(wetData.Wetness, 0.0f, 1.0f) : 0.0f;
+		} else if (auto* precip = sky->precip) {
+			// Fallback when WetnessEffects is disabled: mirror Sky::IsRaining() fade thresholds.
+			float currentRaining = 0.0f;
+			float lastRaining = 0.0f;
+			if (precip->currentPrecip && sky->currentWeather)
+				currentRaining = WetnessEffects::GetRainIntensity(precip->currentPrecip, sky->currentWeather);
+			if (precip->lastPrecip && sky->lastWeather)
+				lastRaining = WetnessEffects::GetRainIntensity(precip->lastPrecip, sky->lastWeather);
+
+			float currentWeight = 0.0f;
+			if (sky->currentWeather && sky->currentWeather->data.flags.any(RE::TESWeather::WeatherDataFlag::kRainy)) {
+				const float fadeIn = sky->currentWeather->data.precipitationBeginFadeIn * (1.0f / 255.0f);
+				currentWeight = LinearStepScalar(fadeIn, 1.0f, sky->currentWeatherPct);
+			}
+			float lastWeight = 0.0f;
+			if (sky->lastWeather && sky->lastWeather->data.flags.any(RE::TESWeather::WeatherDataFlag::kRainy)) {
+				const float fadeOut = sky->lastWeather->data.precipitationEndFadeOut * (1.0f / 255.0f);
+				lastWeight = 1.0f - LinearStepScalar(0.0f, fadeOut, sky->currentWeatherPct);
+			}
+			rawRain = std::clamp(currentRaining * currentWeight + lastRaining * lastWeight, 0.0f, 1.0f);
+			rawWetness = rawRain;
+		}
+
+		out.rainIntensity = rawRain;
+		out.wetness = rawWetness;
+
+		// Looking down shields the front lens element from falling rain; level catches
+		// wind-driven spray and looking up takes full precipitation exposure.
+		const float upwardWeight = SmoothStepScalar(-0.55f, 0.35f, out.cameraPitchSin);
+		const float downwardDryMask = SmoothStepScalar(-0.75f, -0.30f, out.cameraPitchSin);
+		const float precipitationDrive = rawRain > 1e-3f ? std::max(rawRain, rawWetness * 0.35f) : 0.0f;
+		out.targetExposure = std::clamp(precipitationDrive * (0.30f + 0.70f * upwardWeight) * downwardDryMask, 0.0f, 1.0f);
+		return out;
+	}
+
+	float SmoothWeatherExposure(float a_current, float a_target, float a_dt, bool a_reset)
+	{
+		const float clampedTarget = std::isfinite(a_target) ? std::clamp(a_target, 0.0f, 1.0f) : 0.0f;
+		if (a_reset || !std::isfinite(a_current))
+			return clampedTarget;
+
+		const float dt = std::clamp(a_dt, 0.0f, 0.25f);
+		// Build up wetting over ~2.5 s in rain; dry cleanly over ~3.5 s indoors or when looking down.
+		const float tau = clampedTarget > a_current ? 2.5f : 3.5f;
+		const float alpha = 1.0f - std::exp(-dt / tau);
+		float next = a_current + (clampedTarget - a_current) * alpha;
+		if (clampedTarget <= 0.0f && next < 1e-4f)
+			next = 0.0f;
+		return std::clamp(next, 0.0f, 1.0f);
+	}
+
+	SunOpticalState SampleSunOpticalState(float a_offscreenMargin)
+	{
+		SunOpticalState out{};
+		if (Util::IsInterior())
+			return out;
+
+		auto* sky = globals::game::sky;
+		if (!sky || sky->mode.get() != RE::Sky::Mode::kFull || !sky->sun || !sky->sun->root || !sky->root)
+			return out;
+
+		const float sunVis = Util::GetSunVisibility(sky->sun);
+		if (sunVis <= 1e-4f)
+			return out;
+
+		const auto rawDir = globals::features::skySync.GetCelestialDirection(sky, SkySync::Caster::Sun);
+		const float dirLenSq = rawDir.x * rawDir.x + rawDir.y * rawDir.y + rawDir.z * rawDir.z;
+		if (!std::isfinite(dirLenSq) || dirLenSq <= 1e-8f)
+			return out;
+		const float invDirLen = 1.0f / std::sqrt(dirLenSq);
+		out.sunDir = { rawDir.x * invDirLen, rawDir.y * invDirLen, rawDir.z * invDirLen };
+
+		const float3 camForward = GetCameraForwardWorld();
+		out.forwardDot = std::clamp(
+			camForward.x * out.sunDir.x + camForward.y * out.sunDir.y + camForward.z * out.sunDir.z,
+			-1.0f, 1.0f);
+
+		// Compute horizon & weather attenuation before screen projection so PhysicalLens can also
+		// consume forward-hemisphere visibility even when the sun is near/past the border.
+		const auto& physSky = globals::features::physicalSky;
+		const bool physSkyRendering = physSky.IsRendering();
+		float horizonVis = SmoothStepScalar(-0.02f, 0.08f, out.sunDir.z);
+		if (physSkyRendering) {
+			const float rPlanet = std::max(physSky.cbData.rPlanet, 1.0f);
+			const float obsRadius = std::max(physSky.cbData.zCameraPlanet, rPlanet);
+			const float sinHorizon = std::clamp(rPlanet / obsRadius, 0.0f, 1.0f);
+			const float cosHorizon = -std::sqrt(std::max(0.0f, 1.0f - sinHorizon * sinHorizon));
+			const float discWidth = std::max(std::sin(physSky.cbData.diskAngularRadius.x) * sinHorizon, 0.005f);
+			horizonVis = SmoothStepScalar(-discWidth, discWidth * 2.5f, out.sunDir.z - cosHorizon);
+
+			if (physSky.texTrLut && physSky.texTrLut->srv) {
+				out.trLutUV = ComputePhysicalSkyTrLutUV(obsRadius, out.sunDir.z, rPlanet, physSky.cbData.rAtmosphere);
+				out.hasTrLut = true;
+			}
+			out.hasVolClouds = physSky.VolumetricCloudsEnabled() && physSky.texVolTr && physSky.texVolTr->srv;
+
+			// Preserve solar working-gamut chromaticity from PhysicalSky while normalizing peak luminance.
+			const float3 sc = physSky.cbData.sunlightColor;
+			const float maxComp = std::max({ sc.x, sc.y, sc.z, 0.0f });
+			if (std::isfinite(maxComp) && maxComp > 1e-4f)
+				out.color = { std::max(sc.x, 0.0f) / maxComp, std::max(sc.y, 0.0f) / maxComp, std::max(sc.z, 0.0f) / maxComp };
+		}
+
+		// Attenuate smoothly under overcast / rainy weather when volumetric clouds are not active
+		// (volumetric cloud occlusion is sampled directly from TexVolTr on the GPU when active).
+		float weatherAtten = 1.0f;
+		if (!out.hasVolClouds) {
+			float sunGlare = 1.0f;
+			if (sky->currentWeather || sky->lastWeather) {
+				const float pct = std::clamp(sky->currentWeatherPct, 0.0f, 1.0f);
+				const float curGlare = sky->currentWeather ? (sky->currentWeather->data.sunGlare * (1.0f / 255.0f)) : 0.0f;
+				const float lastGlare = sky->lastWeather ? (sky->lastWeather->data.sunGlare * (1.0f / 255.0f)) : curGlare;
+				sunGlare = std::lerp(lastGlare, curGlare, pct);
+			}
+			// Many clear weather mods author sunGlare in 0.25..1.0; keep full strength above 0.35
+			// and fade smoothly toward zero in heavily overcast/stormy weather.
+			weatherAtten = SmoothStepScalar(0.02f, 0.35f, sunGlare);
+		}
+		const auto weather = SampleExteriorRainWetness();
+		weatherAtten *= (1.0f - 0.85f * weather.rainIntensity);
+
+		out.visibility = std::clamp(sunVis * horizonVis * weatherAtten, 0.0f, 1.0f);
+		if (out.visibility <= 1e-4f)
+			return out;
+
+		const auto viewProj = globals::game::frameBufferCached.GetCameraViewProjUnjittered().Transpose();
+		const auto clip = DirectX::SimpleMath::Vector4::Transform(
+			DirectX::SimpleMath::Vector4(out.sunDir.x, out.sunDir.y, out.sunDir.z, 0.0f), viewProj);
+		if (!std::isfinite(clip.x) || !std::isfinite(clip.y) || !std::isfinite(clip.w) || clip.w <= 1e-3f)
+			return out;
+
+		const float ndcX = clip.x / clip.w;
+		const float ndcY = clip.y / clip.w;
+		if (!std::isfinite(ndcX) || !std::isfinite(ndcY))
+			return out;
+
+		const float margin = std::max(a_offscreenMargin, 1.05f);
+		const float maxAxis = std::max(std::abs(ndcX), std::abs(ndcY));
+		if (maxAxis >= margin)
+			return out;
+
+		out.ndc = { ndcX, ndcY };
+		out.uv = { ndcX * 0.5f + 0.5f, 0.5f - ndcY * 0.5f };
+		out.offscreenFade = 1.0f - SmoothStepScalar(0.95f, margin, maxAxis);
+		out.valid = out.offscreenFade > 1e-4f;
+		return out;
+	}
 
 	/////////////////////////////////////////////////////////////////////////////////
 	// FocusResolver
@@ -248,6 +497,7 @@ namespace CinematicCamera
 		lens.ApertureBladeCount = std::clamp(lens.ApertureBladeCount, 4, 10);
 		lens.ApertureBladeRotationDeg = std::clamp(lens.ApertureBladeRotationDeg, 0.0f, 360.0f);
 		lens.ApertureRoundness = std::clamp(lens.ApertureRoundness, 0.0f, 1.0f);
+		lens.AnamorphicSqueeze = SanitizeAnamorphicSqueeze(lens.AnamorphicSqueeze);
 
 		auto& focus = settings.Focus;
 		focus.Mode = std::clamp(focus.Mode, (int)FocusMode::Manual, (int)FocusMode::Target);
@@ -301,6 +551,7 @@ namespace CinematicCamera
 		s.ApertureBladeRotationDeg = lens.ApertureBladeRotationDeg;
 		s.ApertureRoundness = lens.ApertureRoundness;
 		s.EntrancePupilMM = lens.FocalLengthMM / std::max(lens.FNumber, 0.1f);
+		s.AnamorphicSqueeze = SanitizeAnamorphicSqueeze(lens.AnamorphicSqueeze);
 
 		s.Mode = (FocusMode)focus.Mode;
 		s.ManualDistanceM = focus.ManualDistanceM;
@@ -340,6 +591,14 @@ namespace CinematicCamera
 		}
 
 		const bool resumed = fovState != FovState::Applied && fovState != FovState::ExternallyModified;
+
+		// Click-to-focus: a viewport click moves the Screen Point focus before the
+		// state is published, so every adapter sees the new point this frame.
+		if (settings.Focus.ClickToFocus && (FocusMode)settings.Focus.Mode == FocusMode::ScreenPoint) {
+			float2 clicked;
+			if (PollViewportClick(clicked))
+				settings.Focus.ScreenPointUV = clicked;
+		}
 
 		PhysicalCameraState s = BuildState(viewportAspect);
 		if (s.Valid) {
@@ -510,6 +769,13 @@ namespace CinematicCamera
 			ImGui::SliderFloat(T("feature.post_processing.cinematic_camera.aperture_roundness", "Aperture Roundness"), &lens.ApertureRoundness, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 			ImGui::TreePop();
 		}
+		ImGui::SliderFloat(T("feature.post_processing.cinematic_camera.anamorphic_squeeze", "Anamorphic Squeeze"), &lens.AnamorphicSqueeze, kMinAnamorphicSqueeze, kMaxAnamorphicSqueeze, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextUnformatted(T("feature.post_processing.cinematic_camera.anamorphic_squeeze_desc",
+				"Horizontal squeeze of the lens. 1 is a spherical lens; 0.75 matches a 1.33x and 0.5 a 2x anamorphic. "
+				"Drives oval bokeh in Depth of Field, the vignette shape, and horizontally stretched lens flare ghosts, halos and bloom."));
+		if (lens.AnamorphicSqueeze < 0.999f)
+			ImGui::TextDisabled(T("feature.post_processing.cinematic_camera.anamorphic_readout", "Desqueeze: %.2fx"), 1.0f / std::max(lens.AnamorphicSqueeze, kMinAnamorphicSqueeze));
 
 		if (const auto* state = GetState()) {
 			ImGui::TextDisabled(T("feature.post_processing.cinematic_camera.fov_readout", "FOV: %.2f° H / %.2f° V"),
@@ -545,6 +811,11 @@ namespace CinematicCamera
 			if (Util::Button(T("feature.post_processing.cinematic_camera.center_focus_point", "Center Focus Point")))
 				focus.ScreenPointUV = float2(0.5f, 0.5f);
 			ImGui::EndDisabled();
+			ImGui::Checkbox(T("feature.post_processing.cinematic_camera.click_to_focus", "Click to Focus"), &focus.ClickToFocus);
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::TextUnformatted(T("feature.post_processing.cinematic_camera.click_to_focus_desc", "While this menu is open, left-click anywhere in the scene outside the menu windows to move the focus point there."));
+			if (focus.ClickToFocus)
+				Util::SettingHint(T("feature.post_processing.cinematic_camera.click_to_focus_hint", "Click the scene outside the menu to focus on that point."), false);
 		}
 		ImGui::SliderFloat(T("feature.post_processing.cinematic_camera.transition_speed", "Transition Speed"), &focus.TransitionSpeed, 0.1f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper())

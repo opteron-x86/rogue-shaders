@@ -1,13 +1,16 @@
 #include "LensFlare.h"
 
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
+#include "Features/PhysicalSky.h"
 #include "Features/PostProcessing.h"
+#include "Features/ReverseZ.h"
 #include "I18n/I18n.h"
 #include "Menu/MenuIcons.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "Util.h"
 #include "Utils/DebugView.h"
+#include "Utils/UI.h"
 
 namespace
 {
@@ -36,6 +39,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	FStop,
 	ApertureBlades,
 	ApertureRotation,
+	AnamorphicSqueeze,
 	HaloStrength,
 	HaloRadius,
 	HaloWidth,
@@ -43,6 +47,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	HaloChromaShift,
 	Tint,
 	GLocalMask,
+	EnableSunCoupling,
+	SunFlareCoupling,
 	Ghosts)
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
@@ -78,8 +84,29 @@ void LensFlare::DrawSettings()
 	ImGui::SliderFloat(T("feature.post_processing.lens_flare.threshold_range", "Threshold Range"), &settings.ThresholdRange, 0.01f, 5.0f, "%.3f");
 	tooltip(T("feature.post_processing.lens_flare.tooltip_threshold_range", "Fade range for the threshold cutoff"));
 
+	const auto* cam = owner ? owner->GetActivePhysicalCameraState() : nullptr;
+
 	// Ghost Settings
 	ImGui::SeparatorText(T("feature.post_processing.lens_flare.ghost_settings", "Ghost Settings"));
+
+	if (cam)
+		DrawCameraControlledNote();
+
+	{
+		float anamorphicSqueeze = settings.AnamorphicSqueeze;
+		if (cam)
+			anamorphicSqueeze = cam->AnamorphicSqueeze;
+		ImGui::BeginDisabled(cam != nullptr);
+		{
+			const SceneWidgetInterceptor::ProxyScope proxy(&settings.AnamorphicSqueeze, 1.0f);
+			ImGui::SliderFloat(T("feature.post_processing.lens_flare.anamorphic_squeeze", "Anamorphic Squeeze"), &anamorphicSqueeze, 0.25f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		}
+		ImGui::EndDisabled();
+		if (!cam && !SceneWidgetInterceptor::IsArmed())
+			settings.AnamorphicSqueeze = anamorphicSqueeze;
+		tooltip(T("feature.post_processing.lens_flare.tooltip_anamorphic_squeeze",
+			"Stretches lens flare ghosts and halo horizontally to match an anamorphic lens. 1 is spherical; 0.5 matches a 2x anamorphic. Follows Cinematic Camera while it is active."));
+	}
 
 	{
 		const char* modeNames[] = {
@@ -97,8 +124,6 @@ void LensFlare::DrawSettings()
 	if (settings.GhostModeInt == static_cast<int>(GhostMode::Quality) || settings.GhostModeInt == static_cast<int>(GhostMode::Ultra)) {
 		// Procedural aperture settings. The Cinematic Camera owns the physical
 		// aperture while active; show the effective values read-only.
-		const auto* cam = owner ? owner->GetActivePhysicalCameraState() : nullptr;
-
 		int apertureBlades = settings.ApertureBlades;
 		if (cam)
 			apertureBlades = cam->ApertureBladeCount;
@@ -109,8 +134,6 @@ void LensFlare::DrawSettings()
 		if (cam)
 			apertureRotation = cam->ApertureBladeRotationDeg;
 
-		if (cam)
-			DrawCameraControlledNote();
 		ImGui::BeginDisabled(cam != nullptr);
 		{
 			const SceneWidgetInterceptor::ProxyScope proxy(&settings.ApertureBlades, 1.0f);
@@ -213,6 +236,17 @@ void LensFlare::DrawSettings()
 	ImGui::SliderFloat(T("feature.post_processing.lens_flare.halo_compression", "Halo Compression"), &settings.HaloCompression, 0.1f, 2.0f, "%.3f");
 	tooltip(T("feature.post_processing.lens_flare.tooltip_halo_compression", "Fisheye distortion strength for the halo effect"));
 	ImGui::SliderFloat(T("feature.post_processing.lens_flare.halo_chroma_shift", "Halo Chroma Shift"), &settings.HaloChromaShift, 0.0f, 0.1f, "%.4f");
+
+	// PhysicalSky Analytic Sun Coupling
+	ImGui::SeparatorText(T("feature.post_processing.lens_flare.sun_coupling_section", "Physical Sky Sun Coupling"));
+	ImGui::Checkbox(T("feature.post_processing.lens_flare.enable_sun_coupling", "Analytic Sun Coupling"), &settings.EnableSunCoupling);
+	tooltip(T("feature.post_processing.lens_flare.tooltip_enable_sun_coupling",
+		"Couples sun ghosts and halo to the live Sky Sync sun direction and Physical Sky transmittance/clouds so solar flares track smoothly past screen edges and fade behind clouds and the horizon."));
+	{
+		Util::DisableGuard disableSun(!settings.EnableSunCoupling);
+		ImGui::SliderFloat(T("feature.post_processing.lens_flare.sun_flare_coupling", "Sun Coupling Strength"), &settings.SunFlareCoupling, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		tooltip(T("feature.post_processing.lens_flare.tooltip_sun_flare_coupling", "Intensity of the analytic sun flare contribution coupled to Physical Sky atmospheric transmittance and cloud occlusion."));
+	}
 }
 
 void LensFlare::DrawDebugSection()
@@ -250,6 +284,8 @@ void LensFlare::RestoreDefaultSettings()
 void LensFlare::LoadSettings(json& o_json)
 {
 	settings = o_json;
+	settings.AnamorphicSqueeze = CinematicCamera::SanitizeAnamorphicSqueeze(settings.AnamorphicSqueeze);
+	settings.SunFlareCoupling = std::isfinite(settings.SunFlareCoupling) ? std::clamp(settings.SunFlareCoupling, 0.0f, 1.0f) : 0.5f;
 }
 
 void LensFlare::SaveSettings(json& o_json)
@@ -264,7 +300,7 @@ void LensFlare::SetupResources()
 
 	logger::debug("LensFlare: Creating buffers...");
 	{
-		lensFlareCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<LensFlareCB>());
+		lensFlareCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<LensFlareCB>(), "PostProcessing::LensFlare::Constants");
 	}
 
 	logger::debug("LensFlare: Creating 2D textures...");
@@ -286,7 +322,7 @@ void LensFlare::SetupResources()
 			.Texture2D = { .MipSlice = 0 }
 		};
 
-		auto createTex = [&](eastl::unique_ptr<Texture2D>& tex, uint width, uint height) {
+		auto createTex = [&](eastl::unique_ptr<Texture2D>& tex, uint width, uint height, const char* debugName) {
 			D3D11_TEXTURE2D_DESC texDesc = baseDesc;
 			texDesc.Width = width;
 			texDesc.Height = height;
@@ -294,7 +330,7 @@ void LensFlare::SetupResources()
 			texDesc.MipLevels = 1;
 			texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
 			texDesc.MiscFlags = 0;
-			tex = eastl::make_unique<Texture2D>(texDesc);
+			tex = eastl::make_unique<Texture2D>(texDesc, debugName);
 			tex->CreateSRV(srvDesc);
 			tex->CreateUAV(uavDesc);
 		};
@@ -306,9 +342,9 @@ void LensFlare::SetupResources()
 		uint quarterW = std::max(fullW / 4, 1u);
 		uint quarterH = std::max(fullH / 4, 1u);
 
-		createTex(texThreshold, halfW, halfH);       // half resolution
-		createTex(texGhostHalo, halfW, halfH);       // half resolution
-		createTex(texBlurTemp, quarterW, quarterH);  // quarter resolution
+		createTex(texThreshold, halfW, halfH, "PostProcessing::LensFlare::Threshold");      // half resolution
+		createTex(texGhostHalo, halfW, halfH, "PostProcessing::LensFlare::GhostHalo");      // half resolution
+		createTex(texBlurTemp, quarterW, quarterH, "PostProcessing::LensFlare::BlurTemp");  // quarter resolution
 
 		logger::debug("LensFlare: textures created - full {}x{}, half {}x{}, quarter {}x{}", fullW, fullH, halfW, halfH, quarterW, quarterH);
 	}
@@ -325,6 +361,7 @@ void LensFlare::SetupResources()
 			.MaxLOD = D3D11_FLOAT32_MAX
 		};
 		DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, colorSampler.put()));
+		Util::SetResourceName(colorSampler.get(), "PostProcessing::LensFlare::ColorSampler");
 
 		D3D11_SAMPLER_DESC borderDesc = {
 			.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR,
@@ -336,6 +373,7 @@ void LensFlare::SetupResources()
 			.MaxLOD = D3D11_FLOAT32_MAX
 		};
 		DX::ThrowIfFailed(device->CreateSamplerState(&borderDesc, borderSampler.put()));
+		Util::SetResourceName(borderSampler.get(), "PostProcessing::LensFlare::BorderSampler");
 	}
 
 	CompileComputeShaders();
@@ -374,7 +412,7 @@ void LensFlare::CreateFFTTextures(uint resolution)
 
 	// FFT ping-pong textures (RG32F)
 	for (int pp = 0; pp < 2; pp++) {
-		texFFT[pp] = eastl::make_unique<Texture2D>(texDesc);
+		texFFT[pp] = eastl::make_unique<Texture2D>(texDesc, pp == 0 ? "PostProcessing::LensFlare::FFT0" : "PostProcessing::LensFlare::FFT1");
 		texFFT[pp]->CreateSRV(srvDesc);
 		texFFT[pp]->CreateUAV(uavDesc);
 	}
@@ -385,7 +423,7 @@ void LensFlare::CreateFFTTextures(uint resolution)
 	}
 
 	// Scene FFT cache (RG32F) — reused across kernel groups in Ultra mode
-	texSceneFFT = eastl::make_unique<Texture2D>(texDesc);
+	texSceneFFT = eastl::make_unique<Texture2D>(texDesc, "PostProcessing::LensFlare::SceneFFT");
 	texSceneFFT->CreateSRV(srvDesc);
 	texSceneFFT->CreateUAV(uavDesc);
 
@@ -394,7 +432,7 @@ void LensFlare::CreateFFTTextures(uint resolution)
 	srvDesc.Format = texDesc.Format;
 	uavDesc.Format = texDesc.Format;
 
-	texFFTResult = eastl::make_unique<Texture2D>(texDesc);
+	texFFTResult = eastl::make_unique<Texture2D>(texDesc, "PostProcessing::LensFlare::FFTResult");
 	texFFTResult->CreateSRV(srvDesc);
 	texFFTResult->CreateUAV(uavDesc);
 
@@ -491,11 +529,11 @@ void LensFlare::PrepareBokehFFT(BokehFFTCache& cache, const LensFlareCB& data)
 {
 	if (cache.valid && cache.kernelScale == data.KernelScale &&
 		cache.apertureSize == data.ApertureSize && cache.apertureRotation == data.ApertureRotation &&
-		cache.apertureBlades == data.ApertureBlades)
+		cache.anamorphicSqueeze == data.AnamorphicSqueeze && cache.apertureBlades == data.ApertureBlades)
 		return;
 
 	if (!cache.texture) {
-		cache.texture = eastl::make_unique<Texture2D>(texSceneFFT->desc);
+		cache.texture = eastl::make_unique<Texture2D>(texSceneFFT->desc, "PostProcessing::LensFlare::BokehFFTCache");
 		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {
 			.Format = texSceneFFT->desc.Format,
 			.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
@@ -536,11 +574,12 @@ void LensFlare::PrepareBokehFFT(BokehFFTCache& cache, const LensFlareCB& data)
 	cache.kernelScale = data.KernelScale;
 	cache.apertureSize = data.ApertureSize;
 	cache.apertureRotation = data.ApertureRotation;
+	cache.anamorphicSqueeze = data.AnamorphicSqueeze;
 	cache.apertureBlades = data.ApertureBlades;
 	cache.valid = true;
 }
 
-void LensFlare::DrawFast(TextureInfo& inout_tex, LensFlareCB& data)
+void LensFlare::DrawFast(TextureInfo& inout_tex, LensFlareCB& data, const SunResources& sunResources)
 {
 	std::ignore = inout_tex;
 	auto context = globals::d3d::context;
@@ -549,7 +588,7 @@ void LensFlare::DrawFast(TextureInfo& inout_tex, LensFlareCB& data)
 	uint quarterW = texBlurTemp->desc.Width;
 	uint quarterH = texBlurTemp->desc.Height;
 
-	std::array<ID3D11ShaderResourceView*, 1> srvs = { nullptr };
+	std::array<ID3D11ShaderResourceView*, 5> srvs = {};
 	std::array<ID3D11UnorderedAccessView*, 1> uavs = { nullptr };
 
 	auto resetViews = [&]() {
@@ -570,6 +609,9 @@ void LensFlare::DrawFast(TextureInfo& inout_tex, LensFlareCB& data)
 		context->CSSetConstantBuffers(1, 1, &cb);
 
 		srvs.at(0) = texThreshold->srv.get();
+		srvs.at(2) = sunResources.volTrSRV;
+		srvs.at(3) = sunResources.trLutSRV;
+		srvs.at(4) = sunResources.depthSRV;
 		uavs.at(0) = texGhostHalo->uav.get();
 		context->CSSetShaderResources(0, (uint)srvs.size(), srvs.data());
 		context->CSSetUnorderedAccessViews(0, (uint)uavs.size(), uavs.data(), nullptr);
@@ -616,7 +658,7 @@ void LensFlare::DrawFast(TextureInfo& inout_tex, LensFlareCB& data)
 	}
 }
 
-void LensFlare::DrawQuality(TextureInfo& inout_tex, LensFlareCB& data)
+void LensFlare::DrawQuality(TextureInfo& inout_tex, LensFlareCB& data, const SunResources& sunResources)
 {
 	std::ignore = inout_tex;
 	auto context = globals::d3d::context;
@@ -774,8 +816,14 @@ void LensFlare::DrawQuality(TextureInfo& inout_tex, LensFlareCB& data)
 			auto cb = lensFlareCB->CB();
 			context->CSSetConstantBuffers(1, 1, &cb);
 
-			// t0 = IFFT result (RG32F)
-			std::array<ID3D11ShaderResourceView*, 1> srvs = { texFFT[1]->srv.get() };
+			// t0 = IFFT result (RG32F), t2 = TexVolTr, t3 = TexTrLut, t4 = TexDepth
+			std::array<ID3D11ShaderResourceView*, 5> srvs = {
+				texFFT[1]->srv.get(),
+				nullptr,
+				sunResources.volTrSRV,
+				sunResources.trLutSRV,
+				sunResources.depthSRV
+			};
 			std::array<ID3D11UnorderedAccessView*, 1> uavs = { texGhostHalo->uav.get() };
 
 			context->CSSetShaderResources(0, (uint)srvs.size(), srvs.data());
@@ -832,6 +880,7 @@ void LensFlare::Draw(TextureInfo& inout_tex)
 	const float fStop = cam ? cam->FNumber : settings.FStop;
 	const int apertureBlades = cam ? cam->ApertureBladeCount : settings.ApertureBlades;
 	const float apertureRotationDeg = cam ? cam->ApertureBladeRotationDeg : settings.ApertureRotation;
+	const float anamorphicSqueeze = CinematicCamera::SanitizeAnamorphicSqueeze(cam ? cam->AnamorphicSqueeze : settings.AnamorphicSqueeze);
 
 	uint enabledMask = 0;
 	for (int i = 0; i < NUM_GHOSTS; i++) {
@@ -848,6 +897,54 @@ void LensFlare::Draw(TextureInfo& inout_tex)
 	data.ApertureBlades = apertureBlades;
 	data.ApertureRotation = apertureRotationDeg * 3.14159265358979323846f / 180.0f;  // degrees → radians
 	data.ApertureSize = 1.0f / std::max(fStop, 1.0f);
+	data.AnamorphicSqueeze = anamorphicSqueeze;
+
+	SunResources sunResources{};
+	const float sunCouplingSetting = settings.EnableSunCoupling ? std::clamp(settings.SunFlareCoupling, 0.0f, 1.0f) : 0.0f;
+	if (sunCouplingSetting > 1e-4f) {
+		constexpr float kSunOffscreenMargin = 1.35f;
+		const auto sunState = CinematicCamera::SampleSunOpticalState(kSunOffscreenMargin);
+		if (sunState.valid) {
+			uint sunFlags = 1u;
+			const auto& physSky = globals::features::physicalSky;
+			if (sunState.hasTrLut && physSky.texTrLut && physSky.texTrLut->srv) {
+				sunResources.trLutSRV = physSky.texTrLut->srv.get();
+				sunFlags |= 2u;
+			}
+			if (sunState.hasVolClouds && physSky.texVolTr && physSky.texVolTr->srv) {
+				sunResources.volTrSRV = physSky.texVolTr->srv.get();
+				sunFlags |= 4u;
+			}
+			auto* renderer = globals::game::renderer;
+			ID3D11ShaderResourceView* depthSRV = renderer ?
+			                                         renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN].depthSRV :
+			                                         nullptr;
+			if (!depthSRV)
+				depthSRV = Util::GetCurrentSceneDepthSRV(false);
+			if (depthSRV) {
+				sunResources.depthSRV = depthSRV;
+				sunFlags |= 8u;
+				if (globals::features::reverseZ.IsActive())
+					sunFlags |= 16u;
+			}
+
+			// LensFlare runs post-upscale (dynamicResolutionLock == 1), whereas PhysicalSky::texVolTr
+			// was written at pre-upscale dynamic resolution; ignore the lock to sample its active subrect.
+			const float2 dynResScale = Util::ConvertToDynamic(float2(1.0f, 1.0f), true);
+			data.SunFlags = sunFlags;
+			data.SunUV[0] = sunState.uv.x;
+			data.SunUV[1] = sunState.uv.y;
+			data.SunTrLutUV[0] = sunState.trLutUV.x;
+			data.SunTrLutUV[1] = sunState.trLutUV.y;
+			data.SunColor[0] = sunState.color.x;
+			data.SunColor[1] = sunState.color.y;
+			data.SunColor[2] = sunState.color.z;
+			data.SunCoupling = sunCouplingSetting * sunState.visibility * sunState.offscreenFade;
+			data.SunDynResScale[0] = dynResScale.x;
+			data.SunDynResScale[1] = dynResScale.y;
+			data.SunOffscreenFade = sunState.offscreenFade;
+		}
+	}
 
 	// Compute PadScale based on mode
 	GhostMode mode = static_cast<GhostMode>(settings.GhostModeInt);
@@ -864,7 +961,7 @@ void LensFlare::Draw(TextureInfo& inout_tex)
 	}
 	data.PadScale = std::clamp(1.0f - maxKernelScale, 0.1f, 1.0f);
 
-	std::array<ID3D11ShaderResourceView*, 1> srvs = { nullptr };
+	std::array<ID3D11ShaderResourceView*, 5> srvs = {};
 	std::array<ID3D11UnorderedAccessView*, 1> uavs = { nullptr };
 	std::array<ID3D11SamplerState*, 2> samplers = { colorSampler.get(), borderSampler.get() };
 
@@ -899,9 +996,9 @@ void LensFlare::Draw(TextureInfo& inout_tex)
 	// === Ghost + Halo generation (mode-dependent) ===
 	if ((mode == GhostMode::Quality || mode == GhostMode::Ultra) &&
 		FFTShadersReady(NormaliseFFTResolution(settings.FFTResolution))) {
-		DrawQuality(inout_tex, data);
+		DrawQuality(inout_tex, data, sunResources);
 	} else {
-		DrawFast(inout_tex, data);
+		DrawFast(inout_tex, data, sunResources);
 	}
 
 	// Cleanup

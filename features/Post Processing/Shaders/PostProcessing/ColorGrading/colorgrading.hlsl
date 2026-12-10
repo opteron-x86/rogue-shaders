@@ -140,15 +140,81 @@ float3 ApplyOklchControls(float3 oklab)
 	return oklab;
 }
 
-float3 OklchAdjustments(float3 val, bool controlsActive)
+float3 WorkingToOklab(float3 val)
 {
 	// RgbToOklab/OklabToRgb use linear Rec.709, not the selected working gamut.
 	const float3x3 toXYZ = float3x3(workingToXYZ[0].xyz, workingToXYZ[1].xyz, workingToXYZ[2].xyz);
+	return RgbToOklab(mul(XYZ_2_sRGB_MAT, mul(toXYZ, val)));
+}
+
+float3 OklchAdjustments(float3 val, bool controlsActive)
+{
 	const float3x3 fromXYZ = float3x3(xyzToWorking[0].xyz, xyzToWorking[1].xyz, xyzToWorking[2].xyz);
-	float3 oklab = RgbToOklab(mul(XYZ_2_sRGB_MAT, mul(toXYZ, val)));
+	float3 oklab = WorkingToOklab(val);
 	[branch] if (controlsActive)
 		oklab = ApplyOklchControls(oklab);
 	return mul(fromXYZ, mul(sRGB_2_XYZ_MAT, OklabToRgb(oklab)));
+}
+
+/// Wraps an angle difference into [-PI, PI].
+float WrapAngle(float radians)
+{
+	return radians - Math::TAU * round(radians / Math::TAU);
+}
+
+/**
+ * Skin-tone qualifier weight of a pre-grade Oklab colour: strength times a raised-cosine hue window
+ * around skinProtectionParams.y (half-width .z), a relative-chroma (C / L) window capped at .w that
+ * excludes greys and saturated oranges, and a lightness window that releases near-black and
+ * over-bright highlights.
+ */
+float SkinProtectionWeight(float3 referenceOklab)
+{
+	const float lightness = referenceOklab.x;
+	const float chroma = length(referenceOklab.yz);
+	if (lightness <= 1e-4 || chroma <= 1e-5)
+		return 0.0;
+
+	const float hueDelta = abs(WrapAngle(atan2(referenceOklab.z, referenceOklab.y) - skinProtectionParams.y));
+	const float hueWidth = max(skinProtectionParams.z, 1e-3);
+	const float hueWeight = hueDelta < hueWidth ? 0.5 + 0.5 * cos(Math::PI * hueDelta / hueWidth) : 0.0;
+
+	const float relativeChroma = chroma / lightness;
+	const float chromaLimit = max(skinProtectionParams.w, 0.05);
+	const float chromaWeight = smoothstep(0.01, 0.04, relativeChroma) * (1.0 - smoothstep(chromaLimit * 0.7, chromaLimit, relativeChroma));
+
+	const float lightnessWeight = smoothstep(0.1, 0.25, lightness) * (1.0 - smoothstep(1.6, 2.4, lightness));
+
+	return saturate(skinProtectionParams.x) * hueWeight * chromaWeight * lightnessWeight;
+}
+
+/**
+ * Pulls a graded output-space colour (linear Rec.709 in SDR, linear Rec.2020 in HDR) back toward the
+ * pre-grade skin hue and relative chroma. Lightness stays graded, so exposure, contrast and the
+ * tonemapper still shape skin; only the hue rotation and saturation push of the look is undone.
+ */
+float3 ApplySkinProtection(float3 color, float3 referenceOklab)
+{
+	const float weight = SkinProtectionWeight(referenceOklab);
+	[branch] if (weight <= 0.0) return color;
+
+	float3 oklab = RgbToOklab(enableHDR ? Color::BT2020ToBT709(color) : color);
+	const float lightness = oklab.x;
+	if (lightness <= 1e-4)
+		return color;
+
+	const float referenceHue = atan2(referenceOklab.z, referenceOklab.y);
+	const float referenceRelativeChroma = length(referenceOklab.yz) / referenceOklab.x;
+	const float chroma = length(oklab.yz);
+	const float hue = chroma > 1e-6 ? atan2(oklab.z, oklab.y) : referenceHue;
+
+	const float outHue = hue + WrapAngle(referenceHue - hue) * weight;
+	const float outChroma = lerp(chroma / lightness, referenceRelativeChroma, weight) * lightness;
+	sincos(outHue, oklab.z, oklab.y);
+	oklab.yz *= outChroma;
+
+	const float3 rec709 = OklabToRgb(oklab);
+	return enableHDR ? Color::BT709ToBT2020(rec709) : rec709;
 }
 
 float3 ShadowsMidtonesHighlights(float3 color, float3 shadowsGain, float3 midtonesGain, float3 highlightsGain,
@@ -782,6 +848,13 @@ float3 ColorGrading(float3 color, float3x3 whiteBalance, bool useWhiteBalance, b
 	if (useWhiteBalance)
 		color = mul(whiteBalance, color);
 
+	// Skin-tone qualifier reference: exposure and white balance are corrections, so skin follows them;
+	// everything after this point is the creative look the qualifier can hold skin back from.
+	const bool skinProtectionActive = skinProtectionParams.x > 0.0;
+	float3 skinReferenceOklab = 0.0;
+	[branch] if (skinProtectionActive)
+		skinReferenceOklab = WorkingToOklab(color);
+
 	// Oklch adjustments (perceptual, HDR-safe: saturation, vibrance, hue shift, per-hue mixer)
 	color = OklchAdjustments(color, oklchControlsActive);
 
@@ -854,6 +927,10 @@ float3 ColorGrading(float3 color, float3x3 whiteBalance, bool useWhiteBalance, b
 			color = CorrectOutOfRangeColor(color, luminanceVectorOutSpace);
 		}
 	}
+
+	// Skin-tone protection runs last so it also holds skin against the tonemapper and external LUT.
+	[branch] if (skinProtectionActive)
+		color = CorrectOutOfRangeColor(ApplySkinProtection(color, skinReferenceOklab), luminanceVectorOutSpace);
 
 	return color;
 }

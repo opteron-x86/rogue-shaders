@@ -36,6 +36,8 @@ struct PhysicalLens : PostProcessFeature
 		float SurfaceScatter = .25f;
 		float GhostDiffraction = .6f;
 		float AlignmentVariation = .2f;
+		float WeatherDirtBoost = 0.f;      // Opt-in rain/wetness boost to wet-lens scatter & dirt diffraction [0..1]
+		float SunOcclusionCoupling = 0.f;  // Opt-in PhysicalSky/weather sun & cloud occlusion attenuation [0..1]
 	} settings;
 
 	std::string GetType() const override { return "Physical Lens"; }
@@ -162,4 +164,9 @@ private:
 	bool UpdateDiffraction(unsigned width, unsigned height);
 	void CompileShaders();
 	void SanitizeSettings();
+	float smoothedWeatherWetness = 0.f;
+	unsigned lastWeatherFrame = ~0u;
+	[[nodiscard]] float QuantizedWeatherWetness() const { return std::round(smoothedWeatherWetness * 16.f) / 16.f; }
+	[[nodiscard]] float EffectiveDirtOpacity() const { return std::clamp(settings.DirtOpacity + settings.WeatherDirtBoost * QuantizedWeatherWetness(), 0.f, 1.f); }
+	[[nodiscard]] float EffectiveSurfaceScatter() const { return std::clamp(settings.SurfaceScatter + settings.WeatherDirtBoost * 0.35f * QuantizedWeatherWetness(), 0.f, 1.f); }
 };

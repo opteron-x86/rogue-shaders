@@ -43,10 +43,11 @@ struct LensFlare : public PostProcessFeature
 		float GhostChromaShift = 0.015f;
 		int GhostModeInt = 1;  // 0 = Fast, 1 = Quality, 2 = Ultra
 		int FFTResolution = 512;
-		float KernelScale = 0.1f;      // Fraction of FFT resolution for bokeh kernel size
-		float FStop = 14.3f;           // F-number for procedural aperture (e.g. F2.8)
-		int ApertureBlades = 6;        // Number of aperture blades (3-10)
-		float ApertureRotation = 0.f;  // Aperture rotation in degrees
+		float KernelScale = 0.1f;        // Fraction of FFT resolution for bokeh kernel size
+		float FStop = 14.3f;             // F-number for procedural aperture (e.g. F2.8)
+		int ApertureBlades = 6;          // Number of aperture blades (3-10)
+		float ApertureRotation = 0.f;    // Aperture rotation in degrees
+		float AnamorphicSqueeze = 1.0f;  // Horizontal squeeze (0.25..1.0, 1 = spherical); overridden by Cinematic Camera while active
 		float HaloStrength = 0.2f;
 		float HaloRadius = 0.5f;
 		float HaloWidth = 0.5f;
@@ -54,7 +55,9 @@ struct LensFlare : public PostProcessFeature
 		float HaloChromaShift = 0.015f;
 		std::array<float, 3> Tint = { 1.0f, 0.85f, 0.7f };
 		bool GLocalMask = true;
-		uint8_t pad[3]{};
+		bool EnableSunCoupling = false;  // Opt-in PhysicalSky analytic sun flare & cloud/horizon occlusion coupling
+		uint8_t pad[2]{};
+		float SunFlareCoupling = 0.5f;  // Strength of analytic sun ghosts/halo when EnableSunCoupling is active
 		std::array<GhostSettings, NUM_GHOSTS> Ghosts = { {
 			{ { { 1.0f, 0.8f, 0.4f, 1.0f } }, -1.5f, true, 1.0f },
 			{ { { 1.0f, 1.0f, 0.6f, 1.0f } }, 2.5f, true, 1.0f },
@@ -100,9 +103,20 @@ struct LensFlare : public PostProcessFeature
 		float ApertureRotation;  // radians
 		float PadScale;          // 1.0 - maxKernelScale, for zero-padding
 
-		uint ActiveGhostMask;  // bitmask of enabled ghosts for current pass
-		float ApertureSize;    // 1.0 / FStop
-		float pad0[2]{};
+		uint ActiveGhostMask;     // bitmask of enabled ghosts for current pass
+		float ApertureSize;       // 1.0 / FStop
+		float AnamorphicSqueeze;  // 0.25..1.0 (1 = spherical, 0.5 = 2x horizontal stretch)
+		uint SunFlags;            // bit0: active, bit1: TexTrLut, bit2: TexVolTr, bit3: TexDepth, bit4: ReverseZ
+
+		float SunUV[2];       // unjittered sun UV (may extend past [0,1] within offscreen margin)
+		float SunTrLutUV[2];  // PhysicalSky atmospheric transmittance LUT UV
+
+		float SunColor[3];  // normalized working-gamut solar chromaticity
+		float SunCoupling;  // effective analytic sun coupling strength
+
+		float SunDynResScale[2];  // dynamic resolution UV scale for TexVolTr
+		float SunOffscreenFade;   // smooth fade across [0.95..1.35] NDC border
+		float pad1;
 
 		// Ghost colors as float4[8] = 128 bytes, matches HLSL float4 array
 		float GhostColors[NUM_GHOSTS * 4];
@@ -111,6 +125,7 @@ struct LensFlare : public PostProcessFeature
 		// Per-ghost kernel scales packed as 2 × float4 (Ultra mode)
 		float GhostKernelScalesPacked[8];
 	};
+	static_assert(sizeof(LensFlareCB) == 352 && (sizeof(LensFlareCB) % 16) == 0, "LensFlareCB must match HLSL cbuffer layout");
 
 	struct DebugSettings
 	{
@@ -178,15 +193,23 @@ private:
 		float kernelScale = 0.f;
 		float apertureSize = 0.f;
 		float apertureRotation = 0.f;
+		float anamorphicSqueeze = 1.f;
 		int apertureBlades = 0;
 		bool valid = false;
 	};
 	std::array<BokehFFTCache, MAX_KERNEL_GROUPS> bokehFFTCache = {};
 
+	struct SunResources
+	{
+		ID3D11ShaderResourceView* volTrSRV = nullptr;
+		ID3D11ShaderResourceView* trLutSRV = nullptr;
+		ID3D11ShaderResourceView* depthSRV = nullptr;
+	};
+
 	bool FFTShadersReady(uint resolution) const;
 	void DispatchFFT(ID3D11ComputeShader* shader, Texture2D* input, Texture2D* output, uint resolution);
-	void DrawFast(TextureInfo& inout_tex, LensFlareCB& data);
-	void DrawQuality(TextureInfo& inout_tex, LensFlareCB& data);
+	void DrawFast(TextureInfo& inout_tex, LensFlareCB& data, const SunResources& sunResources);
+	void DrawQuality(TextureInfo& inout_tex, LensFlareCB& data, const SunResources& sunResources);
 	void PrepareBokehFFT(BokehFFTCache& cache, const LensFlareCB& data);
 };
 

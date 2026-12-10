@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 struct LUT : PostProcessFeature
@@ -142,6 +143,26 @@ struct LUT : PostProcessFeature
 	/** @brief Builds the current shader constants, SRVs, and cache key for ColorGrading baking or fallback Draw(). */
 	BakeState GetBakeState(bool hdrEnabled) const;
 
+	struct DiscoveredLut
+	{
+		std::string relativePath;  ///< Relative path suitable for ReadTexture() / ResolveActivePackPath().
+		std::string displayName;   ///< Short user-facing label relative to its LUT root folder.
+		bool fromActivePack = false;
+	};
+
+	/** @brief Rescans CommunityShaders/LUTs and the active preset pack for supported LUT files. */
+	void RefreshDiscoveredLuts();
+	/** @brief Returns the cached LUT file list, automatically rescanning when the active preset pack changes. */
+	const std::vector<DiscoveredLut>& GetDiscoveredLuts();
+	/**
+	 * @brief Draws the LUT file picker dropdown and Refresh button.
+	 * @param currentPath Currently active LUT path to preview and highlight (falls back to tempPath).
+	 * @param disabled Disables choosing a LUT from the dropdown when true.
+	 * @param disabledTooltip Optional tooltip shown when hovering the disabled dropdown.
+	 * @return True when the user picked an entry (tempPath is updated to its relativePath).
+	 */
+	bool DrawLutPicker(std::string_view currentPath = {}, bool disabled = false, const char* disabledTooltip = nullptr);
+
 	virtual void Draw(TextureInfo&) override;
 
 private:
@@ -167,6 +188,11 @@ private:
 	std::string lastLoadedLutPath;
 	nlohmann::json lastLoadedSceneLutStates = nlohmann::json::array();
 	std::string lastSyncedPrimaryPath;
+
+	bool lutCatalogScanned = false;
+	std::string lutCatalogPackId;
+	std::vector<DiscoveredLut> discoveredLuts;
+	std::string lutPickerSearch;
 
 	std::shared_ptr<LutResource> LoadLutFromDisk(const std::string& requestedPath);
 	std::shared_ptr<LutResource> GetOrLoadLut(const std::string& requestedPath, bool forceReload = false);

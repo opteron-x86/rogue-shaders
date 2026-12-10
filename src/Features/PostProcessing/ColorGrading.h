@@ -67,6 +67,13 @@ struct ColorGrading : public PostProcessFeature
 		float4 midtonesOffset = { 0.f, 0.f, 0.f, 0.f };
 		float4 highlightsOffset = { 0.f, 0.f, 0.f, 0.f };
 
+		// Skin-tone protection qualifier (OKLCH): pulls graded hue/relative chroma back toward the
+		// pre-grade value for colours inside the skin hue/chroma/lightness window.
+		float skinProtection = 0.f;     ///< 0 = off, 1 = skin keeps its pre-grade hue and relative chroma.
+		float skinHueCenter = 42.f;     ///< OKLCH hue of the protected skin line, degrees.
+		float skinHueWidth = 25.f;      ///< Half-width of the cosine hue falloff, degrees.
+		float skinChromaLimit = 0.25f;  ///< Upper relative chroma (C / L) still treated as skin.
+
 		bool useOpenDrt = false;
 		std::string currentTonemapper = "GT7";
 		std::array<float4, 2> tonemapParams = { float4{ 1.f, 1e-4f, 0.f, 0.f }, float4{ 0.f, 0.f, 0.f, 0.f } };
@@ -135,6 +142,8 @@ struct ColorGrading : public PostProcessFeature
 		float4 fade;       // color
 		float4 tint;       // color
 
+		float4 skinProtectionParams;  // .x = strength, .y = hue centre (rad), .z = hue half-width (rad), .w = relative chroma limit
+
 		uint logType;
 		uint skipLDR;
 		uint skipLUT;
@@ -146,6 +155,9 @@ struct ColorGrading : public PostProcessFeature
 
 		OpenDRTSettings odrtConfig;
 	};
+	STATIC_ASSERT_ALIGNAS_16(ColorCB);
+	static_assert(offsetof(ColorCB, skinProtectionParams) % 16 == 0, "ColorCB::skinProtectionParams must start a 16-byte register.");
+	static_assert(offsetof(ColorCB, logType) % 16 == 0, "ColorCB::logType must start a 16-byte register.");
 	std::unique_ptr<ConstantBuffer> colorCB = nullptr;
 	std::unique_ptr<ConstantBuffer> externalLutCB = nullptr;
 
@@ -218,4 +230,66 @@ struct ColorGrading : public PostProcessFeature
 	bool lutValid = false;
 	bool bakedExternalLut = false;
 	uint64_t bakedExternalLutFrame = UINT64_MAX;
+
+	// Debug: real-time grading scopes. The compute passes run only on frames where the Debug
+	// section drew a scope view (this frame or the previous one), so gameplay pays nothing.
+	virtual bool HasDebugSection() const override { return true; }
+	virtual void DrawDebugSection() override;
+
+	static constexpr uint ScopeWidth = 256;           ///< Waveform / parade panel width (mirrors SCOPE_WIDTH).
+	static constexpr uint ScopeHeight = 128;          ///< Waveform / parade panel height (mirrors SCOPE_HEIGHT).
+	static constexpr uint VectorscopeSize = 256;      ///< Vectorscope edge (mirrors VECTORSCOPE_SIZE).
+	static constexpr uint ScopeMaxSampleWidth = 960;  ///< Sub-sampled accumulate grid width cap.
+	static constexpr uint FalseColorWidth = 512;      ///< False-colour preview width; height follows the output aspect.
+
+	/// Mirrors ScopeCB in scopes.cs.hlsl (b1).
+	struct alignas(16) ScopeCB
+	{
+		uint SourceSize[2];
+		uint SampleGrid[2];
+		uint FalseColorSize[2];
+		uint EnableHDR;
+		uint Pad0;
+		float PaperWhiteNits;
+		float PeakNits;
+		float Brightness;
+		float SkinHueCenter;
+		float SkinHueWidth;
+		float Pad1[3];
+	};
+	STATIC_ASSERT_ALIGNAS_16(ScopeCB);
+
+	enum class ScopeView : int
+	{
+		Waveform = 0,
+		Parade,
+		Vectorscope,
+		FalseColor
+	};
+
+	std::unique_ptr<ConstantBuffer> scopeCB = nullptr;
+	eastl::unique_ptr<Texture2D> texScopeWaveformAccum = nullptr;  // R32_UINT, ScopeWidth x ScopeHeight*4 (luma, R, G, B)
+	eastl::unique_ptr<Texture2D> texScopeVectorAccum = nullptr;    // R32_UINT, VectorscopeSize^2
+	eastl::unique_ptr<Texture2D> texScopeWaveform = nullptr;       // RGBA8, ScopeWidth x ScopeHeight
+	eastl::unique_ptr<Texture2D> texScopeParade = nullptr;         // RGBA8, ScopeWidth*3 x ScopeHeight
+	eastl::unique_ptr<Texture2D> texScopeVectorscope = nullptr;    // RGBA8, VectorscopeSize^2
+	eastl::unique_ptr<Texture2D> texScopeFalseColor = nullptr;     // RGBA8, FalseColorWidth x aspect height
+	winrt::com_ptr<ID3D11ComputeShader> scopeAccumulateCS = nullptr;
+	winrt::com_ptr<ID3D11ComputeShader> scopeResolveCS = nullptr;
+	winrt::com_ptr<ID3D11ComputeShader> scopeFalseColorCS = nullptr;
+	uint64_t scopeCompileGeneration = UINT64_MAX;
+	int64_t scopesRequestFrame = -1;
+	ScopeView scopeView = ScopeView::Waveform;
+	float scopeBrightness = 1.f;
+	bool waveformScopesRendered = false;
+	bool falseColorRendered = false;
+
+	/** @brief Queues the scope compute shaders on first use (and after a shader-cache clear). @return true once all are ready. */
+	bool EnsureScopeShaders();
+	/** @brief Creates the scope textures on first use and resizes the false-colour preview to the output aspect. */
+	void EnsureScopeResources(uint sourceWidth, uint sourceHeight);
+	/** @brief Accumulates and resolves the scope view selected in the Debug section from the graded output. */
+	void DispatchScopes(const Texture2D& colorOutput);
+	/** @brief Draws the waveform / parade / vectorscope / false-colour tabs (inside the Debug section). */
+	void DrawScopes();
 };

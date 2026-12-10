@@ -23,6 +23,9 @@ static const int NUM_GHOSTS = 8;
 
 Texture2D<float4> InputTexture : register(t0);  // Context-dependent (bokeh texture, threshold, FFT result)
 Texture2D<float4> FlareTexture : register(t1);  // Secondary input (threshold texture for compose)
+Texture2D<float> TexVolTr : register(t2);       // PhysicalSky volumetric cloud transmittance
+Texture2D<float4> TexTrLut : register(t3);      // PhysicalSky atmospheric transmittance LUT
+Texture2D<float> TexDepth : register(t4);       // Scene depth for sky occlusion
 SamplerState BokehSampler : register(s0);
 SamplerState BorderSampler : register(s1);
 
@@ -69,7 +72,18 @@ cbuffer LensFlareConstants : register(b1)
 
 	uint ActiveGhostMask;
 	float ApertureSize;
-	float2 _pad0;
+	float AnamorphicSqueeze;
+	uint SunFlags;
+
+	float2 SunUV;
+	float2 SunTrLutUV;
+
+	float3 SunColor;
+	float SunCoupling;
+
+	float2 SunDynResScale;
+	float SunOffscreenFade;
+	float _pad1;
 
 	float4 GhostColors[NUM_GHOSTS];
 	float4 GhostScalesPacked[2];
@@ -258,8 +272,11 @@ float2 Twiddle(uint k, uint N)
 
 	float2 result = float2(0, 0);
 
-	// Apply rotation
-	float2 pos = float2(dx, dy);
+	// Map camera-space kernel offset through the horizontal anamorphic squeeze (area-preserving)
+	// before applying iris blade rotation in isotropic aperture space.
+	float squeeze = clamp(AnamorphicSqueeze, 0.25f, 1.0f);
+	float sqrtSqueeze = sqrt(squeeze);
+	float2 pos = float2(dx * sqrtSqueeze, dy / sqrtSqueeze);
 	if (abs(ApertureRotation) > EPSILON) {
 		float sr, cr;
 		sincos(-ApertureRotation, sr, cr);
@@ -352,6 +369,101 @@ float DiscMask(float2 screenPos)
 	return saturate(1.0f - dot(screenPos, screenPos));
 }
 
+float3 EvaluateAnalyticSunRadiance(SamplerState linearSampler)
+{
+	if ((SunFlags & 1u) == 0u || SunCoupling <= EPSILON)
+		return 0.0f;
+
+	float3 radiance = SunColor * SunCoupling;
+
+	[branch] if ((SunFlags & 2u) != 0u)
+	{
+		radiance *= max(TexTrLut.SampleLevel(linearSampler, SunTrLutUV, 0).rgb, 0.0f);
+	}
+
+	float2 clampedSunUV = clamp(SunUV, 0.005f, 0.995f);
+
+	[branch] if ((SunFlags & 4u) != 0u)
+	{
+		float2 volOff = float2(0.012f, 0.012f * AspectRatio);
+		float cloudTr = TexVolTr.SampleLevel(linearSampler, clampedSunUV * SunDynResScale, 0).r * 0.4f;
+		cloudTr += TexVolTr.SampleLevel(linearSampler, clamp(clampedSunUV + float2(volOff.x, 0.0f), 0.002f, 0.998f) * SunDynResScale, 0).r * 0.15f;
+		cloudTr += TexVolTr.SampleLevel(linearSampler, clamp(clampedSunUV - float2(volOff.x, 0.0f), 0.002f, 0.998f) * SunDynResScale, 0).r * 0.15f;
+		cloudTr += TexVolTr.SampleLevel(linearSampler, clamp(clampedSunUV + float2(0.0f, volOff.y), 0.002f, 0.998f) * SunDynResScale, 0).r * 0.15f;
+		cloudTr += TexVolTr.SampleLevel(linearSampler, clamp(clampedSunUV - float2(0.0f, volOff.y), 0.002f, 0.998f) * SunDynResScale, 0).r * 0.15f;
+		radiance *= saturate(cloudTr);
+	}
+
+	[branch] if ((SunFlags & 8u) != 0u)
+	{
+		uint depthW = 0u;
+		uint depthH = 0u;
+		TexDepth.GetDimensions(depthW, depthH);
+		if (depthW > 0u && depthH > 0u) {
+			bool isReverseZ = (SunFlags & 16u) != 0u;
+			float2 depthOff = float2(0.007f, 0.007f * AspectRatio);
+			float2 taps[5] = {
+				clampedSunUV,
+				clamp(clampedSunUV + float2(depthOff.x, 0.0f), 0.002f, 0.998f),
+				clamp(clampedSunUV - float2(depthOff.x, 0.0f), 0.002f, 0.998f),
+				clamp(clampedSunUV + float2(0.0f, depthOff.y), 0.002f, 0.998f),
+				clamp(clampedSunUV - float2(0.0f, depthOff.y), 0.002f, 0.998f)
+			};
+			int2 maxPx = int2(depthW - 1u, depthH - 1u);
+			float skyVis = 0.0f;
+			[unroll] for (uint k = 0u; k < 5u; ++k)
+			{
+				int2 px = clamp(int2(taps[k] * float2(depthW, depthH)), int2(0, 0), maxPx);
+				float d = TexDepth.Load(int3(px, 0));
+				skyVis += isReverseZ ? (d < 1e-4f ? 0.2f : 0.0f) : (d > (1.0f - 1e-4f) ? 0.2f : 0.0f);
+			}
+			radiance *= skyVis;
+		}
+	}
+
+	float baseEnergy = PreExposure::Encode(max(ThresholdLevel * 1.25f, 0.25f));
+	return radiance * baseEnergy;
+}
+
+float3 EvaluateAnalyticSunGhost(float2 ghostVector, float ghostScale, float squeeze, float3 sunRadiance)
+{
+	float2 sunOffset = SunUV - 0.5f;
+	float2 delta = ghostVector - sunOffset;
+	float2 anamScale = float2(AspectRatio * squeeze, 1.0f);
+	float2 anamDelta = delta * anamScale;
+
+	float ghostSize = clamp(0.032f * max(abs(ghostScale), 0.35f), 0.022f, 0.22f);
+	float invSigma2 = rcp(max(ghostSize * ghostSize, 1e-5f));
+
+	float2 chromaDir = normalize(ghostVector + float2(1e-5f, 0.0f));
+	float2 chromaVec = chromaDir * anamScale * (GhostChromaShift * 0.45f);
+	float2 dR = anamDelta + chromaVec;
+	float2 dG = anamDelta;
+	float2 dB = anamDelta - chromaVec;
+
+	float3 disc = float3(
+		exp(-dot(dR, dR) * invSigma2),
+		exp(-dot(dG, dG) * invSigma2),
+		exp(-dot(dB, dB) * invSigma2));
+
+	float sunWeight = saturate(1.0f - length(float2(ghostVector.x * squeeze, ghostVector.y)) * 0.72f);
+	return sunRadiance * disc * sunWeight;
+}
+
+float3 EvaluateAnalyticSunHalo(float2 uvR, float2 uvG, float2 uvB, float squeeze, float3 sunRadiance)
+{
+	float2 anamScale = float2(AspectRatio * squeeze, 1.0f);
+	float2 dR = (uvR - SunUV) * anamScale;
+	float2 dG = (uvG - SunUV) * anamScale;
+	float2 dB = (uvB - SunUV) * anamScale;
+	float invSigma2 = rcp(0.0085f);
+	float3 halo = float3(
+		exp(-dot(dR, dR) * invSigma2),
+		exp(-dot(dG, dG) * invSigma2),
+		exp(-dot(dB, dB) * invSigma2));
+	return sunRadiance * halo * 0.65f;
+}
+
 [numthreads(8, 8, 1)] void CSFFTGhostCompose(uint2 tid : SV_DispatchThreadID) {
 	uint outW = (uint)OutputWidth;
 	uint outH = (uint)OutputHeight;
@@ -360,12 +472,14 @@ float DiscMask(float2 screenPos)
 
 	float2 uv = (float2(tid.xy) + 0.5) / float2(OutputWidth, OutputHeight);
 	float3 color = float3(0, 0, 0);
+	float2 radiantVector = uv - 0.5;
+	float squeeze = clamp(AnamorphicSqueeze, 0.25f, 1.0f);
+	float3 analyticSunRadiance = EvaluateAnalyticSunRadiance(BokehSampler);
+	bool hasAnalyticSun = any(analyticSunRadiance > 1e-6f);
 
 	// --- Ghost generation using FFT-convolved bokeh result ---
 	[branch] if (GhostStrength > EPSILON)
 	{
-		float2 radiantVector = uv - 0.5;
-
 		for (int i = 0; i < NUM_GHOSTS; i++) {
 			// Skip ghosts not in current pass mask
 			if (!(ActiveGhostMask & (1u << (uint)i)))
@@ -379,43 +493,48 @@ float DiscMask(float2 screenPos)
 
 			float2 ghostVector = radiantVector * ghostScale;
 
-			// Local mask
-			float distanceMask = 1.0 - length(ghostVector);
+			// Local mask (anamorphic-aware so horizontal streaks stay unclipped)
+			float distanceMask = 1.0 - length(float2(ghostVector.x * squeeze, ghostVector.y));
 			float weight;
 			if (GLocalMask) {
 				float mask1 = smoothstep(0.5, 0.9, distanceMask);
 				float mask2 = smoothstep(0.75, 1.0, distanceMask) * 0.95 + 0.05;
 				weight = mask1 * mask2;
-				[branch] if (weight == 0.0) continue;
 			} else {
-				weight = distanceMask;
+				weight = saturate(distanceMask);
 			}
 
-			// Ghost UV in screen space
-			float2 ghostUV = ghostVector + 0.5;
+			if (weight > 0.0) {
+				// Ghost UV in screen space
+				float2 ghostUV = ghostVector + 0.5;
 
-			// Chromatic aberration in screen space
-			float chromaOffset = GhostChromaShift * 8.0;
-			float2 dir = normalize(ghostVector + 0.0001);
-			float2 pixelOffset = dir * chromaOffset / float2(OutputWidth, OutputHeight);
-			float2 uvR = ghostUV + pixelOffset;
-			float2 uvG = ghostUV;
-			float2 uvB = ghostUV - pixelOffset;
+				// Chromatic aberration in screen space
+				float chromaOffset = GhostChromaShift * 8.0;
+				float2 dir = normalize(ghostVector + 0.0001);
+				float2 pixelOffset = dir * chromaOffset / float2(OutputWidth, OutputHeight);
+				float2 uvR = ghostUV + pixelOffset;
+				float2 uvG = ghostUV;
+				float2 uvB = ghostUV - pixelOffset;
 
-			// Convert to FFT space (aspect + pad corrected) and sample IFFT result
-			float3 ghostSample;
-			[branch] if (GhostChromaShift == 0.0)
-			{
-				ghostSample = InputTexture.SampleLevel(BokehSampler, ScreenToFFT(uvG), 0).xxx;
+				// Convert to FFT space (aspect + pad corrected) and sample IFFT result
+				float3 ghostSample;
+				[branch] if (GhostChromaShift == 0.0)
+				{
+					ghostSample = InputTexture.SampleLevel(BokehSampler, ScreenToFFT(uvG), 0).xxx;
+				}
+				else
+				{
+					ghostSample.r = InputTexture.SampleLevel(BokehSampler, ScreenToFFT(uvR), 0).x;
+					ghostSample.g = InputTexture.SampleLevel(BokehSampler, ScreenToFFT(uvG), 0).x;
+					ghostSample.b = InputTexture.SampleLevel(BokehSampler, ScreenToFFT(uvB), 0).x;
+				}
+
+				color += ghostSample * ghostColor.rgb * ghostColor.a * weight;
 			}
-			else
-			{
-				ghostSample.r = InputTexture.SampleLevel(BokehSampler, ScreenToFFT(uvR), 0).x;
-				ghostSample.g = InputTexture.SampleLevel(BokehSampler, ScreenToFFT(uvG), 0).x;
-				ghostSample.b = InputTexture.SampleLevel(BokehSampler, ScreenToFFT(uvB), 0).x;
-			}
 
-			color += ghostSample * ghostColor.rgb * ghostColor.a * weight;
+			if (hasAnalyticSun) {
+				color += EvaluateAnalyticSunGhost(ghostVector, ghostScale, squeeze, analyticSunRadiance) * ghostColor.rgb * ghostColor.a;
+			}
 		}
 
 		// Screen border mask
@@ -424,12 +543,14 @@ float DiscMask(float2 screenPos)
 		color *= screenBorderMask * GhostStrength;
 	}
 
-	// --- Halo (samples from IFFT result for bokeh-shaped halo) ---
+	// --- Halo (samples from IFFT result for bokeh-shaped halo, with anamorphic stretch) ---
 	if (HaloStrength > EPSILON) {
-		float2 fishUV = FisheyeUV(uv, HaloCompression, 1.0);
-		float2 haloVector = normalize(0.5 - uv) * HaloWidth;
-		float haloMask = distance(uv, 0.5);
-		haloMask = saturate(haloMask * 2.0);
+		float2 anamCentered = float2(radiantVector.x * squeeze, radiantVector.y);
+		float2 anamUV = anamCentered + 0.5;
+		float2 fishUV = FisheyeUV(anamUV, HaloCompression, 1.0);
+		float anamLen = length(anamCentered);
+		float2 haloVector = (anamLen > EPSILON ? (-anamCentered / anamLen) : float2(0.0, 0.0)) * HaloWidth;
+		float haloMask = saturate(anamLen * 2.0);
 		haloMask = smoothstep(HaloRadius, 1.0, haloMask);
 
 		float2 screenPos = uv * 2.0 - 1.0;
@@ -445,6 +566,10 @@ float DiscMask(float2 screenPos)
 		haloColor.r = InputTexture.SampleLevel(BokehSampler, ScreenToFFT(uvR), 0).x;
 		haloColor.g = InputTexture.SampleLevel(BokehSampler, ScreenToFFT(uvG), 0).x;
 		haloColor.b = InputTexture.SampleLevel(BokehSampler, ScreenToFFT(uvB), 0).x;
+
+		if (hasAnalyticSun) {
+			haloColor += EvaluateAnalyticSunHalo(uvR, uvG, uvB, squeeze, analyticSunRadiance);
+		}
 
 		color += haloColor * screenBorderMask * haloMask * HaloStrength;
 	}

@@ -7,7 +7,7 @@
 #include "Util.h"
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(PhysicalLens::Settings,
-	LensPreset, MaxSources, Intensity, ThresholdEV, FNumber, ApertureBlades, ApertureRotation, Coating, FocusDistanceM, ZoomPosition, ImageEffects, Diffraction, StarburstSize, StarburstIntensity, DirtOpacity, DirtDensity, DirtSize, ScratchLength, ScratchSpread, SurfaceScatter, GhostDiffraction, AlignmentVariation)
+	LensPreset, MaxSources, Intensity, ThresholdEV, FNumber, ApertureBlades, ApertureRotation, Coating, FocusDistanceM, ZoomPosition, ImageEffects, Diffraction, StarburstSize, StarburstIntensity, DirtOpacity, DirtDensity, DirtSize, ScratchLength, ScratchSpread, SurfaceScatter, GhostDiffraction, AlignmentVariation, WeatherDirtBoost, SunOcclusionCoupling)
 
 using PhysicalLensInternal::OpticalBindings;
 
@@ -33,6 +33,8 @@ void PhysicalLens::SanitizeSettings()
 	settings.SurfaceScatter = finite(settings.SurfaceScatter, .25f, 0.f, 1.f);
 	settings.GhostDiffraction = finite(settings.GhostDiffraction, .6f, 0.f, 1.f);
 	settings.AlignmentVariation = finite(settings.AlignmentVariation, .2f, 0.f, 1.f);
+	settings.WeatherDirtBoost = finite(settings.WeatherDirtBoost, 0.f, 0.f, 1.f);
+	settings.SunOcclusionCoupling = finite(settings.SunOcclusionCoupling, 0.f, 0.f, 1.f);
 	settings.ZoomPosition = finite(settings.ZoomPosition, 0.f, 0.f, 1.f);
 	constexpr float minimumFocus[] = { .5f, .4f, .85f, .7f, .5f, .5f };
 	settings.FocusDistanceM = settings.FocusDistanceM == 0 ? 0 : finite(settings.FocusDistanceM, 0.f, minimumFocus[settings.LensPreset], 1000.f);
@@ -170,6 +172,13 @@ void PhysicalLens::DrawSettings()
 	ImGui::SliderFloat(T("feature.post_processing.physical_lens.coating", "Coating Coverage"), &settings.Coating, 0.f, 1.f, "%.2f");
 	if (auto tooltip = Util::HoverTooltipWrapper())
 		ImGui::TextUnformatted(T("feature.post_processing.physical_lens.coating_hint", "Adjusts how strongly lens coatings affect ghost brightness and color."));
+	ImGui::SeparatorText(T("feature.post_processing.physical_lens.weather_coupling_section", "Weather & Sky Coupling"));
+	ImGui::SliderFloat(T("feature.post_processing.physical_lens.weather_dirt_boost", "Rain Wet-Lens Boost"), &settings.WeatherDirtBoost, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	if (auto tooltip = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted(T("feature.post_processing.physical_lens.weather_dirt_boost_hint", "Increases wet-lens diffraction scatter and dirt response during exterior rain, drying smoothly indoors or when looking down. Zero disables weather modulation."));
+	ImGui::SliderFloat(T("feature.post_processing.physical_lens.sun_occlusion_coupling", "Sky Sun Occlusion Coupling"), &settings.SunOcclusionCoupling, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	if (auto tooltip = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted(T("feature.post_processing.physical_lens.sun_occlusion_coupling_hint", "Attenuates solar-hemisphere ghosts smoothly as the sun dims behind horizon haze or overcast weather. Zero leaves screen-space extraction unchanged."));
 }
 
 void PhysicalLens::CompileShaders()
@@ -751,13 +760,14 @@ bool PhysicalLens::UpdateDiffraction(unsigned width, unsigned height)
 	const auto table = PhysicalLensImaging::CameraTable(cachedImagingModel, projectionFocal, float(width) / height, optical.focusM > 0 ? optical.focusM * 1000.0 : PhysicalLensImaging::Infinity);
 	// Resolve fine dirt on a 512-sample pupil within the existing 1024 FFT.
 	// DiffractionTable adjusts the Fourier step, preserving the optical scale.
-	auto sampling = PhysicalLensImaging::DiffractionTable(table, width, height, optical.fNumber, settings.StarburstSize, settings.StarburstIntensity, 512u);
+	const float wetStarburstScale = 1.f + settings.WeatherDirtBoost * 0.35f * smoothedWeatherWetness;
+	auto sampling = PhysicalLensImaging::DiffractionTable(table, width, height, optical.fNumber, settings.StarburstSize, settings.StarburstIntensity * wetStarburstScale, 512u);
 	// The camera aperture is equal-area; FFT coordinates span its outer radius.
 	if (optical.linked)
 		for (auto& band : sampling.sampling)
 			for (auto& value : band) value /= cameraApertureExtent;
 	sampling.enabled = settings.ImageEffects ? 2.f : 1.f;
-	sampling.surface = { settings.SurfaceScatter, float(settings.LensPreset + 1), float((optical.linked ? optical.focalMM : cachedImagingModel.focalLength) / (2 * optical.fNumber) * cameraApertureExtent), settings.DirtOpacity };
+	sampling.surface = { EffectiveSurfaceScatter(), float(settings.LensPreset + 1), float((optical.linked ? optical.focalMM : cachedImagingModel.focalLength) / (2 * optical.fNumber) * cameraApertureExtent), EffectiveDirtOpacity() };
 	sampling.pupilDirt = { settings.DirtDensity, settings.DirtSize, settings.ScratchLength, DirectX::XMConvertToRadians(settings.ScratchSpread) };
 	auto cacheSampling = sampling;
 	// Source gain and unused legacy surface fields do not change the real-pupil FFT.
@@ -830,7 +840,7 @@ bool PhysicalLens::UpdateGhostWave()
 	PhysicalLensGhostWave::Parameters data;
 	data.aperture = { float(optical.blades), BladeCurvature(),
 		DirectX::XMConvertToRadians(optical.rotation), optical.fNumber };
-	data.surface = { settings.SurfaceScatter, float((optical.linked ? optical.focalMM : cachedImagingModel.focalLength) / (2 * optical.fNumber) * cameraApertureExtent), float(settings.LensPreset + 1), 0 };
+	data.surface = { EffectiveSurfaceScatter(), float((optical.linked ? optical.focalMM : cachedImagingModel.focalLength) / (2 * optical.fNumber) * cameraApertureExtent), float(settings.LensPreset + 1), 0 };
 	if (ghostWaveValid && data.aperture == cachedGhostWave.aperture && data.surface == cachedGhostWave.surface)
 		return true;
 	auto* ctx = globals::d3d::context;
@@ -892,6 +902,12 @@ void PhysicalLens::Draw(TextureInfo& input)
 	if (!extract || !prepare || !split || !select || !buildJobs || !expandJobs || !requestPlans || !bakePlans || !trace || !shade || !reduce || !resolve || !vs || !ps || !violetPS || !areaPS || !input.tex || !input.srv)
 		return;
 	SanitizeSettings();
+	{
+		const bool resetWeather = lastWeatherFrame == ~0u || globals::state->frameCount != lastWeatherFrame + 1 || globals::state->ShouldResetHistory();
+		const float targetWetness = settings.WeatherDirtBoost > 0.f ? CinematicCamera::SampleExteriorRainWetness().targetExposure : 0.f;
+		smoothedWeatherWetness = CinematicCamera::SmoothWeatherExposure(smoothedWeatherWetness, targetWetness, *globals::game::deltaTime, resetWeather);
+		lastWeatherFrame = globals::state->frameCount;
+	}
 	D3D11_TEXTURE2D_DESC inputDesc;
 	input.tex->GetDesc(&inputDesc);
 	const float aspect = float(inputDesc.Width) / inputDesc.Height;
@@ -980,7 +996,17 @@ void PhysicalLens::Draw(TextureInfo& input)
 	// The input is an already formed image. Normalize ghost flux to the direct
 	// pupil at the selected f-number, not to a permanently wide-open lens.
 	data.pupilRadius = lens.pupilRadius;
-	data.intensity = settings.Intensity * cameraApertureExtent * cameraApertureExtent;
+	float sunOcclusionScale = 1.f;
+	if (settings.SunOcclusionCoupling > 0.f && !Util::IsInterior()) {
+		const auto sunState = CinematicCamera::SampleSunOpticalState(1.35f);
+		// Only modulate when facing the sun's hemisphere outdoors so indoor/night lights are untouched.
+		if (sunState.forwardDot > 0.25f) {
+			const float facingWeight = std::clamp((sunState.forwardDot - 0.25f) / 0.55f, 0.f, 1.f);
+			const float targetAtten = std::clamp(sunState.visibility, 0.15f, 1.f);
+			sunOcclusionScale = std::lerp(1.f, targetAtten, settings.SunOcclusionCoupling * facingWeight);
+		}
+	}
+	data.intensity = settings.Intensity * cameraApertureExtent * cameraApertureExtent * sunOcclusionScale;
 	data.ghostDiffraction = settings.GhostDiffraction;
 	data.fNumber = optical.fNumber;
 	data.reserved = 1;

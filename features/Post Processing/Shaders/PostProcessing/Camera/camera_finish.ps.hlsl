@@ -140,6 +140,131 @@ float3 SmoothGrainNoise(float2 coord, uint seed)
 	return lerp(nx0, nx1, u.y) * 2.0 - 1.0;
 }
 
+// Evaluates one aspect-corrected layer of sliding gravity raindrops and their vertical streaks.
+// Returns (normal.x, normal.y, dropletCoverage, condensationClearMask).
+float4 EvaluateSlidingRainLayer(float2 uv, float aspect, float animTime, float2 gridScale, uint seed, float gravityScale, float densityThreshold)
+{
+	float2 scaled = uv * float2(aspect, 1.0) * gridScale;
+	int colId = (int)floor(scaled.x);
+	float3 colRand = Hash33Uint(uint3(asuint(colId), seed, 17u));
+
+	// Top-left UV grows downward, so subtracting scroll makes droplets travel down the glass.
+	float scrollSpeed = (0.20 + 0.18 * colRand.x) * gravityScale;
+	float scrolledY = scaled.y - animTime * scrollSpeed - colRand.y * 7.3;
+	int rowId = (int)floor(scrolledY);
+
+	float3 cellRand = Hash33Uint(uint3(asuint(colId), asuint(rowId), seed ^ 0x51F23B1Du));
+	if (cellRand.z > densityThreshold)
+		return 0.0;
+
+	float2 gv = float2(frac(scaled.x) - 0.5, frac(scrolledY) - 0.5);
+
+	// Smooth bursty glide inside the cell with sinusoidal horizontal meandering.
+	float cycle = frac(animTime * (0.14 + 0.10 * cellRand.y) * gravityScale + cellRand.x);
+	float dropY = lerp(-0.34, 0.36, cycle + 0.14 * sin(cycle * 6.2831853));
+	float wiggle = sin(uv.y * 26.0 + cellRand.x * 6.2831853 + colRand.z * 3.14159265) * 0.09;
+	float dropX = clamp((cellRand.x - 0.5) * 0.50 + wiggle, -0.34, 0.34);
+
+	float2 headDelta = (gv - float2(dropX, dropY)) * float2(1.0, 0.68);
+	float headDist = length(headDelta);
+	float headRadius = lerp(0.11, 0.17, cellRand.y);
+	float headMask = smoothstep(headRadius, headRadius * 0.18, headDist);
+	float2 headNormal = headDelta * (headMask / max(headRadius, 1e-4)) * 0.85;
+
+	// Vertical wake left above the moving droplet (smaller gv.y is higher up on screen).
+	float aboveHead = smoothstep(dropY, dropY - 0.04, gv.y) * smoothstep(dropY - 0.58, dropY - 0.08, gv.y);
+	float trailHalfWidth = lerp(0.035, 0.075, saturate((gv.y - (dropY - 0.58)) / 0.58));
+	float trailDx = gv.x - dropX;
+	float trailMask = smoothstep(trailHalfWidth, trailHalfWidth * 0.15, abs(trailDx)) * aboveHead;
+	float microBeads = 0.45 + 0.55 * sin(gv.y * 38.0 + cellRand.y * 12.56637);
+	float2 trailNormal = float2(trailDx / max(trailHalfWidth, 1e-4), 0.0) * trailMask * microBeads * 0.35;
+
+	// Smooth fade at cell boundaries prevents popping as droplets cycle.
+	float lifeFade = sin(cycle * 3.14159265);
+	float coverage = saturate(max(headMask, trailMask * 0.55)) * lifeFade;
+	float clearMask = saturate(max(headMask, trailMask * 0.90)) * lifeFade;
+	return float4((headNormal + trailNormal) * lifeFade, coverage, clearMask);
+}
+
+// Evaluates fine stationary micro-beads condensing and evaporating across the front element.
+// Returns (normal.x, normal.y, coverage).
+float3 EvaluateStaticBeadLayer(float2 uv, float aspect, float animTime, float scale, uint seed, float densityThreshold)
+{
+	float2 p = uv * float2(aspect, 1.0) * scale;
+	int2 cell = (int2)floor(p);
+	float3 rnd = Hash33Uint(uint3(asuint(cell.x), asuint(cell.y), seed));
+	if (rnd.z > densityThreshold)
+		return 0.0;
+
+	float phase = frac(animTime * (0.06 + 0.05 * rnd.x) + rnd.y);
+	float life = smoothstep(0.0, 0.25, phase) * smoothstep(1.0, 0.65, phase);
+	float2 center = (rnd.xy - 0.5) * 0.54;
+	float2 delta = frac(p) - 0.5 - center;
+	float r = lerp(0.08, 0.18, rnd.z) * (0.55 + 0.45 * life);
+	float dist = length(delta);
+	float mask = smoothstep(r, r * 0.20, dist) * life;
+	float2 normal = delta * (mask / max(r, 1e-4)) * 0.65;
+	return float3(normal, mask);
+}
+
+float3 ApplyLensRaindrops(float3 color, float2 uv, float radius, float3 lumaWeights)
+{
+	float strength = saturate(CameraRaindrops.x);
+	float animTime = CameraRaindrops.y;
+	float condensation = saturate(CameraRaindrops.z);
+	float pitchSin = clamp(CameraRaindrops.w, -1.0, 1.0);
+	float aspect = max(CameraLens.y, 0.1);
+
+	// Looking straight up reduces gravity runoff along the glass so droplets pool gently instead of streaking fast.
+	float gravityScale = clamp(sqrt(max(1.0 - pitchSin * pitchSin, 0.08)), 0.28, 1.0);
+	float density = lerp(0.32, 0.85, strength);
+
+	float4 layerA = EvaluateSlidingRainLayer(uv, aspect, animTime, float2(7.5, 3.8), 101u, gravityScale, density);
+	float4 layerB = EvaluateSlidingRainLayer(uv + float2(0.37, 0.19), aspect, animTime * 1.18, float2(13.0, 6.5), 211u, gravityScale, density * 0.85);
+	float3 beads = EvaluateStaticBeadLayer(uv + float2(0.11, 0.43), aspect, animTime, 24.0, 307u, density * 0.90);
+
+	float2 totalNormal = layerA.xy + layerB.xy * 0.72 + beads.xy * 0.55;
+	float dropMask = saturate(max(max(layerA.z, layerB.z * 0.85), beads.z * 0.75) * strength);
+	float trailClear = saturate(max(layerA.w, layerB.w));
+
+	// Peripheral condensation mist builds softly toward the lens edges and is wiped clear by sliding trails.
+	float edgeProfile = 0.22 + 0.78 * radius * radius;
+	float mistMask = saturate(condensation * strength * edgeProfile * (1.0 - saturate(trailClear * 1.35)));
+
+	float3 result = color;
+	[branch] if (mistMask > 1e-3)
+	{
+		float2 blurStep = CameraScreen.zw * (2.2 + 2.6 * mistMask);
+		float3 mistBlur = 0.25 * (InputTexture.SampleLevel(ColorSampler, saturate(uv + float2(blurStep.x, blurStep.y)), 0).rgb +
+									 InputTexture.SampleLevel(ColorSampler, saturate(uv + float2(-blurStep.x, blurStep.y)), 0).rgb +
+									 InputTexture.SampleLevel(ColorSampler, saturate(uv + float2(blurStep.x, -blurStep.y)), 0).rgb +
+									 InputTexture.SampleLevel(ColorSampler, saturate(uv + float2(-blurStep.x, -blurStep.y)), 0).rgb);
+		result = lerp(result, mistBlur, mistMask * 0.34);
+	}
+
+	[branch] if (dropMask > 1e-3)
+	{
+		float2 refractOffset = totalNormal * (0.016 * strength);
+		float2 uvCenter = saturate(uv - refractOffset);
+		float2 uvR = saturate(uv - refractOffset * 1.07);
+		float2 uvB = saturate(uv - refractOffset * 0.93);
+		float3 refracted;
+		refracted.r = InputTexture.SampleLevel(ColorSampler, uvR, 0).r;
+		refracted.g = InputTexture.SampleLevel(ColorSampler, uvCenter, 0).g;
+		refracted.b = InputTexture.SampleLevel(ColorSampler, uvB, 0).b;
+
+		// Subtle physically scaled rim glint tied to local refracted luminance (remains dark in pitch black).
+		float slope = saturate(length(totalNormal));
+		float rimGlint = slope * slope * 0.08 * strength;
+		float localLuma = DisplayLuminance(refracted, lumaWeights);
+		refracted += refracted * rimGlint + (localLuma * 0.04 * rimGlint).xxx;
+
+		result = lerp(result, refracted, saturate(dropMask * 1.15));
+	}
+
+	return max(result, 0.0);
+}
+
 float3 ApplySilverHalideGrain(float3 color, float2 pixelPos, uint frameCount, float3 lumaWeights, bool isHDR, float paperWhiteNits)
 {
 	float baseSize = max(CameraGrain.x, 0.5);
@@ -301,6 +426,12 @@ float4 main(FullscreenTriangleVSOutput input) : SV_Target
 			blurred += InputTexture.SampleLevel(ColorSampler, uv + offset * pixelRadius * CameraScreen.zw, 0).rgb;
 		}
 		color = lerp(sharp, blurred * (1.0 / 16.0), blurAmount);
+	}
+
+	// 2b. Procedural exterior lens raindrops, gravity streaks, and peripheral condensation (zero extra pass).
+	[branch] if (CameraRaindrops.x > 1e-4)
+	{
+		color = ApplyLensRaindrops(color, uv, radius, lumaWeights);
 	}
 
 	uint animFrame = SharedData::FrameCountAlwaysActive;

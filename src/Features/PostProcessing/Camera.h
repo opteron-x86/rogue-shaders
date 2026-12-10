@@ -26,6 +26,9 @@ struct Camera : public PostProcessFeature
 		bool SharpenEnabled = false;
 		float SharpenStrength = 0.5f;
 		float SharpenDepthFade = 0.0f;
+		bool EnableLensRaindrops = false;
+		float RaindropStrength = 0.5f;
+		float RaindropSpeed = 1.0f;
 	} settings;
 
 	// Mirrors cbuffer CameraCB in features/Post Processing/Shaders/PostProcessing/Camera/camera.hlsli.
@@ -39,8 +42,9 @@ struct Camera : public PostProcessFeature
 		float4 Sharpen;      // x: RCAS weight [0..1], y: depth fade [0..1], z: dither step (1/255 SDR, 1/1023 HDR10), w: fused border active
 		float4 BorderColor;  // xyz: border color, w: depth threshold
 		float4 BorderScale;  // xyzw: top, bottom, left, right
+		float4 Raindrops;    // x: effective raindrop strength [0..1], y: animation time (s), z: condensation haze [0..1], w: camera pitch sin [-1..1]
 	};
-	static_assert(sizeof(CameraCB) == 128 && (sizeof(CameraCB) % 16) == 0, "CameraCB must be 16-byte aligned");
+	static_assert(sizeof(CameraCB) == 144 && (sizeof(CameraCB) % 16) == 0, "CameraCB must be 16-byte aligned");
 
 	eastl::unique_ptr<ConstantBuffer> cameraCB = nullptr;
 
@@ -60,4 +64,9 @@ struct Camera : public PostProcessFeature
 	virtual void DrawSettings() override;
 
 	virtual void Draw(TextureInfo&) override;
+
+private:
+	float smoothedRainWetness = 0.0f;
+	float raindropTime = 0.0f;
+	unsigned lastRainFrame = ~0u;
 };

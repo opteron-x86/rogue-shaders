@@ -17,6 +17,15 @@ cbuffer BloomCB : register(b1)
 	float UpsampleRadius : packoffset(c0.y);
 	float UpsampleMult : packoffset(c0.z);  // in composite: bloom mult
 	float CurrentMipMult : packoffset(c0.w);
+	// artistic & halation (mirrors CODBloom::BloomCB)
+	float ThresholdKneeFraction : packoffset(c1.x);
+	float UpsampleScaleX : packoffset(c1.y);
+	float HalationStrength : packoffset(c1.z);
+	float HalationCenterMip : packoffset(c1.w);
+	float3 HalationTint : packoffset(c2.x);
+	float HalationRadius : packoffset(c2.w);
+	float HalationExcess : packoffset(c3.x);
+	float3 BloomCBPadding : packoffset(c3.y);
 };
 
 SamplerState SampColor : register(s0);
@@ -35,20 +44,50 @@ float3 Sanitise(float3 v)
 	return v;
 }
 
-float3 ThresholdColor(float3 col, float threshold)
+float3 ThresholdColor(float3 col, float threshold, float kneeFraction)
 {
 	float luma = Color::RGBToLuminance(col);
 	if (luma < PreExposure::Encode(1e-3))
 		return 0;
-	return col * (max(0, luma - threshold) / luma);
+
+	float contribution = max(0.0, luma - threshold);
+	if (kneeFraction > 0.0) {
+		float knee = threshold * kneeFraction;
+		if (knee > 1e-20) {
+			float soft = clamp(luma - threshold + knee, 0.0, 2.0 * knee);
+			soft = soft * (soft / (4.0 * knee));
+			contribution = max(contribution, soft);
+		}
+	}
+	return col * (contribution / luma);
 }
 
 float4 UpsampleCOD(Texture2D tex, float2 uv, float2 radius)
 {
 	float4 retval = 0;
-	for (int x = -1; x <= 1; ++x)
-		for (int y = -1; y <= 1; ++y)
+	[unroll] for (int x = -1; x <= 1; ++x)
+		[unroll] for (int y = -1; y <= 1; ++y)
 			retval += (1 << (!x + !y)) * 0.0625 * tex.SampleLevel(SampColor, uv + float2(x, y) * radius, 0);
+	return retval;
+}
+
+static const float kAnamorphicWeightsX[5] = { 0.0625, 0.25, 0.375, 0.25, 0.0625 };
+static const float kAnamorphicWeightsY[3] = { 0.25, 0.5, 0.25 };
+
+float4 UpsampleAnamorphic(Texture2D tex, float2 uv, float2 baseRadius, float scaleX)
+{
+	float4 retval = 0;
+	[branch] if (scaleX <= 1.001)
+	{
+		retval = UpsampleCOD(tex, uv, baseRadius);
+	}
+	else
+	{
+		float2 stepXY = float2(baseRadius.x * scaleX * 0.70710678, baseRadius.y);
+		[unroll] for (int x = -2; x <= 2; ++x)
+			[unroll] for (int y = -1; y <= 1; ++y)
+				retval += (kAnamorphicWeightsX[x + 2] * kAnamorphicWeightsY[y + 1]) * tex.SampleLevel(SampColor, uv + float2(x, y) * stepXY, 0);
+	}
 	return retval;
 }
 
@@ -57,7 +96,7 @@ float4 UpsampleCOD(Texture2D tex, float2 uv, float2 radius)
 
 	float3 col = col_input;
 	col = Sanitise(col);
-	col = ThresholdColor(col, PreExposure::Encode(Threshold.x));
+	col = ThresholdColor(col, PreExposure::Encode(Threshold.x), ThresholdKneeFraction);
 	RWTexBloomOut[tid] = float4(col, 1);
 };
 
@@ -83,7 +122,7 @@ float4 UpsampleCOD(Texture2D tex, float2 uv, float2 radius)
 	float2 px_size = rcp(dims);
 	float2 uv = (tid + .5) * px_size;
 
-	float3 col = RWTexBloomOut[tid].rgb * CurrentMipMult + UpsampleCOD(TexBloomIn, uv, px_size * UpsampleRadius).rgb * UpsampleMult;
+	float3 col = RWTexBloomOut[tid].rgb * CurrentMipMult + UpsampleAnamorphic(TexBloomIn, uv, px_size * UpsampleRadius, UpsampleScaleX).rgb * UpsampleMult;
 	RWTexBloomOut[tid] = float4(col, 1);
 };
 
@@ -94,7 +133,7 @@ float4 UpsampleCOD(Texture2D tex, float2 uv, float2 radius)
 	float2 px_size = rcp(dims);
 	float2 uv = (tid + .5) * px_size;
 
-	float3 col = TexColor[tid].rgb + UpsampleCOD(TexBloomIn, uv, px_size * UpsampleRadius).rgb * UpsampleMult;
+	float3 col = TexColor[tid].rgb + UpsampleAnamorphic(TexBloomIn, uv, px_size * UpsampleRadius, UpsampleScaleX).rgb * UpsampleMult;
 
 	RWTexBloomOut[tid] = float4(col, 1);
 };

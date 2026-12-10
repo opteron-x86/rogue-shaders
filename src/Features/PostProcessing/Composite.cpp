@@ -34,6 +34,19 @@ void Composite::UpdateAutoEnabled()
 void Composite::SetupResources()
 {
 	compositeCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<CompositeCB>(), "Composite Parameters");
+
+	D3D11_SAMPLER_DESC samplerDesc = {
+		.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+		.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
+		.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
+		.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
+		.MaxAnisotropy = 1,
+		.MinLOD = 0,
+		.MaxLOD = D3D11_FLOAT32_MAX
+	};
+	DX::ThrowIfFailed(globals::d3d::device->CreateSamplerState(&samplerDesc, linearClampSampler.put()));
+	Util::SetResourceName(linearClampSampler.get(), "Composite::LinearClampSampler");
+
 	CompileRasterShaders();
 }
 
@@ -109,6 +122,10 @@ Composite::Output Composite::Draw(TextureInfo& inout_tex, ColorGrading* grading,
 	auto* localExposure = owner->GetPipelineFeature<LocalExposure>(PostProcessing::FeaturePipelineIndex::LocalExposure);
 
 	bool hasBloom = bloom && bloom->enabled && bloom->GetBloomOutput().srv;
+	ID3D11ShaderResourceView* bloomDirtSRV = hasBloom ? bloom->GetDirtSRV() : nullptr;
+	bool hasBloomDirt = bloomDirtSRV != nullptr && bloom->settings.DirtIntensity > 0.f;
+	ID3D11ShaderResourceView* halationSRV = hasBloom ? bloom->GetHalationOutput().srv : nullptr;
+	bool hasHalation = halationSRV != nullptr && bloom->settings.HalationStrength > 0.f;
 	bool hasFlare = flare && flare->enabled && flare->GetGhostHaloOutput().srv;
 	bool hasPhysicalFlare = physicalLens && physicalLens->enabled && physicalLens->GetOutput().srv;
 	bool hasPhysicalLens = physicalLens && physicalLens->enabled && physicalLens->GetCameraMapSRV();
@@ -199,13 +216,16 @@ Composite::Output Composite::Draw(TextureInfo& inout_tex, ColorGrading* grading,
 	//   t9 = spectral image mapping and transmission
 	//   t10-t14 = diffraction core, ownership, sources, tile masks, PSF
 	//   t15/b0/s2 = fused color grading LUT, constants and sampler
+	//   t16 = bloom lens dirt mask (saved/restored manually when bloom is active)
+	//   t17 = reserved by SharedData::DepthTexture (left untouched)
+	//   t18 = physical film halation (saved/restored manually when bloom is active)
 	//   b0 = final output conversion constants on the conversion variant
 	//   b4 = physical diffraction sampling (zeroed when inactive)
 	//   rtv0 = output
 	//   b1 = auto exposure constant buffer (if exposure enabled)
 	//   b2 = local exposure constant buffer (if local exposure enabled)
 	//   b3 = final bloom/flare sampling parameters
-	//   s0 = linear clamp (local exposure and flare), s1 = linear border (bloom)
+	//   s0 = linear clamp (local exposure, flare, physical lens, lens dirt), s1 = linear border (bloom & halation)
 	std::array<ID3D11ShaderResourceView*, 16> srvs = {};
 	const uint srvCount = applyLUT ? 16 : (hasPhysical ? 15 : 8);
 
@@ -251,6 +271,13 @@ Composite::Output Composite::Draw(TextureInfo& inout_tex, ColorGrading* grading,
 	if (hasBloom) {
 		cbData.BloomRadius = bloom->settings.UpsampleRadius;
 		cbData.BloomIntensity = bloom->settings.BlendFactor;
+		cbData.BloomTint[0] = bloom->settings.BloomTint.x;
+		cbData.BloomTint[1] = bloom->settings.BloomTint.y;
+		cbData.BloomTint[2] = bloom->settings.BloomTint.z;
+		cbData.BloomSaturation = bloom->settings.BloomSaturation;
+		cbData.BloomAnamorphicScaleX = 1.f / bloom->GetEffectiveAnamorphicSqueeze();
+		cbData.BloomDirtIntensity = hasBloomDirt ? bloom->settings.DirtIntensity : 0.f;
+		cbData.HasHalation = hasHalation ? 1.f : 0.f;
 	}
 	if (hasFlare) {
 		cbData.FlareSize[0] = (float)flare->texGhostHalo->desc.Width;
@@ -262,12 +289,14 @@ Composite::Output Composite::Draw(TextureInfo& inout_tex, ColorGrading* grading,
 	cbData.HasPhysicalLens = hasPhysicalLens ? 1.f : 0.f;
 	compositeCB->Update(cbData);
 	std::array<ID3D11SamplerState*, 2> samplers = {
-		hasLocalExposure ? localExposure->linearSampler.get() : (hasFlare ? flare->colorSampler.get() : ((hasPhysicalFlare || hasPhysicalLens || hasPhysicalWave) ? physicalLens->sampler.get() : nullptr)),
+		hasLocalExposure ? localExposure->linearSampler.get() : (hasFlare ? flare->colorSampler.get() : ((hasPhysicalFlare || hasPhysicalLens || hasPhysicalWave) ? physicalLens->sampler.get() : (hasBloomDirt ? linearClampSampler.get() : nullptr))),
 		hasBloom ? bloom->colorSampler.get() : nullptr
 	};
 
 	{
 		PostProcessingRaster::RasterPass pass(context, srvCount, applyLUT ? 3 : 2);
+		winrt::com_ptr<ID3D11ShaderResourceView> savedDirtSRV;
+		winrt::com_ptr<ID3D11ShaderResourceView> savedHalationSRV;
 
 		if (hasExposure) {
 			ID3D11Buffer* cb = exposure->GetConstantBuffer();
@@ -293,6 +322,15 @@ Composite::Output Composite::Draw(TextureInfo& inout_tex, ColorGrading* grading,
 			context->PSSetConstantBuffers(0, 1, &conversion.constants);
 		}
 		context->PSSetShaderResources(0, srvCount, srvs.data());
+		if (hasBloom) {
+			// RasterPass preserves t0-t15; t17 belongs to SharedData::DepthTexture, so bind/restore t16 and t18 individually.
+			context->PSGetShaderResources(16, 1, savedDirtSRV.put());
+			context->PSGetShaderResources(18, 1, savedHalationSRV.put());
+			ID3D11ShaderResourceView* dirtBind = hasBloomDirt ? bloomDirtSRV : nullptr;
+			ID3D11ShaderResourceView* halationBind = hasHalation ? halationSRV : nullptr;
+			context->PSSetShaderResources(16, 1, &dirtBind);
+			context->PSSetShaderResources(18, 1, &halationBind);
+		}
 		pass.SetTargets({ target->rtv.get() }, (float)width, (float)height);
 		pass.SetShaders(owner->GetFullscreenVS(), shader);
 		pass.Draw();
@@ -300,6 +338,12 @@ Composite::Output Composite::Draw(TextureInfo& inout_tex, ColorGrading* grading,
 		// cleanup
 		srvs.fill(nullptr);
 		context->PSSetShaderResources(0, srvCount, srvs.data());
+		if (hasBloom) {
+			ID3D11ShaderResourceView* restoreDirt = savedDirtSRV.get();
+			ID3D11ShaderResourceView* restoreHalation = savedHalationSRV.get();
+			context->PSSetShaderResources(16, 1, &restoreDirt);
+			context->PSSetShaderResources(18, 1, &restoreHalation);
+		}
 	}
 
 	inout_tex = { target->resource.get(), target->srv.get() };

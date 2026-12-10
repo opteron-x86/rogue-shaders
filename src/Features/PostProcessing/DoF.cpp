@@ -22,6 +22,7 @@ namespace
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	DoF::Settings,
 	AutoFocus,
+	ClickToFocus,
 	TransitionSpeed,
 	FocusCoord,
 	ManualFocusPlane,
@@ -47,7 +48,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	MaxFarCoCRadius,
 	targetFocus,
 	targetFocusFocalLength,
-	consoleSelection)
+	consoleSelection,
+	AnamorphicSqueeze)
 
 void DoF::DrawSettings()
 {
@@ -87,10 +89,17 @@ void DoF::DrawSettings()
 		ImGui::TextUnformatted(T("feature.post_processing.do_f.auto_focus_desc", "Focus on whatever is under the focus point. When off, Manual Focus sets the distance."));
 
 	if (settings.AutoFocus) {
-		const SceneWidgetInterceptor::ProxyScope proxy(&settings.FocusCoord, 1.0f);
-		ImGui::SliderFloat2(T("feature.post_processing.do_f.focus_point", "Focus Point"), autoFocusCoord, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		{
+			const SceneWidgetInterceptor::ProxyScope proxy(&settings.FocusCoord, 1.0f);
+			ImGui::SliderFloat2(T("feature.post_processing.do_f.focus_point", "Focus Point"), autoFocusCoord, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		}
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::TextUnformatted(T("feature.post_processing.do_f.focus_point_desc", "Screen position auto focus measures, from the top-left (0, 0) to the bottom-right (1, 1)."));
+		ImGui::Checkbox(T("feature.post_processing.do_f.click_to_focus", "Click to Focus"), &settings.ClickToFocus);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextUnformatted(T("feature.post_processing.do_f.click_to_focus_desc", "While this menu is open, left-click anywhere in the scene outside the menu windows to move the focus point there."));
+		if (settings.ClickToFocus && !settings.targetFocus)
+			Util::SettingHint(T("feature.post_processing.do_f.click_to_focus_hint", "Click the scene outside the menu to focus on that point."), false);
 	}
 	{
 		const SceneWidgetInterceptor::ProxyScope proxy(&settings.ManualFocusPlane, 1.0f);
@@ -220,6 +229,19 @@ void DoF::DrawSettings()
 	ImGui::EndDisabled();
 	if (!camActive && !SceneWidgetInterceptor::IsArmed())
 		settings.HighlightShapeRotationAngle = shapeRotation;
+	float anamorphicSqueeze = settings.AnamorphicSqueeze;
+	if (camActive)
+		anamorphicSqueeze = cam->AnamorphicSqueeze;
+	ImGui::BeginDisabled(camActive);
+	{
+		const SceneWidgetInterceptor::ProxyScope proxy(&settings.AnamorphicSqueeze, 1.0f);
+		ImGui::SliderFloat(T("feature.post_processing.do_f.anamorphic_squeeze", "Anamorphic Squeeze"), &anamorphicSqueeze, 0.25f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	}
+	ImGui::EndDisabled();
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted(T("feature.post_processing.do_f.anamorphic_squeeze_desc", "Squeezes out-of-focus highlights into tall ovals like an anamorphic lens, keeping their area and brightness. 1 is spherical; 0.5 matches a 2x anamorphic. Follows Cinematic Camera while it is active."));
+	if (!camActive && !SceneWidgetInterceptor::IsArmed())
+		settings.AnamorphicSqueeze = anamorphicSqueeze;
 	ImGui::SliderFloat(T("feature.post_processing.do_f.highlight_boost", "Highlight Boost"), &settings.HighlightBoost, 0.0f, 1.0f, "%.2f");
 	ImGui::SliderFloat(T("feature.post_processing.do_f.bokeh_busy_factor", "Bokeh Busy Factor"), &settings.BokehBusyFactor, 0.0f, 1.0f, "%.2f");
 	ImGui::SliderFloat(T("feature.post_processing.do_f.petzval_strength", "Petzval Strength"), &settings.PetzvalStrength, 0.0f, 2.0f, "%.2f");
@@ -293,6 +315,7 @@ void DoF::RestoreDefaultSettings()
 void DoF::LoadSettings(json& o_json)
 {
 	settings = o_json;
+	settings.AnamorphicSqueeze = CinematicCamera::SanitizeAnamorphicSqueeze(settings.AnamorphicSqueeze);
 }
 
 void DoF::SaveSettings(json& o_json)
@@ -649,10 +672,23 @@ void DoF::Draw(TextureInfo& inout_tex)
 	bool autoFocus = renderSettings.AutoFocus;
 	int bladeCount = renderSettings.BokehBladeCount;
 	float bladeRoundness = renderSettings.BokehBladeRoundness;
+	float anamorphicSqueeze = renderSettings.AnamorphicSqueeze;
 
 	const auto* cam = owner ? owner->GetActivePhysicalCameraState() : nullptr;
 	CinematicCamera::FocusResolver* resolver = owner ? &owner->GetCinematicCamera().focusResolver : nullptr;
+
+	// Click-to-focus (standalone Auto Focus): a viewport click moves the saved focus point.
+	// Cinematic Camera's Screen Point mode handles its own clicks in Controller::Update.
+	if (!cam && settings.AutoFocus && settings.ClickToFocus && !settings.targetFocus) {
+		float2 clicked;
+		if (CinematicCamera::PollViewportClick(clicked)) {
+			settings.FocusCoord = clicked;
+			focusCoord = clicked;
+		}
+	}
+
 	if (cam && resolver) {
+		anamorphicSqueeze = cam->AnamorphicSqueeze;
 		focusLen = cam->FocalLengthMM;
 		fNumber = cam->FNumber;
 		sensorWidthMM = cam->EffectiveSensorWidthMM;
@@ -758,7 +794,12 @@ void DoF::Draw(TextureInfo& inout_tex)
 	const uint bokehMode = requestedBokehMode == 1 && customShapeSRV && customShapeSampleSRV ? 1u : 0u;
 	ID3D11ShaderResourceView* bokehSampleSRV = bokehMode == 1 ? customShapeSampleSRV : proceduralBokehSamples->SRV();
 	const float customShapeRadiusScale = bokehMode == 1 ? owner->bokehResources.GetShapeSampleRadiusScale(customShapeIndex) : 1.0f;
-	const float bokehMaxRadius = bokehMode == 1 ? owner->bokehResources.GetShapeSampleMaxRadius(customShapeIndex) : proceduralBokehMaxRadius;
+	// Anamorphic squeeze: x *= sqrt(s), y /= sqrt(s) keeps the aperture area (and so the
+	// gather energy normalisation) unchanged, while the vertical reach grows by 1/sqrt(s).
+	const float squeeze = CinematicCamera::SanitizeAnamorphicSqueeze(anamorphicSqueeze);
+	const float anamorphicScaleX = std::sqrt(squeeze);
+	const float anamorphicScaleY = 1.0f / anamorphicScaleX;
+	const float bokehMaxRadius = (bokehMode == 1 ? owner->bokehResources.GetShapeSampleMaxRadius(customShapeIndex) : proceduralBokehMaxRadius) * anamorphicScaleY;
 	const bool adaptiveGatherReady = bokehSampleSRV &&
 	                                 AllShadersReady({ &DownsampleCS, &ReduceColorCoCCS, &ReduceColorCS,
 										 &FarGatherCS[gatherQuality], &NearGatherCS[gatherQuality] });
@@ -806,7 +847,9 @@ void DoF::Draw(TextureInfo& inout_tex)
 		.BokehBladeCount = (uint)std::clamp(bladeCount, 4, 16),
 		.BokehBladeRoundness = std::clamp(bladeRoundness, 0.0f, 1.0f),
 		.ProceduralBokehAreaScale = proceduralBokehAreaScale,
-		.SensorWidthMM = std::max(sensorWidthMM, 1.0f)
+		.SensorWidthMM = std::max(sensorWidthMM, 1.0f),
+		.AnamorphicScaleX = anamorphicScaleX,
+		.AnamorphicScaleY = anamorphicScaleY
 	};
 	dofCB->Update(dofData);
 
