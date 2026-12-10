@@ -821,10 +821,11 @@ void ColorGrading::SetupResources()
 
 	logger::debug("Creating buffers...");
 	{
-		colorCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<ColorCB>());
+		colorCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<ColorCB>(), "ColorGrading::ColorCB");
+		externalLutCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<LUT::ExternalLUTCB>(), "ColorGrading::ExternalLUTCB");
 	}
 
-	logger::debug("Creating 2D textures...");
+	logger::debug("Creating 3D LUT texture...");
 	{
 		D3D11_TEXTURE3D_DESC lutTexDesc = {
 			.Width = LUTDim,
@@ -850,8 +851,10 @@ void ColorGrading::SetupResources()
 			.Texture3D = { .MipSlice = 0, .FirstWSlice = 0, .WSize = lutTexDesc.Depth }
 		};
 
-		texLUT = std::make_unique<Texture3D>(lutTexDesc);
+		texLUT = std::make_unique<Texture3D>(lutTexDesc, "ColorGrading::BakedLUT");
 		lutValid = false;
+		bakedExternalLut = false;
+		bakedExternalLutFrame = UINT64_MAX;
 		texLUT->CreateSRV(lutSrvDesc);
 		texLUT->CreateUAV(lutUavDesc);
 	}
@@ -868,6 +871,7 @@ void ColorGrading::SetupResources()
 			.MaxLOD = D3D11_FLOAT32_MAX
 		};
 		DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, linearSampler.put()));
+		Util::SetResourceName(linearSampler.get(), "ColorGrading::LinearSampler");
 	}
 
 	// Curve preview textures: 256x1 ramp for GPU-based curve evaluation
@@ -895,10 +899,10 @@ void ColorGrading::SetupResources()
 			.Texture2D = { .MipSlice = 0 }
 		};
 
-		texCurveInput = eastl::make_unique<Texture2D>(curveTexDesc);
+		texCurveInput = eastl::make_unique<Texture2D>(curveTexDesc, "ColorGrading::CurveInput");
 		texCurveInput->CreateSRV(curveSrvDesc);
 
-		texCurveOutput = eastl::make_unique<Texture2D>(curveTexDesc);
+		texCurveOutput = eastl::make_unique<Texture2D>(curveTexDesc, "ColorGrading::CurveOutput");
 		texCurveOutput->CreateSRV(curveSrvDesc);
 		texCurveOutput->CreateRTV(curveRtvDesc);
 
@@ -920,7 +924,8 @@ void ColorGrading::SetupResources()
 		stagingDesc.Usage = D3D11_USAGE_STAGING;
 		stagingDesc.BindFlags = 0;
 		stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-		device->CreateTexture2D(&stagingDesc, nullptr, curveStaging.put());
+		if (SUCCEEDED(device->CreateTexture2D(&stagingDesc, nullptr, curveStaging.put())))
+			Util::SetResourceName(curveStaging.get(), "ColorGrading::CurveStaging");
 	}
 
 	CompileShaders();
@@ -1010,6 +1015,12 @@ bool ColorGrading::PrepareDraw()
 	return owner && AllShadersReady({ &colorgradingVS }) && AllShadersReady({ &colorgradingPS }) && AllShadersReady({ &lutgenCS });
 }
 
+bool ColorGrading::HasBakedExternalLutThisFrame() const
+{
+	return IsActive() && !settings.skipLUT && lutValid && bakedExternalLut &&
+	       globals::state && bakedExternalLutFrame == static_cast<uint64_t>(globals::state->frameCount);
+}
+
 void ColorGrading::UpdateConstantsAndLUT()
 {
 	auto context = globals::d3d::context;
@@ -1081,18 +1092,38 @@ void ColorGrading::UpdateConstantsAndLUT()
 	};
 	colorCB->Update(colorCBData);
 
-	// Check if curve needs update (CB changed = settings changed)
-	if (memcmp(&colorCBData, prevCurveCB.data(), sizeof(ColorCB)) != 0) {
+	LUT::BakeState extLutBake{};
+	if (owner) {
+		if (auto* lut = owner->GetPipelineFeature<LUT>(PostProcessing::FeaturePipelineIndex::LUT))
+			extLutBake = lut->GetBakeState(hdrEnabled);
+	}
+
+	// Check if curve needs update (CB or baked external LUT changed)
+	const bool cbChanged = memcmp(&colorCBData, prevCurveCB.data(), sizeof(ColorCB)) != 0;
+	const bool extLutChanged = !(extLutBake.key == extLutKey);
+	if (cbChanged || extLutChanged) {
 		curveNeedsUpdate = true;
 		memcpy(prevCurveCB.data(), &colorCBData, sizeof(ColorCB));
 	}
 
-	// The LUT depends only on ColorCB and the generator shader, so regenerate it only when either changed.
+	// The 64^3 LUT depends on ColorCB, the generator shader, and the active external LUT bake state.
 	const uint64_t generation = shaderGeneration.load(std::memory_order_relaxed);
-	if (!settings.skipLUT && (!lutValid || lutShader != lutgenCS.get() || lutGeneration != generation || memcmp(&colorCBData, lutKey.data(), sizeof(ColorCB)) != 0)) {
-		// LUT Gen
-		ID3D11Buffer* cb = colorCB->CB();
-		context->CSSetConstantBuffers(1, 1, &cb);
+	if (!settings.skipLUT && externalLutCB &&
+		(!lutValid || lutShader != lutgenCS.get() || lutGeneration != generation ||
+			memcmp(&colorCBData, lutKey.data(), sizeof(ColorCB)) != 0 || extLutChanged)) {
+		externalLutCB->Update(extLutBake.cb);
+
+		std::array<ID3D11Buffer*, 2> cbs = { colorCB->CB(), externalLutCB->CB() };
+		context->CSSetConstantBuffers(1, static_cast<UINT>(cbs.size()), cbs.data());
+		std::array<ID3D11ShaderResourceView*, 4> extSrvs = {
+			extLutBake.srv2DA,
+			extLutBake.srv3DA,
+			extLutBake.srv2DB,
+			extLutBake.srv3DB
+		};
+		context->CSSetShaderResources(2, static_cast<UINT>(extSrvs.size()), extSrvs.data());
+		ID3D11SamplerState* csSampler = linearSampler.get();
+		context->CSSetSamplers(0, 1, &csSampler);
 		ID3D11UnorderedAccessView* uav = texLUT->uav.get();
 		context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 		context->CSSetShader(lutgenCS.get(), nullptr, 0);
@@ -1100,14 +1131,26 @@ void ColorGrading::UpdateConstantsAndLUT()
 
 		uav = nullptr;
 		context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+		extSrvs.fill(nullptr);
+		context->CSSetShaderResources(2, static_cast<UINT>(extSrvs.size()), extSrvs.data());
+		csSampler = nullptr;
+		context->CSSetSamplers(0, 1, &csSampler);
+		cbs.fill(nullptr);
+		context->CSSetConstantBuffers(1, static_cast<UINT>(cbs.size()), cbs.data());
 		context->CSSetShader(nullptr, nullptr, 0);
-		cb = nullptr;
-		context->CSSetConstantBuffers(1, 1, &cb);
 
 		lutValid = lutgenCS.get() != nullptr;
 		lutShader = lutgenCS.get();
 		lutGeneration = generation;
 		memcpy(lutKey.data(), &colorCBData, sizeof(ColorCB));
+		extLutKey = extLutBake.key;
+	}
+
+	if (!settings.skipLUT && lutValid) {
+		bakedExternalLut = extLutKey.active;
+		bakedExternalLutFrame = globals::state ? static_cast<uint64_t>(globals::state->frameCount) : UINT64_MAX;
+	} else {
+		bakedExternalLut = false;
 	}
 }
 

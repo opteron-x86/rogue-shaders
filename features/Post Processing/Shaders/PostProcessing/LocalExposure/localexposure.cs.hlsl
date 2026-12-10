@@ -36,7 +36,8 @@ cbuffer LocalExposureCB : register(b1)
 
 	float LogLuminanceMin;
 	float LogLuminanceMax;
-	float2 Padding1;
+	float Clarity;
+	float Padding1;
 };
 
 Texture2D<float4> TexColor : register(t0);

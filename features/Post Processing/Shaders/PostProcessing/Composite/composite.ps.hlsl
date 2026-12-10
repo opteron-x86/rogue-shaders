@@ -69,6 +69,14 @@ cbuffer LocalExposureCB : register(b2)
 	uint InputHeight : packoffset(c3.y);
 	float LogLuminanceMin : packoffset(c4.x);
 	float LogLuminanceMax : packoffset(c4.y);
+	float Clarity : packoffset(c4.z);
+};
+
+struct LocalExposureBase
+{
+	float bilateralBase;
+	float broadBase;
+	float blendedBase;
 };
 
 float RemapBaseContrast(float centeredBase)
@@ -92,22 +100,43 @@ float RemapBaseContrast(float centeredBase)
 	return isHighlight ? remappedMagnitude : -remappedMagnitude;
 }
 
-float ComputeLocalExposure(float3 sceneColor, float baseLogLuminance, float globalExposure, float exposedMiddleGrey)
+float ComputeLocalExposure(float3 sceneColor, LocalExposureBase base, float globalExposure, float exposedMiddleGrey)
 {
 	float logGlobalExposure = log2(max(globalExposure, FLT_MIN));
-	float exposedBase = baseLogLuminance + logGlobalExposure;
+	float exposedBase = base.blendedBase + logGlobalExposure;
 	float middleGrey = log2(exposedMiddleGrey) + MiddleGreyBias;
 	float centeredBase = exposedBase - middleGrey;
-	float logAdjustment = RemapBaseContrast(centeredBase) - centeredBase;
+	float logAdjustment = (RemapBaseContrast(centeredBase) - centeredBase) * Strength;
 
-	[branch] if (DetailStrength != 1.0)
+	const bool needsDetail = DetailStrength != 1.0;
+	const bool needsClarity = abs(Clarity) > 1e-4;
+	[branch] if (needsDetail || needsClarity)
 	{
 		float sceneLuminance = Color::RGBToLuminance(max(sceneColor, 0.0));
 		float sceneLogLuminance = clamp(log2(max(sceneLuminance, exp2(LogLuminanceMin))), LogLuminanceMin, LogLuminanceMax);
-		logAdjustment += (sceneLogLuminance - baseLogLuminance) * (DetailStrength - 1.0);
+
+		if (needsDetail)
+			logAdjustment += (sceneLogLuminance - base.blendedBase) * (DetailStrength - 1.0) * Strength;
+
+		if (needsClarity) {
+			// Edge-aware local detail (bilateral grid isolates high-contrast edges) plus
+			// redescending edge-guarded regional structure (bilateral vs. broad base),
+			// tapered smoothly toward midtones around middle grey.
+			float bilateralDetail = sceneLogLuminance - base.bilateralBase;
+			float guardedDetail = bilateralDetail * rcp(1.0 + abs(bilateralDetail) * 0.5);
+
+			float baseDiff = base.bilateralBase - base.broadBase;
+			float guardedMidScale = baseDiff * exp2(-0.5 * baseDiff * baseDiff);
+
+			float evFromMid = (base.bilateralBase + logGlobalExposure) - middleGrey;
+			float midtoneWeight = exp2(-0.18 * evFromMid * evFromMid);
+
+			float claritySignal = guardedDetail * 0.65 + guardedMidScale * 0.55;
+			logAdjustment += claritySignal * Clarity * midtoneWeight;
+		}
 	}
 
-	return exp2(clamp(logAdjustment * Strength, -8.0, 8.0));
+	return exp2(clamp(logAdjustment, -8.0, 8.0));
 }
 #endif
 
@@ -291,16 +320,18 @@ float3 SampleFlare(uint2 tid)
 #endif
 
 #ifdef HAS_LOCAL_EXPOSURE
-float ResolveBaseLuminance(uint2 tid)
+LocalExposureBase ResolveBaseLuminance(float2 uv)
 {
-	float logLuminance = TexLocalExposureLog.Load(int3(tid, 0));
+	// LocalExposure runs at render resolution (pre-upscale) while Composite runs at
+	// display resolution, so sample all analysis textures in normalized screen UV space.
+	uv = saturate(uv);
+	float logLuminance = TexLocalExposureLog.SampleLevel(LinearSampler, uv, 0);
 	float normalizedLog = saturate((logLuminance - LogLuminanceMin) / (LogLuminanceMax - LogLuminanceMin));
-	float2 uv = (float2(tid) + 0.5) / float2(InputWidth, InputHeight);
 
 	uint gridWidth, gridHeight, gridDepth;
 	TexLuminanceGrid.GetDimensions(gridWidth, gridHeight, gridDepth);
 	float3 gridUV;
-	gridUV.xy = (float2(tid) + 0.5) / (64 * float2(gridWidth, gridHeight));
+	gridUV.xy = (uv * float2(InputWidth, InputHeight)) / (64.0 * float2(gridWidth, gridHeight));
 	gridUV.z = (normalizedLog * (gridDepth - 1) + 0.5) / gridDepth;
 
 	float2 gridMoments = TexLuminanceGrid.SampleLevel(LinearSampler, gridUV, 0);
@@ -309,8 +340,12 @@ float ResolveBaseLuminance(uint2 tid)
 	if (gridMoments.y >= 0.001)
 		bilateralBase = lerp(LogLuminanceMin, LogLuminanceMax, gridMoments.x / gridMoments.y);
 
+	LocalExposureBase result;
+	result.bilateralBase = bilateralBase;
+	result.broadBase = broadBase;
 	// Preserve the former R16F base-luminance store.
-	return f16tof32(f32tof16(lerp(bilateralBase, broadBase, BaseBlend)));
+	result.blendedBase = f16tof32(f32tof16(lerp(bilateralBase, broadBase, BaseBlend)));
+	return result;
 }
 
 #endif
@@ -328,10 +363,8 @@ float4 PSComposite(FullscreenTriangleVSOutput input) :
 	else if (HasPhysicalLens > 0)
 		sceneColor = SamplePhysicalLensImage(TexColor, TexPhysicalLens, LinearSampler, input.TexCoord, sceneUV);
 	else sceneColor = TexColor[tid].rgb;
-	uint2 sceneTid = min(uint2(saturate(sceneUV) * OutputSize), uint2(OutputSize) - 1);
 #else
 	float3 sceneColor = TexColor[tid].rgb;
-	uint2 sceneTid = tid;
 #endif
 	sceneColor = PreExposure::Decode(sceneColor);
 
@@ -372,8 +405,12 @@ float4 PSComposite(FullscreenTriangleVSOutput input) :
 	// Formula: SceneColor * GlobalExposure * LocalExposure + Bloom * GlobalExposure
 	// LocalExposure multiplier derived from the base luminance pass (1.0 if not enabled)
 #	ifdef HAS_LOCAL_EXPOSURE
-	float baseLogLuminance = ResolveBaseLuminance(sceneTid);
-	float localExposure = ComputeLocalExposure(sceneColor, baseLogLuminance, globalExposure, ExposureTarget * ExposureCompensation);
+#		ifdef HAS_PHYSICAL_LENS
+	LocalExposureBase baseLuminance = ResolveBaseLuminance(sceneUV);
+#		else
+	LocalExposureBase baseLuminance = ResolveBaseLuminance(input.TexCoord);
+#		endif
+	float localExposure = ComputeLocalExposure(sceneColor, baseLuminance, globalExposure, ExposureTarget * ExposureCompensation);
 #	else
 	float localExposure = 1.0;
 #	endif
@@ -426,8 +463,12 @@ float4 PSComposite(FullscreenTriangleVSOutput input) :
 #else
 	// No global exposure
 #	ifdef HAS_LOCAL_EXPOSURE
-	float baseLogLuminance = ResolveBaseLuminance(sceneTid);
-	float localExposure = ComputeLocalExposure(sceneColor, baseLogLuminance, ManualExposure, 0.18);
+#		ifdef HAS_PHYSICAL_LENS
+	LocalExposureBase baseLuminance = ResolveBaseLuminance(sceneUV);
+#		else
+	LocalExposureBase baseLuminance = ResolveBaseLuminance(input.TexCoord);
+#		endif
+	float localExposure = ComputeLocalExposure(sceneColor, baseLuminance, ManualExposure, 0.18);
 	float3 result = (sceneColor * localExposure + bloomContrib) * ManualExposure;
 #	else
 	// No exposure at all: simple additive composite

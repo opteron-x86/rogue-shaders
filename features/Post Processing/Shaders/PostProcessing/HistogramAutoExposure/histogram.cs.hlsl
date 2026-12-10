@@ -7,11 +7,13 @@
 #include "PostProcessing/HistogramAutoExposure/common.hlsli"
 
 #include "Common/Color.hlsli"
+#include "Common/HorizonFix.hlsli"
 
 RWStructuredBuffer<uint> RWBufferHistogram : register(u0);
 RWStructuredBuffer<float> RWBufferAdaptation : register(u1);
 
 Texture2D<float4> TexColor : register(t0);
+Texture2D<float> TexDepth : register(t1);
 
 const static float MinLogLum = -13;
 const static float LogLumRange = 31;
@@ -24,6 +26,8 @@ const static uint HistogramWeightScale = 16;
 const static uint SampleWeight = SampleStride * SampleStride * HistogramWeightScale;
 const static float LowPercent = 0.10;
 const static float HighPercent = 0.90;
+const static uint MeteringFlagHasDepth = 1u << 0;
+const static uint MeteringFlagReverseZ = 1u << 1;
 
 // Increased thread count per group for better occupancy
 groupshared uint histogramShared[256];
@@ -48,8 +52,9 @@ float4 ComputeBoxBounds(float2 dims)
 }
 
 [numthreads(32, 32, 1)] void CS_Histogram(uint2 tid : SV_DispatchThreadID, uint gidx : SV_GroupIndex) {
-	uint2 dims;
-	TexColor.GetDimensions(dims.x, dims.y);
+	uint2 texDims;
+	TexColor.GetDimensions(texDims.x, texDims.y);
+	uint2 activeDims = (MeterWidth > 0 && MeterHeight > 0) ? min(uint2(MeterWidth, MeterHeight), texDims) : texDims;
 
 	// Initialize shared memory - only need to do this once per group
 	if (gidx < 256) {
@@ -58,14 +63,14 @@ float4 ComputeBoxBounds(float2 dims)
 	GroupMemoryBarrierWithGroupSync();
 
 	uint2 baseCoord = tid * SampleStride;
-	bool validSample = !any(baseCoord >= dims);
+	bool validSample = !any(baseCoord >= activeDims);
 
 	// Jitter inside each sampled cell to reduce structured aliasing while avoiding edge duplication.
 	uint2 jitter = uint2(hash2D(tid) * SampleStride);
-	uint2 pxCoord = min(baseCoord + jitter, dims - 1);
+	uint2 pxCoord = min(baseCoord + jitter, activeDims - 1);
 
 	// Precompute box bounds
-	float4 boxBounds = ComputeBoxBounds(dims);
+	float4 boxBounds = ComputeBoxBounds(float2(activeDims));
 
 	// Optimized box check using precomputed bounds
 	bool inBox = validSample &&
@@ -73,20 +78,56 @@ float4 ComputeBoxBounds(float2 dims)
 	             (float(pxCoord.y) > boxBounds.y) && (float(pxCoord.y) < boxBounds.w);
 
 	if (inBox) {
-		float3 color = TexColor[pxCoord].rgb;
-		float luma = PreExposure::Decode(Color::RGBToLuminance(color));
+		const bool hasDepth = (MeteringFlags & MeteringFlagHasDepth) != 0u;
+		const bool isReverseZ = (MeteringFlags & MeteringFlagReverseZ) != 0u;
+		const bool needsSkyCheck = hasDepth && (SkyWeight < 1.0 - 1e-4 || SunExclusionStrength > 1e-4);
 
-		// Optimized bin calculation - avoid unnecessary saturate
-		if (luma > 1e-10) {
-			float histogramPos = saturate((log2(luma) - MinLogLum) * RcpLogLumRange);
-			float fBin = FirstLuminanceBin + histogramPos * (LastLuminanceBin - FirstLuminanceBin);
-			uint bin0 = min((uint)fBin, LastLuminanceBin);
-			uint bin1 = min(bin0 + 1, LastLuminanceBin);
-			float weight1 = frac(fBin);
-			float weight0 = 1.0 - weight1;
+		bool isSky = !hasDepth;
+		if (needsSkyCheck) {
+			uint2 depthDims;
+			TexDepth.GetDimensions(depthDims.x, depthDims.y);
+			uint2 depthCoord = all(depthDims == texDims) ?
+			                       pxCoord :
+			                       min(uint2((float2(pxCoord) + 0.5) * (float2(depthDims) / float2(texDims))), max(depthDims, uint2(1, 1)) - 1);
+			float rawDepth = TexDepth.Load(int3(int2(depthCoord), 0));
+			isSky = isReverseZ ? (rawDepth < HorizonFix::SkyDepthThresholdReversed) : (rawDepth > HorizonFix::SkyDepthThreshold);
+		}
 
-			InterlockedAdd(histogramShared[bin0], (uint)(weight0 * SampleWeight + 0.5));
-			InterlockedAdd(histogramShared[bin1], (uint)(weight1 * SampleWeight + 0.5));
+		float pixelWeight = 1.0;
+		if (hasDepth && isSky) {
+			pixelWeight *= saturate(SkyWeight);
+		}
+		if (SunExclusionStrength > 1e-4 && isSky && pixelWeight > 0.0) {
+			float2 screenUV = (float2(pxCoord) + 0.5) / float2(activeDims);
+			float2 pixelNDC = float2(screenUV.x * 2.0 - 1.0, 1.0 - screenUV.y * 2.0);
+			float3 pixelDir = normalize(float3(pixelNDC * InvProjScale, 1.0));
+			float3 sunDir = normalize(float3(SunNDC * InvProjScale, 1.0));
+			float cosTheta = dot(pixelDir, sunDir);
+			float sunMask = smoothstep(SunOuterCos, SunInnerCos, cosTheta);
+			pixelWeight *= saturate(1.0 - SunExclusionStrength * sunMask);
+		}
+
+		float effectiveWeight = float(SampleWeight) * pixelWeight;
+		if (effectiveWeight > 0.0) {
+			float3 color = TexColor[pxCoord].rgb;
+			float luma = PreExposure::Decode(Color::RGBToLuminance(color));
+
+			// Optimized bin calculation - avoid unnecessary saturate
+			if (luma > 1e-10) {
+				float histogramPos = saturate((log2(luma) - MinLogLum) * RcpLogLumRange);
+				float fBin = FirstLuminanceBin + histogramPos * (LastLuminanceBin - FirstLuminanceBin);
+				uint bin0 = min((uint)fBin, LastLuminanceBin);
+				uint bin1 = min(bin0 + 1, LastLuminanceBin);
+				float weight1 = frac(fBin);
+				float weight0 = 1.0 - weight1;
+
+				uint w0 = (uint)(weight0 * effectiveWeight + 0.5);
+				uint w1 = (uint)(weight1 * effectiveWeight + 0.5);
+				if (w0 > 0)
+					InterlockedAdd(histogramShared[bin0], w0);
+				if (w1 > 0)
+					InterlockedAdd(histogramShared[bin1], w1);
+			}
 		}
 	}
 

@@ -41,6 +41,21 @@ struct Border : public PostProcessFeature
 
 	virtual void Draw(TextureInfo&) override;
 
+	/// @brief Returns true when any border edge has a positive scale.
+	[[nodiscard]] bool HasActiveBorder() const
+	{
+		return settings.Scale.x > 0.f || settings.Scale.y > 0.f || settings.Scale.z > 0.f || settings.Scale.w > 0.f;
+	}
+
+	/// @brief Records whether Camera's finish pass already rendered this border for the current frame.
+	void SetFusedInCamera(bool fused) { fusedInCamera = fused; }
+
+	/// @brief Returns whether the border was fused into Camera for the current frame.
+	[[nodiscard]] bool IsFusedInCamera() const { return fusedInCamera; }
+
 	/// Clear the copied frame-generation vectors after the border color is committed.
 	void ClearMotionVectorsForFrameGen();
+
+private:
+	bool fusedInCamera = false;
 };

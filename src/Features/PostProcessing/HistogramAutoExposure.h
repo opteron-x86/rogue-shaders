@@ -16,6 +16,9 @@ struct HistogramAutoExposure : public PostProcessFeature
 	virtual inline bool DisableInMainLoadingMenu() const override { return true; }
 	virtual bool IsActive() const override;
 
+	/// Runs pre-upscale at render resolution when Upscaling is loaded.
+	virtual bool DrawBeforeUpscaling() const override { return true; }
+
 	/// This feature no longer writes to the main texture.
 	/// It only computes the adaptation value which is consumed by the Composite pass.
 	virtual bool WritesToMainTexture() const override { return false; }
@@ -30,6 +33,11 @@ struct HistogramAutoExposure : public PostProcessFeature
 
 		float AdaptSpeed = 1.5f;
 
+		// metering weights
+		float SkyWeight = 1.f;         // Histogram weight multiplier for sky pixels (0 = ignore sky, 1 = full weight).
+		float SunDiscExclusion = 0.f;  // Suppresses sky metering inside the projected sun disc (0 = off, 1 = full exclusion).
+		float SunDiscRadius = 3.f;     // Angular radius in degrees around the sun center (smooth outer falloff).
+
 		// purkinje / mesopic-scotopic night vision
 		float PurkinjeStartEV = 1.5f;  // Scene EV100 before exposure, same calibration as AdaptationRange.
 		float PurkinjeMaxEV = -1.f;    // Scene EV100 before exposure.
@@ -38,6 +46,9 @@ struct HistogramAutoExposure : public PostProcessFeature
 		float ScotopicDesaturation = 0.35f;    // Rod-cone chromatic attenuation in deep scotopic luminance.
 		float ScotopicGrainStrength = 0.015f;  // Temporally animated low-light photon/neural grain in rod-dominated shadows.
 	} settings;
+
+	static constexpr uint32_t kMeteringFlagHasDepth = 1u << 0;
+	static constexpr uint32_t kMeteringFlagReverseZ = 1u << 1;
 
 	// buffers
 	// Mirrors AutoExposureCB in features/Post Processing/Shaders/PostProcessing/HistogramAutoExposure/common.hlsli.
@@ -55,16 +66,33 @@ struct HistogramAutoExposure : public PostProcessFeature
 		float ScotopicDesaturation;
 		float ScotopicGrainStrength;
 		uint32_t AutoExposureFrameCount;
-
-		float pad[2];
+		float SkyWeight;
+		float SunExclusionStrength;
+		float2 SunNDC;
+		float2 InvProjScale;
+		float SunInnerCos;
+		float SunOuterCos;
+		uint32_t MeterWidth;
+		uint32_t MeterHeight;
+		uint32_t MeteringFlags;
+		uint32_t pad[3];
 	};
 	STATIC_ASSERT_ALIGNAS_16(AutoExposureCB);
-	static_assert(sizeof(AutoExposureCB) == 64);
+	static_assert(sizeof(AutoExposureCB) == 112);
 	static_assert(offsetof(AutoExposureCB, ExposureTarget) == 36);
 	static_assert(offsetof(AutoExposureCB, PurkinjeLocalWeight) == 40);
 	static_assert(offsetof(AutoExposureCB, ScotopicDesaturation) == 44);
 	static_assert(offsetof(AutoExposureCB, ScotopicGrainStrength) == 48);
 	static_assert(offsetof(AutoExposureCB, AutoExposureFrameCount) == 52);
+	static_assert(offsetof(AutoExposureCB, SkyWeight) == 56);
+	static_assert(offsetof(AutoExposureCB, SunExclusionStrength) == 60);
+	static_assert(offsetof(AutoExposureCB, SunNDC) == 64);
+	static_assert(offsetof(AutoExposureCB, InvProjScale) == 72);
+	static_assert(offsetof(AutoExposureCB, SunInnerCos) == 80);
+	static_assert(offsetof(AutoExposureCB, SunOuterCos) == 84);
+	static_assert(offsetof(AutoExposureCB, MeterWidth) == 88);
+	static_assert(offsetof(AutoExposureCB, MeterHeight) == 92);
+	static_assert(offsetof(AutoExposureCB, MeteringFlags) == 96);
 	std::unique_ptr<ConstantBuffer> autoExposureCB = nullptr;
 	std::unique_ptr<StructuredBuffer> histogramSB = nullptr;
 	std::unique_ptr<StructuredBuffer> adaptationSB = nullptr;

@@ -1,5 +1,6 @@
 #include "PostProcessing/fullscreen.hlsli"
 
+// Mirrors Camera::CameraCB in src/Features/PostProcessing/Camera.h.
 cbuffer CameraCB : register(b1)
 {
 	float4 CameraScreen;
@@ -7,6 +8,9 @@ cbuffer CameraCB : register(b1)
 	float4 CameraAberration;
 	float4 CameraSoftness;
 	float4 CameraGrain;
+	float4 CameraSharpen;
+	float4 CameraBorderColor;
+	float4 CameraBorderScale;
 }
 
 Texture2D<float4> InputTexture : register(t0);

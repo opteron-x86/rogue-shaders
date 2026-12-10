@@ -1,7 +1,48 @@
 #include "PostProcessing/ColorGrading/Apply.hlsli"
+#include "PostProcessing/LUT/LutEval.hlsli"
 #include "PostProcessing/fullscreen.hlsli"
 
 Texture2D<float4> TexColor : register(t0);
+
+// External LUT textures and parameters baked into RWLUT during CSLUTGen (mirrors LUT::ExternalLUTCB).
+Texture2D<float4> TexExtLut2DA : register(t2);
+Texture3D<float4> TexExtLut3DA : register(t3);
+Texture2D<float4> TexExtLut2DB : register(t4);
+Texture3D<float4> TexExtLut3DB : register(t5);
+
+cbuffer ExternalLUTCB : register(b2)
+{
+	float3 ExtLutDomainMinA : packoffset(c0.x);
+	int ExtLutTypeA : packoffset(c0.w);
+	float3 ExtLutDomainMaxA : packoffset(c1.x);
+	int ExtLutTypeB : packoffset(c1.w);
+	float3 ExtLutDomainMinB : packoffset(c2.x);
+	float ExtLutBlendWeight : packoffset(c2.w);
+	float3 ExtLutDomainMaxB : packoffset(c3.x);
+	float ExtLutIntensity : packoffset(c3.w);
+	int ExtLutPlacement : packoffset(c4.x);
+	uint ExtLutEnableHDR : packoffset(c4.y);
+	uint ExtLutActive : packoffset(c4.z);
+	uint ExtLutPad : packoffset(c4.w);
+};
+
+ExternalLUT::Params GetExternalLutParams()
+{
+	ExternalLUT::Params params;
+	params.DomainMinA = ExtLutDomainMinA;
+	params.LutTypeA = ExtLutTypeA;
+	params.DomainMaxA = ExtLutDomainMaxA;
+	params.LutTypeB = ExtLutTypeB;
+	params.DomainMinB = ExtLutDomainMinB;
+	params.BlendWeight = ExtLutBlendWeight;
+	params.DomainMaxB = ExtLutDomainMaxB;
+	params.Intensity = ExtLutIntensity;
+	params.Placement = ExtLutPlacement;
+	params.EnableHDR = ExtLutEnableHDR;
+	params.Active = ExtLutActive;
+	params.Pad = ExtLutPad;
+	return params;
+}
 
 #include "PostProcessing/ColorGrading/Include/GT7ToneMapping.hlsli"
 #include "PostProcessing/ColorGrading/Include/OpenDRT.hlsli"
@@ -727,7 +768,7 @@ namespace NeutralGrading
 	static const uint TintFade = 1u << 4;
 }
 
-float3 ColorGrading(float3 color, float3x3 whiteBalance, bool useWhiteBalance, bool oklchControlsActive, uint neutralControls)
+float3 ColorGrading(float3 color, float3x3 whiteBalance, bool useWhiteBalance, bool oklchControlsActive, uint neutralControls, bool applyExternalLut)
 {
 	// Stage 1: Scene RGB (sRGB or ACEScg) → Working color space
 	if (enableColorSpaceTransform) {
@@ -765,6 +806,17 @@ float3 ColorGrading(float3 color, float3x3 whiteBalance, bool useWhiteBalance, b
 		color = LogToLinearSpace(color, logType);
 	}
 
+	// Pre-DRT creative look LUT (ACEScct log space, fully HDR-safe before tonemapping).
+	if (applyExternalLut) {
+		[branch] if (ExtLutActive != 0 && ExtLutPlacement == ExternalLUT::kPlacementPreDRT)
+		{
+			const bool colorIsLinear = !(logType != 0 && (logType & LogType::Invert) == 0);
+			color = ExternalLUT::ApplyPreDRT(
+				TexExtLut2DA, TexExtLut3DA, TexExtLut2DB, TexExtLut3DB,
+				GradingSampler, GetExternalLutParams(), colorIsLinear, color, workingToXYZ[1].xyz);
+		}
+	}
+
 	// Stage 2: Working → Tonemapper native space
 	if (enableColorSpaceTransform) {
 		const float3x3 workingToTonemapMat = float3x3(workingToTonemap[0].xyz, workingToTonemap[1].xyz, workingToTonemap[2].xyz);
@@ -791,6 +843,17 @@ float3 ColorGrading(float3 color, float3x3 whiteBalance, bool useWhiteBalance, b
 
 	float3 luminanceVectorOutSpace = enableHDR ? float3(0.2627, 0.6780, 0.0593) : float3(0.2126, 0.7152, 0.0722);
 	color = CorrectOutOfRangeColor(color, luminanceVectorOutSpace);
+
+	// Post-DRT display/print LUT with luminance-preserving HDR chroma extension above 1.0 when HDR is active.
+	if (applyExternalLut) {
+		[branch] if (ExtLutActive != 0 && ExtLutPlacement == ExternalLUT::kPlacementPostDRT)
+		{
+			color = ExternalLUT::ApplyPostDRT(
+				TexExtLut2DA, TexExtLut3DA, TexExtLut2DB, TexExtLut3DB,
+				GradingSampler, GetExternalLutParams(), enableHDR != 0, color, luminanceVectorOutSpace);
+			color = CorrectOutOfRangeColor(color, luminanceVectorOutSpace);
+		}
+	}
 
 	return color;
 }
@@ -840,7 +903,7 @@ float4 PSColorGrading(ColorGradingVSOutput input) : SV_Target
 
 	if (skipLUT)
 		color = ColorGrading(color, float3x3(input.WhiteBalance0.xyz, input.WhiteBalance1, input.WhiteBalance2), input.WhiteBalance0.w != 0.0,
-			input.OklchControlsActive != 0, input.NeutralControls);
+			input.OklchControlsActive != 0, input.NeutralControls, false);
 	else
 		color = ApplyLUT(color);
 
@@ -860,6 +923,6 @@ RWTexture3D<float4> RWLUT : register(u0);
 	float3 linearColor = LogToLinear(neutralColor.xyz) - LogToLinear(0);
 	bool useWhiteBalance;
 	const float3x3 whiteBalance = GetWhiteBalanceMatrix(useWhiteBalance);
-	linearColor = ColorGrading(linearColor, whiteBalance, useWhiteBalance, OklchControlsActive(), 0);
+	linearColor = ColorGrading(linearColor, whiteBalance, useWhiteBalance, OklchControlsActive(), 0, true);
 	RWLUT[DTid] = float4(linearColor, 1);
 }

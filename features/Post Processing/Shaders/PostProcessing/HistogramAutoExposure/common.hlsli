@@ -16,8 +16,16 @@ cbuffer AutoExposureCB : register(b1)
 	float ScotopicDesaturation;
 	float ScotopicGrainStrength;
 	uint AutoExposureFrameCount;
-
-	float2 pad;
+	float SkyWeight;
+	float SunExclusionStrength;
+	float2 SunNDC;
+	float2 InvProjScale;
+	float SunInnerCos;
+	float SunOuterCos;
+	uint MeterWidth;
+	uint MeterHeight;
+	uint MeteringFlags;
+	uint3 pad;
 };
 
 #endif

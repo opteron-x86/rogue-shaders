@@ -16,6 +16,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	HighlightContrast,
 	ShadowContrast,
 	DetailStrength,
+	Clarity,
 	BaseBlend,
 	BlurredLuminanceKernelSize,
 	MiddleGreyBias,
@@ -51,6 +52,10 @@ void LocalExposure::DrawSettings()
 	ImGui::SliderFloat(T("feature.post_processing.local_exposure.detail_strength", "Detail Strength"), &settings.DetailStrength, 0.f, 2.f, "%.2f");
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextUnformatted(T("feature.post_processing.local_exposure.detail_strength_tooltip", "Preserves or boosts fine luminance detail separated from the base layer. 1.0 keeps the original detail contrast."));
+
+	ImGui::SliderFloat(T("feature.post_processing.local_exposure.clarity", "Clarity"), &settings.Clarity, -1.f, 1.f, "%+.2f", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted(T("feature.post_processing.local_exposure.clarity_tooltip", "Adjusts halo-free midtone local contrast using the edge-aware bilateral luminance base. Positive values add crisp structure; negative values soften midtones."));
 
 	ImGui::SeparatorText(T("feature.post_processing.local_exposure.section_halos", "Halo Control"));
 	ImGui::SliderFloat(T("feature.post_processing.local_exposure.base_blend", "Soft Base Blend"), &settings.BaseBlend, 0.f, 1.f, "%.2f");
@@ -93,6 +98,7 @@ void LocalExposure::RestoreDefaultSettings()
 void LocalExposure::LoadSettings(json& o_json)
 {
 	settings = o_json;
+	settings.Clarity = std::isfinite(settings.Clarity) ? std::clamp(settings.Clarity, -1.f, 1.f) : 0.f;
 }
 
 void LocalExposure::SaveSettings(json& o_json)
@@ -100,24 +106,26 @@ void LocalExposure::SaveSettings(json& o_json)
 	o_json = settings;
 }
 
-void LocalExposure::SetupResources()
+void LocalExposure::EnsureAnalysisTextures(uint width, uint height)
 {
-	auto renderer = globals::game::renderer;
+	if (width == 0 || height == 0)
+		return;
 
-	// Get screen dimensions from game render target
-	auto gameTexMainCopy = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN_COPY];
-	D3D11_TEXTURE2D_DESC mainDesc;
-	gameTexMainCopy.texture->GetDesc(&mainDesc);
+	if (width == allocatedWidth && height == allocatedHeight &&
+		texLogLuminance && texLuminanceGrid && texBlurTemp && texBlurredLuminance)
+		return;
 
-	uint fullW = mainDesc.Width;
-	uint fullH = mainDesc.Height;
-	// Calculate mip count for the log-luminance pyramid.
+	outputReady = false;
+	logLuminanceMipSRVs.fill(nullptr);
+	logLuminanceMipUAVs.fill(nullptr);
+
+	// Match D3D11 floor mip dimensions for the log-luminance pyramid.
 	numMips = 1;
 	{
-		uint w = fullW, h = fullH;
+		uint w = width, h = height;
 		while (w > 1 && h > 1 && numMips < s_MaxMips) {
-			w = (w + 1) / 2;
-			h = (h + 1) / 2;
+			w >>= 1;
+			h >>= 1;
 			numMips++;
 		}
 	}
@@ -135,20 +143,23 @@ void LocalExposure::SetupResources()
 			srvDesc.Texture2D.MostDetailedMip = i;
 			srvDesc.Texture2D.MipLevels = 1;
 			DX::ThrowIfFailed(device->CreateShaderResourceView(texture.resource.get(), &srvDesc, srvs[i].put()));
+			Util::SetResourceName(srvs[i].get(), "LocalExposure::LogLuminanceMip%uSRV", i);
 
 			D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc = {};
 			uavDesc.Format = format;
 			uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
 			uavDesc.Texture2D.MipSlice = i;
 			DX::ThrowIfFailed(device->CreateUnorderedAccessView(texture.resource.get(), &uavDesc, uavs[i].put()));
+			Util::SetResourceName(uavs[i].get(), "LocalExposure::LogLuminanceMip%uUAV", i);
 		}
 	};
 
-	// Create the log-luminance pyramid.
+	// Create the log-luminance pyramid sized to the active render resolution so
+	// every mip and blur tap stays inside the rendered region under dynamic resolution.
 	{
 		D3D11_TEXTURE2D_DESC texDesc = {};
-		texDesc.Width = fullW;
-		texDesc.Height = fullH;
+		texDesc.Width = width;
+		texDesc.Height = height;
 		texDesc.MipLevels = numMips;
 		texDesc.ArraySize = 1;
 		texDesc.Format = DXGI_FORMAT_R16_FLOAT;
@@ -156,7 +167,7 @@ void LocalExposure::SetupResources()
 		texDesc.Usage = D3D11_USAGE_DEFAULT;
 		texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
 
-		texLogLuminance = eastl::make_unique<Texture2D>(texDesc, "LocalExposure Log Luminance");
+		texLogLuminance = eastl::make_unique<Texture2D>(texDesc, "LocalExposure::LogLuminance");
 
 		D3D11_SHADER_RESOURCE_VIEW_DESC fullSrvDesc = {};
 		fullSrvDesc.Format = texDesc.Format;
@@ -171,15 +182,15 @@ void LocalExposure::SetupResources()
 	// Create the edge-aware luminance grid.
 	{
 		D3D11_TEXTURE3D_DESC texDesc = {};
-		texDesc.Width = (fullW + s_GridTileSize - 1) / s_GridTileSize;
-		texDesc.Height = (fullH + s_GridTileSize - 1) / s_GridTileSize;
+		texDesc.Width = (width + s_GridTileSize - 1) / s_GridTileSize;
+		texDesc.Height = (height + s_GridTileSize - 1) / s_GridTileSize;
 		texDesc.Depth = s_GridDepth;
 		texDesc.MipLevels = 1;
 		texDesc.Format = DXGI_FORMAT_R32G32_FLOAT;
 		texDesc.Usage = D3D11_USAGE_DEFAULT;
 		texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
 
-		texLuminanceGrid = eastl::make_unique<Texture3D>(texDesc, "LocalExposure Luminance Grid");
+		texLuminanceGrid = eastl::make_unique<Texture3D>(texDesc, "LocalExposure::LuminanceGrid");
 
 		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
 		srvDesc.Format = DXGI_FORMAT_R32G32_FLOAT;
@@ -201,8 +212,8 @@ void LocalExposure::SetupResources()
 	{
 		const uint blurMip = std::min(s_BlurMip, numMips - 1);
 		D3D11_TEXTURE2D_DESC texDesc = {};
-		texDesc.Width = std::max(1u, fullW >> blurMip);
-		texDesc.Height = std::max(1u, fullH >> blurMip);
+		texDesc.Width = std::max(1u, width >> blurMip);
+		texDesc.Height = std::max(1u, height >> blurMip);
 		texDesc.MipLevels = 1;
 		texDesc.ArraySize = 1;
 		texDesc.Format = DXGI_FORMAT_R16_FLOAT;
@@ -227,11 +238,28 @@ void LocalExposure::SetupResources()
 			texture->CreateUAV(uavDesc);
 		};
 
-		createBlurTexture(texBlurTemp, "LocalExposure Blur Temp");
-		createBlurTexture(texBlurredLuminance, "LocalExposure Blurred Luminance");
+		createBlurTexture(texBlurTemp, "LocalExposure::BlurTemp");
+		createBlurTexture(texBlurredLuminance, "LocalExposure::BlurredLuminance");
 	}
 
-	// Create linear sampler
+	allocatedWidth = width;
+	allocatedHeight = height;
+}
+
+void LocalExposure::SetupResources()
+{
+	auto renderer = globals::game::renderer;
+
+	// Get screen dimensions from game render target
+	auto gameTexMainCopy = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN_COPY];
+	D3D11_TEXTURE2D_DESC mainDesc;
+	gameTexMainCopy.texture->GetDesc(&mainDesc);
+
+	allocatedWidth = 0;
+	allocatedHeight = 0;
+	EnsureAnalysisTextures(mainDesc.Width, mainDesc.Height);
+
+	// Create linear and mirror samplers
 	{
 		D3D11_SAMPLER_DESC sampDesc = {};
 		sampDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
@@ -242,14 +270,16 @@ void LocalExposure::SetupResources()
 
 		auto device = globals::d3d::device;
 		DX::ThrowIfFailed(device->CreateSamplerState(&sampDesc, linearSampler.put()));
+		Util::SetResourceName(linearSampler.get(), "LocalExposure::LinearSampler");
 
 		sampDesc.AddressU = D3D11_TEXTURE_ADDRESS_MIRROR;
 		sampDesc.AddressV = D3D11_TEXTURE_ADDRESS_MIRROR;
 		DX::ThrowIfFailed(device->CreateSamplerState(&sampDesc, mirrorSampler.put()));
+		Util::SetResourceName(mirrorSampler.get(), "LocalExposure::MirrorSampler");
 	}
 
 	// Create constant buffer
-	localExposureCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<LocalExposureCB>());
+	localExposureCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<LocalExposureCB>(), "LocalExposure::LocalExposureCB");
 
 	CompileComputeShaders();
 }
@@ -295,13 +325,19 @@ void LocalExposure::Draw(TextureInfo& inout_tex)
 	if (!AllShadersReady({ &setupCS, &downsampleCS, &blurHorizontalCS, &blurVerticalCS, &gridCS }))
 		return;
 
-	state->BeginPerfEvent("Local Exposure");
-
-	// Get dimensions
+	// Resolve active render dimensions (before upscaling, kMAIN stores the scene in the
+	// dynamic-resolution top-left sub-rectangle).
 	D3D11_TEXTURE2D_DESC mainDesc;
 	inout_tex.tex->GetDesc(&mainDesc);
-	uint fullW = mainDesc.Width;
-	uint fullH = mainDesc.Height;
+	const float2 dynamicSize = Util::ConvertToDynamic(float2{ static_cast<float>(mainDesc.Width), static_cast<float>(mainDesc.Height) });
+	const uint fullW = std::clamp(static_cast<uint>(std::lround(dynamicSize.x)), 1u, mainDesc.Width);
+	const uint fullH = std::clamp(static_cast<uint>(std::lround(dynamicSize.y)), 1u, mainDesc.Height);
+	EnsureAnalysisTextures(fullW, fullH);
+	if (!texLogLuminance || !texLuminanceGrid || !texBlurTemp || !texBlurredLuminance)
+		return;
+
+	state->BeginPerfEvent("Local Exposure");
+
 	const uint blurMip = std::min(s_BlurMip, numMips - 1);
 	const uint blurWidth = texBlurredLuminance->desc.Width;
 	const uint blurHeight = texBlurredLuminance->desc.Height;
@@ -329,7 +365,8 @@ void LocalExposure::Draw(TextureInfo& inout_tex)
 		.BlurredHeight = blurHeight,
 		.LogLuminanceMin = -13.f,
 		.LogLuminanceMax = 18.f,
-		.Padding1 = {},
+		.Clarity = std::clamp(settings.Clarity, -1.f, 1.f),
+		.Padding1 = 0.f,
 	};
 	localExposureCB->Update(cbData);
 
@@ -350,7 +387,7 @@ void LocalExposure::Draw(TextureInfo& inout_tex)
 	};
 
 	auto mipDim = [](uint dim, uint mip) {
-		return std::max(1u, (dim + ((1u << mip) - 1u)) >> mip);
+		return std::max(1u, dim >> mip);
 	};
 
 	// === Pass 1: Set up scene log luminance ===

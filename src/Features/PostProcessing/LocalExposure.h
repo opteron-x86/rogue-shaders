@@ -18,6 +18,7 @@ struct LocalExposure : public PostProcessFeature
 		return T("feature.post_processing.local_exposure.description",
 			"Local Exposure balances bright and dark regions while retaining edge detail. Its luminance analysis is combined with Auto Exposure in the Composite pass.");
 	}
+	virtual bool DrawBeforeUpscaling() const override { return true; }
 	virtual bool WritesToMainTexture() const override { return false; }
 	virtual inline bool DisableInMainLoadingMenu() const override { return true; }
 
@@ -28,6 +29,7 @@ struct LocalExposure : public PostProcessFeature
 		float HighlightContrast = 0.75f;
 		float ShadowContrast = 0.8f;
 		float DetailStrength = 1.0f;
+		float Clarity = 0.0f;
 		float BaseBlend = 0.6f;
 		float BlurredLuminanceKernelSize = 50.0f;
 		float MiddleGreyBias = 0.0f;
@@ -38,6 +40,7 @@ struct LocalExposure : public PostProcessFeature
 	} settings;
 
 	// Constant buffer shared by luminance analysis and Composite.
+	// Mirrors LocalExposureCB in localexposure.cs.hlsl and composite.ps.hlsl.
 	struct alignas(16) LocalExposureCB
 	{
 		float ManualExposure;
@@ -62,8 +65,14 @@ struct LocalExposure : public PostProcessFeature
 
 		float LogLuminanceMin;
 		float LogLuminanceMax;
-		float Padding1[2];
+		float Clarity;
+		float Padding1;
 	};
+	STATIC_ASSERT_ALIGNAS_16(LocalExposureCB);
+	static_assert(sizeof(LocalExposureCB) == 80);
+	static_assert(offsetof(LocalExposureCB, InputWidth) == 48);
+	static_assert(offsetof(LocalExposureCB, LogLuminanceMin) == 64);
+	static_assert(offsetof(LocalExposureCB, Clarity) == 72);
 
 	std::unique_ptr<ConstantBuffer> localExposureCB = nullptr;
 
@@ -82,6 +91,8 @@ struct LocalExposure : public PostProcessFeature
 	std::array<winrt::com_ptr<ID3D11ShaderResourceView>, s_MaxMips> logLuminanceMipSRVs = {};
 	std::array<winrt::com_ptr<ID3D11UnorderedAccessView>, s_MaxMips> logLuminanceMipUAVs = {};
 	uint numMips = 0;
+	uint allocatedWidth = 0;
+	uint allocatedHeight = 0;
 
 	// Sampler
 	winrt::com_ptr<ID3D11SamplerState> linearSampler = nullptr;
@@ -93,6 +104,9 @@ struct LocalExposure : public PostProcessFeature
 	winrt::com_ptr<ID3D11ComputeShader> blurHorizontalCS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> blurVerticalCS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> gridCS = nullptr;
+
+	/** @brief Allocates or resizes the luminance analysis textures to match the active render dimensions. */
+	void EnsureAnalysisTextures(uint width, uint height);
 
 	virtual void SetupResources() override;
 	virtual void ClearShaderCache() override;

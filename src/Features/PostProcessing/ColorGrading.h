@@ -1,4 +1,5 @@
 #pragma once
+#include "LUT.h"
 #include "OpenDRT.h"
 #include "PostProcessFeature.h"
 
@@ -146,6 +147,7 @@ struct ColorGrading : public PostProcessFeature
 		OpenDRTSettings odrtConfig;
 	};
 	std::unique_ptr<ConstantBuffer> colorCB = nullptr;
+	std::unique_ptr<ConstantBuffer> externalLutCB = nullptr;
 
 	std::unique_ptr<Texture3D> texLUT = nullptr;
 
@@ -188,6 +190,11 @@ struct ColorGrading : public PostProcessFeature
 	 */
 	bool WantsAutoHDR() const;
 
+	/**
+	 * @brief True when the active external LUT was baked into texLUT this frame, so LUT::Draw can no-op.
+	 */
+	bool HasBakedExternalLutThisFrame() const;
+
 	void OutputTextures(const Texture2D& colorOutput);
 
 	// Debug: tonemapping curve via GPU evaluation
@@ -205,7 +212,10 @@ struct ColorGrading : public PostProcessFeature
 	std::array<char, sizeof(ColorCB)> prevCurveCB = {};
 	// Inputs of the last LUT generation, so an unchanged LUT is not regenerated every frame.
 	std::array<char, sizeof(ColorCB)> lutKey = {};
+	LUT::BakeKey extLutKey = {};
 	ID3D11ComputeShader* lutShader = nullptr;
 	uint64_t lutGeneration = 0;
 	bool lutValid = false;
+	bool bakedExternalLut = false;
+	uint64_t bakedExternalLutFrame = UINT64_MAX;
 };

@@ -1,7 +1,11 @@
 #include "PostProcessing/Camera/camera.hlsli"
 
 #include "Common/Color.hlsli"
+#include "Common/FrameBuffer.hlsli"
 #include "Common/SharedData.hlsli"
+#include "Common/TransferFunctions.hlsli"
+
+Texture2D<float> DepthTexture : register(t1);
 
 static const float2 DiskKernel[16] = {
 	float2(0.176777, 0.000000),
@@ -22,25 +26,267 @@ static const float2 DiskKernel[16] = {
 	float2(-0.126487, -0.976090)
 };
 
-float3 GrainHash(float3 p)
+// Rotation matrices for non-aligned multi-octave silver-halide grain (37 deg and -29 deg).
+static const float2x2 GrainRotFine = float2x2(0.7986355, -0.6018150, 0.6018150, 0.7986355);
+static const float2x2 GrainRotCoarse = float2x2(0.8746197, 0.4848096, -0.4848096, 0.8746197);
+
+static const float kRCASLimit = 0.25 - (1.0 / 16.0);
+static const float kGameUnitToMeters = 0.01428;
+
+float3 DisplayLuminanceWeights(bool isHDR)
 {
-	p = frac(p * float3(0.1031, 0.1030, 0.0973));
-	p += dot(p, p.yxz + 33.33);
-	return frac((p.xxy + p.yxx) * p.zyx) * 2.0 - 1.0;
+	return isHDR ? Rec2020_Luminance : float3(0.2126, 0.7152, 0.0722);
+}
+
+float DisplayLuminance(float3 color, float3 lumaWeights)
+{
+	return max(dot(color, lumaWeights), 0.0);
+}
+
+// Evaluates linear camera distance directly from native depth so Reverse-Z preserves full far-plane precision without needing b12.
+float RawDepthToLinear(float rawDepth)
+{
+#ifdef REVERSE_Z
+	return SharedData::CameraData.w / max(rawDepth * SharedData::CameraData.z + SharedData::CameraData.y, 1e-6);
+#else
+	return SharedData::CameraData.w / max(-rawDepth * SharedData::CameraData.z + SharedData::CameraData.x, 1e-6);
+#endif
+}
+
+float PerceptualLumaCompress(float luma)
+{
+	float s = sqrt(max(luma, 0.0));
+	return s / (1.0 + s);
+}
+
+float PerceptualLumaExpand(float p)
+{
+	float clamped = clamp(p, 0.0, 0.9999);
+	float s = clamped / (1.0 - clamped);
+	return s * s;
+}
+
+float3 ApplyLumaRCAS(float3 centerColor, int2 pixelCoord, int2 maxCoord, float3 lumaWeights, float attenuation, float depthWeight)
+{
+	float effectiveWeight = attenuation * depthWeight;
+	[branch] if (effectiveWeight <= 0.0) return centerColor;
+
+	float3 b = InputTexture.Load(int3(clamp(pixelCoord + int2(0, -1), int2(0, 0), maxCoord), 0)).rgb;
+	float3 d = InputTexture.Load(int3(clamp(pixelCoord + int2(-1, 0), int2(0, 0), maxCoord), 0)).rgb;
+	float3 f = InputTexture.Load(int3(clamp(pixelCoord + int2(1, 0), int2(0, 0), maxCoord), 0)).rgb;
+	float3 h = InputTexture.Load(int3(clamp(pixelCoord + int2(0, 1), int2(0, 0), maxCoord), 0)).rgb;
+
+	float eLuma = DisplayLuminance(centerColor, lumaWeights);
+	float bL = PerceptualLumaCompress(DisplayLuminance(b, lumaWeights));
+	float dL = PerceptualLumaCompress(DisplayLuminance(d, lumaWeights));
+	float eL = PerceptualLumaCompress(eLuma);
+	float fL = PerceptualLumaCompress(DisplayLuminance(f, lumaWeights));
+	float hL = PerceptualLumaCompress(DisplayLuminance(h, lumaWeights));
+
+	// Minimal 5-tap cross neighborhood contrast and noise detection (AMD FidelityFX RCAS).
+	float mn4 = min(min(min(bL, dL), fL), hL);
+	float mx4 = max(max(max(bL, dL), fL), hL);
+	float nz = 0.25 * (bL + dL + fL + hL) - eL;
+	float contrastRange = max(max(mx4, eL) - min(mn4, eL), 1e-6);
+	nz = saturate(abs(nz) / contrastRange);
+	nz = -0.5 * nz + 1.0;
+
+	// Bounded [0, 1) perceptual luma limiters stay HDR-safe without clamping specular highlights.
+	float hitMin = min(mn4, eL) / max(4.0 * mx4, 1e-6);
+	float hitMax = (1.0 - max(mx4, eL)) / min(4.0 * mn4 - 4.0, -1e-6);
+	float lobe = max(-kRCASLimit, min(max(-hitMin, hitMax), 0.0));
+	lobe *= effectiveWeight * nz;
+
+	float rcpL = rcp(4.0 * lobe + 1.0);
+	float sharpenedL = (lobe * (bL + dL + fL + hL) + eL) * rcpL;
+	float newLuma = PerceptualLumaExpand(sharpenedL);
+
+	// Uniform luma-ratio scaling preserves chromaticity and prevents color ringing.
+	float lumaScale = (eLuma > 1e-6) ? clamp(newLuma / eLuma, 0.25, 4.0) : 1.0;
+	return max(centerColor * lumaScale, 0.0);
+}
+
+// PCG-inspired 3D integer hash returning [0, 1) per channel without periodic grid artifacts.
+float3 Hash33Uint(uint3 v)
+{
+	v = v * 1664525u + 1013904223u;
+	v.x += v.y * v.z;
+	v.y += v.z * v.x;
+	v.z += v.x * v.y;
+	v ^= v >> 16u;
+	v.x += v.y * v.z;
+	v.y += v.z * v.x;
+	v.z += v.x * v.y;
+	return float3(v >> 8u) * (1.0 / 16777216.0);
+}
+
+// Smooth Hermite-interpolated value noise in [-1, 1] for organic silver-halide grain clusters.
+float3 SmoothGrainNoise(float2 coord, uint seed)
+{
+	float2 cell = floor(coord);
+	float2 f = coord - cell;
+	float2 u = f * f * (3.0 - 2.0 * f);
+
+	uint2 i0 = asuint(int2(cell));
+	uint2 i1 = i0 + uint2(1u, 1u);
+
+	float3 n00 = Hash33Uint(uint3(i0.x, i0.y, seed));
+	float3 n10 = Hash33Uint(uint3(i1.x, i0.y, seed));
+	float3 n01 = Hash33Uint(uint3(i0.x, i1.y, seed));
+	float3 n11 = Hash33Uint(uint3(i1.x, i1.y, seed));
+
+	float3 nx0 = lerp(n00, n10, u.x);
+	float3 nx1 = lerp(n01, n11, u.x);
+	return lerp(nx0, nx1, u.y) * 2.0 - 1.0;
+}
+
+float3 ApplySilverHalideGrain(float3 color, float2 pixelPos, uint frameCount, float3 lumaWeights, bool isHDR, float paperWhiteNits)
+{
+	float baseSize = max(CameraGrain.x, 0.5);
+	uint frameSeed = frameCount * 747796405u + 2891336453u;
+
+	// Per-frame phase jitter breaks lattice alignment at integer grain sizes.
+	float3 jitterA = Hash33Uint(uint3(frameSeed, 17u, 31u));
+	float3 jitterB = Hash33Uint(uint3(frameSeed, 59u, 97u));
+
+	// Three non-harmonic, rotated octaves approximate Gaussian silver-halide emulsion structure:
+	// primary crystals (1.0x), fine micro-grain (0.55x), and coarse emulsion clusters / dye clouds (2.15x).
+	float2 p0 = pixelPos / baseSize + jitterA.xy;
+	float2 p1 = mul(GrainRotFine, pixelPos) / max(baseSize * 0.55, 0.55) + float2(jitterA.z, jitterB.x);
+	float2 p2 = mul(GrainRotCoarse, pixelPos) / (baseSize * 2.15) + jitterB.yz;
+
+	float3 octPrimary = SmoothGrainNoise(p0, frameSeed);
+	float3 octFine = SmoothGrainNoise(p1, frameSeed ^ 0x9E3779B9u);
+	float3 octCoarse = SmoothGrainNoise(p2, frameSeed ^ 0x85EBCA6Bu);
+
+	float lumaGrain = (octPrimary.x * 0.55 + octFine.x * 0.30 + octCoarse.x * 0.15) * 1.85;
+
+	// Dye-cloud chroma variation forms around coarser silver clusters; project out luma to preserve luminance variance.
+	float3 dyeRaw = octPrimary * 0.65 + octCoarse * 0.35;
+	float3 dyeChroma = (dyeRaw - dot(dyeRaw, lumaWeights).xxx) * 1.85;
+	float3 grain = lumaGrain.xxx + dyeChroma * saturate(CameraGrain.y);
+
+	float luminance = DisplayLuminance(color, lumaWeights);
+	float perceptual = pow(abs(luminance), 1.0 / 2.2);
+
+	// Smooth D-logE density bell curve: exact 0 at pure black (no lifted floor), peak at mid-grey,
+	// and exponential rolloff through paper white and HDR specular highlights.
+	float shadowToe = smoothstep(0.0, 0.06, perceptual);
+	float sigma = (perceptual < 0.42) ? 0.34 : 0.62;
+	float bellArg = (perceptual - 0.42) / sigma;
+	float densityResponse = shadowToe * exp(-(bellArg * bellArg));
+
+	// Keep grain amplitude paper-white-relative across HDR display brightness settings.
+	float hdrPaperWhiteScale = isHDR ? clamp(sqrt(203.0 / max(paperWhiteNits, 80.0)), 0.75, 1.25) : 1.0;
+	float effectiveIntensity = CameraGrain.z * densityResponse * hdrPaperWhiteScale;
+
+	float3 modulated = color * exp2(grain * (effectiveIntensity * 1.15));
+	float shadowBase = pow(saturate(luminance), 0.55);
+	return max(modulated + grain * (effectiveIntensity * 0.045 * shadowBase), 0.0);
+}
+
+float InterleavedGradientNoise(float2 pixelCoord)
+{
+	return frac(52.9829189 * frac(dot(pixelCoord, float2(0.06711056, 0.00583715))));
+}
+
+// Monotone inverse-CDF remap of uniform [0, 1) -> triangular PDF [-1, 1], preserving IGN's blue-noise spatial spectrum.
+float TriangularIGN(float2 pixelCoord, uint frameCount)
+{
+	float frame = (float)(frameCount & 63u);
+	float u = InterleavedGradientNoise(pixelCoord + float2(5.588238, 5.588238) * frame);
+	float lo = sqrt(max(2.0 * u, 0.0)) - 1.0;
+	float hi = 1.0 - sqrt(max(2.0 * (1.0 - u), 0.0));
+	return (u < 0.5) ? lo : hi;
+}
+
+float3 PQEncodeSafe(float3 linearPaperWhite, float paperWhiteNits)
+{
+	float3 scaled = max(linearPaperWhite, 0.0) * (paperWhiteNits / 10000.0);
+	float3 y_m1 = pow(abs(scaled), Color::pq::M1);
+	return pow(abs((Color::pq::C1 + Color::pq::C2 * y_m1) / (1.0 + Color::pq::C3 * y_m1)), Color::pq::M2);
+}
+
+float3 PQDecodeSafe(float3 pq, float paperWhiteNits)
+{
+	float3 clamped = saturate(pq);
+	float3 e_m12 = pow(abs(clamped), 1.0 / Color::pq::M2);
+	float3 num = max(e_m12 - Color::pq::C1, 0.0);
+	float3 den = max(Color::pq::C2 - Color::pq::C3 * e_m12, 1e-6);
+	float3 outColor = pow(abs(num / den), 1.0 / Color::pq::M1);
+	return outColor * (10000.0 / max(paperWhiteNits, 1.0));
+}
+
+float3 ApplyPerceptualDither(float3 linearColor, float2 pixelPos, uint frameCount, float ditherStep, bool isHDR, float paperWhiteNits)
+{
+	float3 safeColor = max(linearColor, 0.0);
+	float noise = TriangularIGN(floor(pixelPos), frameCount) * ditherStep;
+
+	[branch] if (isHDR)
+	{
+		// HDR10 output quantizes in PQ ST.2084 space (10-bit: 1/1023).
+		float3 pq = PQEncodeSafe(safeColor, paperWhiteNits);
+		float3 activeMask = step(1e-6, pq) * step(pq, 1.0 - 1e-5);
+		float3 ditheredPQ = saturate(pq + noise * activeMask);
+		return lerp(safeColor, PQDecodeSafe(ditheredPQ, paperWhiteNits), activeMask);
+	}
+	else
+	{
+		// SDR PostProcessing outputs linear Rec.709 which ISHDR encodes via Gamma 2.2 into 8-bit (1/255).
+		float3 gamma = TransferFunctions::LinearToGamma22(safeColor);
+		float3 activeMask = step(1e-6, gamma);
+		float3 ditheredGamma = max(gamma + noise * activeMask, 0.0);
+		return lerp(safeColor, TransferFunctions::Gamma22ToLinear(ditheredGamma), activeMask);
+	}
 }
 
 float4 main(FullscreenTriangleVSOutput input) : SV_Target
 {
 	float2 uv = input.Position.xy * CameraScreen.zw;
-	float radius = saturate(CameraNormalizedRadius(uv));
-	float3 sharp = InputTexture.SampleLevel(ColorSampler, uv, 0).rgb;
+	int2 maxCoord = max(int2(CameraScreen.xy) - int2(1, 1), int2(0, 0));
+	int2 pixelCoord = clamp(int2(input.Position.xy), int2(0, 0), maxCoord);
+
+	bool isHDR = CameraSoftness.w > 0.5;
+	float paperWhiteNits = max(CameraGrain.w, 1.0);
+	float3 lumaWeights = DisplayLuminanceWeights(isHDR);
+
+	float3 sharp = InputTexture.Load(int3(pixelCoord, 0)).rgb;
+
+	// Cache raw scene depth so RCAS depth fade and fused Border share at most one depth fetch.
+	bool hasRawDepth = false;
+	float cachedRawDepth = 0.0;
+
+	// 1. Standalone Luma-Only RCAS sharpening (before peripheral softness blend, grain, dither, and border).
+	[branch] if (CameraSharpen.x > 0.0)
+	{
+		float depthWeight = 1.0;
+		[branch] if (CameraSharpen.y > 0.0)
+		{
+			cachedRawDepth = DepthTexture.Load(int3(pixelCoord, 0));
+			hasRawDepth = true;
+
+			float linearDepth = RawDepthToLinear(cachedRawDepth);
+			float depthMeters = linearDepth * kGameUnitToMeters;
+
+			float fadeEndMeters = exp2(lerp(11.0, 5.0, saturate(CameraSharpen.y)));
+			float fadeStartMeters = fadeEndMeters * 0.25;
+			float distanceFade = 1.0 - smoothstep(fadeStartMeters, fadeEndMeters, depthMeters);
+			float skyMask = 1.0 - smoothstep(0.90, 0.98, linearDepth / max(SharedData::CameraData.x, 1.0));
+			depthWeight = lerp(1.0, distanceFade * skyMask, saturate(CameraSharpen.y * 10.0));
+		}
+
+		sharp = ApplyLumaRCAS(sharp, pixelCoord, maxCoord, lumaWeights, CameraSharpen.x, depthWeight);
+	}
+
 	float3 color = sharp;
 
+	// 2. Peripheral lens softness (kept after camera.ps.hlsl so disk taps never re-evaluate distortion/CA).
+	float radius = saturate(CameraNormalizedRadius(uv));
 	float softnessEdge = pow(radius, max(CameraSoftness.z, 0.001));
 	float blurAmount = saturate(CameraSoftness.y * softnessEdge);
 	[branch] if (CameraSoftness.x > 0.0 && blurAmount > 0.0)
 	{
-		float rotation = frac(52.9829189 * frac(dot(floor(input.Position.xy), float2(0.06711056, 0.00583715)))) * 6.28318530718;
+		float rotation = InterleavedGradientNoise(floor(input.Position.xy)) * 6.28318530718;
 		float rotationSin, rotationCos;
 		sincos(rotation, rotationSin, rotationCos);
 
@@ -57,19 +303,42 @@ float4 main(FullscreenTriangleVSOutput input) : SV_Target
 		color = lerp(sharp, blurred * (1.0 / 16.0), blurAmount);
 	}
 
+	uint animFrame = SharedData::FrameCountAlwaysActive;
+
+	// 3. Multi-octave silver-halide film grain.
 	[branch] if (CameraGrain.z > 0.0)
 	{
-		float2 grainPixel = floor(input.Position.xy / max(CameraGrain.x, 0.5));
-		float frame = fmod((float)SharedData::FrameCount, 4096.0);
-		float3 noise = GrainHash(float3(grainPixel, frame));
-		float3 grain = lerp(noise.xxx, noise, saturate(CameraGrain.y));
-
-		float luminance = max(Color::RGBToLuminance(color), 0.0);
-		float compressedLuminance = luminance / (1.0 + luminance);
-		float response = lerp(0.25, 1.0, 4.0 * compressedLuminance * (1.0 - compressedLuminance));
-		float3 amplitude = grain * (CameraGrain.z * response);
-		color = color * exp2(amplitude) + grain * (CameraGrain.z * response * 0.005);
+		color = ApplySilverHalideGrain(color, input.Position.xy, animFrame, lumaWeights, isHDR, paperWhiteNits);
 	}
 
-	return float4(max(color, 0.0), 1.0);
+	// 4. Perceptual triangular-PDF IGN dithering before quantization (8-bit SDR or 10-bit HDR10).
+	[branch] if (CameraSharpen.z > 0.0)
+	{
+		color = ApplyPerceptualDither(color, input.Position.xy, animFrame, CameraSharpen.z, isHDR, paperWhiteNits);
+	}
+
+	color = max(color, 0.0);
+
+	// 5. Fused aspect-ratio / letterbox border (matches standalone border.cs.hlsl).
+	[branch] if (CameraSharpen.w > 0.5)
+	{
+		if (uv.y < CameraBorderScale.x || uv.y > (1.0 - CameraBorderScale.y) ||
+			uv.x < CameraBorderScale.z || uv.x > (1.0 - CameraBorderScale.w)) {
+			float depthThreshold = CameraBorderColor.w;
+			bool applyBorder = depthThreshold <= 0.0;
+			[branch] if (!applyBorder)
+			{
+				if (!hasRawDepth) {
+					cachedRawDepth = DepthTexture.Load(int3(pixelCoord, 0));
+					hasRawDepth = true;
+				}
+				float stdDepth = FrameBuffer::ToStandardDepth(cachedRawDepth);
+				applyBorder = stdDepth > depthThreshold;
+			}
+			if (applyBorder)
+				color = CameraBorderColor.xyz;
+		}
+	}
+
+	return float4(color, 1.0);
 }

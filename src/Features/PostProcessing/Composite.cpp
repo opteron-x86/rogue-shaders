@@ -115,7 +115,11 @@ Composite::Output Composite::Draw(TextureInfo& inout_tex, ColorGrading* grading,
 	bool hasPhysicalWave = physicalLens && physicalLens->enabled && physicalLens->GetDiffractionCB();
 	bool hasGlare = glare && glare->enabled && glare->GetGlareOutput().srv;
 	bool hasExposure = exposure && exposure->IsActive() && exposure->GetAdaptationSRV();
-	bool hasLocalExposure = localExposure && localExposure->enabled && localExposure->GetLogLuminanceSRV();
+	bool hasLocalExposure = localExposure && localExposure->enabled &&
+	                        localExposure->GetLogLuminanceSRV() &&
+	                        localExposure->GetLuminanceGridSRV() &&
+	                        localExposure->GetBlurredLuminanceSRV() &&
+	                        localExposure->GetConstantBuffer();
 	bool hasPhysical = hasPhysicalFlare || hasPhysicalLens || hasPhysicalWave;
 
 	uint flags = (hasBloom ? BLOOM : 0) | (hasFlare ? FLARE : 0) | (hasGlare ? GLARE : 0) | (hasExposure ? EXPOSURE : 0) | (hasLocalExposure ? LOCAL_EXPOSURE : 0) | (hasPhysical ? PHYSICAL_LENS : 0);

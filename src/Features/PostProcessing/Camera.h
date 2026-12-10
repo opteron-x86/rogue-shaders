@@ -7,7 +7,7 @@ struct Camera : public PostProcessFeature
 {
 	virtual inline std::string GetType() const override { return "Camera"; }
 	virtual inline std::string GetDisplayName() const override { return T("feature.post_processing.camera.name", "Camera"); }
-	virtual inline std::string GetDesc() const override { return T("feature.post_processing.camera.description", "Lens distortion, chromatic aberration, peripheral softness, and film grain."); }
+	virtual inline std::string GetDesc() const override { return T("feature.post_processing.camera.description", "Lens distortion, chromatic aberration, peripheral softness, luma RCAS sharpening, silver-halide film grain, and perceptual dithering."); }
 	virtual inline bool DrawAfterColorGrading() const override { return true; }
 
 	struct Settings
@@ -22,16 +22,25 @@ struct Camera : public PostProcessFeature
 		float GrainIntensity = 0.08f;
 		float GrainSize = 1.25f;
 		float GrainColor = 0.15f;
+		bool EnableDithering = true;
+		bool SharpenEnabled = false;
+		float SharpenStrength = 0.5f;
+		float SharpenDepthFade = 0.0f;
 	} settings;
 
+	// Mirrors cbuffer CameraCB in features/Post Processing/Shaders/PostProcessing/Camera/camera.hlsli.
 	struct alignas(16) CameraCB
 	{
 		float4 Screen;
 		float4 Lens;
 		float4 Aberration;
-		float4 Softness;
-		float4 Grain;
+		float4 Softness;     // xyz: disk radius/strength/falloff, w: HDR active flag (1.0 = HDR10 Rec.2020, 0.0 = SDR Rec.709)
+		float4 Grain;        // x: size, y: dye-cloud color correlation, z: intensity, w: HDR paper white nits
+		float4 Sharpen;      // x: RCAS weight [0..1], y: depth fade [0..1], z: dither step (1/255 SDR, 1/1023 HDR10), w: fused border active
+		float4 BorderColor;  // xyz: border color, w: depth threshold
+		float4 BorderScale;  // xyzw: top, bottom, left, right
 	};
+	static_assert(sizeof(CameraCB) == 128 && (sizeof(CameraCB) % 16) == 0, "CameraCB must be 16-byte aligned");
 
 	eastl::unique_ptr<ConstantBuffer> cameraCB = nullptr;
 

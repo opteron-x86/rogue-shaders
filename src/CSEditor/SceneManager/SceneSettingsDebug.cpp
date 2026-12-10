@@ -6,6 +6,7 @@
 #include "Utils/Game.h"
 
 #include <algorithm>
+#include <format>
 #include <set>
 
 using namespace SceneSettingsInternal;
@@ -156,15 +157,20 @@ SceneSettingsManager::DebugSnapshot SceneSettingsManager::GetDebugSnapshot() con
 	snapshot.globalTransitionSeconds = GetTransitionControl(TransitionControl::LocationSeconds);
 	snapshot.transitionBatchesDirty = locationTransitionBatchesDirty;
 	snapshot.transitionBatchCount = locationTransitionBatches.size();
+	const auto formatTransitionValue = [](const json& value) {
+		if (value.is_number())
+			return std::format("{:.4f}", value.get<float>());
+		return FormatDebugValue(value);
+	};
 	for (const auto& [address, transition] : activeLocationTransitions) {
 		const auto elapsed = snapshot.transitionTime - transition.startTime;
 		snapshot.locationTransitions.push_back({
 			.feature = address.featureShortName,
 			.path = JoinDisplayParts(address.settingPath, {}),
 			.key = address.settingKey,
-			.startValue = transition.startValue,
-			.targetValue = transition.targetValue,
-			.currentValue = EaseLocationTransition(transition, snapshot.transitionTime),
+			.startValue = formatTransitionValue(transition.startValue),
+			.targetValue = formatTransitionValue(transition.targetValue),
+			.currentValue = formatTransitionValue(EaseLocationTransition(transition, snapshot.transitionTime)),
 			.progress = transition.duration > 0.0f ? std::clamp(elapsed / transition.duration, 0.0f, 1.0f) : 1.0f,
 			.duration = transition.duration,
 			.restoreAtEnd = transition.restoreAtEnd,

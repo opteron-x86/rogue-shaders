@@ -2,6 +2,8 @@
 
 #include "Features/LinearLighting.h"
 #include "Features/PostProcessing.h"
+#include "Features/ReverseZ.h"
+#include "Features/SkySync.h"
 #include "I18n/I18n.h"
 #include "ShaderCache.h"
 #include "State.h"
@@ -13,6 +15,9 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	AdaptationRange,
 	AdaptArea,
 	AdaptSpeed,
+	SkyWeight,
+	SunDiscExclusion,
+	SunDiscRadius,
 	PurkinjeStartEV,
 	PurkinjeMaxEV,
 	PurkinjeStrength,
@@ -137,6 +142,20 @@ void HistogramAutoExposure::DrawSettings()
 			T("feature.post_processing.histogram_auto_exposure.min_max_the_average_scene_luminance_will_be",
 				"[Min, Max] The average scene luminance will be clamped between them when doing auto exposure. "
 				"Turning up the minimum, for example, makes it adapt less to darkness and therefore prevents over-brightening of dark scenes."));
+	ImGui::EndDisabled();
+
+	ImGui::SliderFloat(T("feature.post_processing.histogram_auto_exposure.sky_weight", "Sky Weight"), &settings.SkyWeight, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted(T("feature.post_processing.histogram_auto_exposure.sky_weight_tooltip", "Scales how much sky pixels contribute to exposure metering. Lower values prevent bright skies from darkening foreground terrain."));
+
+	ImGui::SliderFloat(T("feature.post_processing.histogram_auto_exposure.sun_disc_exclusion", "Sun Disc Exclusion"), &settings.SunDiscExclusion, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted(T("feature.post_processing.histogram_auto_exposure.sun_disc_exclusion_tooltip", "Suppresses sky metering around the projected sun disc so glancing near the sun does not cause abrupt exposure drops."));
+
+	ImGui::BeginDisabled(settings.SunDiscExclusion <= 1e-4f);
+	ImGui::SliderFloat(T("feature.post_processing.histogram_auto_exposure.sun_disc_radius", "Sun Disc Radius"), &settings.SunDiscRadius, 0.5f, 15.f, "%.1f deg", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted(T("feature.post_processing.histogram_auto_exposure.sun_disc_radius_tooltip", "Angular radius around the sun center affected by Sun Disc Exclusion, with a smooth outer falloff."));
 	ImGui::EndDisabled();
 
 	ImGui::SeparatorText(T("feature.post_processing.histogram_auto_exposure.purkinje_effect", "Purkinje Effect"));
@@ -265,6 +284,9 @@ void HistogramAutoExposure::RestoreDefaultSettings()
 void HistogramAutoExposure::LoadSettings(json& o_json)
 {
 	settings = o_json;
+	settings.SkyWeight = std::isfinite(settings.SkyWeight) ? std::clamp(settings.SkyWeight, 0.f, 1.f) : 1.f;
+	settings.SunDiscExclusion = std::isfinite(settings.SunDiscExclusion) ? std::clamp(settings.SunDiscExclusion, 0.f, 1.f) : 0.f;
+	settings.SunDiscRadius = std::isfinite(settings.SunDiscRadius) ? std::clamp(settings.SunDiscRadius, 0.5f, 15.f) : 3.f;
 	settings.PurkinjeStrength = std::isfinite(settings.PurkinjeStrength) ? std::max(settings.PurkinjeStrength, 0.f) : 0.f;
 	settings.PurkinjeLocalWeight = std::isfinite(settings.PurkinjeLocalWeight) ? std::clamp(settings.PurkinjeLocalWeight, 0.f, 1.f) : 0.75f;
 	settings.ScotopicDesaturation = std::isfinite(settings.ScotopicDesaturation) ? std::clamp(settings.ScotopicDesaturation, 0.f, 1.f) : 0.35f;
@@ -285,12 +307,12 @@ void HistogramAutoExposure::SetupResources()
 	adaptationReadbackFrame = -1;
 	logger::debug("Creating buffers...");
 	{
-		autoExposureCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<AutoExposureCB>());
+		autoExposureCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<AutoExposureCB>(), "HistogramAutoExposure::AutoExposureCB");
 
-		histogramSB = std::make_unique<StructuredBuffer>(StructuredBufferDesc<uint>(256u, false), 256);
+		histogramSB = std::make_unique<StructuredBuffer>(StructuredBufferDesc<uint>(256u, false), 256, "HistogramAutoExposure::HistogramSB");
 		histogramSB->CreateUAV();
 
-		adaptationSB = std::make_unique<StructuredBuffer>(StructuredBufferDesc<float>(1u, false), 1);
+		adaptationSB = std::make_unique<StructuredBuffer>(StructuredBufferDesc<float>(1u, false), 1, "HistogramAutoExposure::AdaptationSB");
 		adaptationSB->CreateSRV();
 		adaptationSB->CreateUAV();
 	}
@@ -306,6 +328,7 @@ void HistogramAutoExposure::SetupResources()
 		stagingDesc.StructureByteStride = sizeof(uint32_t);
 		stagingDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
 		device->CreateBuffer(&stagingDesc, nullptr, histogramStagingBuffer.put());
+		Util::SetResourceName(histogramStagingBuffer.get(), "HistogramAutoExposure::HistogramStaging");
 
 		D3D11_BUFFER_DESC adaptDesc{};
 		adaptDesc.ByteWidth = sizeof(float);
@@ -314,6 +337,7 @@ void HistogramAutoExposure::SetupResources()
 		adaptDesc.StructureByteStride = sizeof(float);
 		adaptDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
 		device->CreateBuffer(&adaptDesc, nullptr, adaptationStagingBuffer.put());
+		Util::SetResourceName(adaptationStagingBuffer.get(), "HistogramAutoExposure::AdaptationStaging");
 		for (size_t i = 0; i < preExposureReadback.size(); ++i) {
 			preExposureReadback[i] = nullptr;
 			DX::ThrowIfFailed(device->CreateBuffer(&adaptDesc, nullptr, preExposureReadback[i].put()));
@@ -362,6 +386,58 @@ void HistogramAutoExposure::Draw(TextureInfo& inout_tex)
 	if (!AllShadersReady({ &histogramCS, &histogramAvgCS }))
 		return;
 
+	// Resolve active render dimensions (before upscaling, kMAIN stores the rendered scene
+	// inside its dynamic-resolution top-left sub-rectangle).
+	D3D11_TEXTURE2D_DESC desc;
+	inout_tex.tex->GetDesc(&desc);
+	const float2 dynamicSize = Util::ConvertToDynamic(float2{ static_cast<float>(desc.Width), static_cast<float>(desc.Height) });
+	const uint32_t activeWidth = std::clamp(static_cast<uint32_t>(std::lround(dynamicSize.x)), 1u, desc.Width);
+	const uint32_t activeHeight = std::clamp(static_cast<uint32_t>(std::lround(dynamicSize.y)), 1u, desc.Height);
+
+	ID3D11ShaderResourceView* depthSRV = Util::GetCurrentSceneDepthSRV();
+	const uint32_t meteringFlags =
+		(depthSRV ? kMeteringFlagHasDepth : 0u) |
+		(globals::features::reverseZ.IsActive() ? kMeteringFlagReverseZ : 0u);
+
+	float2 sunNDC = { 0.f, 0.f };
+	float2 invProjScale = { 1.f, 1.f };
+	float sunExclusionStrength = 0.f;
+	float sunInnerCos = 1.f;
+	float sunOuterCos = 0.99f;
+
+	const float sunExclusionSetting = std::clamp(settings.SunDiscExclusion, 0.f, 1.f);
+	if (sunExclusionSetting > 1e-4f && !Util::IsInterior()) {
+		if (auto* sky = globals::game::sky;
+			sky && sky->mode.get() == RE::Sky::Mode::kFull && sky->sun && sky->sun->root && sky->root) {
+			const float sunVisibility = Util::GetSunVisibility(sky->sun);
+			if (sunVisibility > 1e-4f) {
+				const auto sunDir = globals::features::skySync.GetCelestialDirection(sky, SkySync::Caster::Sun);
+				const auto& fb = globals::game::frameBufferCached;
+				const auto& proj = fb.GetCameraProjUnjittered();
+				const float projX = std::abs(proj.m[0][0]);
+				const float projY = std::abs(proj.m[1][1]);
+				if (std::isfinite(projX) && std::isfinite(projY) && projX > 1e-4f && projY > 1e-4f) {
+					const auto viewProj = fb.GetCameraViewProjUnjittered().Transpose();
+					const auto clip = DirectX::SimpleMath::Vector4::Transform(
+						DirectX::SimpleMath::Vector4(sunDir.x, sunDir.y, sunDir.z, 0.0f), viewProj);
+					if (std::isfinite(clip.x) && std::isfinite(clip.y) && std::isfinite(clip.w) && clip.w > 1e-3f) {
+						const float ndcX = clip.x / clip.w;
+						const float ndcY = clip.y / clip.w;
+						if (std::isfinite(ndcX) && std::isfinite(ndcY) && std::abs(ndcX) < 8.f && std::abs(ndcY) < 8.f) {
+							const float innerRad = DirectX::XMConvertToRadians(std::clamp(settings.SunDiscRadius, 0.5f, 15.f));
+							const float outerRad = std::min(innerRad * 1.75f, DirectX::XMConvertToRadians(30.f));
+							sunNDC = { ndcX, ndcY };
+							invProjScale = { 1.0f / projX, 1.0f / projY };
+							sunExclusionStrength = sunExclusionSetting * sunVisibility;
+							sunInnerCos = std::cos(innerRad);
+							sunOuterCos = std::cos(outerRad);
+						}
+					}
+				}
+			}
+		}
+	}
+
 	const auto parameters = GetExposureParameters();
 
 	AutoExposureCB cbData = {
@@ -377,7 +453,16 @@ void HistogramAutoExposure::Draw(TextureInfo& inout_tex)
 		.ScotopicDesaturation = std::clamp(settings.ScotopicDesaturation, 0.f, 1.f),
 		.ScotopicGrainStrength = std::clamp(settings.ScotopicGrainStrength, 0.f, 0.1f),
 		.AutoExposureFrameCount = state->frameCount,
-		.pad = { 0.f, 0.f },
+		.SkyWeight = std::clamp(settings.SkyWeight, 0.f, 1.f),
+		.SunExclusionStrength = sunExclusionStrength,
+		.SunNDC = sunNDC,
+		.InvProjScale = invProjScale,
+		.SunInnerCos = sunInnerCos,
+		.SunOuterCos = sunOuterCos,
+		.MeterWidth = activeWidth,
+		.MeterHeight = activeHeight,
+		.MeteringFlags = meteringFlags,
+		.pad = { 0u, 0u, 0u },
 	};
 	autoExposureCB->Update(cbData);
 
@@ -411,26 +496,19 @@ void HistogramAutoExposure::Draw(TextureInfo& inout_tex)
 	{
 		state->BeginPerfEvent("Calculate Histogram");
 		srvs[0] = inout_tex.srv;
+		srvs[1] = depthSRV;
 		uavs[0] = histogramSB->UAV();
 		uavs[1] = adaptationSB->UAV();
 
 		context->CSSetShaderResources(0, (UINT)srvs.size(), srvs.data());
 		context->CSSetUnorderedAccessViews(0, (UINT)uavs.size(), uavs.data(), nullptr);
 
-		// Calculate histogram
+		// Calculate histogram over the active render region (each 32x32 group samples 256x256 pixels).
 		context->CSSetShader(histogramCS.get(), nullptr, 0);
-		uint texWidth = 0;
-		uint texHeight = 0;
-		{
-			D3D11_TEXTURE2D_DESC desc;
-			inout_tex.tex->GetDesc(&desc);
-			texWidth = desc.Width;
-			texHeight = desc.Height;
-		}
-		uint32_t dispatchX = ((texWidth - 1) >> 5) + 1;
-		uint32_t dispatchY = ((texHeight - 1) >> 5) + 1;
-		dispatchX = (dispatchX + 7) / 8;
-		dispatchY = (dispatchY + 7) / 8;
+		const uint32_t sampleCellsX = (activeWidth + 7u) >> 3;
+		const uint32_t sampleCellsY = (activeHeight + 7u) >> 3;
+		const uint32_t dispatchX = (sampleCellsX + 31u) >> 5;
+		const uint32_t dispatchY = (sampleCellsY + 31u) >> 5;
 
 		context->Dispatch(dispatchX, dispatchY, 1);
 

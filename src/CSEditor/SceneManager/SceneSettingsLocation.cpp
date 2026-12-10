@@ -394,10 +394,10 @@ void SceneSettingsManager::SetLocationEntryTransitionSeconds(LocationTargetType 
 		}
 	}
 
-	// Reject the whole edit up front: a transition only means something on a transitionable user float.
+	// Reject the whole edit up front: a transition only means something on a transitionable user setting.
 	for (const auto index : expandedIndices) {
 		const auto& entry = locationEntries[index];
-		if (entry.source != EntrySource::User || !IsNumericValue(entry.value) ||
+		if (entry.source != EntrySource::User || !SceneBlend::IsBlendable(entry.value) ||
 			!FindAllowedCatalogSetting(entry.featureShortName, entry.settingPath, entry.settingKey, true))
 			return;
 	}

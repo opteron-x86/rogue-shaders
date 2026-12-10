@@ -708,6 +708,7 @@ void PostProcessing::DrawBeforeUpscaling()
 	auto gameTexMain = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN];
 	PostProcessFeature::TextureInfo lastTexColor = { gameTexMain.texture, gameTexMain.SRV };
 	bool processing = false;
+	bool modifiedMainColor = false;
 
 	state->BeginPerfEvent("[Post Processing] Pre-Upscale");
 
@@ -727,11 +728,14 @@ void PostProcessing::DrawBeforeUpscaling()
 					break;
 				processing = true;
 			}
+			auto* input = lastTexColor.tex;
 			DrawFeature(*pipe, lastTexColor);
+			modifiedMainColor |= lastTexColor.tex != input;
 		}
 	}
 
-	if (processing) {
+	// Skip color writeback to kMAIN when only read-only analysis passes ran pre-upscale.
+	if (processing && modifiedMainColor) {
 		const CopyCB conversion{ .gamma = globals::features::linearLighting.IsLinearLightingActive() ? 1.f : Util::ColorSpace::GAME_GAMMA_INV };
 		if (const auto copy = PrepareRenderTargetCopy(gameTexMain.texture, lastTexColor, conversion))
 			CopyToRenderTarget(*copy);

@@ -400,8 +400,8 @@ static bool LoadEntryFromJson(const nlohmann::json& item, SceneSettingsManager::
 			entry.settingKey, entry.originalValue, requireNumeric, featureSettingsCache))
 		return false;
 	if (entry.transitionSeconds &&
-		(!IsNumericValue(entry.value) || !FindAllowedCatalogSetting(
-											 entry.featureShortName, entry.settingPath, entry.settingKey, true))) {
+		(!SceneBlend::IsBlendable(entry.value) || !FindAllowedCatalogSetting(
+													  entry.featureShortName, entry.settingPath, entry.settingKey, true))) {
 		logger::warn("[SceneSettings] {} entry {} has a transition on a discrete setting; applying it instantly",
 			typeName, GetSettingLogName(entry.featureShortName, entry.settingPath, entry.settingKey));
 		entry.transitionSeconds.reset();

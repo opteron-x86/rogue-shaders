@@ -131,6 +131,16 @@ void Border::ClearMotionVectorsForFrameGen()
 
 void Border::Draw(TextureInfo& inout_tex)
 {
+	if (fusedInCamera) {
+		fusedInCamera = false;
+		// Border was already composited inside Camera's finish pass (zero extra color pass).
+		// Because inout_tex is untouched, PostProcessing::PreProcess treats borderDrawn as false,
+		// so run Frame Generation motion-vector clearing here before returning.
+		if (globals::features::upscaling.ShouldUseFrameGenerationThisFrame() && !globals::state->permutationData.RenderToUI)
+			ClearMotionVectorsForFrameGen();
+		return;
+	}
+
 	if (!owner || !AllShadersReady({ &borderCS }))
 		return;
 
