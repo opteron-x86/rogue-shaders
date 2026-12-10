@@ -68,9 +68,45 @@ TextureManager::Texture* TextureManager::GetCommonTexture(const std::string& nam
 			continue;
 		const uint32_t width = spec.size ? spec.size : globals::game::graphicsState->screenWidth;
 		const uint32_t height = spec.size ? spec.size : globals::game::graphicsState->screenHeight;
-		return &commonTextureCache.emplace(name, CreateTexture(width, height, spec.format, "TextureManager::" + name)).first->second;
+		const DXGI_FORMAT format = (spec.name == "TextureSDRTemp" || spec.name == "TextureSDRTemp2") ? sdrTempFormat : spec.format;
+		return &commonTextureCache.emplace(name, CreateTexture(width, height, format, "TextureManager::" + name)).first->second;
 	}
 	return nullptr;
+}
+
+bool TextureManager::EnsureSDRTempFormat(bool useFloat16)
+{
+	const DXGI_FORMAT targetFormat = useFloat16 ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R10G10B10A2_UNORM;
+	const uint32_t screenWidth = globals::game::graphicsState ? globals::game::graphicsState->screenWidth : 0;
+	const uint32_t screenHeight = globals::game::graphicsState ? globals::game::graphicsState->screenHeight : 0;
+
+	bool changed = sdrTempFormat != targetFormat;
+	sdrTempFormat = targetFormat;
+
+	if (screenWidth == 0 || screenHeight == 0)
+		return changed;
+
+	static constexpr const char* kSDRTempNames[] = { "TextureSDRTemp", "TextureSDRTemp2" };
+	for (const char* name : kSDRTempNames) {
+		auto it = commonTextureCache.find(name);
+		if (it == commonTextureCache.end())
+			continue;
+
+		bool needsRecreate = !it->second.texture || !it->second.rtv || !it->second.srv;
+		if (!needsRecreate) {
+			D3D11_TEXTURE2D_DESC desc{};
+			it->second.texture->GetDesc(&desc);
+			needsRecreate = desc.Format != targetFormat || desc.Width != screenWidth || desc.Height != screenHeight;
+		}
+
+		if (needsRecreate) {
+			// Assign in-place to keep existing unordered_map node addresses valid for cached pointers.
+			it->second = CreateTexture(screenWidth, screenHeight, targetFormat, std::string("TextureManager::") + name);
+			changed = true;
+		}
+	}
+
+	return changed;
 }
 
 void TextureManager::SwapTextures(const std::string& name1, const std::string& name2)

@@ -36,6 +36,12 @@ namespace PostProcessingMode
 	/** @brief Applies a mode re-read after startup right away, since nothing else would without Effects 11 loaded. */
 	void ApplyReloaded();
 
+	/** @brief True when Post Processing mode is active and also runs Effects 11's enbeffectpostpass.fx hybrid slot. */
+	bool IsHybridPostPassActive();
+
+	/** @brief True when Effects 11 mode is active and at least one post-processing stage is handed off to RS Post Processing. */
+	bool HasPostProcessingHandoff();
+
 	/** @brief A button anchored to the right of the selector, as tall as it. */
 	struct SelectorAction
 	{

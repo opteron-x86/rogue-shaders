@@ -516,7 +516,7 @@ void HDRDisplay::DrawSettings()
 		}
 
 		// Under AutoHDR, show the capped range without overwriting the stored native peak unless edited
-		const bool autoHDRActive = globals::features::effects11.ReplacedTonemapperThisFrame();
+		const bool autoHDRActive = globals::features::effects11.ReplacedTonemapperThisFrame() && !globals::features::effects11.ReplacedTonemapperWithFloat16ThisFrame();
 		const uint peakSliderMax = autoHDRActive ? kAutoHDRMaxNits : kHdrPeakNitsMax;
 		int displayedPeakNits = static_cast<int>(std::min(currentPeakNits, peakSliderMax));
 		// Logarithmic spreads the common 600-1000 nit range across more of the native slider
@@ -1680,7 +1680,8 @@ HDRDisplay::HDRDataCB HDRDisplay::BuildHDRData() const
 	// Without it, ISHDR gamma-encodes its output even in HDR mode.
 	bool isSceneLinear = globals::features::linearLighting.IsLinearLightingActive() && !isMainOrLoadingMenu && !globals::state->IsFlatWorldMapOpen();
 
-	const bool applyAutoHDR = globals::features::effects11.ReplacedTonemapperThisFrame();
+	// True Float16 HDR output from Effects 11 already preserves highlights above 1.0, so skip Pumbo AutoHDR expansion.
+	const bool applyAutoHDR = globals::features::effects11.ReplacedTonemapperThisFrame() && !globals::features::effects11.ReplacedTonemapperWithFloat16ThisFrame();
 	float effectivePeakNits = static_cast<float>(applyAutoHDR ? std::min(settings.hdrPeakNits, kAutoHDRMaxNits) : settings.hdrPeakNits);
 
 	HDRDataCB data{};

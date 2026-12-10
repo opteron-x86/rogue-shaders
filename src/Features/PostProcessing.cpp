@@ -18,6 +18,9 @@
 
 #include "PostProcessing/RasterPass.h"
 
+#include "Features/Effects11.h"
+#include "Features/Effects11/Editor/Effects11Editor.h"
+#include "Features/Effects11/EffectManager.h"
 #include "Features/HDRDisplay.h"
 #include "Features/LinearLighting.h"
 #include "Features/Upscaling.h"
@@ -120,12 +123,19 @@ void PostProcessing::DrawSettings()
 
 	ImGui::Spacing();
 
-	// The pipeline only runs in its own mode, so its controls would do nothing in the others.
+	// The pipeline only runs in its own mode, unless Effects 11 hands off individual stages to RS Post Processing.
 	const auto mode = PostProcessingMode::Get();
-	const Util::LockedSection modeLock(mode != PostProcessingMode::Mode::PostProcessing,
+	const bool hasE11Handoff = PostProcessingMode::HasPostProcessingHandoff();
+	const Util::LockedSection modeLock(mode != PostProcessingMode::Mode::PostProcessing && !hasE11Handoff,
 		mode == PostProcessingMode::Mode::Effects11 ?
 			T("common.settings_managed_by_enb", "This setting is managed by Effects 11.") :
 			T("feature.post_processing.off_in_vanilla", "Vanilla mode is active. Select Post Processing above to use these settings."));
+	if (hasE11Handoff) {
+		Util::SettingHint(T("feature.post_processing.e11_handoff_active_hint",
+							  "Effects 11 is active with Post Processing stage handoff enabled. Only handed-off stages (Depth of Field, COD Bloom, Histogram Auto Exposure) run alongside Effects 11."),
+			false);
+		ImGui::Spacing();
+	}
 
 	const char* settingsTooltip = T("feature.post_processing.edit_settings_for_this_feature", "Edit settings for this feature.");
 
@@ -257,6 +267,46 @@ void PostProcessing::DrawSettings()
 			}
 			ImGui::PopID();
 		}
+
+		if (globals::features::effects11.loaded && !SceneWidgetInterceptor::IsArmed()) {
+			ImGui::Spacing();
+			Util::SeparatorTextWithFont(T("feature.post_processing.section_effects11_hybrid", "Effects 11 Hybrid Post-Pass"), Menu::FontRole::Subheading);
+
+			ImGui::Checkbox(T("feature.post_processing.enable_effects11_post_pass", "Run enbeffectpostpass.fx after Color Grading"), &enableEffects11PostPass);
+			Util::AddTooltip(T("feature.post_processing.enable_effects11_post_pass_tooltip",
+				"Executes Effects 11's compiled enbeffectpostpass.fx shader right after Color Grading / LUT and before Camera / Border. "
+				"Uses Float16 intermediates automatically when HDR Display is active to preserve highlights above 1.0."));
+
+			auto& effectManager = EffectManager::GetSingleton();
+			auto& postPass = effectManager.enbEffectPostPass;
+			if (postPass.IsCompiled()) {
+				Util::Text::Success("%s", T("feature.post_processing.effects11_post_pass_compiled", "enbeffectpostpass.fx: Compiled"));
+			} else if (postPass.IsFilePresent() && !postPass.GetErrors().empty()) {
+				Util::Text::Error("%s", T("feature.post_processing.effects11_post_pass_failed", "enbeffectpostpass.fx: Failed to compile"));
+				if (ImGui::IsItemHovered() && ImGui::BeginTooltip()) {
+					ImGui::PushTextWrapPos(ImGui::GetFontSize() * 40.0f);
+					for (const auto& error : postPass.GetErrors())
+						ImGui::TextUnformatted(error.c_str());
+					ImGui::PopTextWrapPos();
+					ImGui::EndTooltip();
+				}
+			} else {
+				Util::TextUnformattedDisabled(T("feature.post_processing.effects11_post_pass_missing", "enbeffectpostpass.fx: Not found in active Effects 11 preset"));
+			}
+
+			if (Util::Button(T("feature.post_processing.open_effects11_editor", "Open Effects 11 Editor")))
+				Effects11Editor::GetSingleton().Open(true);
+			ImGui::SameLine();
+			if (Util::Button(T("feature.post_processing.reload_effects11_post_pass", "Reload Post-Pass"))) {
+				if (effectManager.IsInitialized()) {
+					postPass.Apply();
+#ifdef ENABLE_ENB_EXTENDER
+					if (postPass.IsCompiled())
+						postPass.LoadWeatherData();
+#endif
+				}
+			}
+		}
 	} else if (pipelinePageNum == 1) {
 		if (pipelineFeatIdx >= 0 && pipelineFeatIdx < pipeline.size() && pipeline[pipelineFeatIdx]) {
 			auto& feat = pipeline[pipelineFeatIdx];
@@ -371,6 +421,8 @@ void PostProcessing::ProcessSettings(json& o_json)
 	} else {
 		cinematicCamera.RestoreDefaultSettings();
 	}
+
+	enableEffects11PostPass = o_json.value("enable_effects11_post_pass", false);
 }
 
 void PostProcessing::SaveSettings(json& o_json)
@@ -405,6 +457,7 @@ void PostProcessing::SaveSettings(json& o_json)
 	json camJson{};
 	cinematicCamera.SaveSettings(camJson);
 	o_json["cinematic_camera"] = camJson;
+	o_json["enable_effects11_post_pass"] = enableEffects11PostPass;
 	o_json.erase("ppsettings");
 }
 
@@ -430,6 +483,7 @@ void PostProcessing::BuildPipeline()
 	pipeline[static_cast<size_t>(FeaturePipelineIndex::CODBloom)] = std::make_shared<CODBloom>();
 	pipeline[static_cast<size_t>(FeaturePipelineIndex::LensFlare)] = std::make_shared<LensFlare>();
 	pipeline[static_cast<size_t>(FeaturePipelineIndex::PhysicalLens)] = std::make_shared<PhysicalLens>();
+	pipeline[static_cast<size_t>(FeaturePipelineIndex::SunRays)] = std::make_shared<SunRays>();
 	pipeline[static_cast<size_t>(FeaturePipelineIndex::Composite)] = std::make_shared<Composite>();
 	pipeline[static_cast<size_t>(FeaturePipelineIndex::Vignette)] = std::make_shared<Vignette>();
 	pipeline[static_cast<size_t>(FeaturePipelineIndex::Camera)] = std::make_shared<Camera>();
@@ -440,7 +494,7 @@ void PostProcessing::BuildPipeline()
 void PostProcessing::ApplyDefaultEnabledStates()
 {
 	using enum FeaturePipelineIndex;
-	constexpr std::array kOffByDefault = { LUT, MotionBlur, PhysicalGlare, PhysicalLens, Camera, Border };
+	constexpr std::array kOffByDefault = { LUT, MotionBlur, PhysicalGlare, PhysicalLens, SunRays, Camera, Border };
 	for (size_t index = 0; index < pipeline.size(); ++index) {
 		if (auto& pipe = pipeline[index]; pipe && !pipe->IsAutoEnabled())
 			pipe->enabled = std::ranges::find(kOffByDefault, static_cast<FeaturePipelineIndex>(index)) == kOffByDefault.end();
@@ -450,6 +504,7 @@ void PostProcessing::ApplyDefaultEnabledStates()
 void PostProcessing::RestoreDefaultSettings()
 {
 	pendingSettings = {};
+	enableEffects11PostPass = false;
 	cinematicCamera.RestoreDefaultSettings();
 
 	// Before SetupResources there is no pipeline yet; it is built from these same defaults.
@@ -693,6 +748,94 @@ void PostProcessing::DrawFeature(PostProcessFeature& feature, PostProcessFeature
 	}
 }
 
+bool PostProcessing::ExecuteHandedOffDoF(RE::BSGraphics::RenderTargetData& a_mainTarget)
+{
+	if (!loaded || !fullscreenVS || !copyPS || !copyCB || !a_mainTarget.texture || !a_mainTarget.SRV)
+		return false;
+
+	auto* dof = GetPipelineFeature<DoF>(FeaturePipelineIndex::DoF);
+	if (!dof || !dof->dofCB || !dof->texCoC)
+		return false;
+
+	const bool needPostSmoothing = dof->settings.PostBlurSmoothing >= 0.01f;
+	const bool coreReady = dof->AllShadersReady({ &dof->UpdateFocusCS, &dof->CalculateCoCCS, &dof->CoCTileFlattenCS,
+		&dof->CoCTileDilateHCS, &dof->CoCTileDilateVCS, &dof->DownsampleLegacyCS, &dof->FarBlurCS, &dof->NearBlurCS,
+		&dof->GatherPostfilterCS, &dof->CombinerCS });
+	if (!coreReady || (needPostSmoothing && !dof->AllShadersReady({ &dof->PostSmoothing1CS, &dof->PostSmoothing2AndFocusingCS })))
+		return false;
+
+	if (!dof->IsActive() || globals::state->IsMainOrLoadingMenuOpen())
+		return true;
+
+	globals::d3d::context->OMSetRenderTargets(0, nullptr, nullptr);
+	PostProcessFeature::TextureInfo tex{ a_mainTarget.texture, a_mainTarget.SRV };
+	if (!BeginLinearProcessing(tex))
+		return false;
+
+	auto* beforeDraw = tex.tex;
+	dof->Draw(tex);
+	if (tex.tex != beforeDraw) {
+		const CopyCB conversion{ .gamma = globals::features::linearLighting.IsLinearLightingActive() ? 1.f : Util::ColorSpace::GAME_GAMMA_INV };
+		const auto copy = PrepareRenderTargetCopy(a_mainTarget.texture, tex, conversion);
+		if (!copy)
+			return false;
+		CopyToRenderTarget(*copy);
+	}
+	return true;
+}
+
+ID3D11ShaderResourceView* PostProcessing::ExecuteHandedOffBloom(RE::BSGraphics::RenderTargetData& a_mainTarget, bool& a_handled)
+{
+	a_handled = false;
+	if (!loaded || !fullscreenVS || !copyPS || !copyCB || !a_mainTarget.texture || !a_mainTarget.SRV)
+		return nullptr;
+
+	auto* bloom = GetPipelineFeature<CODBloom>(FeaturePipelineIndex::CODBloom);
+	if (!bloom || !bloom->bloomCB || !bloom->texBloom ||
+		!bloom->AllShadersReady({ &bloom->thresholdPS, &bloom->downsampleFirstMipPS, &bloom->downsamplePS, &bloom->upsamplePS }))
+		return nullptr;
+
+	a_handled = true;
+	if (!bloom->IsActive() || globals::state->IsMainOrLoadingMenuOpen())
+		return nullptr;
+
+	globals::d3d::context->OMSetRenderTargets(0, nullptr, nullptr);
+	PostProcessFeature::TextureInfo tex{ a_mainTarget.texture, a_mainTarget.SRV };
+	if (!BeginLinearProcessing(tex)) {
+		a_handled = false;
+		return nullptr;
+	}
+
+	bloom->Draw(tex);
+	return bloom->GetBloomOutput().srv;
+}
+
+ID3D11ShaderResourceView* PostProcessing::ExecuteHandedOffAdaptation(RE::BSGraphics::RenderTargetData& a_mainTarget, bool& a_handled)
+{
+	a_handled = false;
+	if (!loaded || !fullscreenVS || !copyPS || !copyCB || !a_mainTarget.texture || !a_mainTarget.SRV)
+		return nullptr;
+
+	auto* exposure = GetPipelineFeature<HistogramAutoExposure>(FeaturePipelineIndex::AutoExposure);
+	if (!exposure || !exposure->autoExposureCB || !exposure->histogramSB || !exposure->adaptationSB ||
+		!exposure->AllShadersReady({ &exposure->histogramCS, &exposure->histogramAvgCS }))
+		return nullptr;
+
+	a_handled = true;
+	if (!exposure->IsActive() || globals::state->IsMainOrLoadingMenuOpen())
+		return nullptr;
+
+	globals::d3d::context->OMSetRenderTargets(0, nullptr, nullptr);
+	PostProcessFeature::TextureInfo tex{ a_mainTarget.texture, a_mainTarget.SRV };
+	if (!BeginLinearProcessing(tex)) {
+		a_handled = false;
+		return nullptr;
+	}
+
+	exposure->Draw(tex);
+	return exposure->GetAdaptationSRV();
+}
+
 void PostProcessing::DrawBeforeUpscaling()
 {
 	if (!IsPipelineRunning())
@@ -794,7 +937,13 @@ std::optional<RE::RENDER_TARGET> PostProcessing::PreProcess(RE::RENDER_TARGET a_
 	};
 	const auto& grading = pipeline[static_cast<size_t>(FeaturePipelineIndex::ColorGrading)];
 	const auto& composite = pipeline[static_cast<size_t>(FeaturePipelineIndex::Composite)];
+	const auto& lut = pipeline[static_cast<size_t>(FeaturePipelineIndex::LUT)];
 	const auto& border = pipeline[static_cast<size_t>(FeaturePipelineIndex::Border)];
+
+	const bool runHybridPostPass = !bypass && !inMainLoadingMenu && enableEffects11PostPass &&
+	                               globals::features::effects11.loaded &&
+	                               EffectManager::GetSingleton().IsInitialized() &&
+	                               EffectManager::GetSingleton().enbEffectPostPass.IsCompiled();
 
 	const bool sceneOutput = globals::state->GetTonemapOwner() != State::TonemapOwner::kPostProcessing;
 	const auto sceneGamut = ll.IsACEScgActive() ? Gamut::ACEScg : Gamut::Rec709;
@@ -810,7 +959,7 @@ std::optional<RE::RENDER_TARGET> PostProcessing::PreProcess(RE::RENDER_TARGET a_
 	if (linear && canDraw(composite)) {
 		if (canDraw(grading)) {
 			fusedGrading = static_cast<ColorGrading*>(grading.get());
-		} else if (gameTexMain.texture && std::ranges::none_of(pipeline, [&](const auto& pipe) {
+		} else if (!runHybridPostPass && gameTexMain.texture && std::ranges::none_of(pipeline, [&](const auto& pipe) {
 					   return canDraw(pipe) && pipe->DrawAfterColorGrading();
 				   })) {
 			// Composite takes a scratch target after the preceding effects have selected
@@ -853,7 +1002,24 @@ std::optional<RE::RENDER_TARGET> PostProcessing::PreProcess(RE::RENDER_TARGET a_
 		}
 	}
 
+	if (exposureResolved && canDraw(lut))
+		DrawFeature(*lut, lastTexColor);
+
+	if (exposureResolved && runHybridPostPass) {
+		const bool hdrActive = globals::features::hdrDisplay.loaded && globals::features::hdrDisplay.settings.enableHDR;
+		const bool useFloat16 = hdrActive || globals::features::effects11.IsFloat16OutputEnabled();
+		if (auto* postPassTarget = GetColorTarget(lastTexColor.tex, DXGI_FORMAT_R16G16B16A16_FLOAT);
+			postPassTarget && EffectManager::GetSingleton().ExecuteHybridPostPass(
+								  lastTexColor.tex, lastTexColor.srv,
+								  postPassTarget->resource.get(), postPassTarget->rtv.get(),
+								  useFloat16)) {
+			lastTexColor = { postPassTarget->resource.get(), postPassTarget->srv.get() };
+		}
+	}
+
 	for (auto& pipe : pipeline) {
+		if (pipe == lut)
+			continue;
 		if (exposureResolved && canDraw(pipe) && pipe->DrawAfterColorGrading()) {
 			auto* input = lastTexColor.tex;
 			DrawFeature(*pipe, lastTexColor);

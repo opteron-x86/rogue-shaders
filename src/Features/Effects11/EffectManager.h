@@ -48,6 +48,20 @@ public:
 		@return true only if a_output was written; false means the caller must fall back to the stock pass. */
 	bool ExecuteEffects(RE::BSGraphics::RenderTargetData& a_input, RE::BSGraphics::RenderTargetData& a_output);
 
+	/** @brief Runs enbeffectpostpass.fx as a standalone hybrid stage inside RS Post Processing.
+	 *  @param a_inputTex Source scene texture.
+	 *  @param a_inputSRV Source scene SRV.
+	 *  @param a_outputTex Destination texture receiving the post-pass output.
+	 *  @param a_outputRTV Destination RTV receiving the post-pass output.
+	 *  @param a_useFloat16 Use R16G16B16A16_FLOAT intermediates to preserve HDR peaks above 1.0.
+	 *  @return True when enbeffectpostpass.fx executed and wrote a_outputTex. */
+	bool ExecuteHybridPostPass(
+		ID3D11Texture2D* a_inputTex,
+		ID3D11ShaderResourceView* a_inputSRV,
+		ID3D11Texture2D* a_outputTex,
+		ID3D11RenderTargetView* a_outputRTV,
+		bool a_useFloat16);
+
 	// Lifecycle
 	void Initialize();
 
@@ -84,7 +98,8 @@ public:
 	// Copy shader resources
 	winrt::com_ptr<ID3D11VertexShader> copyVertexShader;
 	winrt::com_ptr<ID3D11PixelShader> copyPixelShader;
-	winrt::com_ptr<ID3D11PixelShader> broadcastPixelShader;  ///< CopyPS writing the source's first texel .x to every channel
+	winrt::com_ptr<ID3D11PixelShader> broadcastPixelShader;       ///< CopyPS writing the source's first texel .x to every channel
+	winrt::com_ptr<ID3D11PixelShader> adaptationCopyPixelShader;  ///< Converts 1-float StructuredBuffer adaptation into a 1x1 RTV
 	winrt::com_ptr<ID3D11Buffer> ditherConstantBuffer;
 
 	// Color correction compute shader resources
@@ -150,7 +165,21 @@ public:
 		uint32_t gammaCurve = 0xFFFFFFFF;
 
 		uint32_t enableRain = 0xFFFFFFFF;
+		uint32_t enableFloat16Output = 0xFFFFFFFF;
 	} ids;
+
+	/** @brief True when opt-in Float16 TextureSDRTemp intermediate output is enabled in GLOBAL settings. */
+	bool IsFloat16OutputEnabled() const;
+
+	/** @brief True on frames where RS CODBloom ran in place of enbbloom.fx. */
+	bool IsBloomHandedOffThisFrame() const { return bloomHandedOffThisFrame; }
+	/** @brief Bloom SRV produced by RS CODBloom this frame, or nullptr when disabled/unavailable. */
+	ID3D11ShaderResourceView* GetHandedOffBloomSRV() const { return handedOffBloomSRV; }
+
+	/** @brief True on frames where RS HistogramAutoExposure ran in place of enbadaptation.fx. */
+	bool IsAdaptationHandedOffThisFrame() const { return adaptationHandedOffThisFrame; }
+	/** @brief 1x1 TextureAdaptation SRV populated from RS HistogramAutoExposure this frame, or nullptr. */
+	ID3D11ShaderResourceView* GetHandedOffAdaptationSRV() const { return handedOffAdaptationSRV; }
 
 	const CommonVariableData& GetCommonData() const { return commonData; }
 	/** @brief The weather that dominates the current blend; weather-separated edits are written to it. */
@@ -199,8 +228,14 @@ private:
 	 * @param adaptation The preset's adaptation this frame, or nullptr to publish a neutral 1.0.
 	 */
 	void PublishAdaptedLuminance(ID3D11ShaderResourceView* adaptation);
+	/** @brief Binds EffectManager's default fullscreen quad geometry and render states. */
+	void BindFullscreenPassState(ID3D11DeviceContext* a_context) const;
 
 	bool initialized = false;
+	bool bloomHandedOffThisFrame = false;
+	ID3D11ShaderResourceView* handedOffBloomSRV = nullptr;
+	bool adaptationHandedOffThisFrame = false;
+	ID3D11ShaderResourceView* handedOffAdaptationSRV = nullptr;
 
 	RE::TESWeather* cachedLastWeather = nullptr;
 	float averageFps = 60.0f;

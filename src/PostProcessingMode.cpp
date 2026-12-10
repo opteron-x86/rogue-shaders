@@ -150,6 +150,24 @@ namespace PostProcessingMode
 			ApplyPending();
 	}
 
+	bool IsHybridPostPassActive()
+	{
+		return Get() == Mode::PostProcessing &&
+		       globals::features::postProcessing.enableEffects11PostPass &&
+		       IsEffects11Ready() &&
+		       EffectManager::GetSingleton().enbEffectPostPass.IsCompiled();
+	}
+
+	bool HasPostProcessingHandoff()
+	{
+		if (Get() != Mode::Effects11 || !globals::features::postProcessing.loaded)
+			return false;
+		const auto& effects11 = globals::features::effects11;
+		return effects11.IsHandedOff(E11Handoff::Feature::PostDoF) ||
+		       effects11.IsHandedOff(E11Handoff::Feature::PostBloom) ||
+		       effects11.IsHandedOff(E11Handoff::Feature::PostAdaptation);
+	}
+
 	void DrawSelector(std::span<const SelectorAction> actions)
 	{
 		std::array<Mode, kModeCount> modes{};
@@ -180,7 +198,8 @@ namespace PostProcessingMode
 		}
 
 		Util::AddTooltip(T("ui.post_processing_mode.tooltip",
-			"Only one pipeline runs at a time. Vanilla uses the game's original post processing."));
+			"Selects the primary post-processing pipeline. Vanilla uses the game's original post processing. "
+			"Individual stages and enbeffectpostpass.fx can also be combined in hybrid mode."));
 
 		// Wider than a plain button's padding, so the buttons read as balanced beside the taller selector
 		const auto measure = [](const SelectorAction& action) {

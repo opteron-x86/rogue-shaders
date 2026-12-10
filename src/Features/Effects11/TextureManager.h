@@ -33,6 +33,12 @@ public:
 	Texture* GetCommonTexture(const std::string& name);
 	Texture* FindCommonTexture(const std::string& name);
 
+	/** @brief Ensures TextureSDRTemp and TextureSDRTemp2 use Float16 (when useFloat16) or 10-bit UNORM, recreating in-place on change.
+	 *  @return True when the active format changed or existing SDR temp textures were recreated. */
+	bool EnsureSDRTempFormat(bool useFloat16);
+	/** @brief Current DXGI format used for TextureSDRTemp and TextureSDRTemp2. */
+	DXGI_FORMAT GetSDRTempFormat() const { return sdrTempFormat; }
+
 	void SwapTextures(const std::string& name1, const std::string& name2);
 
 	// Downsampled texture methods
@@ -60,4 +66,5 @@ private:
 
 	// Frame-based state
 	uint32_t textureSwap = 0;
+	DXGI_FORMAT sdrTempFormat = DXGI_FORMAT_R10G10B10A2_UNORM;
 };

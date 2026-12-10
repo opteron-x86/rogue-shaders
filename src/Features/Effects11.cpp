@@ -12,6 +12,8 @@
 #include "CloudShadows.h"
 #include "Deferred.h"
 #include "Globals.h"
+#include "HDRDisplay.h"
+#include "I18n/I18n.h"
 #include "IBL.h"
 #include "PostProcessing.h"
 #include "PostProcessingMode.h"
@@ -24,6 +26,7 @@
 #include "Utils/D3D.h"
 #include "Utils/Game.h"
 #include "Utils/Moon.h"
+#include "Utils/UI.h"
 
 bool Effects11::HasShaderDefine(RE::BSShader::Type)
 {
@@ -434,6 +437,68 @@ Effects11::PerFrame Effects11::GetCommonBufferData()
 void Effects11::DrawSettings()
 {
 	Effects11Editor::GetSingleton().DrawLauncher();
+
+	auto& effectManager = EffectManager::GetSingleton();
+	if (!effectManager.IsInitialized())
+		return;
+
+	const bool presetLoaded = effectManager.IsPresetLoaded();
+	const Util::LockedSection modeLock(presetLoaded && PostProcessingMode::Get() != PostProcessingMode::Mode::Effects11,
+		T("feature.effects11.editor.not_active_mode", "Effects 11 is not the active mode, so its settings have no effect. Select Effects 11 above to use them."));
+
+	ImGui::Spacing();
+	ImGui::SeparatorText(T("feature.effects11.section_hdr_output", "HDR Output"));
+
+	bool float16Output = IsFloat16OutputEnabled();
+	if (ImGui::Checkbox(T("feature.effects11.enable_float16_output", "Float16 Intermediate Output (TextureSDRTemp)"), &float16Output))
+		SetFloat16OutputEnabled(float16Output);
+	Util::AddTooltip(T("feature.effects11.enable_float16_output_tooltip",
+		"Upgrades TextureSDRTemp, TextureSDRTemp2 and enbeffectpostpass.fx scratch buffers from 10-bit UNORM to 16-bit floating point (R16G16B16A16_FLOAT). "
+		"Preserves highlights above 1.0 for HDR-aware presets, disables 8-bit SDR dithering, and skips Pumbo AutoHDR expansion when HDR Display is active."));
+
+	if (float16Output && globals::features::hdrDisplay.loaded && globals::features::hdrDisplay.settings.enableHDR) {
+		Util::Text::Success("%s", T("feature.effects11.float16_hdr_active", "Direct Float16 HDR output active (AutoHDR expansion bypassed)."));
+	}
+
+	auto& postProcessing = globals::features::postProcessing;
+	if (!postProcessing.loaded)
+		return;
+
+	ImGui::Spacing();
+	ImGui::SeparatorText(T("feature.effects11.section_pp_handoff", "Post Processing Stage Handoff"));
+	Util::SettingHint(T("feature.effects11.pp_handoff_hint",
+						  "Delegate individual ENB post-processing stages to Rogue Shaders' native Post Processing implementations. "
+						  "Remembered for the active preset pack; falls back to ENB if shaders are still compiling."),
+		false);
+
+	auto drawStageHandoff = [&](E11Handoff::Feature a_feature, const char* a_label, const char* a_tooltip, PostProcessing::FeaturePipelineIndex a_ppIndex) {
+		bool handedOffState = IsHandedOff(a_feature);
+		if (ImGui::Checkbox(a_label, &handedOffState))
+			UnifiedPresetCatalog::GetSingleton().SetSceneControl(a_feature, handedOffState);
+		Util::AddTooltip(a_tooltip);
+		if (handedOffState) {
+			const auto* ppFeature = postProcessing.pipeline[static_cast<size_t>(a_ppIndex)].get();
+			if (ppFeature && !ppFeature->IsActive()) {
+				ImGui::SameLine();
+				Util::TextUnformattedDisabled(T("feature.effects11.pp_stage_disabled", "(Disabled in Post Processing)"));
+			}
+		}
+	};
+
+	drawStageHandoff(E11Handoff::Feature::PostDoF,
+		T("feature.effects11.handoff_dof", "Use Post Processing Depth of Field"),
+		T("feature.effects11.handoff_dof_tooltip", "Skips enbdepthoffield.fx and runs Rogue Shaders' Depth of Field on the scene before bloom and enbeffect.fx."),
+		PostProcessing::FeaturePipelineIndex::DoF);
+
+	drawStageHandoff(E11Handoff::Feature::PostBloom,
+		T("feature.effects11.handoff_bloom", "Use Post Processing COD Bloom"),
+		T("feature.effects11.handoff_bloom_tooltip", "Skips enbbloom.fx, runs Rogue Shaders' COD Bloom, and binds its bloom output into enbeffect.fx as TextureBloom."),
+		PostProcessing::FeaturePipelineIndex::CODBloom);
+
+	drawStageHandoff(E11Handoff::Feature::PostAdaptation,
+		T("feature.effects11.handoff_adaptation", "Use Post Processing Auto Exposure"),
+		T("feature.effects11.handoff_adaptation_tooltip", "Skips enbadaptation.fx, runs Rogue Shaders' Histogram Auto Exposure, and publishes its adapted luminance to TextureAdaptation."),
+		PostProcessing::FeaturePipelineIndex::AutoExposure);
 }
 
 bool Effects11::IsUseEffectEnabled() const
@@ -1095,10 +1160,13 @@ bool Effects11::RenderTonemap(RE::RENDER_TARGET a_input, RE::RENDER_TARGET a_out
 	if (!effectManager.IsInitialized())
 		return false;
 
+	const bool float16Output = effectManager.IsFloat16OutputEnabled();
 	auto& renderTargets = globals::game::renderer->GetRuntimeData().renderTargets;
 	// Only report replacement after the effect chain actually wrote the output.
 	if (effectManager.ExecuteEffects(renderTargets[a_input], renderTargets[a_output])) {
 		tonemapReplacedFrame = globals::state->frameCount;
+		if (float16Output)
+			tonemapFloat16Frame = globals::state->frameCount;
 		return true;
 	}
 	return false;
@@ -1107,6 +1175,24 @@ bool Effects11::RenderTonemap(RE::RENDER_TARGET a_input, RE::RENDER_TARGET a_out
 bool Effects11::ReplacedTonemapperThisFrame() const
 {
 	return tonemapReplacedFrame == globals::state->frameCount;
+}
+
+bool Effects11::IsFloat16OutputEnabled() const
+{
+	return loaded && EffectManager::GetSingleton().IsFloat16OutputEnabled();
+}
+
+void Effects11::SetFloat16OutputEnabled(bool a_enabled)
+{
+	auto& settingManager = SettingManager::GetSingleton();
+	const uint32_t id = settingManager.GetSettingID("EnableFloat16Output", "GLOBAL");
+	if (id != 0xFFFFFFFF)
+		settingManager.SetValue<bool>(id, a_enabled);
+}
+
+bool Effects11::ReplacedTonemapperWithFloat16ThisFrame() const
+{
+	return tonemapReplacedFrame == globals::state->frameCount && tonemapFloat16Frame == globals::state->frameCount;
 }
 
 void Effects11::ModifySky(RE::BSRenderPass* Pass)

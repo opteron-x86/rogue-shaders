@@ -25,7 +25,7 @@ void ENBEffect::Execute()
 		return;
 	}
 
-	// Execute with: input (16bit HDR), output (10bit SDR), temp (10bit SDR)
+	// Execute with: input (16bit HDR), output (10bit SDR or opt-in 16bit float), temp (matching format)
 	[[maybe_unused]] auto [executed, inOutput, inTemp] = ExecuteTechniqueSequence(GetSelectedTechnique(), textureOriginal.SRV, *textureSDRTemp, *textureSDRTemp2);
 
 	if (executed && !inOutput) {
@@ -103,11 +103,19 @@ void ENBEffect::UpdateEffectVariables()
 	};
 
 	auto& effectManager = EffectManager::GetSingleton();
-	bindTextureIfEnabled(effectManager.enbBloom.IsCompiled() ? idEnableBloom : 0xFFFFFFFF, "TextureBloom", "TextureBloom");
+	if (effectManager.IsBloomHandedOffThisFrame()) {
+		SetShaderResourceVariable("TextureBloom", effectManager.GetHandedOffBloomSRV());
+	} else {
+		bindTextureIfEnabled(effectManager.enbBloom.IsCompiled() ? idEnableBloom : 0xFFFFFFFF, "TextureBloom", "TextureBloom");
+	}
 	bindTextureIfEnabled(effectManager.enbLens.IsCompiled() ? idEnableLens : 0xFFFFFFFF, "TextureLens", "TextureLens");
 
-	const char* adaptationTexName = (textureManager.GetTextureSwap() & 1) ? "TextureAdaptation" : "TextureAdaptationSwap";
-	bindTextureIfEnabled(effectManager.enbAdaptation.IsCompiled() ? idEnableAdaptation : 0xFFFFFFFF, "TextureAdaptation", adaptationTexName);
+	if (effectManager.IsAdaptationHandedOffThisFrame()) {
+		SetShaderResourceVariable("TextureAdaptation", effectManager.GetHandedOffAdaptationSRV());
+	} else {
+		const char* adaptationTexName = (textureManager.GetTextureSwap() & 1) ? "TextureAdaptation" : "TextureAdaptationSwap";
+		bindTextureIfEnabled(effectManager.enbAdaptation.IsCompiled() ? idEnableAdaptation : 0xFFFFFFFF, "TextureAdaptation", adaptationTexName);
+	}
 
 	SetShaderResourceVariable("TextureOriginal", globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN].SRV);
 }

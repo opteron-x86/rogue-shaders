@@ -16,6 +16,9 @@ namespace E11Handoff
 		ProceduralAurora,
 		PhysicalSky,
 		SSR,
+		PostDoF,
+		PostBloom,
+		PostAdaptation,
 		Count
 	};
 

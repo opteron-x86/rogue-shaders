@@ -4,6 +4,7 @@
 #include <nlohmann/json.hpp>
 
 #include "Features/Effects11.h"
+#include "Features/PostProcessing.h"
 #include "Features/ProceduralAurora.h"
 #include "Globals.h"
 
@@ -17,7 +18,10 @@ namespace E11Handoff
 			"ExponentialHeightFog",
 			"ProceduralAurora",
 			"PhysicalSky",
-			"ScreenSpaceReflections"
+			"ScreenSpaceReflections",
+			"PostProcessing.DoF",
+			"PostProcessing.Bloom",
+			"PostProcessing.Adaptation"
 		};
 
 		/** @brief An Effects 11 setting a feature replaces; an empty key covers its whole category. */
@@ -43,13 +47,23 @@ namespace E11Handoff
 			E11Setting{ Feature::ProceduralAurora, "SKY", "AuroraBorealisCurve" },
 			E11Setting{ Feature::SSR, "REFLECTION", {} },
 			E11Setting{ Feature::SSR, "EFFECT", "EnableReflection" },
+			E11Setting{ Feature::PostDoF, "DEPTHOFFIELD", {} },
+			E11Setting{ Feature::PostDoF, "EFFECT", "EnableDepthOfField" },
+			E11Setting{ Feature::PostBloom, "EFFECT", "EnableBloom" },
+			E11Setting{ Feature::PostAdaptation, "ADAPTATION", {} },
+			E11Setting{ Feature::PostAdaptation, "EFFECT", "EnableAdaptation" },
 		};
 
-		/** @brief Whether CS replaces this feature's E11 settings; a disabled procedural aurora leaves the vanilla ribbons on them. */
+		/** @brief Whether CS replaces this feature's E11 settings; disabled/unloaded targets leave E11 settings active. */
 		bool ReplacesE11Settings(Feature feature)
 		{
-			return globals::features::effects11.IsHandedOff(feature) &&
-			       (feature != Feature::ProceduralAurora || globals::features::proceduralAurora.IsActive());
+			if (!globals::features::effects11.IsHandedOff(feature))
+				return false;
+			if (feature == Feature::ProceduralAurora)
+				return globals::features::proceduralAurora.IsActive();
+			if (feature == Feature::PostDoF || feature == Feature::PostBloom || feature == Feature::PostAdaptation)
+				return globals::features::postProcessing.loaded;
+			return true;
 		}
 	}
 

@@ -17,6 +17,7 @@
 #include "PostProcessing/MotionBlur.h"
 #include "PostProcessing/PhysicalGlare.h"
 #include "PostProcessing/PhysicalLens.h"
+#include "PostProcessing/SunRays.h"
 #include "PostProcessing/Vignette.h"
 
 #include <chrono>
@@ -106,6 +107,7 @@ struct PostProcessing : Feature
 		CODBloom,
 		LensFlare,
 		PhysicalLens,
+		SunRays,
 		Composite,
 		ColorGrading,
 		LUT,
@@ -149,6 +151,13 @@ struct PostProcessing : Feature
 	void DrawBeforeUpscaling();
 	void DrawFeature(PostProcessFeature& feature, PostProcessFeature::TextureInfo& lastTexColor);
 
+	/** @brief Runs RS Depth of Field on a_mainTarget for Effects 11 PostDoF handoff; returns false to fall back to ENB when unavailable/not ready. */
+	bool ExecuteHandedOffDoF(RE::BSGraphics::RenderTargetData& a_mainTarget);
+	/** @brief Runs RS COD Bloom on a_mainTarget for Effects 11 PostBloom handoff; sets a_handled=true when RS PP owns bloom and returns its bloom SRV. */
+	ID3D11ShaderResourceView* ExecuteHandedOffBloom(RE::BSGraphics::RenderTargetData& a_mainTarget, bool& a_handled);
+	/** @brief Runs RS Histogram Auto Exposure on a_mainTarget for Effects 11 PostAdaptation handoff; sets a_handled=true when RS PP owns adaptation and returns its adaptation buffer SRV. */
+	ID3D11ShaderResourceView* ExecuteHandedOffAdaptation(RE::BSGraphics::RenderTargetData& a_mainTarget, bool& a_handled);
+
 	/// Render-thread scratch for the serial color chain. The returned target
 	/// differs from input, which must be the only chain texture still needed.
 	Texture2D* GetColorTarget(ID3D11Texture2D* input, DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN);
@@ -171,6 +180,7 @@ struct PostProcessing : Feature
 
 	bool bypass = false;
 	bool isrefraction = false;
+	bool enableEffects11PostPass = false;
 
 	struct ImageSpaceManager
 	{

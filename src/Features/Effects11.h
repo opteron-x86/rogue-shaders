@@ -293,6 +293,13 @@ public:
 	/** @brief True when the effect chain replaced ISHDR for the frame being presented, leaving an SDR scene for HDR Display to expand. */
 	bool ReplacedTonemapperThisFrame() const;
 
+	/** @brief True when opt-in Float16 TextureSDRTemp intermediate output is enabled. */
+	bool IsFloat16OutputEnabled() const;
+	/** @brief Updates the opt-in Float16 TextureSDRTemp setting in SettingManager. */
+	void SetFloat16OutputEnabled(bool a_enabled);
+	/** @brief True when the effect chain replaced ISHDR this frame using Float16 HDR output (skips AutoHDR expansion). */
+	bool ReplacedTonemapperWithFloat16ThisFrame() const;
+
 private:
 	/**
 	 * @brief Grades the weather colours in place with the current preset values.
@@ -311,6 +318,7 @@ private:
 	bool EnsureSunRaysResources(uint32_t a_width, uint32_t a_height);
 
 	uint tonemapReplacedFrame = UINT32_MAX;  ///< frameCount when the effect chain last wrote the tonemap output
+	uint tonemapFloat16Frame = UINT32_MAX;   ///< frameCount when the effect chain last wrote Float16 HDR output
 	std::array<bool, static_cast<size_t>(E11Handoff::Feature::Count)> handedOff{};
 
 	/** @brief Point light settings, resolved once per frame in CheckCommonData since OverridePointLightColor runs per light. */

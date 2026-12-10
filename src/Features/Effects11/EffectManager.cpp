@@ -1,8 +1,11 @@
 #include "EffectManager.h"
 
 #include "D3D11StateBackup.h"
+#include "ENBHelper.h"
 #include "Editor/Effects11Editor.h"
 #include "Features/Effects11.h"
+#include "Features/HDRDisplay.h"
+#include "Features/PostProcessing.h"
 #include "Features/RainRefraction.h"
 #include "Features/ReverseZ.h"
 #include "Globals.h"
@@ -203,6 +206,7 @@ void EffectManager::RegisterSettings()
 	auto& settingManager = SettingManager::GetSingleton();
 
 	settingManager.RegisterBoolSetting("UseEffect", "GLOBAL", false, false);
+	settingManager.RegisterBoolSetting("EnableFloat16Output", "GLOBAL", false, false);
 
 	settingManager.RegisterBoolSetting("UseOriginalPostProcessing", "EFFECT", false, false);
 	settingManager.RegisterBoolSetting("EnableAdaptation", "EFFECT", false, false);
@@ -447,6 +451,26 @@ void EffectManager::RegisterSettings()
 	ids.gammaCurve = settingManager.GetSettingID("GammaCurve", "COLORCORRECTION");
 
 	ids.enableRain = settingManager.GetSettingID("Enable", "RAIN");
+	ids.enableFloat16Output = settingManager.GetSettingID("EnableFloat16Output", "GLOBAL");
+}
+
+bool EffectManager::IsFloat16OutputEnabled() const
+{
+	return ids.enableFloat16Output != 0xFFFFFFFF && SettingManager::GetSingleton().GetValue<bool>(ids.enableFloat16Output);
+}
+
+void EffectManager::BindFullscreenPassState(ID3D11DeviceContext* a_context) const
+{
+	a_context->RSSetState(rasterizerState.get());
+	a_context->OMSetBlendState(blendState.get(), nullptr, 0xFFFFFFFF);
+	a_context->OMSetDepthStencilState(nullptr, 0);
+
+	UINT stride = sizeof(float) * 5;
+	UINT offset = 0;
+	ID3D11Buffer* vertexBuffers[] = { quadVertexBuffer.get() };
+	a_context->IASetVertexBuffers(0, 1, vertexBuffers, &stride, &offset);
+	a_context->IASetInputLayout(inputLayout.get());
+	a_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
 }
 
 void EffectManager::ExecuteEffect(EffectBase& a_effect, uint32_t enableSettingID)
@@ -488,51 +512,162 @@ bool EffectManager::ExecuteEffects(RE::BSGraphics::RenderTargetData& a_input, RE
 	D3D11FullStateBackup stateBackup;
 	stateBackup.Save(context);
 
+	bloomHandedOffThisFrame = false;
+	handedOffBloomSRV = nullptr;
+	adaptationHandedOffThisFrame = false;
+	handedOffAdaptationSRV = nullptr;
+
 	// Effects sample kMAIN as TextureOriginal, so mirror any other input into it
 	auto& textureOriginal = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN];
 	if (&a_input != &textureOriginal && a_input.SRV && textureOriginal.RTV)
 		CopyToTarget(a_input.texture, a_input.SRV, textureOriginal.texture, textureOriginal.RTV);
 
-	// Set our render state
-	context->RSSetState(rasterizerState.get());
-	context->OMSetBlendState(blendState.get(), nullptr, 0xFFFFFFFF);
-	context->OMSetDepthStencilState(nullptr, 0);
-
-	UINT stride = sizeof(float) * 5;
-	UINT offset = 0;
-	ID3D11Buffer* vertexBuffers[] = { quadVertexBuffer.get() };
-	context->IASetVertexBuffers(0, 1, vertexBuffers, &stride, &offset);
-	context->IASetInputLayout(inputLayout.get());
-	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+	BindFullscreenPassState(context);
 
 	globals::profiler->BeginPass("Effects11::ColorCorrection");
 	ApplyColorCorrection(textureOriginal.UAV);
 	globals::profiler->EndPass();
 
 	auto& textureManager = TextureManager::GetSingleton();
+	const bool float16Output = IsFloat16OutputEnabled();
+	if (textureManager.EnsureSDRTempFormat(float16Output)) {
+		enbEffect.ClearVariableCache();
+		enbEffectPostPass.ClearVariableCache();
+	}
 
-	ExecuteEffect(enbDepthOfField, ids.useDepthOfField);
+	auto& effects11 = globals::features::effects11;
+	auto& postProcessing = globals::features::postProcessing;
 
-	if (WillEffectRun(enbBloom, ids.useBloom) || WillEffectRun(enbLens, ids.useLens) || WillEffectRun(enbAdaptation, ids.useAdaptation))
+	bool dofHandled = false;
+	if (postProcessing.loaded && effects11.IsHandedOff(E11Handoff::Feature::PostDoF)) {
+		dofHandled = postProcessing.ExecuteHandedOffDoF(textureOriginal);
+		if (dofHandled)
+			BindFullscreenPassState(context);
+	}
+	if (!dofHandled)
+		ExecuteEffect(enbDepthOfField, ids.useDepthOfField);
+
+	bool bloomHandled = false;
+	if (postProcessing.loaded && effects11.IsHandedOff(E11Handoff::Feature::PostBloom)) {
+		handedOffBloomSRV = postProcessing.ExecuteHandedOffBloom(textureOriginal, bloomHandled);
+		bloomHandedOffThisFrame = bloomHandled;
+		if (bloomHandled)
+			BindFullscreenPassState(context);
+	}
+
+	bool adaptationHandled = false;
+	ID3D11ShaderResourceView* rsAdaptationBufferSRV = nullptr;
+	if (postProcessing.loaded && adaptationCopyPixelShader && effects11.IsHandedOff(E11Handoff::Feature::PostAdaptation)) {
+		rsAdaptationBufferSRV = postProcessing.ExecuteHandedOffAdaptation(textureOriginal, adaptationHandled);
+		adaptationHandedOffThisFrame = adaptationHandled;
+		if (adaptationHandled)
+			BindFullscreenPassState(context);
+	}
+
+	const bool runEnbBloom = !bloomHandled && WillEffectRun(enbBloom, ids.useBloom);
+	const bool runEnbAdaptation = !adaptationHandled && WillEffectRun(enbAdaptation, ids.useAdaptation);
+	if (runEnbBloom || WillEffectRun(enbLens, ids.useLens) || runEnbAdaptation)
 		textureManager.UpdateDownsampledTexture(textureOriginal.SRV);
 
-	ExecuteEffect(enbBloom, ids.useBloom);
+	if (!bloomHandled)
+		ExecuteEffect(enbBloom, ids.useBloom);
 	ExecuteEffect(enbLens, ids.useLens);
-	ExecuteEffect(enbAdaptation, ids.useAdaptation);
+
+	if (!adaptationHandled) {
+		ExecuteEffect(enbAdaptation, ids.useAdaptation);
+	} else if (rsAdaptationBufferSRV) {
+		const char* adaptationTexName = (textureManager.GetTextureSwap() & 1) ? "TextureAdaptation" : "TextureAdaptationSwap";
+		if (auto* targetAdapt = textureManager.GetCommonTexture(adaptationTexName);
+			targetAdapt && targetAdapt->rtv &&
+			CopyTexture(rsAdaptationBufferSRV, targetAdapt->rtv.get(), false, adaptationCopyPixelShader.get())) {
+			ID3D11RenderTargetView* nullRTV = nullptr;
+			context->OMSetRenderTargets(1, &nullRTV, nullptr);
+			handedOffAdaptationSRV = targetAdapt->srv.get();
+		}
+	}
+
 	ExecuteEffect(enbEffect);
 	ExecuteEffect(enbEffectPostPass, ids.usePostPass);
 
-	PublishAdaptedLuminance(WillEffectRun(enbAdaptation, ids.useAdaptation) ? enbAdaptation.GetOutputSRV() : nullptr);
+	ID3D11ShaderResourceView* publishedAdaptation = adaptationHandled ?
+	                                                    handedOffAdaptationSRV :
+	                                                    (WillEffectRun(enbAdaptation, ids.useAdaptation) ? enbAdaptation.GetOutputSRV() : nullptr);
+	PublishAdaptedLuminance(publishedAdaptation);
 
 	textureManager.IncrementTextureSwap();
 
 	auto* textureSDRTemp = textureManager.GetCommonTexture("TextureSDRTemp");
 	bool wroteOutput = false;
 	if (textureSDRTemp && a_output.RTV) {
+		const bool hdrFloat16Output = float16Output && globals::features::hdrDisplay.loaded && globals::features::hdrDisplay.settings.enableHDR;
 		globals::profiler->BeginPass("Effects11::CopyToOutput");
-		wroteOutput = CopyTexture(textureSDRTemp->srv.get(), a_output.RTV);
+		wroteOutput = CopyTexture(textureSDRTemp->srv.get(), a_output.RTV, !hdrFloat16Output);
 		globals::profiler->EndPass();
 	}
+
+	stateBackup.Restore(context);
+	stateBackup.Release();
+
+	return wroteOutput;
+}
+
+bool EffectManager::ExecuteHybridPostPass(
+	ID3D11Texture2D* a_inputTex,
+	ID3D11ShaderResourceView* a_inputSRV,
+	ID3D11Texture2D* a_outputTex,
+	ID3D11RenderTargetView* a_outputRTV,
+	bool a_useFloat16)
+{
+	if (!initialized || !enbEffectPostPass.IsCompiled() || !a_inputTex || !a_inputSRV || !a_outputTex || !a_outputRTV)
+		return false;
+
+	auto context = globals::d3d::context;
+	if (!context || !rasterizerState || !blendState || !quadVertexBuffer || !inputLayout || !copyVertexShader || !copyPixelShader)
+		return false;
+
+	D3D11FullStateBackup stateBackup;
+	stateBackup.Save(context);
+
+	auto& textureManager = TextureManager::GetSingleton();
+	if (textureManager.EnsureSDRTempFormat(a_useFloat16)) {
+		enbEffect.ClearVariableCache();
+		enbEffectPostPass.ClearVariableCache();
+	}
+
+	auto* textureSDRTemp = textureManager.GetCommonTexture("TextureSDRTemp");
+	if (!textureSDRTemp || !textureSDRTemp->texture || !textureSDRTemp->rtv || !textureSDRTemp->srv) {
+		stateBackup.Restore(context);
+		stateBackup.Release();
+		return false;
+	}
+
+	BindFullscreenPassState(context);
+
+	globals::profiler->BeginPass("Effects11::HybridPostPass::CopyInput");
+	CopyToTarget(a_inputTex, a_inputSRV, textureSDRTemp->texture.get(), textureSDRTemp->rtv.get());
+	globals::profiler->EndPass();
+
+	ENBHelper::Update();
+	UpdateCommonData();
+	auto& settingManager = SettingManager::GetSingleton();
+	settingManager.SetTimeOfDayData(commonData.timeOfDay1, commonData.timeOfDay2);
+	settingManager.SetWeatherBlendFactors(currentWeatherID, previousWeatherID, commonData.weather[2]);
+
+	ExecuteEffect(enbEffectPostPass);
+
+	ID3D11RenderTargetView* nullRTV = nullptr;
+	context->OMSetRenderTargets(1, &nullRTV, nullptr);
+
+	textureSDRTemp = textureManager.GetCommonTexture("TextureSDRTemp");
+	bool wroteOutput = false;
+	if (textureSDRTemp && textureSDRTemp->texture && textureSDRTemp->srv) {
+		globals::profiler->BeginPass("Effects11::HybridPostPass::CopyOutput");
+		CopyToTarget(textureSDRTemp->texture.get(), textureSDRTemp->srv.get(), a_outputTex, a_outputRTV);
+		globals::profiler->EndPass();
+		wroteOutput = true;
+	}
+
+	textureManager.IncrementTextureSwap();
 
 	stateBackup.Restore(context);
 	stateBackup.Release();
@@ -792,6 +927,28 @@ void EffectManager::CreateCopyShaders()
 		Util::SetResourceName(broadcastPixelShader.get(), "EffectManager::BroadcastPS");
 	else
 		logger::warn("[EFFECTS11] Failed to create broadcast pixel shader; the engine luminance gets a neutral value");
+
+	// Optional: copies RS HistogramAutoExposure's 1-float StructuredBuffer into a 1x1 TextureAdaptation RTV
+	static constexpr std::string_view kAdaptationCopySource = R"(
+StructuredBuffer<float> SourceBuffer : register(t0);
+struct PS_INPUT
+{
+	float4 pos : SV_POSITION;
+	float2 txcoord0 : TEXCOORD0;
+};
+float4 main(PS_INPUT input) : SV_TARGET
+{
+	float lum = max(SourceBuffer[0], 1e-5);
+	return float4(lum, lum, lum, 1.0);
+}
+)";
+	winrt::com_ptr<ID3DBlob> adaptationBlob;
+	if (SUCCEEDED(D3DCompile(kAdaptationCopySource.data(), kAdaptationCopySource.size(), "AdaptationCopyPS.hlsl", nullptr, nullptr,
+			"main", "ps_5_0", 0, 0, adaptationBlob.put(), nullptr)) &&
+		SUCCEEDED(globals::d3d::device->CreatePixelShader(adaptationBlob->GetBufferPointer(), adaptationBlob->GetBufferSize(), nullptr, adaptationCopyPixelShader.put())))
+		Util::SetResourceName(adaptationCopyPixelShader.get(), "EffectManager::AdaptationCopyPS");
+	else
+		logger::warn("[EFFECTS11] Failed to create adaptation copy pixel shader; handed-off auto exposure falls back to ENB");
 
 	D3D11_BUFFER_DESC cbDesc{};
 	cbDesc.ByteWidth = 16;
@@ -1345,6 +1502,7 @@ void EffectManager::ReloadShaders()
 	copyVertexShader = nullptr;
 	copyPixelShader = nullptr;
 	broadcastPixelShader = nullptr;
+	adaptationCopyPixelShader = nullptr;
 	ditherConstantBuffer = nullptr;
 	colorCorrectionComputeShader = nullptr;
 	colorCorrectionConstantBuffer = nullptr;

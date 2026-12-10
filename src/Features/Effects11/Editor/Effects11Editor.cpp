@@ -442,7 +442,8 @@ void Effects11Editor::Draw()
 		suppressNextEscape = true;
 
 	DrawSettingsWindow();
-	if (IsOpen() && showShaderPanel && EffectManager::GetSingleton().IsPresetLoaded())
+	const bool hasEditableShaders = EffectManager::GetSingleton().IsPresetLoaded() || EffectManager::GetSingleton().enbEffectPostPass.IsCompiled();
+	if (IsOpen() && showShaderPanel && hasEditableShaders)
 		DrawShaderWindow();
 	if (IsOpen() && showOverlayPanel && EffectManager::GetSingleton().IsPresetLoaded())
 		DrawOverlayWindow();
@@ -1499,7 +1500,7 @@ int Effects11Editor::CountHiddenPeriodParameters() const
 
 bool Effects11Editor::Save()
 {
-	if (!EffectManager::GetSingleton().IsPresetLoaded())
+	if (!EffectManager::GetSingleton().IsPresetLoaded() && !EffectManager::GetSingleton().enbEffectPostPass.IsCompiled())
 		return false;
 	if (!Overlays::Manager::GetSingleton().SavePreset())
 		return false;
@@ -1653,6 +1654,8 @@ void Effects11Editor::DrawLauncher()
 	openEditor.onClick = [this] { Open(true); };
 	PostProcessingMode::DrawSelector(std::span(&openEditor, 1));
 	dirty |= globals::features::effects11.IsPresetEnabled() != wasEnabled;
+	if (const auto* float16Setting = settingManager.GetSettingInfo("EnableFloat16Output", "GLOBAL"))
+		dirty |= float16Setting->currentValue != float16Setting->lastSavedValue;
 	if (dirty) {
 		SameLineIfFits(ImGui::CalcTextSize(T(TKEY("save"), "Save")).x);
 		auto color = globals::menu->GetTheme().StatusPalette.Error;
