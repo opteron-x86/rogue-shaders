@@ -272,9 +272,12 @@ struct WeatherFogSnapshot
 		globals::features::skylighting.inOcclusion;
 	}) {
 		return globals::features::skylighting.loaded && globals::features::skylighting.inOcclusion;
+	} else {
+		return false;
 	}
-#endif
+#else
 	return false;
+#endif
 }
 
 // True when TerrainBlending is either absent/unloaded/disabled OR is currently inside the
@@ -378,9 +381,14 @@ STATIC_ASSERT_ALIGNAS_16(FallbackPerFrameCB);
 		if constexpr (sizeof(globals::game::frameBufferCached.data) == sizeof(FallbackPerFrameCB)) {
 			std::memcpy(&outCB, &globals::game::frameBufferCached.data, sizeof(FallbackPerFrameCB));
 			return true;
+		} else {
+			(void)outCB;
+			return false;
 		}
+	} else {
+		(void)outCB;
+		return false;
 	}
-	return false;
 }
 
 // Returns true iff `shadowState->cameraData.projMat` currently holds a Reverse-Z perspective
@@ -1952,8 +1960,20 @@ private:
 	auto& ts = globals::features::terrainShadows;
 	if constexpr (requires { ts.SetLiveHeightmap(worldspaceEditorId, heightTexR16Unorm, minX, minY, maxX, maxY, minZ, maxZ, preferOverDisk); }) {
 		return ts.SetLiveHeightmap(worldspaceEditorId, heightTexR16Unorm, minX, minY, maxX, maxY, minZ, maxZ, preferOverDisk);
+	} else {
+		(void)ts;
+		(void)worldspaceEditorId;
+		(void)heightTexR16Unorm;
+		(void)minX;
+		(void)minY;
+		(void)maxX;
+		(void)maxY;
+		(void)minZ;
+		(void)maxZ;
+		(void)preferOverDisk;
+		return false;
 	}
-#endif
+#else
 	(void)worldspaceEditorId;
 	(void)heightTexR16Unorm;
 	(void)minX;
@@ -1964,6 +1984,7 @@ private:
 	(void)maxZ;
 	(void)preferOverDisk;
 	return false;
+#endif
 }
 
 inline void ClearTerrainShadowsLiveHeightmap()
