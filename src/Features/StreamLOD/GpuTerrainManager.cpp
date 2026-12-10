@@ -3627,7 +3627,6 @@ float GpuTerrainManager::GetLandCoverageFraction(float minX, float minY, float m
 	if (maxX < minX) std::swap(minX, maxX);
 	if (maxY < minY) std::swap(minY, maxY);
 
-	constexpr float kInvCellSize = 1.0f / 4096.0f;
 	const std::int32_t cMinX = static_cast<std::int32_t>(std::floor(minX * kInvCellSize));
 	const std::int32_t cMaxX = static_cast<std::int32_t>(std::floor((maxX - 1.0f) * kInvCellSize));
 	const std::int32_t cMinY = static_cast<std::int32_t>(std::floor(minY * kInvCellSize));
