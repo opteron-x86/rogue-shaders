@@ -17,8 +17,6 @@
 
 struct ID3D11ComputeShader;
 
-using namespace std::chrono;
-
 namespace ShaderConstants
 {
 	struct LightingPS
@@ -365,7 +363,7 @@ namespace SIE
 	{
 		winrt::com_ptr<ID3DBlob> blob;
 		ShaderCompilationTask::Status status;
-		system_clock::time_point compileTime = system_clock::now();
+		std::chrono::system_clock::time_point compileTime = std::chrono::system_clock::now();
 		bool loadedFromDisk = false; /**< true when the shader blob was read from the disk cache rather than compiled */
 	};
 
@@ -507,7 +505,7 @@ namespace SIE
 		 * @param a_current The time point to compare against.
 		 * @return true if the shader has been modified after the given time point, false otherwise.
 		 */
-		bool ShaderModifiedSince(const std::string& a_type, system_clock::time_point a_current);
+		bool ShaderModifiedSince(const std::string& a_type, std::chrono::system_clock::time_point a_current);
 
 		void Clear();
 		void Reload(const std::function<void()>& activate);
@@ -1001,12 +999,12 @@ namespace SIE
 		std::mutex computeShadersMutex;
 		CompilationSet compilationSet;
 		ankerl::unordered_dense::map<std::string, ShaderCacheResult> shaderMap{};
-		std::mutex mapMutex;                                                                      // guard for shaderMap
-		std::condition_variable mapCV;                                                            // signalled when a Pending entry transitions to Completed/Failed
-		ankerl::unordered_dense::map<std::string, system_clock::time_point> modifiedShaderMap{};  // hashmap when a shader source file last modified
-		std::mutex modifiedMapMutex;                                                              // guard for modifiedShaderMap
-		ankerl::unordered_dense::map<std::string, std::set<hlslRecord>> hlslToShaderMap{};        // hashmap linking specific hlsl files to shader keys in shaderMap
-		std::mutex hlslMapMutex;                                                                  // guard for hlslToShaderMap
+		std::mutex mapMutex;                                                                                   // guard for shaderMap
+		std::condition_variable mapCV;                                                                         // signalled when a Pending entry transitions to Completed/Failed
+		ankerl::unordered_dense::map<std::string, std::chrono::system_clock::time_point> modifiedShaderMap{};  // hashmap when a shader source file last modified
+		std::mutex modifiedMapMutex;                                                                           // guard for modifiedShaderMap
+		ankerl::unordered_dense::map<std::string, std::set<hlslRecord>> hlslToShaderMap{};                     // hashmap linking specific hlsl files to shader keys in shaderMap
+		std::mutex hlslMapMutex;                                                                               // guard for hlslToShaderMap
 
 		// efsw file watcher
 		efsw::FileWatcher* fileWatcher = nullptr;

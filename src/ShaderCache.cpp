@@ -2689,7 +2689,7 @@ namespace SIE
 			shared.attach(new SharedBlob(*a_blob));
 		{
 			std::unique_lock lockM{ mapMutex };
-			shaderMap.insert_or_assign(key, ShaderCacheResult{ std::move(shared), status, system_clock::now(), fromDisk });
+			shaderMap.insert_or_assign(key, ShaderCacheResult{ std::move(shared), status, std::chrono::system_clock::now(), fromDisk });
 		}
 		mapCV.notify_all();  // wake threads waiting on a Pending→Completed/Failed transition
 		const std::wstring path = SIE::SShaderCache::GetShaderPath(
@@ -2755,7 +2755,7 @@ namespace SIE
 		}
 
 		// Claim the slot as Pending before releasing the lock
-		shaderMap.insert_or_assign(key, ShaderCacheResult{ nullptr, ShaderCompilationTask::Status::Pending, system_clock::now() });
+		shaderMap.insert_or_assign(key, ShaderCacheResult{ nullptr, ShaderCompilationTask::Status::Pending, std::chrono::system_clock::now() });
 		return { ClaimResult::Claimed, nullptr };
 	}
 
@@ -2766,7 +2766,7 @@ namespace SIE
 			std::unique_lock lockM{ mapMutex };
 			auto it = shaderMap.find(key);
 			if (it != shaderMap.end() && it->second.status == ShaderCompilationTask::Status::Pending) {
-				it->second = ShaderCacheResult{ nullptr, ShaderCompilationTask::Status::Failed, system_clock::now() };
+				it->second = ShaderCacheResult{ nullptr, ShaderCompilationTask::Status::Failed, std::chrono::system_clock::now() };
 				changed = true;
 			}
 		}
