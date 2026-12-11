@@ -5433,7 +5433,7 @@
     "feature.stream_lod.static_occluder_min_rad": "Large Occluder Min Size",
     "feature.stream_lod.static_occluder_min_rad_tooltip": "Minimum object radius written to the depth prepass (mountains, cliffs, castles) so mist/clouds stop behind them without paying for tiny clutter.",
     "feature.stream_lod.static_prefer_authored": "Prefer Authored _lod_0.nif Meshes",
-    "feature.stream_lod.static_prefer_authored_tooltip": "Uses pre-made vanilla/mod _lod_0.nif meshes when present instead of auto-simplifying full meshes. Leave off for higher detail and exact texture matching.",
+    "feature.stream_lod.static_prefer_authored_tooltip": "Uses pre-made LOD meshes instead of auto-simplifying full meshes: the one an object's record names, or else one found by DynDOLOD's naming (name_lod_0.nif in meshes\\lod or meshes\\dyndolod, such as DynDOLOD Resources). Leave off for higher detail and exact texture matching.",
     "feature.stream_lod.static_reflections": "Render Static Objects in Water Reflections",
     "feature.stream_lod.static_tri_ratio": "Near Object Detail",
     "feature.stream_lod.static_tri_ratio_tooltip": "Percentage of original mesh detail kept for close-to-mid distant buildings, rocks, and landmarks.\n75-90%% looks nearly identical to 100%% while cutting GPU load and disk cache size significantly.",

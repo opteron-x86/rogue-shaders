@@ -1935,7 +1935,7 @@ void StreamLOD::DrawObjectsTab()
 		}
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", T(TKEY("static_prefer_authored_tooltip"),
-								  "Uses pre-made vanilla/mod _lod_0.nif meshes when present instead of auto-simplifying full meshes. Leave off for higher detail and exact texture matching."));
+								  "Uses pre-made LOD meshes instead of auto-simplifying full meshes: the one an object's record names, or else one found by DynDOLOD's naming (name_lod_0.nif in meshes\\lod or meshes\\dyndolod, such as DynDOLOD Resources). Leave off for higher detail and exact texture matching."));
 		}
 		ImGui::Checkbox(T(TKEY("static_reflections"), "Render Static Objects in Water Reflections"), &settings.RenderStaticsInReflections);
 

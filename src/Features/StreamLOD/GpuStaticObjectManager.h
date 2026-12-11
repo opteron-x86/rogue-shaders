@@ -21,6 +21,7 @@
 
 #include "GpuCullPipeline.h"
 #include "HostBridge.h"
+#include "NamedLodMeshIndex.h"
 #include "NTC/NTCFormat.h"
 #include "streamlod/BsaArchive.h"
 #include "streamlod/DiskCache.h"
@@ -601,6 +602,8 @@ namespace streamlod::adapter
 			std::uint32_t variantId = 0u;
 			std::string modelPath;
 			StaticModelExtra extra;
+			// DynDOLOD-style name_lod_0.nif found for modelPath when the record names no LOD mesh (Prefer Authored only).
+			std::string namedLodMeshPath;
 			std::vector<std::uint32_t> targetModelIndices;
 			float approxBoundRadius = 128.0f;
 			float minInstanceScale = 1.0f;
@@ -782,6 +785,7 @@ namespace streamlod::adapter
 			double priority = 0.0;
 			std::string modelPath;
 			StaticModelExtra extra;
+			std::string namedLodMeshPath;
 			bool isLandmark = false;
 			bool forceInclude = false;
 			float emissiveScale = 1.0f;
@@ -1080,6 +1084,9 @@ namespace streamlod::adapter
 		std::atomic<std::uint32_t> totalTriangles_{ 0u };
 		std::atomic<std::uint32_t> cacheHits_{ 0u };
 		std::atomic<std::uint32_t> authoredLodHits_{ 0u };
+		// Named LOD meshes indexed from the LOD folders of the VFS it was built from; rebuilt when the VFS changes.
+		std::shared_ptr<const StreamLODNamedLod::NamedLodMeshIndex> namedLodIndex_;
+		const VirtualFileSystem* namedLodIndexVfs_ = nullptr;
 		std::atomic<std::uint32_t> simplifiedOnCpu_{ 0u };
 		std::atomic<std::uint32_t> skippedOrFailed_{ 0u };
 		std::atomic<std::uint32_t> lastVisibleInstances_{ 0u };

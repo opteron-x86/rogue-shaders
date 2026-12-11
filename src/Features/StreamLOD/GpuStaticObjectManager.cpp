@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -607,14 +608,18 @@ namespace streamlod::adapter
 		[[nodiscard]] std::string BuildStaticVariantKey(
 			const std::string& modelPath,
 			const StaticModelExtra& extra,
-			bool preferAuthoredLod)
+			bool preferAuthoredLod,
+			const std::string& namedLodMeshPath)
 		{
 			std::string key;
-			key.reserve(modelPath.size() + extra.lodMeshPath.size() + extra.alternateTextures.size() * 24u + 32u);
+			key.reserve(modelPath.size() + extra.lodMeshPath.size() + namedLodMeshPath.size() + extra.alternateTextures.size() * 24u + 32u);
 			key.append(modelPath);
 			if (preferAuthoredLod && !extra.lodMeshPath.empty()) {
 				key.append("|lod:");
 				key.append(extra.lodMeshPath);
+			} else if (preferAuthoredLod && !namedLodMeshPath.empty()) {
+				key.append("|nlod:");
+				key.append(namedLodMeshPath);
 			}
 			if (extra.isDirectionalSnow) {
 				key.append("|sn:");
@@ -2259,6 +2264,15 @@ namespace streamlod::adapter
 		keyToVariantId.reserve(modelCounts.size());
 		std::vector<std::uint32_t> modelIndexToVariantId(allModels.size(), kInvalidVariantId);
 
+		// Index DynDOLOD-style named LOD meshes once per VFS; models whose record names no LOD mesh look themselves up in it.
+		if (config_.preferAuthoredLodMesh && (!namedLodIndex_ || namedLodIndexVfs_ != vfs.get())) {
+			const auto indexStart = std::chrono::steady_clock::now();
+			namedLodIndex_ = std::make_shared<const StreamLODNamedLod::NamedLodMeshIndex>(StreamLODNamedLod::NamedLodMeshIndex::Build(*vfs));
+			namedLodIndexVfs_ = vfs.get();
+			const double indexMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - indexStart).count();
+			logger::info("[StreamLOD] Named LOD index: {} models with name_lod meshes in the LOD folders ({:.1f} ms)", namedLodIndex_->Size(), indexMs);
+		}
+
 		static const StaticModelExtra kEmptyExtra{};
 
 		for (const auto& [mIdx, cnt] : modelCounts) {
@@ -2290,13 +2304,18 @@ namespace streamlod::adapter
 				rad = std::max(rad, Length(m.localBounds.Extents()));
 			}
 
-			const std::string varKey = BuildStaticVariantKey(m.modelPath, extra, config_.preferAuthoredLodMesh);
+			// The record's own LOD mesh (MNAM) wins; a DynDOLOD-style named one fills in where the record names none.
+			std::string namedLodMeshPath;
+			if (config_.preferAuthoredLodMesh && extra.lodMeshPath.empty() && namedLodIndex_)
+				namedLodMeshPath = namedLodIndex_->Find(m.modelPath);
+			const std::string varKey = BuildStaticVariantKey(m.modelPath, extra, config_.preferAuthoredLodMesh, namedLodMeshPath);
 			auto [it, inserted] = keyToVariantId.emplace(varKey, static_cast<std::uint32_t>(variants_.size()));
 			if (inserted) {
 				StaticVariantRecord vr{};
 				vr.variantId = it->second;
 				vr.modelPath = m.modelPath;
 				vr.extra = extra;
+				vr.namedLodMeshPath = std::move(namedLodMeshPath);
 				vr.targetModelIndices.push_back(mIdx);
 				vr.approxBoundRadius = std::max(rad, 32.0f);
 				vr.placementCount = cnt;
@@ -3318,6 +3337,7 @@ namespace streamlod::adapter
 				pj.priority = v.lastPriority;
 				pj.modelPath = v.modelPath;
 				pj.extra = v.extra;
+				pj.namedLodMeshPath = v.namedLodMeshPath;
 				pj.isLandmark = v.isLandmark;
 				pj.forceInclude = v.ruleForceInclude;
 				pj.emissiveScale = v.ruleEmissiveScale;
@@ -3544,6 +3564,21 @@ namespace streamlod::adapter
 			}
 		}
 
+		// 1b. Then a DynDOLOD-style named LOD mesh (`name_lod_0.nif`) from the LOD folders. Unlike the record's MNAM
+		// mesh it does not exempt the model from the small-clutter guard below: the record never asked for LOD.
+		bool usedNamedLod = false;
+		if (!modelOpt && config_.preferAuthoredLodMesh && !job.namedLodMeshPath.empty()) {
+			if (auto lodBytes = vfs_->ReadFile(job.namedLodMeshPath); lodBytes && !lodBytes->empty()) {
+				auto lodModel = loader.LoadFromMemory(*lodBytes, job.namedLodMeshPath, pbrCatalog_.get());
+				if (lodModel && !lodModel->submeshes.empty() && lodModel->bounds.IsValid()) {
+					nifBytes = std::move(lodBytes);
+					modelOpt = std::move(lodModel);
+					activeMeshPath = job.namedLodMeshPath;
+					usedNamedLod = true;
+				}
+			}
+		}
+
 		// 2. Fallback to full `.nif` + MODS -> TXST alternate texture overrides + TruePbrCatalog.
 		if (!modelOpt) {
 			nifBytes = vfs_->ReadFile(job.modelPath);
@@ -3571,6 +3606,8 @@ namespace streamlod::adapter
 				return;
 			}
 		}
+		// Past the guard a named LOD mesh is cached, hashed, counted and simplified exactly like a record's LOD mesh.
+		usedAuthoredLod = usedAuthoredLod || usedNamedLod;
 
 		// 3. Compute content-addressed DDC key covering mesh bytes, LOD mode, 3-tier QEM settings,
 		//    resolved MODS/PBR/glow textures, emissive parameters, directional snow, and M5A rule overrides.
