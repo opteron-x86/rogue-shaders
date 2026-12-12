@@ -73,6 +73,7 @@ cbuffer LocalExposureCB : register(b2)
 	float LogLuminanceMin : packoffset(c4.x);
 	float LogLuminanceMax : packoffset(c4.y);
 	float Clarity : packoffset(c4.z);
+	float EdgeProtection : packoffset(c4.w);
 };
 
 struct LocalExposureBase
@@ -375,12 +376,21 @@ float3 SampleFlare(uint2 tid)
 #endif
 
 #ifdef HAS_LOCAL_EXPOSURE
-LocalExposureBase ResolveBaseLuminance(float2 uv)
+LocalExposureBase ResolveBaseLuminance(float2 uv, float3 sceneColor)
 {
 	// LocalExposure runs at render resolution (pre-upscale) while Composite runs at
 	// display resolution, so sample all analysis textures in normalized screen UV space.
 	uv = saturate(uv);
 	float logLuminance = TexLocalExposureLog.SampleLevel(LinearSampler, uv, 0);
+	// A render-resolution sample can straddle a window frame or be displaced
+	// by reconstruction. Guide the grid with the actual visible pixel so the
+	// local adjustment tracks silhouettes without accumulating temporal history.
+	[branch] if (EdgeProtection > 0.0)
+	{
+		float sceneLuminance = Color::RGBToLuminance(max(sceneColor, 0.0));
+		float visibleLog = clamp(log2(max(sceneLuminance, exp2(LogLuminanceMin))), LogLuminanceMin, LogLuminanceMax);
+		logLuminance = lerp(logLuminance, visibleLog, EdgeProtection);
+	}
 	float normalizedLog = saturate((logLuminance - LogLuminanceMin) / (LogLuminanceMax - LogLuminanceMin));
 
 	uint gridWidth, gridHeight, gridDepth;
@@ -395,11 +405,26 @@ LocalExposureBase ResolveBaseLuminance(float2 uv)
 	if (gridMoments.y >= 0.001)
 		bilateralBase = lerp(LogLuminanceMin, LogLuminanceMax, gridMoments.x / gridMoments.y);
 
+	float softBase = broadBase;
+	[branch] if (EdgeProtection > 0.0)
+	{
+		// When a reconstructed edge has no reliable neighbors in its luminance
+		// slice, fall back to that pixel instead of the opposite side of the edge.
+		float confidence = smoothstep(0.001, 0.25, gridMoments.y);
+		bilateralBase = lerp(bilateralBase, logLuminance, EdgeProtection * (1.0 - confidence));
+
+		// Limit broad blur spill to one stop at full protection. The slope at
+		// zero is one, retaining the smooth base on low-contrast textures.
+		float drift = broadBase - bilateralBase;
+		float guarded = bilateralBase + drift * rsqrt(1.0 + drift * drift);
+		softBase = lerp(broadBase, guarded, EdgeProtection);
+	}
+
 	LocalExposureBase result;
 	result.bilateralBase = bilateralBase;
 	result.broadBase = broadBase;
 	// Preserve the former R16F base-luminance store.
-	result.blendedBase = f16tof32(f32tof16(lerp(bilateralBase, broadBase, BaseBlend)));
+	result.blendedBase = f16tof32(f32tof16(lerp(bilateralBase, softBase, BaseBlend)));
 	return result;
 }
 
@@ -464,9 +489,9 @@ float4 PSComposite(FullscreenTriangleVSOutput input) :
 	// LocalExposure multiplier derived from the base luminance pass (1.0 if not enabled)
 #	ifdef HAS_LOCAL_EXPOSURE
 #		ifdef HAS_PHYSICAL_LENS
-	LocalExposureBase baseLuminance = ResolveBaseLuminance(sceneUV);
+	LocalExposureBase baseLuminance = ResolveBaseLuminance(sceneUV, sceneColor);
 #		else
-	LocalExposureBase baseLuminance = ResolveBaseLuminance(input.TexCoord);
+	LocalExposureBase baseLuminance = ResolveBaseLuminance(input.TexCoord, sceneColor);
 #		endif
 	float localExposure = ComputeLocalExposure(sceneColor, baseLuminance, globalExposure, ExposureTarget * ExposureCompensation);
 #	else
@@ -522,9 +547,9 @@ float4 PSComposite(FullscreenTriangleVSOutput input) :
 	// No global exposure
 #	ifdef HAS_LOCAL_EXPOSURE
 #		ifdef HAS_PHYSICAL_LENS
-	LocalExposureBase baseLuminance = ResolveBaseLuminance(sceneUV);
+	LocalExposureBase baseLuminance = ResolveBaseLuminance(sceneUV, sceneColor);
 #		else
-	LocalExposureBase baseLuminance = ResolveBaseLuminance(input.TexCoord);
+	LocalExposureBase baseLuminance = ResolveBaseLuminance(input.TexCoord, sceneColor);
 #		endif
 	float localExposure = ComputeLocalExposure(sceneColor, baseLuminance, ManualExposure, 0.18);
 	float3 result = (sceneColor * localExposure + bloomContrib) * ManualExposure;

@@ -854,6 +854,10 @@ void ColorGrading::UpdateColorSpaceTransforms(bool hdrEnabled)
 										  tonemappers[tonemapperType].nativeOutputSpaceHDR :
 										  tonemappers[tonemapperType].nativeOutputSpace);
 
+	const std::array indices{ kInputColorSpace, settings.processColorSpace, tonemapInputSpace, tonemapOutputSpace, outputColorSpace };
+	if (indices == transformSpaces)
+		return;
+
 	auto storeMatrix = [](const DirectX::SimpleMath::Matrix& mat, std::array<float3, 3>& out) {
 		out = {
 			float3{ mat(0, 0), mat(0, 1), mat(0, 2) },
@@ -865,6 +869,9 @@ void ColorGrading::UpdateColorSpaceTransforms(bool hdrEnabled)
 	storeMatrix(getWhiteAdaptedRGBMatrix(spaces[kInputColorSpace], spaces[settings.processColorSpace]), inputToWorkingMatrix);
 	storeMatrix(getWhiteAdaptedRGBMatrix(spaces[settings.processColorSpace], spaces[tonemapInputSpace]), workingToTonemapMatrix);
 	storeMatrix(getWhiteAdaptedRGBMatrix(spaces[tonemapOutputSpace], spaces[outputColorSpace]), tonemapToOutputMatrix);
+	storeMatrix(getWhiteAdaptedRGBMatrix(spaces[settings.processColorSpace], "XYZ"), workingToXYZMatrix);
+	storeMatrix(getWhiteAdaptedRGBMatrix("XYZ", spaces[settings.processColorSpace]), xyzToWorkingMatrix);
+	transformSpaces = indices;
 }
 
 void ColorGrading::SetupResources()
@@ -906,8 +913,8 @@ void ColorGrading::SetupResources()
 
 		texLUT = std::make_unique<Texture3D>(lutTexDesc, "ColorGrading::BakedLUT");
 		lutValid = false;
-		bakedExternalLut = false;
-		bakedExternalLutFrame = UINT64_MAX;
+		appliedExternalLut = false;
+		appliedExternalLutFrame = UINT64_MAX;
 		texLUT->CreateSRV(lutSrvDesc);
 		texLUT->CreateUAV(lutUavDesc);
 	}
@@ -1076,13 +1083,13 @@ bool ColorGrading::PrepareDraw()
 	return owner && AllShadersReady({ &colorgradingVS }) && AllShadersReady({ &colorgradingPS }) && AllShadersReady({ &lutgenCS });
 }
 
-bool ColorGrading::HasBakedExternalLutThisFrame() const
+bool ColorGrading::HasAppliedExternalLutThisFrame() const
 {
-	return IsActive() && !settings.skipLUT && lutValid && bakedExternalLut &&
-	       globals::state && bakedExternalLutFrame == static_cast<uint64_t>(globals::state->frameCount);
+	return IsActive() && appliedExternalLut &&
+	       globals::state && appliedExternalLutFrame == static_cast<uint64_t>(globals::state->frameCount);
 }
 
-void ColorGrading::UpdateConstantsAndLUT()
+LUT::BakeState ColorGrading::UpdateConstantsAndLUT()
 {
 	auto context = globals::d3d::context;
 	auto& pp = globals::features::postProcessing;
@@ -1091,21 +1098,6 @@ void ColorGrading::UpdateConstantsAndLUT()
 	auto& hdr = globals::features::hdrDisplay;
 	const bool hdrEnabled = hdr.loaded && hdr.settings.enableHDR;
 	UpdateColorSpaceTransforms(hdrEnabled);
-
-	// Always compute XYZ matrices for white balance
-	{
-		auto& spaces = getAvailableColorSpaces();
-		int wsIdx = std::clamp(settings.processColorSpace, 0, static_cast<int>(spaces.size()) - 1);
-		auto storeMatrix = [](const DirectX::SimpleMath::Matrix& mat, std::array<float3, 3>& out) {
-			out = {
-				float3{ mat(0, 0), mat(0, 1), mat(0, 2) },
-				float3{ mat(1, 0), mat(1, 1), mat(1, 2) },
-				float3{ mat(2, 0), mat(2, 1), mat(2, 2) }
-			};
-		};
-		storeMatrix(getWhiteAdaptedRGBMatrix(spaces[wsIdx], "XYZ"), workingToXYZMatrix);
-		storeMatrix(getWhiteAdaptedRGBMatrix("XYZ", spaces[wsIdx]), xyzToWorkingMatrix);
-	}
 
 	ColorCB colorCBData = {
 		.asccdl = { settings.slope, settings.power, settings.cdlOffset },
@@ -1168,21 +1160,20 @@ void ColorGrading::UpdateConstantsAndLUT()
 		memcpy(prevCurveCB.data(), &colorCBData, sizeof(ColorCB));
 	}
 
-	// The 64^3 LUT depends on ColorCB, the generator shader, and the active external LUT bake state.
+	// The GPU and curve preview already received the complete constants above.
+	// These adjustments run around the 64³ LUT. Mask them only in its cache
+	// key, so a changing game fade, tint or image space cannot force a rebake.
+	colorCBData.inOutGamma = colorCBData.cinematic = colorCBData.fade = colorCBData.tint = float4{};
 	const uint64_t generation = shaderGeneration.load(std::memory_order_relaxed);
 	if (!settings.skipLUT && externalLutCB &&
 		(!lutValid || lutShader != lutgenCS.get() || lutGeneration != generation ||
 			memcmp(&colorCBData, lutKey.data(), sizeof(ColorCB)) != 0 || extLutChanged)) {
-		externalLutCB->Update(extLutBake.cb);
+		externalLutCB->Update(extLutBake.key.cb);
 
 		std::array<ID3D11Buffer*, 2> cbs = { colorCB->CB(), externalLutCB->CB() };
 		context->CSSetConstantBuffers(1, static_cast<UINT>(cbs.size()), cbs.data());
-		std::array<ID3D11ShaderResourceView*, 4> extSrvs = {
-			extLutBake.srv2DA,
-			extLutBake.srv3DA,
-			extLutBake.srv2DB,
-			extLutBake.srv3DB
-		};
+		LUT::ScopedOverlap overlap(context, extLutBake, true);
+		auto extSrvs = extLutBake.srvs;
 		context->CSSetShaderResources(2, static_cast<UINT>(extSrvs.size()), extSrvs.data());
 		ID3D11SamplerState* csSampler = linearSampler.get();
 		context->CSSetSamplers(0, 1, &csSampler);
@@ -1208,12 +1199,46 @@ void ColorGrading::UpdateConstantsAndLUT()
 		extLutKey = extLutBake.key;
 	}
 
-	if (!settings.skipLUT && lutValid) {
-		bakedExternalLut = extLutKey.active;
-		bakedExternalLutFrame = globals::state ? static_cast<uint64_t>(globals::state->frameCount) : UINT64_MAX;
-	} else {
-		bakedExternalLut = false;
+	if (settings.skipLUT) {
+		// Direct grading needs the same creative LUT at the same point in the
+		// transform. Running a standalone Pre-DRT look after the grade clips
+		// highlights and changes the result when switching quality modes.
+		lutValid = false;
+		if (externalLutCB) {
+			externalLutCB->Update(extLutBake.key.cb);
+			extLutKey = extLutBake.key;
+		}
 	}
+	appliedExternalLut = (settings.skipLUT ? externalLutCB != nullptr : lutValid) && extLutKey.cb.Count != 0;
+	appliedExternalLutFrame = globals::state ? static_cast<uint64_t>(globals::state->frameCount) : UINT64_MAX;
+	return extLutBake;
+}
+
+void ColorGrading::DrawGrade(ID3D11ShaderResourceView* input, const Texture2D& target, const LUT::BakeState* direct)
+{
+	auto* context = globals::d3d::context;
+	PostProcessingRaster::RasterPass pass(context);
+	std::array<ID3D11ShaderResourceView*, 2> srvs = { input, texLUT ? texLUT->srv.get() : nullptr };
+	ID3D11Buffer* cb = colorCB->CB();
+	ID3D11SamplerState* sampler = linearSampler.get();
+	const auto restoreVertexCB = BindVertexConstants(context, cb);
+	context->PSSetConstantBuffers(1, 1, &cb);
+	context->PSSetSamplers(0, 1, &sampler);
+	context->PSSetShaderResources(0, direct ? 1 : 2, srvs.data());
+
+	std::optional<LUT::ScopedOverlap> overlap;
+	if (direct) {
+		ID3D11Buffer* external = externalLutCB ? externalLutCB->CB() : nullptr;
+		context->PSSetConstantBuffers(2, 1, &external);
+		if (external && direct->key.cb.Count != 0) {
+			context->PSSetShaderResources(2, static_cast<UINT>(direct->srvs.size()), direct->srvs.data());
+			overlap.emplace(context, *direct, false);
+		}
+	}
+
+	pass.SetTargets({ target.rtv.get() }, static_cast<float>(target.desc.Width), static_cast<float>(target.desc.Height));
+	pass.SetShaders(colorgradingVS.get(), colorgradingPS.get());
+	pass.Draw();
 }
 
 void ColorGrading::Draw(TextureInfo& inout_tex)
@@ -1225,46 +1250,22 @@ void ColorGrading::Draw(TextureInfo& inout_tex)
 	if (!texColor)
 		return;
 
-	auto context = globals::d3d::context;
 	auto state = globals::state;
 	globals::profiler->BeginPass("PostProcessing::ColorGrading");
 	state->BeginPerfEvent("Color Grading and Tonemapping");
 
-	UpdateConstantsAndLUT();
-
-	// Apply Color Grading (via LUT or direct)
-	{
-		PostProcessingRaster::RasterPass pass(context);
-
-		std::array<ID3D11ShaderResourceView*, 2> srvs = { inout_tex.srv, texLUT->srv.get() };
-
-		ID3D11Buffer* psCB = colorCB->CB();
-		std::array<ID3D11SamplerState*, 1> psSamplers = { linearSampler.get() };
-		const auto restoreVertexCB = BindVertexConstants(context, psCB);
-		context->PSSetConstantBuffers(1, 1, &psCB);
-		context->PSSetSamplers(0, 1, psSamplers.data());
-		context->PSSetShaderResources(0, (UINT)(settings.skipLUT ? 1 : 2), srvs.data());
-		pass.SetTargets({ texColor->rtv.get() }, (float)texColor->desc.Width, (float)texColor->desc.Height);
-		pass.SetShaders(colorgradingVS.get(), colorgradingPS.get());
-		pass.Draw();
-
-		// clean up
-		srvs.fill(nullptr);
-		psCB = nullptr;
-		psSamplers.fill(nullptr);
-		context->PSSetShaderResources(0, 2, srvs.data());
-		context->PSSetConstantBuffers(1, 1, &psCB);
-		context->PSSetSamplers(0, 1, psSamplers.data());
-	}
+	const auto looks = UpdateConstantsAndLUT();
+	const auto* direct = settings.skipLUT ? &looks : nullptr;
+	DrawGrade(inout_tex.srv, *texColor, direct);
 
 	inout_tex = { texColor->resource.get(), texColor->srv.get() };
 	globals::profiler->EndPass();
 
-	FinishDraw(*texColor);
+	FinishDraw(*texColor, direct);
 	state->EndPerfEvent();
 }
 
-void ColorGrading::FinishDraw(const Texture2D& colorOutput)
+void ColorGrading::FinishDraw(const Texture2D& colorOutput, const LUT::BakeState* direct)
 {
 	auto context = globals::d3d::context;
 	if (saveImagesFlag) {
@@ -1282,28 +1283,7 @@ void ColorGrading::FinishDraw(const Texture2D& colorOutput)
 	// Debug: evaluate color grading pipeline on a neutral ramp for curve preview
 	if (curveReadbackActive && curveNeedsUpdate && texCurveInput && texCurveOutput && colorgradingVS && colorgradingPS) {
 		curveNeedsUpdate = false;
-		// Render the curve with the same PS on the 256x1 ramp input (same CB, same LUT)
-		PostProcessingRaster::RasterPass pass(context);
-
-		ID3D11Buffer* curveCB = colorCB->CB();
-		std::array<ID3D11SamplerState*, 1> curveSamplers = { linearSampler.get() };
-		std::array<ID3D11ShaderResourceView*, 2> curveSRVs = { texCurveInput->srv.get(), texLUT ? texLUT->srv.get() : nullptr };
-
-		const auto restoreVertexCB = BindVertexConstants(context, curveCB);
-		context->PSSetConstantBuffers(1, 1, &curveCB);
-		context->PSSetSamplers(0, 1, curveSamplers.data());
-		context->PSSetShaderResources(0, (UINT)(settings.skipLUT ? 1 : 2), curveSRVs.data());
-		pass.SetTargets({ texCurveOutput->rtv.get() }, (float)CurveSamples, 1.f);
-		pass.SetShaders(colorgradingVS.get(), colorgradingPS.get());
-		pass.Draw();
-
-		// Clean up
-		curveSRVs.fill(nullptr);
-		curveCB = nullptr;
-		curveSamplers.fill(nullptr);
-		context->PSSetShaderResources(0, 2, curveSRVs.data());
-		context->PSSetConstantBuffers(1, 1, &curveCB);
-		context->PSSetSamplers(0, 1, curveSamplers.data());
+		DrawGrade(texCurveInput->srv.get(), *texCurveOutput, direct);
 
 		// Readback
 		if (curveStaging) {

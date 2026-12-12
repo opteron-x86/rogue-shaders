@@ -114,6 +114,7 @@ struct HistogramAutoExposure : public PostProcessFeature
 
 	virtual void SetupResources() override;
 	virtual void ClearShaderCache() override;
+	void ResetMeterHistory();
 	void CompileComputeShaders();
 
 	virtual void RestoreDefaultSettings() override;

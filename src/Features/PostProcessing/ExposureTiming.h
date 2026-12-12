@@ -5,6 +5,12 @@
 
 namespace ExposureTiming
 {
+	/// Paused world views and camera tools are valid scenes. Menu art and 3D item previews are not.
+	inline bool CanMeter(const auto& state)
+	{
+		return !state.permutationData.RenderToUI && !state.IsFullScreenMenuOpen();
+	}
+
 	/// Integrate only the part of this frame outside a lightning pulse and its afterglow.
 	inline float MeteringDelta(float dt, float holdSeconds, bool flash, float& remaining)
 	{

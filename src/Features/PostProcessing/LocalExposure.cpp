@@ -1,5 +1,6 @@
 #include "LocalExposure.h"
 
+#include "ExposureTiming.h"
 #include "Features/PostProcessing.h"
 #include "HistogramAutoExposure.h"
 #include "I18n/I18n.h"
@@ -18,6 +19,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	DetailStrength,
 	Clarity,
 	BaseBlend,
+	EdgeProtection,
 	BlurredLuminanceKernelSize,
 	MiddleGreyBias,
 	HighlightThreshold,
@@ -62,6 +64,10 @@ void LocalExposure::DrawSettings()
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextUnformatted(T("feature.post_processing.local_exposure.base_blend_tooltip", "Blends the edge-aware base with a broad smooth base. Higher values reduce halos and keep large highlights natural."));
 
+	ImGui::SliderFloat(T("feature.post_processing.local_exposure.edge_protection", "Edge Protection"), &settings.EdgeProtection, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted(T("feature.post_processing.local_exposure.edge_protection_tooltip", "Keeps bright windows and skies from changing exposure on nearby silhouettes. Higher values follow the visible edge more closely, including after upscaling."));
+
 	ImGui::SliderFloat(T("feature.post_processing.local_exposure.blurred_luminance_kernel_size", "Blurred Luminance Kernel Size"), &settings.BlurredLuminanceKernelSize, 0.f, 100.f, "%.1f%%", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextUnformatted(T("feature.post_processing.local_exposure.blurred_luminance_kernel_size_tooltip", "Sets the broad luminance blur diameter as a percentage of screen width."));
@@ -98,6 +104,7 @@ void LocalExposure::RestoreDefaultSettings()
 void LocalExposure::LoadSettings(json& o_json)
 {
 	settings = o_json;
+	settings.EdgeProtection = std::isfinite(settings.EdgeProtection) ? std::clamp(settings.EdgeProtection, 0.f, 1.f) : 0.f;
 	settings.Clarity = std::isfinite(settings.Clarity) ? std::clamp(settings.Clarity, -1.f, 1.f) : 0.f;
 }
 
@@ -115,7 +122,7 @@ void LocalExposure::EnsureAnalysisTextures(uint width, uint height)
 		texLogLuminance && texLuminanceGrid && texBlurTemp && texBlurredLuminance)
 		return;
 
-	outputReady = false;
+	outputFrame = UINT64_MAX;
 	logLuminanceMipSRVs.fill(nullptr);
 	logLuminanceMipUAVs.fill(nullptr);
 
@@ -286,7 +293,7 @@ void LocalExposure::SetupResources()
 
 void LocalExposure::ClearShaderCache()
 {
-	outputReady = false;
+	outputFrame = UINT64_MAX;
 	BumpShaderGeneration();
 	const auto shaderPtrs = std::array{
 		&setupCS, &downsampleCS, &blurHorizontalCS, &blurVerticalCS, &gridCS
@@ -317,12 +324,18 @@ void LocalExposure::CompileComputeShaders()
 	CompileComputeShadersAsync(L"Data\\Shaders\\PostProcessing\\LocalExposure", shaderInfos);
 }
 
+bool LocalExposure::HasCurrentOutput() const
+{
+	const auto* state = globals::state;
+	return state && outputFrame == state->frameCount && ExposureTiming::CanMeter(*state);
+}
+
 void LocalExposure::Draw(TextureInfo& inout_tex)
 {
 	auto context = globals::d3d::context;
 	auto state = globals::state;
 
-	if (!AllShadersReady({ &setupCS, &downsampleCS, &blurHorizontalCS, &blurVerticalCS, &gridCS }))
+	if (!ExposureTiming::CanMeter(*state) || !AllShadersReady({ &setupCS, &downsampleCS, &blurHorizontalCS, &blurVerticalCS, &gridCS }))
 		return;
 
 	// Resolve active render dimensions (before upscaling, kMAIN stores the scene in the
@@ -366,7 +379,7 @@ void LocalExposure::Draw(TextureInfo& inout_tex)
 		.LogLuminanceMin = -13.f,
 		.LogLuminanceMax = 18.f,
 		.Clarity = std::clamp(settings.Clarity, -1.f, 1.f),
-		.Padding1 = 0.f,
+		.EdgeProtection = std::clamp(settings.EdgeProtection, 0.f, 1.f),
 	};
 	localExposureCB->Update(cbData);
 
@@ -480,5 +493,5 @@ void LocalExposure::Draw(TextureInfo& inout_tex)
 
 	// NOTE: We do not modify inout_tex. Composite resolves the base from these analysis textures.
 	state->EndPerfEvent();
-	outputReady = true;
+	outputFrame = state->frameCount;
 }

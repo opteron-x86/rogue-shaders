@@ -36,8 +36,9 @@ struct CODBloom : public PostProcessFeature
 	struct Settings
 	{
 		// bloom & lens
-		float Threshold = 0.f;      // Scene EV100: 0 EV100 = 0.125 cd/m^2, K = 12.5, before exposure.
-		float ThresholdKnee = 0.f;  // Soft-knee width in EV below Threshold; 0 keeps the hard threshold.
+		float Threshold = 0.f;         // Scene EV100: 0 EV100 = 0.125 cd/m^2, K = 12.5, before exposure.
+		float ThresholdKnee = 0.f;     // Soft-knee width in EV below Threshold; 0 keeps the hard threshold.
+		float HighlightRolloff = 0.f;  // Blend a soft shoulder into the bloom source only.
 		float UpsampleRadius = 5.f;
 		float BlendFactor = .01f;
 		std::array<float, s_BloomMips - 1> MipBlendFactor = { 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 0.f };
@@ -73,12 +74,14 @@ struct CODBloom : public PostProcessFeature
 		float HalationRadius;  // tent radius in source texels for the mip 1-3 taps
 		// c3
 		float HalationExcess;  // extra threshold as a fraction of the bloom threshold, 2^bias - 1
-		float BloomCBPadding[3];
+		float HighlightRolloff;
+		float BloomCBPadding[2];
 	};
 	static_assert(sizeof(BloomCB) == 64);
 	static_assert(offsetof(BloomCB, ThresholdKneeFraction) == 16);
 	static_assert(offsetof(BloomCB, HalationTint) == 32);
 	static_assert(offsetof(BloomCB, HalationExcess) == 48);
+	static_assert(offsetof(BloomCB, HighlightRolloff) == 52);
 	std::unique_ptr<ConstantBuffer> bloomCB = nullptr;
 
 	winrt::com_ptr<ID3D11SamplerState> colorSampler = nullptr;

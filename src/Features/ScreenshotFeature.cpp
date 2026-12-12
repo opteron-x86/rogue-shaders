@@ -165,18 +165,29 @@ namespace
 			return sourceImage.GetImage(0, 0, 0);
 		}
 
-		if (SUCCEEDED(DirectX::Convert(
+		const auto convert = [&](DirectX::TEX_FILTER_FLAGS filter) {
+			return DirectX::Convert(
 				sourceImage.GetImages(),
 				sourceImage.GetImageCount(),
 				sourceImage.GetMetadata(),
 				DXGI_FORMAT_B8G8R8X8_UNORM,
-				DirectX::TEX_FILTER_SRGB,
+				filter,
 				0.0f,
-				convertedImage))) {
-			return convertedImage.GetImage(0, 0, 0);
+				convertedImage);
+		};
+		auto hr = convert(DirectX::TEX_FILTER_SRGB);
+		// Wine's WIC converter can reject a 10-bit swap chain even in SDR.
+		// Retry just the pixel conversion and keep WIC's sRGB file encoding.
+		if (FAILED(hr) && sourceImage.GetMetadata().format == DXGI_FORMAT_R10G10B10A2_UNORM) {
+			hr = convert(DirectX::TEX_FILTER_SRGB | DirectX::TEX_FILTER_FORCE_NON_WIC);
+		}
+		if (FAILED(hr)) {
+			logger::error("SDR screenshot conversion failed (DXGI format {}, HRESULT 0x{:08X}).",
+				static_cast<uint32_t>(sourceImage.GetMetadata().format), static_cast<uint32_t>(hr));
+			return nullptr;
 		}
 
-		return nullptr;
+		return convertedImage.GetImage(0, 0, 0);
 	}
 
 	// Game-root-relative paths (e.g. "Screenshots") must be absolute for CF_HDROP / Discord.
@@ -576,11 +587,16 @@ namespace
 		const GUID& codec = saveAsPng ?
 		                        DirectX::GetWICCodec(DirectX::WIC_CODEC_PNG) :
 		                        DirectX::GetWICCodec(DirectX::WIC_CODEC_BMP);
-		return SUCCEEDED(DirectX::SaveToWICFile(
+		const auto hr = DirectX::SaveToWICFile(
 			*saveImage,
 			DirectX::WIC_FLAGS_FORCE_SRGB,
 			codec,
-			outputPath.c_str()));
+			outputPath.c_str());
+		if (FAILED(hr)) {
+			logger::error("SDR screenshot {} encoding failed (HRESULT 0x{:08X}).",
+				saveAsPng ? "PNG" : "BMP", static_cast<uint32_t>(hr));
+		}
+		return SUCCEEDED(hr);
 	}
 
 	bool SaveScreenshotToDisk(

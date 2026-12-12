@@ -368,15 +368,6 @@ namespace
 		return true;
 	}
 
-	std::string ExtractStatePath(const nlohmann::json& stateValue)
-	{
-		if (stateValue.is_object()) {
-			if (const auto it = stateValue.find("path"); it != stateValue.end() && it->is_string())
-				return it->get<std::string>();
-		}
-		return {};
-	}
-
 	float3 ComposeEffectiveMin(const LUT::LutResource& res, const float3& userMin)
 	{
 		const float3 span = res.domainMax - res.domainMin;
@@ -430,14 +421,13 @@ namespace
 			Util::Text::Error("%s", lut.errMsg.c_str());
 		}
 
-		if (!lut.activeSlotA || lut.activeSlotA->lutType == -1) {
+		if (lut.activeSlots.empty()) {
 			ImGui::TextDisabled("%s", T(TKEY("loaded_texture_none"), "Loaded Texture: None"));
-		} else if (lut.activeSlotB && lut.activeSlotB->lutType != -1 && lut.activeBlendWeight > 1e-4f && lut.activeBlendWeight < 1.f - 1e-4f) {
-			ImGui::TextDisabled(T(TKEY("scene_blend_active"), "Scene Blend: %s (%.0f%%) + %s (%.0f%%)"),
-				lut.activePathA.c_str(), (1.f - lut.activeBlendWeight) * 100.f,
-				lut.activePathB.c_str(), lut.activeBlendWeight * 100.f);
+		} else if (lut.activeSlots.size() == 1 && lut.activeSlots.front().weight >= 0.9999f) {
+			ImGui::TextDisabled(T(TKEY("loaded_texture"), "Loaded Texture: %s"), lut.activeSlots.front().path.c_str());
 		} else {
-			ImGui::TextDisabled(T(TKEY("loaded_texture"), "Loaded Texture: %s"), lut.activePathA.c_str());
+			for (const auto& slot : lut.activeSlots)
+				ImGui::TextDisabled(T(TKEY("scene_blend_weight"), "Scene Blend %.1f%%  %s"), slot.weight * 100.f, slot.path.c_str());
 		}
 	}
 }
@@ -462,7 +452,7 @@ std::string LUT::ExtractPrimaryScenePath(const SceneBlend& blend)
 		const float weight = state["weight"].get<float>();
 		if (!std::isfinite(weight) || weight <= 0.f)
 			continue;
-		const auto path = ExtractStatePath(state["value"]);
+		const auto path = LutBlend::ExtractStatePath(state["value"]);
 		if (!path.empty() && weight > bestWeight) {
 			bestWeight = weight;
 			bestPath = path;
@@ -635,7 +625,7 @@ void LUT::DrawSettings()
 {
 	ImGui::SeparatorText(T(TKEY("section_texture"), "Texture"));
 	if (!CustomSceneControls::DrawLutScenePicker(*this)) {
-		if (DrawLutPicker(activePathA)) {
+		if (DrawLutPicker(activeSlots.empty() ? std::string_view{} : std::string_view(activeSlots.front().path))) {
 			ReadTexture(tempPath);
 			CustomSceneControls::RecordLutBaselineEdit(*this);
 		}
@@ -649,6 +639,7 @@ void LUT::DrawSettings()
 	if (!CustomSceneControls::DrawLutSceneControls(*this))
 		DrawBaseLutControls(*this);
 
+	const auto* activeSlotA = activeSlots.empty() ? nullptr : activeSlots.front().resource.get();
 	if (activeSlotA && activeSlotA->lutType != -1) {
 		const int typeA = ResolveEffectiveLutType(*activeSlotA);
 		const auto infoA = FormatLutInfo(*activeSlotA, typeA);
@@ -666,12 +657,13 @@ void LUT::DrawSettings()
 
 	if (owner) {
 		auto* grading = owner->GetPipelineFeature<ColorGrading>(PostProcessing::FeaturePipelineIndex::ColorGrading);
-		if (grading && grading->HasBakedExternalLutThisFrame()) {
-			ImGui::TextDisabled("%s", T(TKEY("status_baked_in_color_grading"),
-										  "Execution: Baked into Color Grading 64^3 LUT (zero extra pass)"));
+		if (grading && grading->HasAppliedExternalLutThisFrame()) {
+			if (grading->settings.skipLUT)
+				ImGui::TextDisabled("%s", T(TKEY("status_direct_color_grading"), "Applied during direct color grading"));
+			else
+				ImGui::TextDisabled("%s", T(TKEY("status_baked_in_color_grading"), "Execution: Baked into Color Grading 64^3 LUT (zero extra pass)"));
 		} else if (activeSlotA && activeSlotA->lutType != -1) {
-			ImGui::TextDisabled("%s", T(TKEY("status_standalone_fallback"),
-										  "Execution: Standalone fallback pass (Color Grading disabled or Skip LUT enabled)"));
+			ImGui::TextDisabled("%s", T(TKEY("status_standalone"), "Applied in a standalone pass"));
 		}
 	}
 
@@ -703,11 +695,11 @@ void LUT::DrawSettings()
 			"Pre-DRT applies creative look LUTs in ACEScct log space before tonemapping so HDR highlights pass unclamped through OpenDRT / GT7 / RenoDX."));
 
 	ImGui::SeparatorText(T(TKEY("section_mapping"), "Mapping"));
-	const bool is1D = (activeSlotA && (activeSlotA->lutType == 0 || activeSlotA->lutType == 1)) ||
-	                  (activeSlotB && (activeSlotB->lutType == 0 || activeSlotB->lutType == 1));
-	if (is1D) {
-		int activeMode = activeSlotA ? ResolveEffectiveLutType(*activeSlotA) :
-		                               (activeSlotB ? ResolveEffectiveLutType(*activeSlotB) : 0);
+	const auto oneDimensional = std::ranges::find_if(activeSlots, [](const ActiveSlot& slot) {
+		return slot.resource->lutType == 0 || slot.resource->lutType == 1;
+	});
+	if (oneDimensional != activeSlots.end()) {
+		int activeMode = ResolveEffectiveLutType(*oneDimensional->resource);
 		if (ImGui::BeginTable("##1d", 2)) {
 			ImGui::TableNextColumn();
 			if (ImGui::RadioButton(T(TKEY("map_luma"), "Map Luma"), &activeMode, 0))
@@ -733,12 +725,7 @@ void LUT::Clear()
 	lastLoadedSceneLutStates = nlohmann::json::array();
 	lastSyncedPrimaryPath.clear();
 
-	activeSlotA.reset();
-	activeSlotB.reset();
-	activePathA.clear();
-	activePathB.clear();
-	activeBlendWeight = 0.f;
-	activeSceneCoverage = 0.f;
+	activeSlots.clear();
 
 	++settingsVersion;
 	resolvedSettingsVersion = settingsVersion;
@@ -1071,20 +1058,13 @@ void LUT::ReadTexture(std::string requestedPath)
 	lastLoadedSceneLutStates = settings.SceneLut.states;
 	lastSyncedPrimaryPath = requestedPath;
 
-	activeSlotA.reset();
-	activeSlotB.reset();
-	activePathA.clear();
-	activePathB.clear();
-	activeBlendWeight = 0.f;
-	activeSceneCoverage = 0.f;
+	activeSlots.clear();
 	errMsg.clear();
 
 	if (!requestedPath.empty()) {
 		auto loaded = GetOrLoadLut(requestedPath, true);
 		if (loaded && loaded->lutType != -1) {
-			activeSlotA = std::move(loaded);
-			activePathA = requestedPath;
-			activeSceneCoverage = 1.f;
+			activeSlots.push_back({ requestedPath, std::move(loaded), 1.f });
 		} else if (loaded) {
 			errMsg = loaded->errMsg;
 		}
@@ -1104,84 +1084,20 @@ void LUT::UpdateTexture()
 	resolvedSettingsVersion = settingsVersion;
 	resolvedPackId = activePackId;
 
-	activeSlotA.reset();
-	activeSlotB.reset();
-	activePathA.clear();
-	activePathB.clear();
-	activeBlendWeight = 0.f;
-	activeSceneCoverage = 0.f;
+	activeSlots.clear();
 	errMsg.clear();
 
 	try {
-		struct WeightedPath
-		{
-			std::string path;
-			float weight = 0.f;
-		};
-		std::vector<WeightedPath> candidates;
-
-		if (useLegacyLutPath) {
-			if (!settings.LutPath.empty())
-				candidates.push_back({ settings.LutPath, 1.f });
-		} else {
-			for (const auto& state : settings.SceneLut.states) {
-				if (!state.is_object() || !state.contains("value") || !state.contains("weight") || !state["weight"].is_number())
-					continue;
-				const float weight = state["weight"].get<float>();
-				if (!std::isfinite(weight) || weight <= 0.f)
-					continue;
-				const std::string path = ExtractStatePath(state["value"]);
-				if (path.empty())
-					continue;
-				auto found = std::find_if(candidates.begin(), candidates.end(),
-					[&](const WeightedPath& item) { return item.path == path; });
-				if (found != candidates.end())
-					found->weight += weight;
-				else
-					candidates.push_back({ path, weight });
-			}
-		}
-
-		// Sort descending by weight so dual-LUT slots always take the two strongest active scene endpoints.
-		std::stable_sort(candidates.begin(), candidates.end(),
-			[](const WeightedPath& a, const WeightedPath& b) { return a.weight > b.weight; });
-
-		struct ResolvedSlot
-		{
-			std::string path;
-			std::shared_ptr<LutResource> resource;
-			float weight = 0.f;
-		};
-		std::array<ResolvedSlot, 2> slots{};
-		size_t slotCount = 0;
-		float totalValidWeight = 0.f;
-
-		for (const auto& candidate : candidates) {
-			auto loaded = GetOrLoadLut(candidate.path, false);
+		auto candidates = useLegacyLutPath ? LutBlend::Resolve(MakeSingleSceneLut(settings.LutPath)) : LutBlend::Resolve(settings.SceneLut);
+		activeSlots.reserve(candidates.size());
+		for (auto& candidate : candidates) {
+			auto loaded = GetOrLoadLut(candidate.path);
 			if (!loaded || loaded->lutType == -1) {
 				if (errMsg.empty() && loaded && !loaded->errMsg.empty())
 					errMsg = loaded->errMsg;
 				continue;
 			}
-			totalValidWeight += candidate.weight;
-			if (slotCount < slots.size()) {
-				slots[slotCount++] = { candidate.path, std::move(loaded), candidate.weight };
-			}
-		}
-
-		if (slotCount == 1) {
-			activePathA = std::move(slots[0].path);
-			activeSlotA = std::move(slots[0].resource);
-			activeBlendWeight = 0.f;
-			activeSceneCoverage = std::clamp(totalValidWeight, 0.f, 1.f);
-		} else if (slotCount == 2) {
-			activePathA = std::move(slots[0].path);
-			activeSlotA = std::move(slots[0].resource);
-			activePathB = std::move(slots[1].path);
-			activeSlotB = std::move(slots[1].resource);
-			const float pairWeight = slots[0].weight + slots[1].weight;
-			activeBlendWeight = pairWeight > 1e-6f ? std::clamp(slots[1].weight / pairWeight, 0.f, 1.f) : 0.f;
-			activeSceneCoverage = std::clamp(totalValidWeight, 0.f, 1.f);
+			activeSlots.push_back({ std::move(candidate.path), std::move(loaded), candidate.weight });
 		}
 	} catch (const std::exception& e) {
 		logger::warn("Failed to load LUT settings: {}", e.what());
@@ -1191,67 +1107,19 @@ void LUT::UpdateTexture()
 LUT::BakeState LUT::GetBakeState(bool hdrEnabled) const
 {
 	BakeState state{};
-	state.cb.EnableHDR = hdrEnabled ? 1u : 0u;
-	state.cb.Placement = std::clamp(settings.Placement, static_cast<int>(Placement::PostDRT), static_cast<int>(Placement::PreDRT));
-
-	if (!IsActive() || !activeSlotA || activeSlotA->lutType == -1)
+	if (!IsActive() || activeSlots.empty() || settings.Intensity <= 1e-5f)
 		return state;
 
-	const float effectiveIntensity = std::clamp(settings.Intensity, 0.f, 1.f) * std::clamp(activeSceneCoverage, 0.f, 1.f);
-	if (effectiveIntensity <= 1e-5f)
-		return state;
-
-	const int typeA = ResolveEffectiveLutType(*activeSlotA);
-	const float3 minA = ComposeEffectiveMin(*activeSlotA, settings.InputMin);
-	const float3 maxA = ComposeEffectiveMax(*activeSlotA, settings.InputMax);
-
-	state.cb.DomainMinA = minA;
-	state.cb.DomainMaxA = maxA;
-	state.cb.LutTypeA = typeA;
-	state.cb.Intensity = effectiveIntensity;
-	state.cb.Active = 1u;
-
-	if (typeA == 3)
-		state.srv3DA = activeSlotA->tex3D ? activeSlotA->tex3D->srv.get() : nullptr;
-	else
-		state.srv2DA = activeSlotA->tex2D ? activeSlotA->tex2D->srv.get() : nullptr;
-
-	if (!state.srv2DA && !state.srv3DA) {
-		state.cb.Active = 0u;
-		state.cb.LutTypeA = -1;
-		return state;
+	for (const auto& active : activeSlots) {
+		const auto& resource = *active.resource;
+		const int type = ResolveEffectiveLutType(resource);
+		auto* srv = type == 3 ? (resource.tex3D ? resource.tex3D->srv.get() : nullptr) :
+		                        (resource.tex2D ? resource.tex2D->srv.get() : nullptr);
+		const auto min = ComposeEffectiveMin(resource, settings.InputMin);
+		const auto max = ComposeEffectiveMax(resource, settings.InputMax);
+		state.Add({ { min.x, min.y, min.z }, type, { max.x, max.y, max.z }, active.weight }, srv, resource.generation);
 	}
-
-	state.key.active = true;
-	state.key.textureGenA = activeSlotA->generation;
-	state.key.lutTypeA = typeA;
-	state.key.domainMinA = { minA.x, minA.y, minA.z };
-	state.key.domainMaxA = { maxA.x, maxA.y, maxA.z };
-	state.key.intensity = effectiveIntensity;
-	state.key.placement = state.cb.Placement;
-
-	if (activeSlotB && activeSlotB->lutType != -1 && activeBlendWeight > 1e-5f) {
-		const int typeB = ResolveEffectiveLutType(*activeSlotB);
-		ID3D11ShaderResourceView* srv2DB = (typeB != 3 && activeSlotB->tex2D) ? activeSlotB->tex2D->srv.get() : nullptr;
-		ID3D11ShaderResourceView* srv3DB = (typeB == 3 && activeSlotB->tex3D) ? activeSlotB->tex3D->srv.get() : nullptr;
-		if (srv2DB || srv3DB) {
-			const float3 minB = ComposeEffectiveMin(*activeSlotB, settings.InputMin);
-			const float3 maxB = ComposeEffectiveMax(*activeSlotB, settings.InputMax);
-			state.cb.DomainMinB = minB;
-			state.cb.DomainMaxB = maxB;
-			state.cb.LutTypeB = typeB;
-			state.cb.BlendWeight = std::clamp(activeBlendWeight, 0.f, 1.f);
-			state.srv2DB = srv2DB;
-			state.srv3DB = srv3DB;
-
-			state.key.textureGenB = activeSlotB->generation;
-			state.key.lutTypeB = typeB;
-			state.key.domainMinB = { minB.x, minB.y, minB.z };
-			state.key.domainMaxB = { maxB.x, maxB.y, maxB.z };
-			state.key.blendWeight = state.cb.BlendWeight;
-		}
-	}
-
+	state.Finalize(settings.Intensity, settings.Placement, hdrEnabled);
 	return state;
 }
 
@@ -1285,10 +1153,10 @@ void LUT::CompileRasterShaders()
 
 void LUT::Draw(TextureInfo& inout_tex)
 {
-	// Zero-pass fast path: when ColorGrading already baked the active LUT into its 64^3 texLUT this frame, no-op cleanly.
+	// Both the baked and direct grading paths already include the external looks.
 	if (owner) {
 		if (auto* grading = owner->GetPipelineFeature<ColorGrading>(PostProcessing::FeaturePipelineIndex::ColorGrading);
-			grading && grading->HasBakedExternalLutThisFrame()) {
+			grading && grading->HasAppliedExternalLutThisFrame()) {
 			return;
 		}
 	}
@@ -1296,7 +1164,7 @@ void LUT::Draw(TextureInfo& inout_tex)
 	auto& hdr = globals::features::hdrDisplay;
 	const bool hdrEnabled = hdr.loaded && hdr.settings.enableHDR;
 	const BakeState bake = GetBakeState(hdrEnabled);
-	if (!bake.key.active)
+	if (bake.key.cb.Count == 0)
 		return;
 
 	if (!owner || !owner->GetFullscreenVS() || !lutCB || !linearSampler)
@@ -1314,18 +1182,14 @@ void LUT::Draw(TextureInfo& inout_tex)
 	float2 res = { static_cast<float>(texOutput->desc.Width), static_cast<float>(texOutput->desc.Height) };
 	res = Util::ConvertToDynamic(res);
 
-	lutCB->Update(bake.cb);
+	lutCB->Update(bake.key.cb);
 
 	{
 		PostProcessingRaster::RasterPass pass(context, 5, 1);
 
-		std::array<ID3D11ShaderResourceView*, 5> srvs = {
-			inout_tex.srv,
-			bake.srv2DA,
-			bake.srv3DA,
-			bake.srv2DB,
-			bake.srv3DB
-		};
+		ScopedOverlap overlap(context, bake, false);
+		std::array<ID3D11ShaderResourceView*, 5> srvs = { inout_tex.srv };
+		std::ranges::copy(bake.srvs, srvs.begin() + 1);
 		ID3D11Buffer* cb = lutCB->CB();
 		ID3D11SamplerState* sampler = linearSampler.get();
 

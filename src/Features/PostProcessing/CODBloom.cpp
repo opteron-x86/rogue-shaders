@@ -20,6 +20,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	CODBloom::Settings,
 	Threshold,
 	ThresholdKnee,
+	HighlightRolloff,
 	UpsampleRadius,
 	BlendFactor,
 	MipBlendFactor,
@@ -75,6 +76,9 @@ void CODBloom::DrawSettings()
 	ImGui::SliderFloat(T(TKEY("threshold_knee"), "Threshold Knee"), &settings.ThresholdKnee, 0.f, 2.f, "%.2f EV");
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextUnformatted(T(TKEY("threshold_knee_tooltip"), "Soft-knee width below the threshold. Light starts blooming this many stops below the threshold and eases quadratically into the full response, so highlights roll into bloom instead of switching on. 0 keeps the hard threshold."));
+	ImGui::SliderFloat(T(TKEY("highlight_rolloff"), "Highlight Rolloff"), &settings.HighlightRolloff, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted(T(TKEY("highlight_rolloff_tooltip"), "Reduces the glow from very bright windows and reflections while keeping their original colors and detail. Zero keeps the full glow."));
 	ImGui::SliderFloat(T("feature.post_processing.codbloom.upsampling_radius", "Upsampling Radius"), &settings.UpsampleRadius, 1.f, 5.f, "%.1f px");
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextUnformatted(T("feature.post_processing.codbloom.a_greater_radius_makes_the_bloom_slightly_blurrier", "A greater radius makes the bloom slightly blurrier."));
@@ -233,6 +237,7 @@ void CODBloom::DrawDebugSection()
 void CODBloom::SanitizeSettings()
 {
 	const Settings defaults{};
+	settings.HighlightRolloff = SanitizeFloat(settings.HighlightRolloff, defaults.HighlightRolloff, 0.f, 1.f);
 	settings.ThresholdKnee = SanitizeFloat(settings.ThresholdKnee, defaults.ThresholdKnee, 0.f, 2.f);
 	settings.BloomSaturation = SanitizeFloat(settings.BloomSaturation, defaults.BloomSaturation, 0.f, 2.f);
 	SanitizeColor(settings.BloomTint, defaults.BloomTint);
@@ -612,6 +617,7 @@ void CODBloom::Draw(TextureInfo& inout_tex)
 		.HalationTint = { settings.HalationTint.x, settings.HalationTint.y, settings.HalationTint.z },
 		.HalationRadius = 0.75f + 0.75f * spreadT,
 		.HalationExcess = exp2(settings.HalationThresholdBias) - 1.f,
+		.HighlightRolloff = settings.HighlightRolloff,
 		.BloomCBPadding = {}
 	};
 	bloomCB->Update(cbData);

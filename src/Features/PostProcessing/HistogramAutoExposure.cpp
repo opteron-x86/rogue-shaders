@@ -38,6 +38,9 @@ bool HistogramAutoExposure::IsActive() const
 
 float HistogramAutoExposure::GetPreExposure()
 {
+	if (owner && owner->ConsumeExposureReset())
+		ResetMeterHistory();
+
 	for (size_t i = 0; i < preExposureReadback.size(); ++i) {
 		if (!preExposureReadbackPending[i])
 			continue;
@@ -365,15 +368,23 @@ void HistogramAutoExposure::SaveSettings(json& o_json)
 	o_json = settings;
 }
 
-void HistogramAutoExposure::SetupResources()
+void HistogramAutoExposure::ResetMeterHistory()
 {
+	// Ignore any in-flight staging copy from the previous world. The next valid
+	// histogram clears its bins and seeds adaptation directly from scene light.
 	resetAdaptation = true;
 	preExposureReadbackPending.fill(false);
 	preExposureCompletedFrame = 0;
 	preExposureLuminance = 0.18f;
+	lightningHoldRemaining = 0.f;
 	adaptationReadbackFrame = -1;
 	histogramPending = adaptationPending = false;
 	historyCount = historyNext = 0;
+}
+
+void HistogramAutoExposure::SetupResources()
+{
+	ResetMeterHistory();
 	logger::debug("Creating buffers...");
 	{
 		autoExposureCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<AutoExposureCB>(), "HistogramAutoExposure::AutoExposureCB");
@@ -486,7 +497,10 @@ void HistogramAutoExposure::Draw(TextureInfo& inout_tex)
 	auto context = globals::d3d::context;
 	auto state = globals::state;
 
-	if (!AllShadersReady({ &histogramCS, &histogramAvgCS }))
+	// The non-linear and handed-off paths can run without GetPreExposure.
+	if (owner && owner->ConsumeExposureReset())
+		ResetMeterHistory();
+	if (!ExposureTiming::CanMeter(*state) || !AllShadersReady({ &histogramCS, &histogramAvgCS }))
 		return;
 
 	// Resolve active render dimensions (before upscaling, kMAIN stores the rendered scene

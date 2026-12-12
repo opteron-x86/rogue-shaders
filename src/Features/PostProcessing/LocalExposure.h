@@ -10,7 +10,9 @@
 /// layer and applies the local adjustment with the current global exposure.
 struct LocalExposure : public PostProcessFeature
 {
-	bool outputReady = false;
+	uint64_t outputFrame = UINT64_MAX;
+	/** @brief Local luminance belongs only to the world frame it was sampled from. */
+	bool HasCurrentOutput() const;
 	virtual inline std::string GetType() const override { return "Local Exposure"; }
 	virtual inline std::string GetDisplayName() const override { return T("feature.post_processing.local_exposure.name", "Local Exposure"); }
 	virtual inline std::string GetDesc() const override
@@ -31,6 +33,7 @@ struct LocalExposure : public PostProcessFeature
 		float DetailStrength = 1.0f;
 		float Clarity = 0.0f;
 		float BaseBlend = 0.6f;
+		float EdgeProtection = 0.f;
 		float BlurredLuminanceKernelSize = 50.0f;
 		float MiddleGreyBias = 0.0f;
 		float HighlightThreshold = 1.0f;
@@ -66,13 +69,14 @@ struct LocalExposure : public PostProcessFeature
 		float LogLuminanceMin;
 		float LogLuminanceMax;
 		float Clarity;
-		float Padding1;
+		float EdgeProtection;
 	};
 	STATIC_ASSERT_ALIGNAS_16(LocalExposureCB);
 	static_assert(sizeof(LocalExposureCB) == 80);
 	static_assert(offsetof(LocalExposureCB, InputWidth) == 48);
 	static_assert(offsetof(LocalExposureCB, LogLuminanceMin) == 64);
 	static_assert(offsetof(LocalExposureCB, Clarity) == 72);
+	static_assert(offsetof(LocalExposureCB, EdgeProtection) == 76);
 
 	std::unique_ptr<ConstantBuffer> localExposureCB = nullptr;
 
@@ -122,10 +126,10 @@ struct LocalExposure : public PostProcessFeature
 	virtual void Draw(TextureInfo&) override;
 
 	/// Get the original scene luminance used to resolve the base in Composite.
-	ID3D11ShaderResourceView* GetLogLuminanceSRV() const { return outputReady && texLogLuminance ? logLuminanceMipSRVs[0].get() : nullptr; }
+	ID3D11ShaderResourceView* GetLogLuminanceSRV() const { return HasCurrentOutput() && texLogLuminance ? logLuminanceMipSRVs[0].get() : nullptr; }
 	/// Get the edge-aware grid consumed by Composite.
-	ID3D11ShaderResourceView* GetLuminanceGridSRV() const { return outputReady && texLuminanceGrid ? texLuminanceGrid->srv.get() : nullptr; }
+	ID3D11ShaderResourceView* GetLuminanceGridSRV() const { return HasCurrentOutput() && texLuminanceGrid ? texLuminanceGrid->srv.get() : nullptr; }
 	/// Get the broad base consumed by Composite.
-	ID3D11ShaderResourceView* GetBlurredLuminanceSRV() const { return outputReady && texBlurredLuminance ? texBlurredLuminance->srv.get() : nullptr; }
+	ID3D11ShaderResourceView* GetBlurredLuminanceSRV() const { return HasCurrentOutput() && texBlurredLuminance ? texBlurredLuminance->srv.get() : nullptr; }
 	ID3D11Buffer* GetConstantBuffer() const { return localExposureCB ? localExposureCB->CB() : nullptr; }
 };

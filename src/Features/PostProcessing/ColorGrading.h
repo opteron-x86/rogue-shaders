@@ -91,6 +91,8 @@ struct ColorGrading : public PostProcessFeature
 		OpenDRTSettings odrtConfig;
 	} settings;
 
+	// Color-space indices are the only inputs to the five D65-adapted transforms.
+	std::array<int, 5> transformSpaces{ -1, -1, -1, -1, -1 };
 	// Computed matrices (not serialized)
 	std::array<float3, 3> inputToWorkingMatrix = { float3{ 1.0f, 0.0f, 0.0f }, float3{ 0.0f, 1.0f, 0.0f }, float3{ 0.0f, 0.0f, 1.0f } };
 	std::array<float3, 3> workingToTonemapMatrix = { float3{ 1.0f, 0.0f, 0.0f }, float3{ 0.0f, 1.0f, 0.0f }, float3{ 0.0f, 0.0f, 1.0f } };
@@ -190,10 +192,12 @@ struct ColorGrading : public PostProcessFeature
 	virtual void Draw(TextureInfo&) override;
 	/// @brief Refreshes the active shaders if needed and checks whether grading can run.
 	bool PrepareDraw();
-	/// @brief Updates grading constants and regenerates the LUT when its inputs change.
-	void UpdateConstantsAndLUT();
+	/// @brief Updates grading constants, regenerates the cached LUT if needed and returns the current external looks.
+	LUT::BakeState UpdateConstantsAndLUT();
+	/// @brief Draws a cached or direct color grade for the scene or diagnostics.
+	void DrawGrade(ID3D11ShaderResourceView* input, const Texture2D& target, const LUT::BakeState* direct);
 	/// @brief Runs requested diagnostic captures after the graded output is ready.
-	void FinishDraw(const Texture2D& colorOutput);
+	void FinishDraw(const Texture2D& colorOutput, const LUT::BakeState* direct = nullptr);
 	void UpdateColorSpaceTransforms(bool hdrEnabled = false);
 
 	/**
@@ -203,9 +207,9 @@ struct ColorGrading : public PostProcessFeature
 	bool WantsAutoHDR() const;
 
 	/**
-	 * @brief True when the active external LUT was baked into texLUT this frame, so LUT::Draw can no-op.
+	 * @brief True when the external looks are already included in this frame’s cached or direct grade.
 	 */
-	bool HasBakedExternalLutThisFrame() const;
+	bool HasAppliedExternalLutThisFrame() const;
 
 	void OutputTextures(const Texture2D& colorOutput);
 
@@ -228,8 +232,8 @@ struct ColorGrading : public PostProcessFeature
 	ID3D11ComputeShader* lutShader = nullptr;
 	uint64_t lutGeneration = 0;
 	bool lutValid = false;
-	bool bakedExternalLut = false;
-	uint64_t bakedExternalLutFrame = UINT64_MAX;
+	bool appliedExternalLut = false;
+	uint64_t appliedExternalLutFrame = UINT64_MAX;
 
 	// Debug: real-time grading scopes. The compute passes run only on frames where the Debug
 	// section drew a scope view (this frame or the previous one), so gameplay pays nothing.

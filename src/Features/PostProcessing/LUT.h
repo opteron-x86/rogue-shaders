@@ -3,7 +3,7 @@
 #include "PostProcessFeature.h"
 
 #include "Buffer.h"
-#include "Utils/SceneBlend.h"
+#include "LutResources.h"
 
 #include <array>
 #include <cstdint>
@@ -56,66 +56,22 @@ struct LUT : PostProcessFeature
 		SceneBlend SceneLut;
 	} settings;
 
-	/// Mirrors ExternalLUTCB in lut.ps.hlsl (b1) and colorgrading.hlsl (b2).
-	struct alignas(16) ExternalLUTCB
-	{
-		float3 DomainMinA{ 0.f, 0.f, 0.f };
-		int LutTypeA = -1;
-		float3 DomainMaxA{ 1.f, 1.f, 1.f };
-		int LutTypeB = -1;
-		float3 DomainMinB{ 0.f, 0.f, 0.f };
-		float BlendWeight = 0.f;
-		float3 DomainMaxB{ 1.f, 1.f, 1.f };
-		float Intensity = 0.f;
-		int Placement = static_cast<int>(LUT::Placement::PostDRT);
-		uint EnableHDR = 0u;
-		uint Active = 0u;
-		uint Pad = 0u;
-	};
-	STATIC_ASSERT_ALIGNAS_16(ExternalLUTCB);
-	static_assert(sizeof(ExternalLUTCB) == 80, "ExternalLUTCB must match 5-register HLSL cbuffer layout.");
-
-	/// Cache invalidation key consumed by ColorGrading::UpdateConstantsAndLUT().
-	struct BakeKey
-	{
-		bool active = false;
-		uint64_t textureGenA = 0;
-		uint64_t textureGenB = 0;
-		int lutTypeA = -1;
-		int lutTypeB = -1;
-		std::array<float, 3> domainMinA{ 0.f, 0.f, 0.f };
-		std::array<float, 3> domainMaxA{ 1.f, 1.f, 1.f };
-		std::array<float, 3> domainMinB{ 0.f, 0.f, 0.f };
-		std::array<float, 3> domainMaxB{ 1.f, 1.f, 1.f };
-		float blendWeight = 0.f;
-		float intensity = 0.f;
-		int placement = static_cast<int>(LUT::Placement::PostDRT);
-
-		bool operator==(const BakeKey&) const = default;
-	};
-
-	/// Snapshot of active LUT textures and shader constants for ColorGrading baking and standalone fallback.
-	struct BakeState
-	{
-		ExternalLUTCB cb{};
-		BakeKey key{};
-		ID3D11ShaderResourceView* srv2DA = nullptr;
-		ID3D11ShaderResourceView* srv3DA = nullptr;
-		ID3D11ShaderResourceView* srv2DB = nullptr;
-		ID3D11ShaderResourceView* srv3DB = nullptr;
-	};
+	using ExternalLUTCB = LutBlend::ExternalLUTCB;
+	using BakeKey = LutBlend::BakeKey;
+	using BakeState = LutBlend::BakeState;
+	using ScopedOverlap = LutBlend::ScopedOverlap;
 
 	eastl::unique_ptr<ConstantBuffer> lutCB = nullptr;
 	winrt::com_ptr<ID3D11SamplerState> linearSampler = nullptr;
 	winrt::com_ptr<ID3D11PixelShader> lutPS = nullptr;
 
-	// Active dual-LUT blend state resolved from SceneLut (or legacy LutPath).
-	std::shared_ptr<LutResource> activeSlotA;
-	std::shared_ptr<LutResource> activeSlotB;
-	std::string activePathA;
-	std::string activePathB;
-	float activeBlendWeight = 0.f;
-	float activeSceneCoverage = 0.f;
+	struct ActiveSlot
+	{
+		std::string path;
+		std::shared_ptr<LutResource> resource;
+		float weight;
+	};
+	std::vector<ActiveSlot> activeSlots;
 
 	virtual void SetupResources() override;
 	virtual void ClearShaderCache() override;
@@ -173,7 +129,7 @@ private:
 		uint64_t lastUsed = 0;
 	};
 
-	static constexpr size_t kMaxCachedLuts = 8;
+	static constexpr size_t kMaxCachedLuts = LutBlend::kMaxSlots;
 
 	std::vector<CacheEntry> lutCache;
 	uint64_t cacheTick = 0;

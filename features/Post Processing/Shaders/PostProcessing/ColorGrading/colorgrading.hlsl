@@ -4,46 +4,6 @@
 
 Texture2D<float4> TexColor : register(t0);
 
-// External LUT textures and parameters baked into RWLUT during CSLUTGen (mirrors LUT::ExternalLUTCB).
-Texture2D<float4> TexExtLut2DA : register(t2);
-Texture3D<float4> TexExtLut3DA : register(t3);
-Texture2D<float4> TexExtLut2DB : register(t4);
-Texture3D<float4> TexExtLut3DB : register(t5);
-
-cbuffer ExternalLUTCB : register(b2)
-{
-	float3 ExtLutDomainMinA : packoffset(c0.x);
-	int ExtLutTypeA : packoffset(c0.w);
-	float3 ExtLutDomainMaxA : packoffset(c1.x);
-	int ExtLutTypeB : packoffset(c1.w);
-	float3 ExtLutDomainMinB : packoffset(c2.x);
-	float ExtLutBlendWeight : packoffset(c2.w);
-	float3 ExtLutDomainMaxB : packoffset(c3.x);
-	float ExtLutIntensity : packoffset(c3.w);
-	int ExtLutPlacement : packoffset(c4.x);
-	uint ExtLutEnableHDR : packoffset(c4.y);
-	uint ExtLutActive : packoffset(c4.z);
-	uint ExtLutPad : packoffset(c4.w);
-};
-
-ExternalLUT::Params GetExternalLutParams()
-{
-	ExternalLUT::Params params;
-	params.DomainMinA = ExtLutDomainMinA;
-	params.LutTypeA = ExtLutTypeA;
-	params.DomainMaxA = ExtLutDomainMaxA;
-	params.LutTypeB = ExtLutTypeB;
-	params.DomainMinB = ExtLutDomainMinB;
-	params.BlendWeight = ExtLutBlendWeight;
-	params.DomainMaxB = ExtLutDomainMaxB;
-	params.Intensity = ExtLutIntensity;
-	params.Placement = ExtLutPlacement;
-	params.EnableHDR = ExtLutEnableHDR;
-	params.Active = ExtLutActive;
-	params.Pad = ExtLutPad;
-	return params;
-}
-
 #include "PostProcessing/ColorGrading/Include/GT7ToneMapping.hlsli"
 #include "PostProcessing/ColorGrading/Include/OpenDRT.hlsli"
 #include "PostProcessing/ColorGrading/Include/RenoDXToneMapping.hlsli"
@@ -147,13 +107,10 @@ float3 WorkingToOklab(float3 val)
 	return RgbToOklab(mul(XYZ_2_sRGB_MAT, mul(toXYZ, val)));
 }
 
-float3 OklchAdjustments(float3 val, bool controlsActive)
+float3 OklchAdjustments(float3 oklab)
 {
 	const float3x3 fromXYZ = float3x3(xyzToWorking[0].xyz, xyzToWorking[1].xyz, xyzToWorking[2].xyz);
-	float3 oklab = WorkingToOklab(val);
-	[branch] if (controlsActive)
-		oklab = ApplyOklchControls(oklab);
-	return mul(fromXYZ, mul(sRGB_2_XYZ_MAT, OklabToRgb(oklab)));
+	return mul(fromXYZ, mul(sRGB_2_XYZ_MAT, OklabToRgb(ApplyOklchControls(oklab))));
 }
 
 /// Wraps an angle difference into [-PI, PI].
@@ -196,25 +153,26 @@ float SkinProtectionWeight(float3 referenceOklab)
 float3 ApplySkinProtection(float3 color, float3 referenceOklab)
 {
 	const float weight = SkinProtectionWeight(referenceOklab);
-	[branch] if (weight <= 0.0) return color;
+	[branch] if (weight > 0.0)
+	{
+		float3 oklab = RgbToOklab(enableHDR ? Color::BT2020ToBT709(color) : color);
+		const float lightness = oklab.x;
+		if (lightness > 1e-4) {
+			const float referenceHue = atan2(referenceOklab.z, referenceOklab.y);
+			const float referenceRelativeChroma = length(referenceOklab.yz) / referenceOklab.x;
+			const float chroma = length(oklab.yz);
+			const float hue = chroma > 1e-6 ? atan2(oklab.z, oklab.y) : referenceHue;
 
-	float3 oklab = RgbToOklab(enableHDR ? Color::BT2020ToBT709(color) : color);
-	const float lightness = oklab.x;
-	if (lightness <= 1e-4)
-		return color;
+			const float outHue = hue + WrapAngle(referenceHue - hue) * weight;
+			const float outChroma = lerp(chroma / lightness, referenceRelativeChroma, weight) * lightness;
+			sincos(outHue, oklab.z, oklab.y);
+			oklab.yz *= outChroma;
 
-	const float referenceHue = atan2(referenceOklab.z, referenceOklab.y);
-	const float referenceRelativeChroma = length(referenceOklab.yz) / referenceOklab.x;
-	const float chroma = length(oklab.yz);
-	const float hue = chroma > 1e-6 ? atan2(oklab.z, oklab.y) : referenceHue;
-
-	const float outHue = hue + WrapAngle(referenceHue - hue) * weight;
-	const float outChroma = lerp(chroma / lightness, referenceRelativeChroma, weight) * lightness;
-	sincos(outHue, oklab.z, oklab.y);
-	oklab.yz *= outChroma;
-
-	const float3 rec709 = OklabToRgb(oklab);
-	return enableHDR ? Color::BT709ToBT2020(rec709) : rec709;
+			const float3 rec709 = OklabToRgb(oklab);
+			color = enableHDR ? Color::BT709ToBT2020(rec709) : rec709;
+		}
+	}
+	return color;
 }
 
 float3 ShadowsMidtonesHighlights(float3 color, float3 shadowsGain, float3 midtonesGain, float3 highlightsGain,
@@ -834,7 +792,7 @@ namespace NeutralGrading
 	static const uint TintFade = 1u << 4;
 }
 
-float3 ColorGrading(float3 color, float3x3 whiteBalance, bool useWhiteBalance, bool oklchControlsActive, uint neutralControls, bool applyExternalLut)
+float3 ColorGrading(float3 color, float3x3 whiteBalance, bool useWhiteBalance, bool oklchControlsActive, uint neutralControls)
 {
 	// Stage 1: Scene RGB (sRGB or ACEScg) → Working color space
 	if (enableColorSpaceTransform) {
@@ -852,11 +810,12 @@ float3 ColorGrading(float3 color, float3x3 whiteBalance, bool useWhiteBalance, b
 	// everything after this point is the creative look the qualifier can hold skin back from.
 	const bool skinProtectionActive = skinProtectionParams.x > 0.0;
 	float3 skinReferenceOklab = 0.0;
-	[branch] if (skinProtectionActive)
+	// Share the reference conversion with the creative controls. At neutral
+	// settings, keep the scene-linear RGB untouched and skip the round trip.
+	[branch] if (skinProtectionActive || oklchControlsActive)
 		skinReferenceOklab = WorkingToOklab(color);
-
-	// Oklch adjustments (perceptual, HDR-safe: saturation, vibrance, hue shift, per-hue mixer)
-	color = OklchAdjustments(color, oklchControlsActive);
+	[branch] if (oklchControlsActive)
+		color = OklchAdjustments(skinReferenceOklab);
 
 	// Log
 	if (logType)
@@ -880,14 +839,10 @@ float3 ColorGrading(float3 color, float3x3 whiteBalance, bool useWhiteBalance, b
 	}
 
 	// Pre-DRT creative look LUT (ACEScct log space, fully HDR-safe before tonemapping).
-	if (applyExternalLut) {
-		[branch] if (ExtLutActive != 0 && ExtLutPlacement == ExternalLUT::kPlacementPreDRT)
-		{
-			const bool colorIsLinear = !(logType != 0 && (logType & LogType::Invert) == 0);
-			color = ExternalLUT::ApplyPreDRT(
-				TexExtLut2DA, TexExtLut3DA, TexExtLut2DB, TexExtLut3DB,
-				GradingSampler, GetExternalLutParams(), colorIsLinear, color, workingToXYZ[1].xyz);
-		}
+	[branch] if (ExtLutCount != 0 && ExtLutPlacement == ExternalLUT::kPlacementPreDRT)
+	{
+		const bool colorIsLinear = !(logType != 0 && (logType & LogType::Invert) == 0);
+		color = ExternalLUT::ApplyPreDRT(GradingSampler, colorIsLinear, color, workingToXYZ[1].xyz);
 	}
 
 	// Stage 2: Working → Tonemapper native space
@@ -918,14 +873,10 @@ float3 ColorGrading(float3 color, float3x3 whiteBalance, bool useWhiteBalance, b
 	color = CorrectOutOfRangeColor(color, luminanceVectorOutSpace);
 
 	// Post-DRT display/print LUT with luminance-preserving HDR chroma extension above 1.0 when HDR is active.
-	if (applyExternalLut) {
-		[branch] if (ExtLutActive != 0 && ExtLutPlacement == ExternalLUT::kPlacementPostDRT)
-		{
-			color = ExternalLUT::ApplyPostDRT(
-				TexExtLut2DA, TexExtLut3DA, TexExtLut2DB, TexExtLut3DB,
-				GradingSampler, GetExternalLutParams(), enableHDR != 0, color, luminanceVectorOutSpace);
-			color = CorrectOutOfRangeColor(color, luminanceVectorOutSpace);
-		}
+	[branch] if (ExtLutCount != 0 && ExtLutPlacement == ExternalLUT::kPlacementPostDRT)
+	{
+		color = ExternalLUT::ApplyPostDRT(GradingSampler, color, luminanceVectorOutSpace);
+		color = CorrectOutOfRangeColor(color, luminanceVectorOutSpace);
 	}
 
 	// Skin-tone protection runs last so it also holds skin against the tonemapper and external LUT.
@@ -978,9 +929,9 @@ float4 PSColorGrading(ColorGradingVSOutput input) : SV_Target
 		color = ApplyGameCinematic(color);
 	else color = abs(color);
 
-	if (skipLUT)
+	[branch] if (skipLUT)
 		color = ColorGrading(color, float3x3(input.WhiteBalance0.xyz, input.WhiteBalance1, input.WhiteBalance2), input.WhiteBalance0.w != 0.0,
-			input.OklchControlsActive != 0, input.NeutralControls, false);
+			input.OklchControlsActive != 0, input.NeutralControls);
 	else
 		color = ApplyLUT(color);
 
@@ -1000,6 +951,6 @@ RWTexture3D<float4> RWLUT : register(u0);
 	float3 linearColor = LogToLinear(neutralColor.xyz) - LogToLinear(0);
 	bool useWhiteBalance;
 	const float3x3 whiteBalance = GetWhiteBalanceMatrix(useWhiteBalance);
-	linearColor = ColorGrading(linearColor, whiteBalance, useWhiteBalance, OklchControlsActive(), 0, true);
+	linearColor = ColorGrading(linearColor, whiteBalance, useWhiteBalance, OklchControlsActive(), 0);
 	RWLUT[DTid] = float4(linearColor, 1);
 }

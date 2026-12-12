@@ -17,9 +17,11 @@
 #include "PostProcessing/MotionBlur.h"
 #include "PostProcessing/PhysicalGlare.h"
 #include "PostProcessing/PhysicalLens.h"
+#include "PostProcessing/ReferenceFrame.h"
 #include "PostProcessing/SunRays.h"
 #include "PostProcessing/Vignette.h"
 
+#include <atomic>
 #include <chrono>
 #include <map>
 #include <optional>
@@ -142,6 +144,19 @@ struct PostProcessing : Feature
 
 	virtual void SetupResources() override;
 	virtual void Reset() override;
+	void GameReset() override
+	{
+		referenceInvalidated.store(true, std::memory_order_relaxed);
+		exposureResetPending.store(true, std::memory_order_relaxed);
+	}
+	// A final world pass can run between PreLoadGame and PostLoadGame.
+	void GameLoaded() override { GameReset(); }
+
+	/** @brief Take the save boundary on the render thread before consuming an exposure readback. */
+	bool ConsumeExposureReset()
+	{
+		return exposureResetPending.load(std::memory_order_relaxed) && exposureResetPending.exchange(false, std::memory_order_relaxed);
+	}
 
 	virtual void PostPostLoad() override;
 	virtual void Prepass() override;
@@ -221,6 +236,12 @@ struct PostProcessing : Feature
 	};
 
 private:
+	PostProcessingReference reference;
+	std::atomic_bool referenceInvalidated{ false };
+	std::atomic_bool exposureResetPending{ false };
+	bool CanCompareReference() const;
+	void DrawReferenceControls();
+
 	struct RenderTargetCopy
 	{
 		ID3D11Texture2D* target;

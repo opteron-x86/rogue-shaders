@@ -95,6 +95,48 @@ PostProcessFeature* PostProcessing::GetOpenEffectWithDebug() const
 	return feat && feat->IsActive() && feat->HasDebugSection() ? feat : nullptr;
 }
 
+bool PostProcessing::CanCompareReference() const
+{
+	const auto& hdr = globals::features::hdrDisplay;
+	const auto* state = globals::state;
+	return state && !state->IsFullScreenMenuOpen() && !state->ShouldResetHistory() && !state->IsPostProcessingFallback() &&
+	       !REL::Module::IsVR() && !(hdr.loaded && hdr.settings.enableHDR) &&
+	       !globals::features::upscaling.IsFrameGenerationDx12PathActive() && globals::shaderCache->IsEnabled() &&
+	       PostProcessingMode::Get() == PostProcessingMode::Mode::PostProcessing &&
+	       !(enableEffects11PostPass && globals::features::effects11.loaded);
+}
+
+void PostProcessing::DrawReferenceControls()
+{
+	if (!CanCompareReference()) {
+		reference.Clear();
+		return;
+	}
+	if (referenceInvalidated.load(std::memory_order_relaxed))
+		reference.Clear();
+	const auto frame = globals::state->frameCount;
+	reference.EndFrame(frame);
+	if (Util::Button(reference.Held() ?
+						 T("feature.post_processing.reference.replace", "Replace Reference") :
+						 T("feature.post_processing.reference.hold", "Hold Reference"))) {
+		referenceInvalidated.store(false, std::memory_order_relaxed);
+		reference.Request(frame);
+	}
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted(T("feature.post_processing.reference.hint", "Keep the camera still. Hold the next processed frame before UI and compare it with live edits. Nothing is saved to disk."));
+	if (reference.Active()) {
+		ImGui::SameLine();
+		if (Util::Button(T("feature.post_processing.reference.clear", "Clear Reference")))
+			reference.Clear();
+	}
+	if (reference.Held()) {
+		ImGui::SliderInt(T("feature.post_processing.reference.split", "Reference on Left"), &reference.split, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+	} else if (reference.Failed()) {
+		Util::SettingHint(T("feature.post_processing.reference.failed", "This frame could not be held. Check the render target format and available video memory."), false);
+	}
+	ImGui::Spacing();
+}
+
 void PostProcessing::DrawSettings()
 {
 	json before;
@@ -126,6 +168,8 @@ void PostProcessing::DrawSettings()
 	// The pipeline only runs in its own mode, unless Effects 11 hands off individual stages to RS Post Processing.
 	const auto mode = PostProcessingMode::Get();
 	const bool hasE11Handoff = PostProcessingMode::HasPostProcessingHandoff();
+	if (!SceneWidgetInterceptor::IsArmed())
+		DrawReferenceControls();
 	const Util::LockedSection modeLock(mode != PostProcessingMode::Mode::PostProcessing && !hasE11Handoff,
 		mode == PostProcessingMode::Mode::Effects11 ?
 			T("common.settings_managed_by_enb", "This setting is managed by Effects 11.") :
@@ -528,6 +572,7 @@ void PostProcessing::ClearShaderCache()
 
 void PostProcessing::SetupResources()
 {
+	reference.Clear();
 	colorTargets.clear();
 	colorTargetLastUse.clear();
 	colorTargetRetry.clear();
@@ -564,6 +609,12 @@ void PostProcessing::SetupResources()
 
 void PostProcessing::Reset()
 {
+	if (reference.Active()) {
+		if (referenceInvalidated.load(std::memory_order_relaxed) || !CanCompareReference())
+			reference.Clear();
+		else
+			reference.EndFrame(globals::state->frameCount);
+	}
 	skipVanillaDoF = false;
 	skipVanillaBloom = false;
 
@@ -1044,6 +1095,17 @@ std::optional<RE::RENDER_TARGET> PostProcessing::PreProcess(RE::RENDER_TARGET a_
 		return sceneTarget;
 
 	CopyToRenderTarget(*mainCopy);
+	// All temporal passes have already consumed the live scene. Only the committed
+	// game output and its alternate receive the wipe, never a pipeline history.
+	if (reference.Active() && !globals::state->permutationData.RenderToUI) {
+		const auto scale = Util::ConvertToDynamic({ 1.f, 1.f });
+		if (sceneOutput || runHybridPostPass || scale.x != 1.f || scale.y != 1.f ||
+			referenceInvalidated.load(std::memory_order_relaxed) || !CanCompareReference()) {
+			reference.Clear();
+		} else {
+			reference.Apply(globals::d3d::context, gameTexMain.texture, globals::state->frameCount);
+		}
+	}
 	CopyToRenderTarget(*alternateCopy);
 
 	if (borderDrawn && upscaling.ShouldUseFrameGenerationThisFrame() && !globals::state->permutationData.RenderToUI)
