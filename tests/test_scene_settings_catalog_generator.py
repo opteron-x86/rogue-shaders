@@ -1501,7 +1501,7 @@ class SceneSettingsCatalogGeneratorTests(unittest.TestCase):
         policy = (REPO_ROOT / "src/CSEditor/SceneManager/SceneSettingsPolicy.h").read_text(encoding="utf-8")
         common = {"GIStrength", "GISaturation", "AOPower", "SpecularStrength"}
         for group, controls in (
-            ("kLocationFeatureWhitelist", common | {"InteriorFallbackWeight"}),
+            ("kLocationFeatureWhitelist", common | {"InteriorFallbackWeight", "InteriorCacheWeight"}),
             ("kTimeOfDayFeatureWhitelist", common | {"SkyRadianceWeight", "SkylightingWeight", "WorldProxyWeight"}),
         ):
             rows = policy.split(group, 1)[1].split("};", 1)[0]
@@ -1585,8 +1585,14 @@ class SceneSettingsCatalogGeneratorTests(unittest.TestCase):
 
         allowed = paths("kTimeOfDayFeatureWhitelist")
         blocked = paths("kSettingBlacklist")
-        self.assertEqual([p for p in allowed if p[0] == "LinearLighting"],
-                         [["LinearLighting", "directionalLightMult"], ["LinearLighting", "weatherFogDistance"]])
+        # Lumina still drives just two controls. The shared policy also permits the native pack's
+        # additional lighting controls, including rolloff for authored timelines.
+        self.assertCountEqual([p for p in controls.values() if p[0] == "LinearLighting"],
+                              [["LinearLighting", "directionalLightMult"], ["LinearLighting", "weatherFogDistance"]])
+        linear = {"ambientMult", "directionalLightMult", "directionalSaturation", "ambientSaturation",
+                  "weatherFogDistance", "weatherFogFalloff", "volumetricLightMult", "volumetricLightRolloff"}
+        self.assertCountEqual([p for p in allowed if p[0] == "LinearLighting"],
+                              [["LinearLighting", name] for name in linear])
 
         def validate(address, value, weather=True):
             if weather:
@@ -1599,6 +1605,11 @@ class SceneSettingsCatalogGeneratorTests(unittest.TestCase):
             self.assertTrue(math.isfinite(value))
             self.assertLessEqual(entry["minimum"], value)
             self.assertLessEqual(value, entry["maximum"])
+
+        native = read(packs / "Rogue Native/Baseline/LinearLighting.json")
+        for name in linear:
+            with self.subTest(linear=name):
+                validate(["LinearLighting", name], native[name])
 
         for family, group in manifest["families"].items():
             old = original["families"][family]
@@ -1637,16 +1648,22 @@ class SceneSettingsCatalogGeneratorTests(unittest.TestCase):
         GENERATOR.validate_entries(self.entries, *CMAKE_CATALOG_FLOORS, FEATURE_FLOORS)
 
     def test_catalog_validation_rejects_a_feature_losing_part_of_its_bindings(self):
-        # The totals hold when one binding goes, so only the per-feature floor sees it.
-        # A scalar, so the aggregate completeness check cannot be what rejects it.
-        dropped = next(
-            entry for entry in self.entries
-            if entry["feature"] == "PostProcessing" and CONTROLLABLE_FLAG in entry.get("flags", "") and
-            int(entry.get("aggregateCount", 0)) <= 1)
-        survivors = [entry for entry in self.entries if entry is not dropped]
-        GENERATOR.validate_entries(survivors, *CMAKE_CATALOG_FLOORS)
-        with self.assertRaises(ValueError):
-            GENERATOR.validate_entries(survivors, *CMAKE_CATALOG_FLOORS, FEATURE_FLOORS)
+        # Lose one known scalar per feature. The totals and aggregate completeness still hold,
+        # so only the per-feature floor can catch each missing control.
+        for feature, path, key in (
+            ("PostProcessing", "Histogram Auto Exposure/settings", "HighlightSuppression"),
+            ("LightLimitFix", "", "NativeWindowIntensity"),
+            ("LinearLighting", "", "ambientSaturation"),
+            ("RadianceCascadesGI", "", "InteriorCacheWeight"),
+        ):
+            with self.subTest(feature=feature, setting=key):
+                dropped = self.entries_by_id[(feature, path, key)]
+                self.assertIn(CONTROLLABLE_FLAG, dropped["flags"])
+                self.assertLessEqual(dropped["aggregateCount"], 1)
+                survivors = [entry for entry in self.entries if entry is not dropped]
+                GENERATOR.validate_entries(survivors, *CMAKE_CATALOG_FLOORS)
+                with self.assertRaisesRegex(ValueError, rf"{feature} has .*expected at least {FEATURE_FLOORS[feature]}"):
+                    GENERATOR.validate_entries(survivors, *CMAKE_CATALOG_FLOORS, FEATURE_FLOORS)
 
     def test_catalog_validation_rejects_lost_scene_bindings(self):
         # Persisted-but-hidden entries alone must not satisfy the gate.

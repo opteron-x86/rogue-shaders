@@ -17,6 +17,7 @@
 #include "SceneSettingsUI.h"
 #include "Utils/Game.h"
 #include "Utils/UI.h"
+#include "Utils/WeatherContext.h"
 
 #define I18N_KEY_PREFIX "cs_editor."
 
@@ -284,10 +285,22 @@ namespace
 		for (const auto& featureShortName : SceneSettingsManager::GetLocationRelevantFeatureNames()) {
 			for (const auto& winner : manager.GetWinningContexts(featureShortName)) {
 				auto& row = summary[static_cast<size_t>(LayerOf(winner.context.type))];
+				// A pack can light a place the author has never added to their own
+				// list. Show the supplier but leave the link on the Locations list.
+				if (row.contextName.empty())
+					row.contextName = manager.GetSceneContextDisplayName(winner.context);
 				if (row.featureShortName.empty())
 					row.featureShortName = featureShortName;
 				row.settings += winner.settings;
 			}
+		}
+		auto& place = summary[static_cast<size_t>(Layer::Location)];
+		if (const auto room = manager.GetRoomProfileName(WeatherContext::Get().cell); place.settings && !room.empty())
+			place.contextName = std::format("{} / {}", room, place.contextName);
+		auto& weather = summary[static_cast<size_t>(Layer::Weather)];
+		if (weather.context && weather.settings) {
+			if (const auto family = manager.GetWeatherFamilyName(weather.context->weatherId); !family.empty())
+				weather.contextName = std::format("{} / {}", family, weather.contextName);
 		}
 		return summary;
 	}
@@ -306,9 +319,11 @@ namespace
 		ImGui::TableNextColumn();
 		if (layer == Layer::Base)
 			Util::Text::Secondary("%s", T(TKEY("summary_base"), "Each feature's own settings"));
-		else if (row.context)
+		else if (!row.contextName.empty()) {
 			ImGui::TextUnformatted(row.contextName.c_str());
-		else
+			if (ImGui::CalcTextSize(row.contextName.c_str()).x > ImGui::GetContentRegionAvail().x)
+				Util::AddTooltip(row.contextName.c_str());
+		} else
 			Util::Text::Disabled("%s", T(TKEY("summary_none"), "Nothing applies here"));
 
 		ImGui::TableNextColumn();

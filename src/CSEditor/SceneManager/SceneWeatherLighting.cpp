@@ -4,6 +4,7 @@
 
 #include "SceneSettingsInternal.h"
 #include "Utils/Form.h"
+#include "Utils/NativeDaylight.h"
 #include "Utils/UI.h"
 
 using namespace SceneSettingsInternal;
@@ -32,9 +33,13 @@ void SceneSettingsManager::DrawWeatherLighting()
 	};
 	bool selectLive = false;
 	if (mapped) {
-		selectLive = ImGui::Button(T("feature.scene_manager.weather_select_live", "Select current weather"));
+		selectLive = Util::Button(T("feature.scene_manager.weather_select_live", "Select current weather"));
 		ImGui::SameLine();
 		ImGui::TextWrapped("%s", label(current).c_str());
+	} else if (const auto profile = GetRoomProfileName(WeatherContext::Get().cell); !profile.empty()) {
+		ImGui::Text("%s   %.*s", T("feature.scene_manager.room_profile", "Room profile"), static_cast<int>(profile.size()), profile.data());
+		Util::Text::WrappedDisabled("%s", T("feature.scene_manager.room_profile_hint",
+			"The cell profile controls the room. Tagged windows respond to time and the last outdoor sky. Inspect individual lights in Light Limit Fix."));
 	} else {
 		ImGui::TextDisabled("%s", WeatherContext::Get().interior ?
 									  T("feature.scene_manager.weather_room", "Interior settings apply here. No window weather is active.") :
@@ -88,6 +93,16 @@ void SceneSettingsManager::DrawWeatherLighting()
 		ImGui::EndCombo();
 	}
 	ImGui::SliderFloat(T("feature.scene_manager.weather_blend", "Incoming weight"), &percent, 0.f, 100.f, "%.0f%%", ImGuiSliderFlags_AlwaysClamp);
+
+	const auto fromWindow = GetWindowTransmission(outgoing);
+	const auto toWindow = GetWindowTransmission(incoming);
+	if (fromWindow && toWindow) {
+		const auto color = WeatherContext::Native::Mix(*fromWindow, *toWindow, percent * 0.01f);
+		ImGui::TextDisabled("%s   RGB %.2f / %.2f / %.2f", T("feature.scene_manager.window_transmission", "Window transmission"),
+			color[0], color[1], color[2]);
+		Util::AddTooltip(T("feature.scene_manager.window_transmission_hint",
+			"Linear multipliers for glass and window light in the preview weather. Daylight intensity follows the local sunrise and sunset separately."));
+	}
 
 	SceneContextId context{ .type = SceneContextType::Weather, .weatherId = incoming };
 	if (IsSceneTimeOfDayEnabled(context))

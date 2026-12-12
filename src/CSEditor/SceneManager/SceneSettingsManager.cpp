@@ -1084,6 +1084,14 @@ void SceneSettingsManager::ReloadOverwrites()
 	});
 	for (auto& [configKey, config] : locationSceneConfigs)
 		dropSceneOverwrites(config);
+	std::erase_if(locationSceneConfigs, [](const auto& item) {
+		const auto& config = item.second;
+		return config.roomDefaults && !config.userAuthored && config.entries.empty() && !config.userTimeOfDayEnabled.has_value();
+	});
+	for (auto& [key, config] : locationSceneConfigs) {
+		config.roomDefaults.reset();
+		config.roomPeriodsAdded = false;
+	}
 
 	DiscoverOverwrites(SceneType::InteriorOnly);
 	DiscoverOverwrites(SceneType::TimeOfDay);

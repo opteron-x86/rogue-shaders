@@ -3,6 +3,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <map>
@@ -52,6 +53,7 @@ namespace WeatherFamilies
 		std::string name;
 		Profile exterior;
 		Profile window;
+		std::optional<std::array<float, 3>> windowTransmission;
 		std::vector<Target> targets;
 	};
 
@@ -178,9 +180,16 @@ namespace WeatherFamilies
 		for (const auto& [name, group] : groups.items()) {
 			Check(!name.empty() && group.is_object(), "Invalid weather family");
 			for (const auto& [key, value] : group.items())
-				Check(key == "forms" || key == "exterior" || key == "window", "Unknown family key " + key);
+				Check(key == "forms" || key == "exterior" || key == "window" ||
+					(version == 2 && key == "windowTransmission"), "Unknown family key " + key);
 			Family family;
 			family.name = name;
+			if (auto transmission = group.find("windowTransmission"); transmission != group.end()) {
+				Check(transmission->is_array() && transmission->size() == 3, "Expected an RGB triplet in " + name);
+				for (const auto& c : *transmission)
+					Check(c.is_number() && c >= 0.f && c <= 2.f, "Invalid window transmission in " + name);
+				family.windowTransmission = transmission->get<std::array<float, 3>>();
+			}
 			family.exterior = ReadProfile(group.at("exterior"), names, plan);
 			if (group.contains("window"))
 				family.window = ReadProfile(group.at("window"), names, plan);

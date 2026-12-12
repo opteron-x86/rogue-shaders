@@ -2,6 +2,7 @@
 
 #include "SaveManager.h"
 #include "SceneSettingsInternal.h"
+#include "SceneSettingsUndo.h"
 #include "Utils/FileSystem.h"
 
 #include <cmath>
@@ -260,30 +261,59 @@ SceneSettingsManager::UserSettingsSnapshot SceneSettingsManager::CaptureUserSett
 {
 	if (!userSettingsDocumentLoaded)
 		LoadAllUserSettings();
-	const bool weatherLoaded = TryEnsureWeatherDataLoaded();
-	const bool locationLoaded = TryEnsureLocationDataLoaded();
-	return {
-		.entries = entries,
-		.weatherSceneConfigs = weatherSceneConfigs,
-		.locationSceneConfigs = locationSceneConfigs,
-		.userTransitionControls = userTransitionControls,
-		.document = BuildUserSettingsDocument(weatherLoaded, locationLoaded),
-	};
+	UserSettingsSnapshot snapshot;
+	snapshot.weatherLoaded = TryEnsureWeatherDataLoaded();
+	snapshot.locationLoaded = TryEnsureLocationDataLoaded();
+	snapshot.document = BuildUserSettingsDocument(snapshot.weatherLoaded, snapshot.locationLoaded);
+	snapshot.userTransitionControls = userTransitionControls;
+	snapshot.unresolvedUserEntries = unresolvedUserEntries;
+
+	for (const auto& [type, source] : entries)
+		snapshot.entries[type] = SceneSettingsUndo::CaptureEntries(source);
+	if (snapshot.weatherLoaded) {
+		snapshot.unresolvedWeatherUserSettings = unresolvedWeatherUserSettings;
+		snapshot.weatherSceneConfigs = SceneSettingsUndo::CaptureTargets(weatherSceneConfigs);
+	}
+	if (snapshot.locationLoaded) {
+		snapshot.unresolvedLocationUserSettings = unresolvedLocationUserSettings;
+		snapshot.locationTransitionModified = locationTransitionModified;
+		snapshot.locationSceneConfigs = SceneSettingsUndo::CaptureTargets(locationSceneConfigs);
+	}
+	return snapshot;
 }
 
 void SceneSettingsManager::RestoreUserSettings(const UserSettingsSnapshot& snapshot)
 {
-	entries = snapshot.entries;
-	weatherSceneConfigs = snapshot.weatherSceneConfigs;
-	locationSceneConfigs = snapshot.locationSceneConfigs;
-	userTransitionControls = snapshot.userTransitionControls;
+	// Keep the current preset in place, including exact-file overrides and any
+	// lazily expanded room periods. Its defaults may differ from the edited pack.
+	for (auto& [type, source] : entries)
+		EraseUserEntries(source);
+	for (const auto& [type, edits] : snapshot.entries) {
+		auto& source = entries[type];
+		source.insert(source.end(), edits.begin(), edits.end());
+	}
+	unresolvedUserEntries = snapshot.unresolvedUserEntries;
+	// Undoing an unrelated setting must not replace a malformed section with an empty one.
+	interiorUserSettingsModified = ShouldSerializeUserSection(snapshot.document, "interiorOnly", false, false);
+	timeOfDayUserSettingsModified = ShouldSerializeUserSection(snapshot.document, "timeOfDay", false, false);
+	if (snapshot.weatherLoaded) {
+		SceneSettingsUndo::RestoreTargets(weatherSceneConfigs, snapshot.weatherSceneConfigs,
+			[this](RE::FormID id, const WeatherSceneConfig&) { return weatherFamilies.contains(id); });
+		unresolvedWeatherUserSettings = snapshot.unresolvedWeatherUserSettings;
+		weatherUserSettingsModified = ShouldSerializeUserSection(snapshot.document, "weather", true, false);
+	}
+	if (snapshot.locationLoaded) {
+		SceneSettingsUndo::RestoreTargets(locationSceneConfigs, snapshot.locationSceneConfigs,
+			[](const std::string&, const LocationSceneConfig& config) { return config.roomDefaults != nullptr; });
+		unresolvedLocationUserSettings = snapshot.unresolvedLocationUserSettings;
+		locationUserSettingsModified = ShouldSerializeUserSection(snapshot.document, "location", true, false);
+		locationTransitionModified = snapshot.locationTransitionModified;
+	}
+	for (size_t index = 0; index < kTransitionControlCount; ++index)
+		if (snapshot.locationLoaded || IsRootTransitionControl(index))
+			userTransitionControls[index] = snapshot.userTransitionControls[index];
+	RefreshTimeOfDayModes();
 	RefreshTransitionControls();
-	// Every section may differ from the document now, so each is written over rather than kept.
-	interiorUserSettingsModified = true;
-	timeOfDayUserSettingsModified = true;
-	weatherUserSettingsModified = true;
-	locationUserSettingsModified = true;
-	locationTransitionModified = true;
 	BumpEntryPresentationRevision();
 	CommitSceneSettingChanges();
 }

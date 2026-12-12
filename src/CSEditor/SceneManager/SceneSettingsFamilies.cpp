@@ -1,5 +1,6 @@
 #include "SceneSettingsManager.h"
 
+#include "RoomProfiles.h"
 #include "SceneSettingsInternal.h"
 #include "SceneSettingsOverwrites.h"
 #include "Utils/Form.h"
@@ -7,6 +8,19 @@
 
 using namespace SceneSettingsInternal;
 using namespace SceneSettingsOverwrites;
+
+std::optional<std::array<float, 3>> SceneSettingsManager::GetWindowTransmission(RE::FormID id) const
+{
+	const auto found = weatherFamilies.find(id);
+	return found != weatherFamilies.end() ? found->second.windowTransmission : std::nullopt;
+}
+
+std::string_view SceneSettingsManager::GetWeatherFamilyName(RE::FormID id) const
+{
+	if (const auto it = weatherFamilies.find(id); it != weatherFamilies.end())
+		return it->second.name;
+	return {};
+}
 
 void SceneSettingsManager::DiscoverWeatherFamilies(const std::filesystem::path& file)
 {
@@ -107,7 +121,7 @@ void SceneSettingsManager::DiscoverWeatherFamilies(const std::filesystem::path& 
 						}
 					}
 				}
-				weatherFamilies.emplace(id, WeatherFamily{ family.name, peer });
+				weatherFamilies.emplace(id, WeatherFamily{ family.name, peer, family.windowTransmission });
 				windows += peer != 0;
 			}
 		}
@@ -115,5 +129,110 @@ void SceneSettingsManager::DiscoverWeatherFamilies(const std::filesystem::path& 
 			plan.families.size(), weatherFamilies.size() - windows, windows);
 	} catch (const std::exception& e) {
 		logger::warn("[SceneSettings] Skipping Weather/Families.json. {}", e.what());
+	}
+}
+
+std::string_view SceneSettingsManager::GetRoomProfileName(RE::FormID id) const
+{
+	if (const auto it = roomProfileNames.find(id); locationDataLoaded && it != roomProfileNames.end())
+		return it->second;
+	return {};
+}
+
+void SceneSettingsManager::LocationSceneConfig::RefreshLocationMode()
+{
+	RefreshTimeOfDayMode();
+	if (!roomDefaults)
+		return;
+	// An older user document can predate the explicit timeline switch. Room
+	// defaults are available in both modes, so the user's own entries decide.
+	if (!userTimeOfDayEnabled.has_value())
+		timeOfDayEnabled = WeatherFamilies::InferPeriodMode(entries, EntrySource::User, TimeOfDayPeriod::Count)
+		                       .value_or(timeOfDayEnabled);
+	if (!timeOfDayEnabled || roomPeriodsAdded)
+		return;
+	for (const auto& entry : *roomDefaults) {
+		auto copy = entry;
+		for (auto period : kPeriods) {
+			copy.period = period;
+			if (!HasOverwriteEntryForPeriod(entries, copy))
+				entries.push_back(copy);
+		}
+	}
+	roomPeriodsAdded = true;
+}
+
+void SceneSettingsManager::DiscoverRoomProfiles(const std::filesystem::path& file)
+{
+	json data;
+	auto* handler = RE::TESDataHandler::GetSingleton();
+	if (!handler || !ReadBoundedSceneJson(file, data)) {
+		logger::warn("[SceneSettings] Cannot read Locations/Rooms.json");
+		return;
+	}
+	try {
+		const auto resolve = [handler](const std::string& key) -> RE::FormID {
+			const auto [local, plugin] = Util::ParseSpid(key);
+			if (!local || local > 0xFFFFFF || plugin.empty())
+				throw std::invalid_argument("Invalid cell key " + key);
+			const auto* mod = handler->LookupModByName(plugin);
+			if (!mod || mod->compileIndex == 0xFF)
+				return 0;
+			if (mod->IsLight() && local > 0xFFF)
+				throw std::invalid_argument("Out-of-range light plugin cell " + key);
+			const auto* cell = handler->LookupForm<RE::TESObjectCELL>(local, plugin);
+			// A location can cover an inn AND the surrounding exterior. Bind only to its actual room.
+			if (!cell || !cell->IsInteriorCell() || cell->cellFlags.any(RE::TESObjectCELL::Flag::kUseSkyLighting)) {
+				logger::warn("[SceneSettings] Skipping absent, exterior or sky-lit room '{}'", key);
+				return 0;
+			}
+			return cell->GetFormID();
+		};
+		const auto profiles = RoomProfiles::Compile(data, resolve);
+		FeatureSettingsCache cache;
+		std::vector<std::vector<SettingEntry>> pending;
+		for (const auto& profile : profiles) {
+			auto& entries = pending.emplace_back();
+			if (profile.cells.empty())
+				continue;
+			for (const auto& [feature, values] : profile.settings.items()) {
+				auto document = values;
+				document["_feature"] = feature;
+				if (!ParseOverwriteFileEntries(document, file, SceneType::Location, true, entries, &cache))
+					throw std::invalid_argument("Invalid scene settings for " + feature + " in " + profile.name);
+			}
+			if (entries.size() != profile.count)
+				throw std::invalid_argument("Unresolved settings in " + profile.name);
+			for (auto& entry : entries) {
+				const auto* setting = FindAllowedCatalogSetting(entry.featureShortName, entry.settingPath, entry.settingKey, true);
+				if (!setting || ClampCatalogNumericValue(*setting, entry.value))
+					throw std::invalid_argument("Out-of-range room setting " + GetSettingLogName(entry.featureShortName, entry.settingPath, entry.settingKey));
+			}
+		}
+
+		// Reuse the existing cell layer so leaving a room restores the preceding grade, the user's
+		// cell edits win, and the normal editor can show exactly which values were applied.
+		roomProfileSource = file;
+		for (size_t i = 0; i < profiles.size(); ++i) {
+			const auto defaults = std::make_shared<const std::vector<SettingEntry>>(std::move(pending[i]));
+			for (const auto id : profiles[i].cells) {
+				auto& config = GetLocationConfigMut(LocationTargetType::Cell, Util::FormIdToSpid(id));
+				if (config.name.empty())
+					config.name = Util::GetFormDisplayName(id);
+				if (!config.overwriteTimeOfDayEnabled.has_value())
+					config.overwriteTimeOfDayEnabled = WeatherFamilies::InferPeriodMode(
+						config.entries, EntrySource::Overwrite, TimeOfDayPeriod::Count).value_or(false);
+				config.roomDefaults = defaults;
+				for (const auto& entry : *defaults)
+					if (!HasOverwriteEntryForPeriod(config.entries, entry))
+						config.entries.push_back(entry);
+				roomProfileNames.emplace(id, profiles[i].name);
+			}
+		}
+		if (!roomProfileNames.empty())
+			BumpEntryPresentationRevision();
+		logger::info("[SceneSettings] Loaded {} room profiles for {} interior cells", profiles.size(), roomProfileNames.size());
+	} catch (const std::exception& e) {
+		logger::warn("[SceneSettings] Skipping Locations/Rooms.json. {}", e.what());
 	}
 }

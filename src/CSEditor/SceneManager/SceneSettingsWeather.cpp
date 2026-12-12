@@ -153,23 +153,24 @@ void SceneSettingsManager::SetSceneTimeOfDayEnabled(const SceneContextId& contex
 	if (IsSceneTimeOfDayEnabled(context) == enabled)
 		return;
 
-	PeriodicSceneConfig* config = nullptr;
 	if (context.type == SceneContextType::Weather && context.weatherId && TryEnsureWeatherDataLoaded()) {
 		PrepareWeatherUserSettingsMutation(context.weatherId, false);
-		config = &GetWeatherConfigMut(context.weatherId);
+		auto& config = GetWeatherConfigMut(context.weatherId);
+		config.userTimeOfDayEnabled = enabled;
+		config.timeOfDayEnabled = enabled;
 	} else if (context.type == SceneContextType::Location && !context.locationFormKey.empty() &&
 			   TryEnsureLocationDataLoaded()) {
 		PrepareLocationUserSettingsMutation(context.locationType, context.locationFormKey, false);
 		const auto& existing = GetLocationConfig(context.locationType, context.locationFormKey);
 		const auto name = existing.name;
 		const auto cocCode = existing.cocCode;
-		config = &EnsureAuthoredLocationConfig(context.locationType, context.locationFormKey, name, cocCode);
-	}
-	if (!config)
+		auto& location = EnsureAuthoredLocationConfig(context.locationType, context.locationFormKey, name, cocCode);
+		location.userTimeOfDayEnabled = enabled;
+		location.RefreshLocationMode();
+	} else {
 		return;
+	}
 
-	config->userTimeOfDayEnabled = enabled;
-	config->timeOfDayEnabled = enabled;
 	// The mode picks which saved set resolves, so it changes live values like an entry edit would.
 	activeEntryCacheDirty = true;
 	BumpEntryPresentationRevision();
@@ -188,5 +189,5 @@ void SceneSettingsManager::RefreshTimeOfDayModes()
 			                              .value_or(config.timeOfDayEnabled);
 	}
 	for (auto& [configKey, config] : locationSceneConfigs)
-		config.RefreshTimeOfDayMode();
+		config.RefreshLocationMode();
 }

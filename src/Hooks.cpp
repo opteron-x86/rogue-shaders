@@ -407,13 +407,28 @@ namespace WeatherExtensions
 			if (!sky)
 				return;
 			static WeatherFog::Distances fog;
+			static WeatherFog::Falloff curve;
 			fog.Restore(sky, sky->fogNear, sky->fogFar);
+			curve.Restore(sky, sky->fogPower);
 			func(sky, a_delta);
-			if (sky->currentWeather && sky->mode.get() == RE::Sky::Mode::kFull) {
-				const float scale = globals::features::linearLighting.WeatherFogDistance(sky->currentWeather->GetFormID());
-				if (scale != 1.0f && !globals::state->IsFullScreenMenuOpen() && !Util::IsInterior() &&
-					!globals::features::effects11.IsActive())
+			const auto settings = globals::features::linearLighting.GetWeatherFog();
+			if (settings.cell && sky->mode.get() != RE::Sky::Mode::kFull && Util::IsInterior() &&
+				!globals::state->IsFullScreenMenuOpen() && !globals::features::effects11.IsActive()) {
+				auto* player = RE::PlayerCharacter::GetSingleton();
+				auto* cell = player ? player->GetParentCell() : nullptr;
+				if (cell && settings.MatchesRoom(cell->GetFormID())) {
+					fog.Apply(sky, sky->fogNear, sky->fogFar, settings.scale);
+					curve.Apply(sky, sky->fogPower, settings.falloff);
+				}
+			} else if (settings.weather && sky->currentWeather && sky->mode.get() == RE::Sky::Mode::kFull) {
+				const auto weather = sky->currentWeather->GetFormID();
+				const float scale = settings.ForWeather(weather);
+				const float falloff = settings.FalloffForWeather(weather);
+				if ((scale != 1.0f || falloff != 1.0f) && !globals::state->IsFullScreenMenuOpen() && !Util::IsInterior() &&
+					!globals::features::effects11.IsActive()) {
 					fog.Apply(sky, sky->fogNear, sky->fogFar, scale);
+					curve.Apply(sky, sky->fogPower, falloff);
+				}
 			}
 			// Moonlight colours feed Effects11's grading; the dim must follow it, as its colour filter lifts zero
 			globals::features::skySync.ApplyMoonlightColors(sky);

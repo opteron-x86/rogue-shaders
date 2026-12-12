@@ -58,9 +58,10 @@ struct LightPicker
 	/** @brief Formats a FormID + owner plugin into an LP filter-list entry string ("0x{relativeID}~Plugin.esp"). */
 	static std::string FormatFormEntry(RE::FormID formId, std::string_view ownerPlugin);
 
-private:
 	/** @brief Finds the world NiCamera among the player camera root's children, or nullptr. */
 	static RE::NiCamera* GetPlayerNiCamera();
+
+private:
 	/** @brief Raycasts through the cursor and resolves the collision mesh/ref under it. */
 	static PickedMesh ResolveUnderCursor(bool logResult = true);
 	/** @brief Resolves the on-screen ref nearest the cursor (effect-mesh pick), skipping collision-reachable ones. */

@@ -286,7 +286,8 @@ namespace SharedData
 		float fireEffectCurve;
 		float diffuseCurve;
 		float diffuseWhiteReflectance;
-		float2 pad;
+		float volumetricLightMult;
+		float volumetricLightRolloff;
 	};
 
 	struct ENBSettings

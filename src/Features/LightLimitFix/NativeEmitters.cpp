@@ -1,0 +1,805 @@
+#include "AreaLightCommon.h"
+#include "NativeOverrideFile.h"
+
+#include "Features/Effects11.h"
+#include "Features/LinearLighting.h"
+#include "State.h"
+#include "Utils/ColorSpace.h"
+#include "Utils/FileSystem.h"
+#include "Utils/Form.h"
+#include "Utils/WeatherContext.h"
+
+#include <RE/B/BSMultiBoundAABB.h>
+#include <RE/B/BSMultiBoundOBB.h>
+#include <RE/B/BSMultiBoundRoom.h>
+#include <RE/B/BSPortalGraph.h>
+
+RE::NiNode* GetParentRoomNode(RE::NiAVObject* object);
+
+namespace
+{
+	using LLFArea::CanonicalKey;
+	using LLFArea::ContainsAnySubstring;
+	using LLFArea::NormalizeLower;
+	using LLFArea::SanitizeFloat;
+	using NativeRoom = LightLimitFix::NativeRoom;
+	using NativeEmitter = LightLimitFix::NativeEmitter;
+	using NativeOverrides = LightLimitFix::NativeOverrides;
+
+	std::filesystem::path OverridePath()
+	{
+		return Util::PathHelpers::GetUserSettingsRoot() / "NativeEmitters.json";
+	}
+
+	bool ValidOffset(RE::NiPoint3 a_offset)
+	{
+		return std::isfinite(a_offset.x) && std::isfinite(a_offset.y) && std::isfinite(a_offset.z) &&
+		       std::abs(a_offset.x) <= 1024.0f && std::abs(a_offset.y) <= 1024.0f && std::abs(a_offset.z) <= 1024.0f;
+	}
+
+	// Do not require LookupByID to succeed. An override can refer to a different, currently unloaded cell.
+	RE::FormID ResolveKey(const std::string& a_key)
+	{
+		auto* handler = RE::TESDataHandler::GetSingleton();
+		if (!handler)
+			return 0;
+		const auto id = Util::ParseSpid(a_key);
+		const auto* plugin = handler->LookupModByName(id.pluginName);
+		if (!plugin || (plugin->IsLight() && id.localFormId > 0xFFFu))
+			return 0;
+		return handler->LookupFormID(id.localFormId, id.pluginName);
+	}
+
+	bool ReadUserOverrides(NativeOverrides& a_out)
+	{
+		const auto path = OverridePath();
+		std::error_code ec;
+		if (!std::filesystem::exists(path, ec))
+			return !ec;
+		const auto doc = Util::FileHelpers::ReadJsonObject(path, "native light overrides", NativeOverrideFile::MaxBytes);
+		if (!doc || !doc->contains("overrides") || !doc->at("overrides").is_object() ||
+			(doc->contains("version") && doc->at("version") != 1))
+			return false;
+		NativeOverrides parsed;
+		for (const auto& [key, value] : doc->at("overrides").items()) {
+			const auto size = parsed.size();
+			if (!LLFArea::ReadOverride(parsed, key, value) || parsed.size() == size)
+				return false;
+		}
+		a_out = std::move(parsed);
+		return true;
+	}
+}
+
+std::string LLFArea::CanonicalKey(const std::string& a_key)
+{
+	const auto id = Util::ParseSpid(a_key);
+	if (!id.localFormId || id.localFormId > 0xFFFFFFu || id.pluginName.empty() ||
+		id.pluginName.find_first_of("/\\:*?\"<>|") != std::string::npos)
+		return {};
+	return Util::FormatSpid(id.localFormId, NormalizeLower(id.pluginName));
+}
+
+bool LLFArea::ReadOverride(LightLimitFix::NativeOverrides& a_out, const std::string& a_key, const json& a_value)
+{
+	const auto key = CanonicalKey(a_key);
+	if (key.empty() || !a_value.is_object() || (!a_value.contains("strength") && !a_value.contains("offset")))
+		return false;
+	LightLimitFix::NativeOverride value{};
+	if (auto it = a_value.find("strength"); it != a_value.end()) {
+		if (!it->is_number())
+			return false;
+		value.strength = it->get<float>();
+		if (!std::isfinite(value.strength) || value.strength < 0.0f || value.strength > 4.0f)
+			return false;
+	}
+	if (auto it = a_value.find("offset"); it != a_value.end()) {
+		if (!it->is_array() || it->size() != 3 || !std::ranges::all_of(*it, [](const auto& v) { return v.is_number(); }))
+			return false;
+		value.offset = { (*it)[0].get<float>(), (*it)[1].get<float>(), (*it)[2].get<float>() };
+		if (!ValidOffset(value.offset))
+			return false;
+	}
+	a_out.insert_or_assign(key, value);
+	return true;
+}
+
+bool LightLimitFix::SetNativeEmitterOverride(uint32_t a_refID, float a_strength, RE::NiPoint3 a_offset)
+{
+	if (!settings.EnableNativeEmitters || !nativeOverridesWritable || !std::isfinite(a_strength) ||
+		a_strength < 0.0f || a_strength > 4.0f || !ValidOffset(a_offset) || a_refID >= 0xFF000000u)
+		return false;
+	const auto key = CanonicalKey(Util::FormIdToSpid(a_refID));
+	if (key.empty() || ResolveKey(key) != a_refID)
+		return false;
+	const auto existing = nativeUserOverrides.find(key);
+	if (existing != nativeUserOverrides.end() && existing->second.strength == a_strength && existing->second.offset == a_offset)
+		return true;
+	const NativeOverride value{ a_strength, a_offset };
+	nativeUserOverrides.insert_or_assign(key, value);
+	nativeResolvedOverrides.insert_or_assign(a_refID, value);
+	nativeOverridesDirty = true;
+	// A brightness drag should not rescan every object or repeat plugin lookups. Moving or
+	// muting a fixture does require a fresh room, overlap and pane check on the next frame.
+	auto current = std::ranges::find(nativeEmitters, a_refID, &NativeEmitter::refID);
+	if (current != nativeEmitters.end() && current->offset == a_offset && (current->strength > 0.0f) == (a_strength > 0.0f))
+		current->strength = a_strength;
+	else
+		nativePlacementDirty = true;
+	return true;
+}
+
+bool LightLimitFix::ResetNativeEmitterOverride(uint32_t a_refID)
+{
+	if (!settings.EnableNativeEmitters || !nativeOverridesWritable || a_refID >= 0xFF000000u)
+		return false;
+	const auto key = CanonicalKey(Util::FormIdToSpid(a_refID));
+	if (key.empty() || ResolveKey(key) != a_refID)
+		return false;
+	if (!nativeUserOverrides.erase(key))
+		return true;
+	nativeOverridesDirty = true;
+	areaLightCatalogDirty = true;
+	return true;
+}
+
+bool LightLimitFix::SaveNativeEmitterOverrides()
+{
+	if (!settings.EnableNativeEmitters || !nativeOverridesLoaded || !nativeOverridesWritable)
+		return false;
+	json doc{ { "version", 1 }, { "overrides", json::object() } };
+	for (const auto& [key, value] : nativeUserOverrides) {
+		doc["overrides"][key] = {
+			{ "strength", value.strength },
+			{ "offset", { value.offset.x, value.offset.y, value.offset.z } }
+		};
+	}
+	const auto target = OverridePath();
+	auto temporary = target;
+	temporary += std::format(".{}.{}.tmp", ::GetCurrentProcessId(), ::GetCurrentThreadId());
+	if (const auto ec = NativeOverrideFile::Save(target, temporary, doc)) {
+		logger::error("[LLF] Could not save native light overrides '{}': {}", Util::PathHelpers::ToUtf8(target), ec.message());
+		return false;
+	}
+	nativeOverridesDirty = false;
+	return true;
+}
+
+void LightLimitFix::PrepareNativeCatalog(RE::FormID a_cellID, bool a_interior)
+{
+	if (!nativeOverridesLoaded) {
+		nativeOverridesWritable = ReadUserOverrides(nativeUserOverrides);
+		nativeOverridesLoaded = true;
+		if (!nativeOverridesWritable)
+			logger::warn("[LLF] Invalid native overrides. Save disabled to preserve {}", OverridePath().string());
+	}
+	nativeResolvedOverrides.clear();
+	const auto resolve = [&](const NativeOverrides& overrides) {
+		for (const auto& [key, value] : overrides) {
+			if (const auto id = ResolveKey(key))
+				nativeResolvedOverrides.insert_or_assign(id, value);
+		}
+	};
+	resolve(areaLightCatalog.nativeOverrides);
+	resolve(nativeUserOverrides);
+
+	areaLightBaseCache.clear();
+	nativeAnchors.clear();
+	nativeModelRules.clear();
+	const auto& rules = areaLightCatalog.nativeRules;
+	for (uint32_t i = 0; i < rules.size(); ++i) {
+		const auto& rule = rules[i];
+		if ((rule.scope == NativePolicy::Scope::Interior && !a_interior) ||
+			(rule.scope == NativePolicy::Scope::Exterior && a_interior))
+			continue;
+		if (!rule.matchCells.empty() && (!a_cellID || std::ranges::none_of(rule.matchCells, [&](const auto& key) { return ResolveKey(key) == a_cellID; })))
+			continue;
+		if (rule.matchRefs.empty())
+			nativeModelRules.push_back(i);
+		else {
+			for (const auto& key : rule.matchRefs) {
+				if (const auto id = ResolveKey(key)) {
+					auto [it, inserted] = nativeAnchors.emplace(id, i);
+					if (!inserted && rule.priority > rules[it->second].priority)
+						it->second = i;
+				}
+			}
+		}
+	}
+	// An explicitly scoped model can refine the generic catalog without global filename ordering tricks.
+	std::stable_sort(nativeModelRules.begin(), nativeModelRules.end(), [&](uint32_t a, uint32_t b) {
+		if (rules[a].matchCells.empty() != rules[b].matchCells.empty())
+			return !rules[a].matchCells.empty();
+		return rules[a].priority > rules[b].priority;
+	});
+}
+
+namespace
+{
+	// Keep plugin-owned materials and emittance sources in charge. The two supported FX records
+	// originate in Skyrim.esm. Update.esm supplies the official white-sunlight correction.
+	bool IsOfficial(const RE::TESForm& a_form)
+	{
+		const auto* file = a_form.GetFile();
+		if (!file)
+			return false;
+		const auto name = NormalizeLower(file->GetFilename());
+		return name == "skyrim.esm" || name == "update.esm" || name == "dawnguard.esm" ||
+		       name == "hearthfires.esm" || name == "dragonborn.esm";
+	}
+
+	bool IsStockSunlight(const RE::TESForm* a_region)
+	{
+		if (!a_region || a_region->GetFormType() != RE::FormType::Region || !IsOfficial(*a_region))
+			return false;
+		const auto weatherID = NativePolicy::StockWindowWeather(a_region->GetFormID());
+		if (!weatherID)
+			return false;
+		const auto* weather = RE::TESForm::LookupByID<RE::TESWeather>(weatherID);
+		return weather && IsOfficial(*weather);
+	}
+
+	float4 WindowDelta(float a_r, float a_g, float a_b)
+	{
+		float rgb[]{ NativePolicy::PaneTransmission(a_r), NativePolicy::PaneTransmission(a_g), NativePolicy::PaneTransmission(a_b) };
+		const auto& linear = globals::features::linearLighting;
+		if (linear.IsACEScgActive())
+			Util::ColorSpace::SRGBGamutToAP1(rgb);
+		else if (!linear.IsLinearLightingActive())
+			Util::ColorSpace::LinearToSRGB(rgb);
+		return { rgb[0] - 1.0f, rgb[1] - 1.0f, rgb[2] - 1.0f, 0.0f };
+	}
+
+	// Keep the node only in the stack-local scan. Deferred lighting receives a copy of the box.
+	struct RoomBox
+	{
+		RE::BSMultiBoundRoom* node;
+		NativeRoom room;
+	};
+
+	bool ReadBounds(RE::BSMultiBoundRoom& a_node, NativeRoom& a_room)
+	{
+		const auto& bound = a_node.GetRuntimeData().multiBound;
+		if (!bound || !bound->data)
+			return false;
+		auto* shape = bound->data.get();
+		const auto type = shape->GetType();
+		if (type != 1 && type != 2)
+			return false;
+		const auto* box = static_cast<RE::BSMultiBoundAABB*>(shape);
+		const float size[3]{ box->size.x, box->size.y, box->size.z };
+		for (float extent : size) {
+			if (!std::isfinite(extent) || extent < 4.0f || extent > 131072.0f)
+				return false;
+		}
+		a_room.center = box->center;
+		if (!std::isfinite(a_room.center.SqrLength()) || !shape->GetWithinPoint(a_room.center))
+			return false;
+		const RE::NiMatrix3 rotation = type == 2 ? static_cast<RE::BSMultiBoundOBB*>(shape)->rotation : RE::NiMatrix3{};
+		// Validate the transform against the engine's own containment test. This also handles
+		// transposed OBB bases and bounds expressed as full dimensions instead of half extents.
+		for (int transpose = 0; transpose < (type == 2 ? 2 : 1); ++transpose) {
+			for (float scale : { 1.0f, 0.5f }) {
+				bool valid = true;
+				for (int i = 0; i < 3; ++i) {
+					const auto& m = rotation.entry;
+					const auto axis = transpose ? RE::NiPoint3{ m[i][0], m[i][1], m[i][2] } : RE::NiPoint3{ m[0][i], m[1][i], m[2][i] };
+					const float extent = size[i] * scale;
+					if (!(std::abs(axis.SqrLength() - 1.0f) < 0.01f) ||
+						!shape->GetWithinPoint(a_room.center + axis * (0.98f * extent)) ||
+						shape->GetWithinPoint(a_room.center + axis * (1.02f * extent))) {
+						valid = false;
+						break;
+					}
+					a_room.axes[i] = axis * (1.0f / extent);
+				}
+				if (valid)
+					return true;
+			}
+		}
+		return false;
+	}
+
+	std::vector<RoomBox> GetRooms(LightLimitFix::NativeScanStats& a_stats)
+	{
+		std::vector<RoomBox> result;
+		const auto* sm = globals::game::smState;
+		auto* scene = sm ? sm->shadowSceneNode[0] : nullptr;
+		if (!scene)
+			return result;
+		if (const auto* graph = scene->GetRuntimeData().portalGraph) {
+			a_stats.roomNodes = graph->rooms.size();
+			result.reserve(graph->rooms.size());
+			for (const auto& node : graph->rooms) {
+				NativeRoom room{};
+				if (node && ReadBounds(*node, room)) {
+					room.id = static_cast<uint32_t>(result.size() + 1);
+					result.push_back({ node.get(), room });
+				}
+			}
+		}
+		a_stats.validBounds = static_cast<uint32_t>(result.size());
+		return result;
+	}
+
+	NativeRoom FindRoom(std::span<const RoomBox> a_rooms, RE::NiNode* a_parent, RE::NiPoint3 a_center)
+	{
+		// Usually the parent is authoritative. For a shared portal node or a translated anchor
+		// choose the box containing the fixture, preferring the point farthest from the edge.
+		const NativeRoom* best = nullptr;
+		float bestDistance = 1.01f;
+		for (const auto& [node, room] : a_rooms) {
+			const auto p = a_center - room.center;
+			const float distance = std::max({ std::abs(p.Dot(room.axes[0])), std::abs(p.Dot(room.axes[1])), std::abs(p.Dot(room.axes[2])) });
+			if (node == a_parent && distance < 1.1f)
+				return room;
+			if (distance < bestDistance) {
+				bestDistance = distance;
+				best = &room;
+			}
+		}
+		return best ? *best : NativeRoom{};
+	}
+
+	// The existing area-light scan already visits these statics. Store only a finite,
+	// emitter-facing plane from approved opaque architecture, never a live scene pointer.
+	struct StaticPanel
+	{
+		RE::FormID refID;
+		RE::NiPoint3 center;
+		RE::NiPoint3 n, u, v;
+		float thickness, halfU, halfV, opacity;
+		bool floor;
+	};
+
+	constexpr size_t MaxStaticPanels = 256;
+
+	void GatherPanel(std::vector<StaticPanel>& a_panels, RE::TESObjectREFR& a_ref, RE::TESBoundObject& a_base)
+	{
+		const auto* definition = NativePolicy::LookupPanel(a_base.GetFormID());
+		if (!definition || !IsOfficial(a_base) || !IsOfficial(a_ref))
+			return;
+		const auto* root = a_ref.Get3D();
+		if (!root || root->GetFlags().any(RE::NiAVObject::Flag::kHidden) || !(root->world.scale > 0.0f && root->world.scale <= 4.0f))
+			return;
+		const auto* model = a_base.As<RE::TESModel>();
+		if (!model || !model->GetModel())
+			return;
+		const auto path = NormalizeLower(model->GetModel(), true);
+		if (std::string_view(path).substr(path.find_last_of('\\') + 1) != definition->filename)
+			return;
+		const auto& lo = a_base.boundData.boundMin;
+		const auto& hi = a_base.boundData.boundMax;
+		const float halfScale = root->world.scale * 0.5f;
+		const float radii[]{ (hi.x - lo.x - 2.0f * definition->trimX) * halfScale, (hi.y - lo.y) * halfScale, (hi.z - lo.z) * halfScale };
+		const auto shortest = static_cast<int>(std::min_element(radii, radii + 3) - radii);
+		const int u = (shortest + 1) % 3, v = (shortest + 2) % 3;
+		if (radii[shortest] < 0.0f || radii[u] < 48.0f || radii[v] < 48.0f)
+			return;
+		const auto& rotation = root->world.rotate;
+		const RE::NiPoint3 local{ float(hi.x + lo.x), float(hi.y + lo.y), float(hi.z + lo.z) };
+		const auto center = root->world.translate + rotation * local * halfScale;
+		if (!std::isfinite(center.SqrLength()))
+			return;
+		const auto axis = [&](int i) { return RE::NiPoint3{ rotation.entry[0][i], rotation.entry[1][i], rotation.entry[2][i] }; };
+		a_panels.push_back({ a_ref.GetFormID(), center, axis(shortest), axis(u), axis(v), radii[shortest], radii[u], radii[v], definition->opacity, shortest == 2 });
+	}
+
+	bool ProjectPanel(NativeEmitter& a_light, std::span<const StaticPanel> a_panels)
+	{
+		if (a_light.room.id || a_light.merged || a_light.strength <= 0.0f || a_light.bulbTransmission <= 0.0f)
+			return false;
+		const StaticPanel* best = nullptr;
+		float score = 0.0f;
+		const auto& light = a_light.fixture;
+		for (const auto& p : a_panels) {
+			if (p.refID == a_light.refID)
+				continue;
+			const auto delta = p.center - a_light.center;
+			const auto candidate = NativePolicy::PanelScore(delta.Dot(p.n), delta.Dot(p.u), delta.Dot(p.v), p.thickness, p.halfU, p.halfV, light.maxDistance, p.floor);
+			if (candidate > score || (best && candidate == score && p.refID < best->refID)) {
+				best = &p;
+				score = candidate;
+			}
+		}
+		if (!best)
+			return false;
+		const auto delta = best->center - a_light.center;
+		const float distance = delta.Dot(best->n);
+		const auto n = best->n * (1.0f / distance);
+		// U and V are the coordinates of the ray-plane intersection multiplied by q.
+		// Inset the rectangle from the edge of the mesh to leave doorways and posts clear.
+		const auto u = (best->u - n * delta.Dot(best->u)) * (1.0f / (0.95f * best->halfU));
+		const auto v = (best->v - n * delta.Dot(best->v)) * (1.0f / (0.95f * best->halfV));
+		const float radius = light.boundingRadius - light.maxDistance;
+		const float width = std::clamp(radius / std::min(best->halfU, best->halfV), 0.04f, 0.32f);
+		a_light.panel[0] = { n.x, n.y, n.z, width };
+		a_light.panel[1] = { u.x, u.y, u.z, std::abs(distance) * 0.125f };
+		a_light.panel[2] = { v.x, v.y, v.z, best->opacity };
+		return true;
+	}
+
+	struct GameBulb
+	{
+		RE::NiPoint3 center;
+		float radius;
+		uint32_t room;
+	};
+
+	// Prefer placed lights to the frustum-dependent active light list. A camera turn must not
+	// change how much the mesh emitter contributes merely because the bulb went off screen.
+	void GatherBulb(std::vector<GameBulb>& a_bulbs, std::span<const RoomBox> a_rooms, RE::TESObjectREFR& a_ref, const RE::TESObjectLIGH& a_light)
+	{
+		if (!a_light.data.radius || a_light.fade <= 0.0f || a_light.CanBeCarried() ||
+			a_light.data.flags.any(RE::TES_LIGHT_FLAGS::kNegative, RE::TES_LIGHT_FLAGS::kOffByDefault))
+			return;
+		const auto pos = a_ref.GetPosition();
+		a_bulbs.push_back({ pos, static_cast<float>(a_light.data.radius), FindRoom(a_rooms, nullptr, pos).id });
+	}
+
+	void FilterFixtures(LightLimitFix& a_llf, std::span<const GameBulb> a_bulbs)
+	{
+		auto& emitters = a_llf.nativeEmitters;
+		const auto& rules = a_llf.areaLightCatalog.nativeRules;
+		a_llf.nativeRoomCount = a_llf.nativeMergedCount = a_llf.nativeBulbCount = 0;
+		// Selection is invariant to cell list order and camera motion. Anchors win over ambient mesh matches.
+		std::sort(emitters.begin(), emitters.end(), [&](const NativeEmitter& a, const NativeEmitter& b) {
+			const auto& lhs = rules[a.ruleIndex];
+			const auto& rhs = rules[b.ruleIndex];
+			if (lhs.matchRefs.empty() != rhs.matchRefs.empty())
+				return !lhs.matchRefs.empty();
+			return lhs.priority != rhs.priority ? lhs.priority > rhs.priority : a.refID < b.refID;
+		});
+		for (auto& emitter : emitters) {
+			a_llf.nativeRoomCount += emitter.room.id != 0;
+			const auto& rule = rules[emitter.ruleIndex];
+			const float fixtureRadius = emitter.fixture.boundingRadius - emitter.fixture.maxDistance;
+			for (const auto& bulb : a_bulbs) {
+				if (bulb.room && emitter.room.id && bulb.room != emitter.room.id)
+					continue;
+				const float distanceSq = bulb.center.GetSquaredDistance(emitter.center);
+				if (distanceSq < 72.0f * 72.0f)
+					emitter.bulbTransmission = std::min(emitter.bulbTransmission, NativePolicy::BulbTransmission(distanceSq, bulb.radius, fixtureRadius));
+			}
+			a_llf.nativeBulbCount += emitter.bulbTransmission < 1.0f;
+			for (const auto& prior : emitters) {
+				if (&prior == &emitter)
+					break;
+				if (prior.merged || (prior.room.id && emitter.room.id && prior.room.id != emitter.room.id))
+					continue;
+				const auto& winner = rules[prior.ruleIndex];
+				const float threshold = std::max(rule.mergeRadius, winner.mergeRadius);
+				if (prior.refID == emitter.refID ||
+					(prior.center.GetSquaredDistance(emitter.center) < threshold * threshold && winner.group == rule.group)) {
+					emitter.merged = true;
+					++a_llf.nativeMergedCount;
+					break;
+				}
+			}
+		}
+	}
+}
+
+bool LightLimitFix::TagNativePanes(RE::TESObjectREFR& a_ref, RE::NiAVObject& a_root)
+{
+	auto& stats = nativeScanStats;
+	++stats.windowRefs;
+	const bool official = IsOfficial(a_ref) && IsOfficial(*a_ref.GetBaseObject());
+	stats.officialRefs += official;
+	const auto* external = a_ref.extraList.GetByType<RE::ExtraEmittanceSource>();
+	const auto* source = external ? external->source : nullptr;
+	const bool eligible = official && (!external || IsStockSunlight(source));
+	stats.sourceMatches += eligible;
+	if (!eligible)
+		return false;
+	const auto sourceID = source ? source->GetFormID() : 0;
+	bool found = false;
+	RE::BSVisit::TraverseScenegraphGeometries(&a_root, [&](RE::BSGeometry* geometry) {
+		constexpr auto next = RE::BSVisit::BSVisitControl::kContinue;
+		auto* property = netimmerse_cast<RE::BSLightingShaderProperty*>(geometry->GetGeometryRuntimeData().shaderProperty.get());
+		if (!property || !property->material)
+			return next;
+		// Stock Whiterun panes use external emittance and a glow map without OwnEmit.
+		using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
+		if (!property->emissiveColor || !(property->emissiveMult > 0.0f) ||
+			!property->flags.any(Flag::kOwnEmit, Flag::kGlowMap, Flag::kExternalEmittance))
+			return next;
+		const auto* material = static_cast<const RE::BSLightingShaderMaterialBase*>(property->material);
+		const char* path = material->diffuseTexture ? material->diffuseTexture->name.c_str() : nullptr;
+		if ((!path || !*path) && material->textureSet)
+			path = material->textureSet->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse);
+		if (!path || !NativePolicy::IsWindowTexture(NormalizeLower(path, true)))
+			return next;
+		// Addresses are identity tokens only. Never dereference scene resources from an earlier scan.
+		nativePanes.insert_or_assign(reinterpret_cast<uintptr_t>(geometry),
+			NativePane{ a_ref.GetFormID(), sourceID, reinterpret_cast<uintptr_t>(property), reinterpret_cast<uintptr_t>(material) });
+		found = true;
+		return next;
+	});
+	return found;
+}
+
+float4 LightLimitFix::NativePaneDelta(const RE::BSRenderPass& a_pass)
+{
+	const auto it = nativePanes.find(reinterpret_cast<uintptr_t>(a_pass.geometry));
+	if (it == nativePanes.end() || !a_pass.shaderProperty)
+		return {};
+	nativePaneDraws += nativeSummaryDeadline > 0.0f;
+	const auto& pane = it->second;
+	if (reinterpret_cast<uintptr_t>(a_pass.shaderProperty) != pane.propertyKey ||
+		reinterpret_cast<uintptr_t>(a_pass.shaderProperty->material) != pane.materialKey)
+		return {};
+	if (const auto* ref = a_pass.geometry->GetUserData()) {
+		if (ref->GetFormID() != pane.refID)
+			return {};
+		const auto* external = ref->extraList.GetByType<RE::ExtraEmittanceSource>();
+		if (external ? (!external->source || external->source->GetFormID() != pane.sourceID) : pane.sourceID != 0)
+			return {};
+	}
+	// Stock FX sunlight already changes over the day. Multiply those windows by weather only.
+	nativePaneApplications += nativeSummaryDeadline > 0.0f;
+	return pane.sourceID ? nativeWeatherDelta : nativePaneDelta;
+}
+
+void LightLimitFix::ScanNativeEmitters(RE::TES& a_tes, RE::PlayerCharacter& a_player, bool a_interior, float a_scanDistance)
+{
+	auto* cell = a_interior ? a_tes.interiorCell : a_player.GetParentCell();
+	const bool changedCell = cell != areaLightLastCell;
+	if (changedCell || areaLightCatalogDirty)
+		PrepareNativeCatalog(cell ? cell->GetFormID() : 0, a_interior);
+
+	ankerl::unordered_dense::map<RE::FormID, float> previousFade;
+	if (!changedCell) {
+		for (const auto& e : nativeEmitters) {
+			if (e.active)
+				previousFade.emplace(e.refID, e.fade);
+		}
+	}
+	nativeEmitters.clear();
+	nativePanes.clear();
+	nativeScanStats = {};
+	if (changedCell) {
+		nativeSummaryCell = 0;
+		nativeSummaryDeadline = 0.0f;
+	}
+	const auto& rules = areaLightCatalog.nativeRules;
+	const auto rooms = a_interior ? GetRooms(nativeScanStats) : std::vector<RoomBox>{};
+	const bool unmarked = a_interior && !nativeScanStats.roomNodes;
+	std::vector<StaticPanel> panels;
+	std::vector<GameBulb> bulbs;
+	const auto matchModel = [&](RE::TESBoundObject& base) -> int32_t {
+		const auto id = base.GetFormID();
+		if (auto it = areaLightBaseCache.find(id); it != areaLightBaseCache.end())
+			return it->second;
+		const auto edid = NormalizeLower(Util::GetFormEditorID(&base));
+		auto* model = base.As<RE::TESModel>();
+		const auto path = model && model->GetModel() ? NormalizeLower(model->GetModel(), true) : std::string{};
+		int32_t match = -1;
+		for (const auto i : nativeModelRules) {
+			const auto& rule = rules[i];
+			if (!ContainsAnySubstring(edid, rule.excludeEditorIds) && !ContainsAnySubstring(path, rule.excludeModels) &&
+				(ContainsAnySubstring(edid, rule.matchEditorIds) || ContainsAnySubstring(path, rule.matchModels))) {
+				match = static_cast<int32_t>(i);
+				break;
+			}
+		}
+		if (areaLightBaseCache.size() > 32768)
+			areaLightBaseCache.clear();
+		areaLightBaseCache.emplace(id, match);
+		return match;
+	};
+
+	a_tes.ForEachReferenceInRange(&a_player, a_scanDistance, [&](RE::TESObjectREFR* ref) {
+		constexpr auto next = RE::BSContainer::ForEachResult::kContinue;
+		if (!ref || ref->IsDisabled() || ref->IsDeleted() || (a_interior && ref->GetParentCell() != cell))
+			return next;
+		auto* base = ref->GetBaseObject();
+		if (!base)
+			return next;
+		const auto type = base->GetFormType();
+		if (type == RE::FormType::Light) {
+			if (const auto* light = base->As<RE::TESObjectLIGH>())
+				GatherBulb(bulbs, rooms, *ref, *light);
+			return next;
+		}
+		if (type != RE::FormType::Static && type != RE::FormType::MovableStatic && type != RE::FormType::Activator &&
+			type != RE::FormType::Furniture && type != RE::FormType::Misc)
+			return next;
+		if (unmarked && type == RE::FormType::Static && panels.size() <= MaxStaticPanels)
+			GatherPanel(panels, *ref, *base);
+		const auto refID = ref->GetFormID();
+		const auto anchor = nativeAnchors.find(refID);
+		const auto index = anchor != nativeAnchors.end() ? static_cast<int32_t>(anchor->second) : matchModel(*base);
+		if (index < 0)
+			return next;
+		auto* root = ref->Get3D();
+		if (!root || root->GetFlags().any(RE::NiAVObject::Flag::kHidden) || !std::isfinite(root->world.scale))
+			return next;
+		const auto& rule = rules[index];
+		NativeEmitter e{};
+		e.refID = refID;
+		e.ruleIndex = static_cast<uint32_t>(index);
+		e.ruleId = rule.id;
+		e.window = rule.timeMode == AreaLightTimeMode::InteriorWindow || rule.group == "window";
+		if (auto it = nativeResolvedOverrides.find(refID); it != nativeResolvedOverrides.end()) {
+			e.strength = it->second.strength;
+			e.offset = it->second.offset;
+		}
+		if (auto it = previousFade.find(refID); it != previousFade.end())
+			e.fade = it->second;
+		e.fixture = LLFArea::BuildFixture(rule, *root, refID);
+		if (e.fixture.type == AREA_LIGHT_TYPE_QUAD)
+			e.fixture.boundingRadius = NativePolicy::QuadBounds(e.fixture.worldHalfU.Length(), e.fixture.worldHalfV.Length(), e.fixture.maxDistance);
+		else if (e.fixture.type == AREA_LIGHT_TYPE_TUBE)
+			e.fixture.boundingRadius = e.fixture.worldHalfU.Length() + e.fixture.tubeRadius + e.fixture.maxDistance;
+		e.fixture.worldCenter += e.offset;
+		e.center = e.fixture.worldCenter;
+		if (!std::isfinite(e.center.SqrLength()))
+			return next;
+		if (a_interior) {
+			if (rule.timeMode == AreaLightTimeMode::InteriorWindow && e.strength > 0.0f)
+				e.pane = TagNativePanes(*ref, *root);
+			e.room = FindRoom(rooms, GetParentRoomNode(root), e.center);
+			// Cells without room markers cannot provide a reliable wall boundary.
+			if (!e.room.id) {
+				const float cap = e.window ? 384.0f : 256.0f;
+				const float reach = std::min(e.fixture.maxDistance, cap);
+				e.fixture.boundingRadius -= e.fixture.maxDistance - reach;
+				e.fixture.maxDistance = reach;
+			}
+		}
+		nativeEmitters.push_back(std::move(e));
+		return next;
+	});
+	FilterFixtures(*this, bulbs);
+	// Reject overfull scans as a whole so the engine's reference visitation order cannot
+	// decide which walls block light. No extra scene traversal or collision queries.
+	nativeScanStats.panels = static_cast<uint32_t>(panels.size());
+	if (!panels.empty() && panels.size() <= MaxStaticPanels) {
+		for (auto& emitter : nativeEmitters)
+			nativeScanStats.panelEmitters += ProjectPanel(emitter, panels);
+	}
+
+	areaLightLastScanPos = a_player.GetPosition();
+	areaLightLastCell = cell;
+	areaLightScanFrame = globals::state->frameCount;
+	areaLightCatalogDirty = false;
+}
+
+void LightLimitFix::UpdateNativeAreaLights(bool a_interior, float a_scanDistance, float a_globalIntensity)
+{
+	// RayTracedGI consumes this same list. Publish only contributors, including matching weather and fades.
+	trackedAreaLights.clear();
+	AreaLightCB cb{};
+	cb.LTCAreaLightIntensity = a_globalIntensity;
+	if (nativeEmitters.empty()) {
+		UploadAreaLights(cb, {});
+		return;
+	}
+
+	const auto* camera = RE::Main::WorldRootCamera();
+	RE::NiFrustumPlanes frustum{};
+	if (camera)
+		Util::ComputeFrustumPlanes(frustum, camera->GetRuntimeData2().viewFrustum, camera->world);
+	const float hour = RE::Calendar::GetSingleton() ? RE::Calendar::GetSingleton()->GetHour() : 12.0f;
+	const float timer = globals::state->timer;
+	const auto& daylight = WeatherContext::GetDaylight();
+	const bool useDaylight = a_interior && daylight.valid;
+	const float windowScale = SanitizeFloat(settings.NativeWindowIntensity, 0.0f, 3.0f, 1.0f);
+	const bool modulatePanes = !nativePanes.empty() && useDaylight && windowScale > 0.0f;
+	nativePaneDelta = modulatePanes ? WindowDelta(daylight.r, daylight.g, daylight.b) : float4{};
+	nativeWeatherDelta = modulatePanes ? WindowDelta(daylight.transmissionR, daylight.transmissionG, daylight.transmissionB) : float4{};
+	const float fireScale = SanitizeFloat(settings.NativeFireIntensity, 0.0f, 3.0f, 1.0f);
+	const int budget = std::clamp(settings.NativeEmitterBudget, 1, NativePolicy::MaxLights);
+	const auto& rules = areaLightCatalog.nativeRules;
+	static std::vector<NativePolicy::Candidate> candidates;
+	candidates.clear();
+	candidates.reserve(nativeEmitters.size());
+	for (uint32_t i = 0; i < nativeEmitters.size(); ++i) {
+		auto& e = nativeEmitters[i];
+		const float fade = e.fade;
+		e.active = false;
+		e.fade = 0.0f;
+		if (e.merged || e.strength <= 0.0f || e.bulbTransmission <= 0.0f)
+			continue;
+		const auto& light = e.fixture;
+		const float distanceSq = e.center.GetSquaredDistance(eyePositionCached);
+		if (distanceSq >= a_scanDistance * a_scanDistance || (camera && !Util::IsSphereInFrustum(frustum, e.center, light.boundingRadius)))
+			continue;
+
+		const auto& rule = rules[e.ruleIndex];
+		const bool daylightWindow = useDaylight && light.timeMode == AreaLightTimeMode::InteriorWindow;
+		const float time = daylightWindow ? 1.0f : LLFArea::ComputeAreaLightTimeFactor(light.timeMode, hour, a_interior);
+		const float scale = e.window ? windowScale : (rule.group == "fire" || rule.group == "candle" ? fireScale : 1.0f);
+		const float total = light.intensity * scale * time * e.strength * e.bulbTransmission * NativePolicy::ScanFade(distanceSq, a_scanDistance);
+		const float energy = daylightWindow ? total * std::max({ daylight.r, daylight.g, daylight.b }) : total;
+		if (!(energy > 1e-4f) || !std::isfinite(energy))
+			continue;
+		const float halfV = light.type == AREA_LIGHT_TYPE_TUBE ? light.tubeRadius : light.worldHalfV.Length();
+		const float area = std::max(1.0f, light.worldHalfU.Length() * halfV);
+		const float score = NativePolicy::Score(distanceSq, area, energy, rule.priority, fade > 0.0f);
+		candidates.push_back({ i, e.refID, e.room.id, score, total, fade });
+	}
+
+	NativePolicy::Admit(candidates, budget);
+	const float dt = globals::game::deltaTime ? *globals::game::deltaTime : 0.0f;
+	NativePolicy::Advance(candidates, budget, dt > 0.0f && std::isfinite(dt) ? dt : 1.0f / 60.0f);
+
+	std::array<AreaLightData, NativePolicy::MaxLights> upload{};
+	uint32_t count = 0;
+	uint32_t panelLights = 0;
+	for (const auto& c : candidates) {
+		if (c.fade <= 0.0f)
+			continue;
+		auto& e = nativeEmitters[c.index];
+		e.active = true;
+		e.fade = c.fade;
+		auto light = e.fixture;
+		float rgb[3]{ light.color.x, light.color.y, light.color.z };
+		Util::ColorSpace::SRGBToLinear(rgb);
+		if (useDaylight && light.timeMode == AreaLightTimeMode::InteriorWindow) {
+			// Daylight is already time-weighted in linear sRGB. Do not apply the fallback time curve twice.
+			rgb[0] *= daylight.r;
+			rgb[1] *= daylight.g;
+			rgb[2] *= daylight.b;
+		}
+		if (globals::features::linearLighting.IsACEScgActive())
+			Util::ColorSpace::SRGBGamutToAP1(rgb);
+		light.color = { rgb[0], rgb[1], rgb[2] };
+		if (globals::features::effects11.enableEffect)
+			globals::features::effects11.OverridePointLightColor(light.color);
+		float flicker = 1.0f;
+		if (light.flicker > 0.0f) {
+			const float wave = 0.6f * std::sin(timer * 6.3f + light.flickerPhase) +
+			                   0.4f * std::sin(timer * 14.1f + light.flickerPhase * 2.13f);
+			flicker += light.flicker * wave;
+		}
+		const float intensity = c.intensity * flicker * c.fade;
+		light.intensity = intensity * a_globalIntensity;
+		trackedAreaLights.push_back(light);
+		if (e.room.id) {
+			cb.NativeRoomMask |= 1u << count;
+			const auto offset = eyePositionCached - e.room.center;
+			for (uint32_t axis = 0; axis < 3; ++axis) {
+				const auto& v = e.room.axes[axis];
+				cb.NativeRoomProjection[count * 3 + axis] = { v.x, v.y, v.z, v.Dot(offset) };
+			}
+		} else if (e.panel[0].w > 0.0f) {
+			std::copy(e.panel.begin(), e.panel.end(), cb.NativeRoomProjection + count * 3);
+			++panelLights;
+		}
+		const auto center = e.center - eyePositionCached;
+		cb.NativeLightBounds[count] = { center.x, center.y, center.z, light.boundingRadius * light.boundingRadius };
+		auto& gpu = upload[count++];
+		gpu.centerWS = { center.x, center.y, center.z };
+		gpu.maxDistance = light.maxDistance;
+		gpu.color = light.color * intensity;
+		gpu.tubeRadius = light.tubeRadius;
+		gpu.halfExtentU = { light.worldHalfU.x, light.worldHalfU.y, light.worldHalfU.z };
+		gpu.type = light.type;
+		gpu.halfExtentV = { light.worldHalfV.x, light.worldHalfV.y, light.worldHalfV.z };
+		gpu.flags = light.flags;
+	}
+	UploadAreaLights(cb, { upload.data(), count });
+	if (!a_interior || !areaLightLastCell)
+		return;
+	if (count && nativeSummaryCell != areaLightLastCell->GetFormID()) {
+		nativeSummaryCell = areaLightLastCell->GetFormID();
+		nativeSummaryDeadline = timer + 2.0f;
+		nativePaneDraws = nativePaneApplications = 0;
+		logger::info("[LLF] Native interior 0x{:08X}: {} active of {} fixtures, {} with room bounds, {} merges, {} near game lights, {} pane shapes, {} cached shadows",
+			nativeSummaryCell, count, nativeEmitters.size(), nativeRoomCount, nativeMergedCount, nativeBulbCount, nativePanes.size(), localShadowStatCached);
+	} else if (nativeSummaryDeadline > 0.0f && timer >= nativeSummaryDeadline) {
+		nativeSummaryDeadline = 0.0f;
+		const auto& s = nativeScanStats;
+		logger::info("[LLF] Native settled 0x{:08X}: {} active of {} fixtures, {} with room bounds ({}/{} boxes valid), {} merges, {} near game lights, {} pane shapes, {} cached shadows",
+			nativeSummaryCell, count, nativeEmitters.size(), nativeRoomCount, s.validBounds, s.roomNodes, nativeMergedCount, nativeBulbCount, nativePanes.size(), localShadowStatCached);
+		if (s.panels)
+			logger::info("[LLF] Native panels: {} static panels, {} linked fixtures, {} active panel shadows{}", s.panels, s.panelEmitters, panelLights,
+				s.panels > MaxStaticPanels ? " (limit exceeded, skipped)" : "");
+		if (s.windowRefs) {
+			logger::info("[LLF] Native glass: {} windows, {} official, {} eligible sources, {} linked panes, {}/{} draws matched",
+				s.windowRefs, s.officialRefs, s.sourceMatches, nativePanes.size(), nativePaneApplications, nativePaneDraws);
+		}
+	}
+}

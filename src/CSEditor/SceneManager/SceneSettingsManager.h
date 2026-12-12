@@ -10,6 +10,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <memory>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <set>
@@ -537,6 +538,12 @@ public:
 		/// The user put this target on their list. Keeps a target that has no settings yet persistable,
 		/// and separates it from a config that only exists because a mod shipped an overwrite for it.
 		bool userAuthored = false;
+
+		// Keep one shared copy per room group. Only a cell using a timeline needs
+		// to materialize a default entry for each period.
+		std::shared_ptr<const std::vector<SettingEntry>> roomDefaults;
+		bool roomPeriodsAdded = false;
+		void RefreshLocationMode();
 	};
 
 	/// The player's location chain, outermost first. Cached until the location or cell FormID moves.
@@ -850,7 +857,15 @@ public:
 	{
 		std::string name;
 		RE::FormID exteriorPeer = 0;
+		std::optional<std::array<float, 3>> windowTransmission;
 	};
+
+	/// Optional weather-dependent transmission for native window lights, independent of window forms.
+	std::optional<std::array<float, 3>> GetWindowTransmission(RE::FormID id) const;
+	/// Display the pack's weather group alongside the active game record.
+	std::string_view GetWeatherFamilyName(RE::FormID id) const;
+	/// Pack lighting group for the cell, empty when the generic interior settings apply.
+	std::string_view GetRoomProfileName(RE::FormID id) const;
 
 	// --- Debug Inspection ---
 
@@ -982,7 +997,15 @@ public:
 		std::map<SceneType, std::vector<SettingEntry>> entries;
 		std::map<RE::FormID, WeatherSceneConfig> weatherSceneConfigs;
 		std::map<std::string, LocationSceneConfig> locationSceneConfigs;
+		// Never keep a pack's entries, roomDefaults or derived timeline choices in undo history.
+		// A layer unavailable when captured must be left alone if it loads before undo.
+		bool weatherLoaded = false;
+		bool locationLoaded = false;
+		bool locationTransitionModified = false;
 		TransitionControlValues userTransitionControls;
+		std::map<SceneType, std::vector<json>> unresolvedUserEntries;
+		json unresolvedWeatherUserSettings;
+		json unresolvedLocationUserSettings;
 		json document;
 
 		bool operator==(const UserSettingsSnapshot& other) const { return document == other.document; }
@@ -1133,6 +1156,8 @@ private:
 	bool suppressLocationTransitionUntilContextResolved = false;
 	std::map<RE::FormID, WeatherFamily> weatherFamilies;
 	std::filesystem::path weatherFamilySource;
+	std::map<RE::FormID, std::string> roomProfileNames;
+	std::filesystem::path roomProfileSource;
 	mutable RE::FormID cachedTargetLocationId = 0;
 	mutable RE::FormID cachedTargetCellId = 0;
 	mutable RE::FormID cachedTargetRegionId = 0;
@@ -1234,6 +1259,7 @@ private:
 		std::optional<EntrySource> source = std::nullopt);
 	/// Expand a pack's optional Weather/Families.json into ordinary lower-priority weather entries.
 	void DiscoverWeatherFamilies(const std::filesystem::path& file);
+	void DiscoverRoomProfiles(const std::filesystem::path& file);
 	WeatherBlend GetSceneWeather() const;
 
 	json GetTimeOfDayPeriodFallbackValue(const json& baseValue, const std::string& featureShortName,

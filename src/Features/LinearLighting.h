@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Utils/LightSaturation.h"
 #include "Utils/WeatherFog.h"
 
 #include <atomic>
@@ -44,7 +45,14 @@ struct LinearLighting : Feature
 
 		// Lighting multipliers
 		float directionalLightMult = 1.0f;
+		float directionalSaturation = 1.0f;
+		float ambientSaturation = 1.0f;
 		float weatherFogDistance = 1.0f;
+		float weatherFogFalloff = 1.0f;
+		float interiorFogDistance = 1.0f;
+		float interiorFogFalloff = 1.0f;
+		float volumetricLightMult = 1.0f;
+		float volumetricLightRolloff = 0.0f;
 		float pointLightMult = 1.0f;
 		float ambientMult = 1.0f;
 		float emitColorMult = 1.0f;
@@ -85,9 +93,11 @@ struct LinearLighting : Feature
 		float fireEffectCurve;
 		float diffuseCurve;
 		float diffuseWhiteReflectance;
-		float2 pad;
+		float volumetricLightMult;
+		float volumetricLightRolloff;
 	};
 	STATIC_ASSERT_ALIGNAS_16(PerFrameData);
+	static_assert(sizeof(PerFrameData) == 80);
 
 	/** @brief Draws the ImGui settings UI for color management and lighting multiplier configuration. */
 	virtual void DrawSettings() override;
@@ -107,8 +117,9 @@ struct LinearLighting : Feature
 	PerFrameData GetCommonBufferData();
 
 	bool IsLinearLightingActive() const;
-	/// Distance scale for the current exterior weather, published by the renderer.
-	float WeatherFogDistance(RE::FormID weather) const;
+	/// Paired distance and falloff for one exterior weather or interior cell.
+	WeatherFog::Sample GetWeatherFog() const;
+	LightSaturation GetLightSaturation() const { return lightSaturation.load(std::memory_order_relaxed); }
 	bool IsACEScgActive() const { return IsLinearLightingActive() && configuredACEScg; }
 	RE::NiColor SRGBToWorking(RE::NiColor color) const;
 	void SRGBToWorking(float* color) const;
@@ -122,6 +133,7 @@ struct LinearLighting : Feature
 
 private:
 	std::atomic<WeatherFog::Sample> weatherFog{};
+	std::atomic<LightSaturation> lightSaturation{};
 	void ApplyGameGamma();
 
 	std::string gameGammaDefine = "1.6";

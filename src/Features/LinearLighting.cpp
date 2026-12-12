@@ -32,7 +32,14 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	diffuseMidReflectance,
 	diffuseWhiteReflectance,
 	directionalLightMult,
+	directionalSaturation,
+	ambientSaturation,
 	weatherFogDistance,
+	weatherFogFalloff,
+	interiorFogDistance,
+	interiorFogFalloff,
+	volumetricLightMult,
+	volumetricLightRolloff,
 	pointLightMult,
 	ambientMult,
 	emitColorMult,
@@ -71,8 +78,22 @@ void LinearLighting::DrawSettings()
 	if (Util::BeginPillTabBar("##LinearLightingTabs")) {
 		if (Util::BeginPillTabItem(T(TKEY("tab_general"), "General"))) {
 			ImGui::SliderFloat(T(TKEY("directional_light_multiplier"), "Directional Light Multiplier"), &settings.directionalLightMult, 0.0f, 10.0f, "%.2f");
+			ImGui::SliderFloat(T(TKEY("directional_saturation"), "Directional Light Saturation"), &settings.directionalSaturation, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+			Util::AddTooltip(T(TKEY("directional_saturation_hint"), "Reduce color casts from sun or moonlight while keeping its luminance and the colors of local light sources."));
+			ImGui::SliderFloat(T(TKEY("ambient_saturation"), "Ambient Light Saturation"), &settings.ambientSaturation, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+			Util::AddTooltip(T(TKEY("ambient_saturation_hint"), "Reduce color casts from the six directions of ambient light. At zero the fill is neutral."));
 			ImGui::SliderFloat(T(TKEY("weather_fog_distance"), "Weather Fog Distance"), &settings.weatherFogDistance, 0.5f, 1.5f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
 			Util::AddTooltip(T(TKEY("weather_fog_distance_tooltip"), "Scales the near and far distances of the current outdoor fog. Values below one bring fog closer. Interiors, Physical Sky and Exponential Height Fog keep their own settings."));
+			ImGui::SliderFloat(T(TKEY("weather_fog_falloff"), "Weather Fog Falloff"), &settings.weatherFogFalloff, 0.5f, 3.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+			Util::AddTooltip(T(TKEY("weather_fog_falloff_hint"), "Shapes outdoor fog between the near and far distances. Raise this to clear the foreground while keeping distant haze."));
+			ImGui::SliderFloat(T(TKEY("interior_fog_distance"), "Interior Fog Distance"), &settings.interiorFogDistance, 0.5f, 1.5f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+			Util::AddTooltip(T(TKEY("interior_fog_distance_hint"), "Scales fog distances in enclosed cells. Values above one move the haze farther away. Sky-lit interiors keep their own fog."));
+			ImGui::SliderFloat(T(TKEY("interior_fog_falloff"), "Interior Fog Falloff"), &settings.interiorFogFalloff, 0.5f, 3.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+			Util::AddTooltip(T(TKEY("interior_fog_falloff_hint"), "Raise this to retain contrast in nearby furnishings and faces while keeping the far end of the room hazy."));
+			ImGui::SliderFloat(T(TKEY("volumetric_mult"), "Volumetric Ray Strength"), &settings.volumetricLightMult, 0.0f, 2.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+			Util::AddTooltip(T(TKEY("volumetric_mult_hint"), "Scales Skyrim's light shafts independently of direct sunlight and fog distance. Requires Volumetric Lighting."));
+			ImGui::SliderFloat(T(TKEY("volumetric_rolloff"), "Volumetric Ray Rolloff"), &settings.volumetricLightRolloff, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+			Util::AddTooltip(T(TKEY("volumetric_rolloff_hint"), "Softens strong light shafts near the sun without changing their hue. Zero preserves the original response."));
 			ImGui::SliderFloat(T(TKEY("ambient_multiplier"), "Ambient Multiplier"), &settings.ambientMult, 0.0f, 10.0f, "%.2f");
 			ImGui::SliderFloat(T(TKEY("glowmap_multiplier"), "Glowmap Multiplier"), &settings.glowmapMult, 0.0f, 10.0f, "%.2f");
 
@@ -126,6 +147,13 @@ void LinearLighting::LoadSettings(json& o_json)
 	}
 	settings.fireEffectCurve = std::clamp(settings.fireEffectCurve, FireEffectCurveMin, FireEffectCurveMax);
 	settings.weatherFogDistance = WeatherFog::DistanceScale(settings.weatherFogDistance);
+	settings.weatherFogFalloff = WeatherFog::FalloffScale(settings.weatherFogFalloff);
+	settings.interiorFogDistance = WeatherFog::DistanceScale(settings.interiorFogDistance);
+	settings.interiorFogFalloff = WeatherFog::FalloffScale(settings.interiorFogFalloff);
+	settings.directionalSaturation = LightSaturation::Clamp(settings.directionalSaturation);
+	settings.ambientSaturation = LightSaturation::Clamp(settings.ambientSaturation);
+	settings.volumetricLightMult = std::isfinite(settings.volumetricLightMult) ? std::clamp(settings.volumetricLightMult, 0.0f, 2.0f) : 1.0f;
+	settings.volumetricLightRolloff = std::isfinite(settings.volumetricLightRolloff) ? std::clamp(settings.volumetricLightRolloff, 0.0f, 1.0f) : 0.0f;
 	applyGameGamma = settings.gameGamma != configuredGameGamma;
 }
 
@@ -209,9 +237,9 @@ void LinearLighting::RestoreDefaultSettings()
 	applyGameGamma = settings.gameGamma != configuredGameGamma;
 }
 
-float LinearLighting::WeatherFogDistance(RE::FormID weather) const
+WeatherFog::Sample LinearLighting::GetWeatherFog() const
 {
-	return weatherFog.load(std::memory_order_relaxed).ForWeather(weather);
+	return weatherFog.load(std::memory_order_relaxed);
 }
 
 LinearLighting::PerFrameData LinearLighting::GetCommonBufferData()
@@ -226,6 +254,8 @@ LinearLighting::PerFrameData LinearLighting::GetCommonBufferData()
 	const float midpoint = std::pow(0.5f, data.diffuseGamma);
 	data.diffuseCurve = reflectance * (1.0f - midpoint) / (midpoint * (data.diffuseWhiteReflectance - reflectance));
 	data.directionalLightMult = 1.0f;
+	data.volumetricLightMult = 1.0f;
+	data.volumetricLightRolloff = 0.0f;
 	data.pointLightMult = 1.0f;
 	data.ambientMult = 1.0f;
 	data.glowmapMult = 1.0f;
@@ -242,19 +272,31 @@ LinearLighting::PerFrameData LinearLighting::GetCommonBufferData()
 
 	data.isMainOrLoadingMenu = globals::state->IsMainOrLoadingMenuOpen();
 
-	// The sky hook runs outside scene resolution. Publish the scale together
-	// with its weather ID so a change of weather cannot reuse the old scale.
+	// The sky hook runs outside scene resolution. Publish the curve together
+	// with its weather or cell ID so transitions cannot reuse the old scale.
 	WeatherFog::Sample fog;
 	const auto& heightFog = globals::features::exponentialHeightFog;
 	const auto& sky = globals::features::physicalSky;
-	if (loaded && settings.weatherFogDistance != 1.0f && IsLinearLightingActive() &&
+	const bool exteriorFog = settings.weatherFogDistance != 1.0f || settings.weatherFogFalloff != 1.0f;
+	const bool interiorFog = settings.interiorFogDistance != 1.0f || settings.interiorFogFalloff != 1.0f;
+	if (loaded && (exteriorFog || interiorFog) && IsLinearLightingActive() &&
 		!data.isMainOrLoadingMenu && !globals::state->isMapMenuOpen &&
 		!(heightFog.loaded && heightFog.settings.enabled) && !(sky.loaded && sky.cbData.enabled)) {
 		const auto& scene = WeatherContext::Get();
-		if (!scene.interior && !scene.interiorCell && scene.fullSky)
-			fog = { scene.weather.currentWeatherId, settings.weatherFogDistance };
+		if (exteriorFog && !scene.interior && !scene.interiorCell && scene.fullSky)
+			fog = { scene.weather.currentWeatherId, settings.weatherFogDistance, settings.weatherFogFalloff };
+		else if (interiorFog && scene.interior && scene.interiorCell && !scene.skyLitCell && !scene.fullSky)
+			fog = { 0, settings.interiorFogDistance, settings.interiorFogFalloff, scene.cell };
 	}
 	weatherFog.store(fog, std::memory_order_relaxed);
+
+	// The game uploads its ambient colors before drawing and can query a light
+	// from several passes. Publish one coherent pair without per-pixel work.
+	LightSaturation saturation;
+	if (loaded && IsLinearLightingActive() && !data.isMainOrLoadingMenu && !globals::state->isMapMenuOpen &&
+		!(sky.loaded && sky.cbData.enabled))
+		saturation = { LightSaturation::Clamp(settings.directionalSaturation), LightSaturation::Clamp(settings.ambientSaturation) };
+	lightSaturation.store(saturation, std::memory_order_relaxed);
 
 	if (!loaded || !IsLinearLightingActive())
 		return data;
@@ -268,6 +310,10 @@ LinearLighting::PerFrameData LinearLighting::GetCommonBufferData()
 
 	// Legacy light colors represent the response of a white Lambert surface.
 	data.directionalLightMult = (physicalSkyEnabled ? 1.0f : RE::NI_PI) * settings.directionalLightMult;
+	if (!data.isMainOrLoadingMenu && !globals::state->isMapMenuOpen) {
+		data.volumetricLightMult = bounded(settings.volumetricLightMult, 1.0f, 0.0f, 2.0f);
+		data.volumetricLightRolloff = bounded(settings.volumetricLightRolloff, 0.0f, 0.0f, 1.0f);
+	}
 	data.pointLightMult = RE::NI_PI * settings.pointLightMult;
 	data.ambientMult = settings.ambientMult;
 	data.glowmapMult = settings.glowmapMult;
@@ -345,6 +391,8 @@ RE::NiColor LinearLighting::LightColorToWorking(const RE::NiLight* light, bool e
 		Util::ColorSpace::SRGBToLinear(&color.red);
 	if (aces)
 		Util::ColorSpace::SRGBGamutToAP1(&color.red);
+	if (!point)
+		color = LightSaturation::Apply(color, GetLightSaturation().directional, aces);
 	memo = { light, source, color, frame, effect, aces };
 	return color;
 }
@@ -615,9 +663,11 @@ namespace
 			auto& linearLighting = globals::features::linearLighting;
 			if (linearLighting.IsLinearLightingActive()) {
 				Effects11::DirectionalAmbientColors converted = DirectionalAmbientColors;
+				const auto saturation = linearLighting.GetLightSaturation().ambient;
+				const auto aces = linearLighting.IsACEScgActive();
 				for (auto& axis : converted.directionalAmbientColors) {
 					for (auto& color : axis)
-						color = linearLighting.SRGBToWorking(color);
+						color = LightSaturation::Apply(linearLighting.SRGBToWorking(color), saturation, aces);
 				}
 
 				RE::NiColor convertedSpecularTint{};

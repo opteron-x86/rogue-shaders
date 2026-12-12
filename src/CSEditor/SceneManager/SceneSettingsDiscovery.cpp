@@ -253,6 +253,8 @@ try {
 		// Only exact entries and user edits belong in per-form folders.
 		if (!weatherFamilySource.empty() && !copyPackFile(weatherFamilySource, "Weather/Families.json"))
 			return false;
+		if (!roomProfileSource.empty() && !copyPackFile(roomProfileSource, "Locations/Rooms.json"))
+			return false;
 		const auto resolveEntryFileSource = [](const SettingEntry* entry) -> std::optional<std::filesystem::path> {
 			if (entry->deleted || !entry->value.is_string() || entry->value.get_ref<const std::string&>().empty())
 				return std::nullopt;
@@ -316,6 +318,9 @@ try {
 			for (const auto& [identity, entry] : BuildEffectiveContextEntries(sourceEntries, context, true)) {
 				if (context.type == SceneContextType::Weather && entry->source == EntrySource::Overwrite &&
 					!weatherFamilySource.empty() && entry->sourcePath == weatherFamilySource)
+					continue;
+				if (context.type == SceneContextType::Location && entry->source == EntrySource::Overwrite &&
+					!roomProfileSource.empty() && entry->sourcePath == roomProfileSource)
 					continue;
 				auto& file = files[{ directory, identity.featureShortName }];
 				file.allowedRoot = allowedRoot;
@@ -549,12 +554,17 @@ void SceneSettingsManager::DiscoverPresetMetadata()
 
 void SceneSettingsManager::DiscoverLocationOverwrites()
 {
+	roomProfileNames.clear();
+	roomProfileSource.clear();
 	const auto root = GetLocationOverwritesDir();
 	std::error_code ec;
 	if (!std::filesystem::exists(root, ec))
 		return;
 	for (const auto& directory : GetSortedDirectoryPaths(root, true, "location overwrite directories"))
 		DiscoverLocationOverwritesForTarget(directory);
+	const auto profiles = root / "Rooms.json";
+	if (std::filesystem::is_regular_file(profiles, ec))
+		DiscoverRoomProfiles(profiles);
 }
 
 void SceneSettingsManager::DiscoverLocationOverwritesForTarget(const std::filesystem::path& targetDir)

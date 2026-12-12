@@ -178,16 +178,20 @@ void SceneSettingsManager::RemoveLocationTarget(LocationTargetType type, const s
 	if (it == locationSceneConfigs.end())
 		return;
 
-	const auto removedEntries = EraseUserEntries(it->second.entries);
+	// Prepare pins the current timeline. Clear that pin along with the entries
+	// before resolving the surviving pack layer.
+	PrepareLocationUserSettingsMutation(type, formKey, false);
+	it->second.ClearUserLayer();
 	// Shipped overwrites keep the config alive; without them nothing is left to remember.
 	if (it->second.entries.empty())
 		locationSceneConfigs.erase(it);
-	else
+	else {
 		it->second.userAuthored = false;
+		it->second.RefreshLocationMode();
+	}
 
 	// The loader treats presence in the user document as ownership, so the target has to leave it
 	// entirely. Deleting only its entries would resurrect the target on the next launch.
-	PrepareLocationUserSettingsMutation(type, formKey, false);
 	for (const auto* sectionName : { GetLocationSectionName(type),
 			 type == LocationTargetType::LocationType ? kLegacyLocationTypeSectionName : nullptr }) {
 		if (!sectionName)
@@ -198,8 +202,7 @@ void SceneSettingsManager::RemoveLocationTarget(LocationTargetType type, const s
 				sectionIt->erase(rawFormKey);
 	}
 
-	if (removedEntries != 0)
-		BumpEntryPresentationRevision();
+	BumpEntryPresentationRevision();
 	CommitSceneSettingChanges();
 }
 

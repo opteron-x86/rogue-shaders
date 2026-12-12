@@ -78,6 +78,18 @@ namespace WeatherContext
 		bool valid = false;
 	};
 
+	/// RGB is a linear sRGB irradiance multiplier, including time of day and cloud attenuation.
+	/// Only authored daylight emitters consume this value. It is never a room-wide ambient term.
+	struct Daylight
+	{
+		float r = 0.f, g = 0.f, b = 0.f;
+		float day = 0.f;
+		bool valid = false;
+		bool retained = false;
+		/// Weather alone. Stock sunlight emittance already accounts for the time of day.
+		float transmissionR = 1.f, transmissionG = 1.f, transmissionB = 1.f;
+	};
+
 	struct Optics
 	{
 		float rain = 0.f;
@@ -90,6 +102,9 @@ namespace WeatherContext
 	const Snapshot& Get();
 	/// The exposure meter can read the synced sun without polling the wetness simulation.
 	const Sun& GetSun();
+	const Daylight& GetDaylight();
+	/// Invalidate retained exterior conditions across new games and save loads, including same-cell loads.
+	void ClearDaylight();
 	bool LightningActive();
 	/// Sample optical signals on demand, after weather lighting and wetness have updated.
 	const Optics& GetOptics();

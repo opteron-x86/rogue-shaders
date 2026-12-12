@@ -11,6 +11,7 @@
 #include "ShaderCache.h"
 #include "State.h"
 #include "Utils/EditorIDCache.h"
+#include "Utils/WeatherContext.h"
 
 #define DLLEXPORT __declspec(dllexport)
 
@@ -88,6 +89,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 	case SKSE::MessagingInterface::kNewGame:
 		{
 			AdvancedSettingsRenderer::ResetDevelopmentConditionsState();
+			WeatherContext::ClearDaylight();
 			if (errors.empty())
 				Feature::ForEachLoadedFeature("GameReset", [](Feature* feature) { feature->GameReset(); });
 			break;

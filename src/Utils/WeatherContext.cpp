@@ -1,12 +1,15 @@
 #include "WeatherContext.h"
 
+#include "CSEditor/SceneManager/SceneSettingsManager.h"
 #include "Features/SkySync.h"
 #include "Features/WetnessEffects.h"
 #include "Globals.h"
 #include "State.h"
 #include "Utils/Climate.h"
 #include "Utils/Game.h"
+#include "Utils/NativeDaylight.h"
 
+#include <atomic>
 #include <numbers>
 
 namespace WeatherContext
@@ -17,6 +20,9 @@ namespace WeatherContext
 		Snapshot snapshot;
 		Sun sun;
 		Optics optics;
+		Daylight daylight;
+		Native::Conditions conditions;
+		std::atomic_bool invalidateDaylight = false;
 		std::optional<std::uint32_t> snapshotFrame, sunFrame, opticsFrame, lightningFrame;
 		bool lightning = false;
 
@@ -31,6 +37,38 @@ namespace WeatherContext
 				return x >= to ? 1.f : 0.f;
 			return Unit((x - from) / (to - from));
 		}
+
+		void ObserveDaylight(const Snapshot& scene, const RE::Sky& sky)
+		{
+			const auto* calendar = Util::Climate::GetCalendar();
+			const float now = calendar ? calendar->GetHoursPassed() : std::numeric_limits<float>::quiet_NaN();
+			const bool outside = scene.fullSky && !scene.interior && !scene.interiorCell && scene.weather.currentWeatherId;
+			if (outside) {
+				Native::SolarHours climate;
+				if (sky.currentClimate) {
+					const auto h = Util::Climate::GetDayHours(*sky.currentClimate);
+					climate = { h.nightEnd, h.dayStart, h.dayEnd, h.nightStart };
+				}
+				conditions.Observe({ scene.weather, scene.currentFlags, scene.previousFlags }, climate, now);
+			}
+			daylight = conditions.Evaluate(scene.hour, now, outside, [](Id id) -> std::optional<Native::Tint> {
+				if (const auto* manager = SceneSettingsManager::GetSingleton())
+					return manager->GetWindowTransmission(id);
+				return std::nullopt;
+			});
+		}
+	}
+
+	void ClearDaylight()
+	{
+		// Game notifications can arrive off the render thread. Discard the copy on next observation.
+		invalidateDaylight.store(true, std::memory_order_release);
+	}
+
+	const Daylight& GetDaylight()
+	{
+		Get();
+		return daylight;
 	}
 
 	void Reset()
@@ -45,8 +83,13 @@ namespace WeatherContext
 	const Snapshot& Get()
 	{
 		const auto frame = globals::state->frameCount;
+		if (invalidateDaylight.exchange(false, std::memory_order_acq_rel)) {
+			conditions = {};
+			Reset();
+		}
 		if (snapshotFrame == frame)
 			return snapshot;
+		daylight = {};
 		const bool interior = Util::IsInterior();
 		if (snapshotFrame && snapshot.interior != interior)
 			history = {};
@@ -95,6 +138,8 @@ namespace WeatherContext
 				}
 			}
 		}
+		if (!globals::state->isMapMenuOpen)
+			ObserveDaylight(snapshot, *sky);
 		return snapshot;
 	}
 

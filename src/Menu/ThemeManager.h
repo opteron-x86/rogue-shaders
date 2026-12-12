@@ -218,6 +218,8 @@ public:
 
 		// UI Layout constants
 		static constexpr float BUTTON_SPACING = 8.0f;
+		static constexpr float NATIVE_EMITTER_LIST_ROWS = 6.75f;
+		static constexpr float NATIVE_EMITTER_MARKER_FONT_RATIO = 0.37f;
 		static constexpr float OVERLAY_WINDOW_POSITION = 10.0f;
 		static constexpr float FONT_CACHE_EPSILON = 0.01f;
 		static constexpr float CURSOR_POSITION_PADDING = 14.0f;

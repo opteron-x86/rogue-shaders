@@ -52,6 +52,13 @@ PS_OUTPUT main(PS_INPUT input)
 	if (SharedData::physSkyData.enabled)
 		volumetricLightingColor *= PhysSky::SampleDirLightTr(VLSourceSampler);
 #		endif
+#		if defined(ENABLE_LL)
+	// Operate on the ray integral before pre-exposure. A single shoulder preserves hue
+	// and leaves the lens flare and other contributions in this pass untouched.
+	float knee = SharedData::linearLightingSettings.volumetricLightRolloff;
+	volumetricLightingPower *= SharedData::linearLightingSettings.volumetricLightMult /
+		(1.0 + knee * max(volumetricLightingPower, 0.0));
+#		endif
 	color += volumetricLightingColor * volumetricLightingPower;
 #	endif
 

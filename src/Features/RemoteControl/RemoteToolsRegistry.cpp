@@ -5,14 +5,16 @@
 #include "Feature.h"
 #include "Features/DeveloperTools.h"
 #include "Features/HDRDisplay.h"
+#include "Features/LightLimitFix.h"
+#include "Features/PostProcessing.h"
 #include "Features/RemoteControl/DevFlags.h"
 #include "Features/RemoteControl/FrameRecorder.h"
 #include "Features/RemoteControl/NvPerf.h"
 #include "Features/RenderDoc.h"
-#include "Features/ScreenSpaceGI.h"
 #include "Features/ScreenSpaceReflections.h"
 #include "Features/ScreenshotFeature.h"
 #include "Features/Upscaling.h"
+#include "GIBackend.h"
 #include "Globals.h"
 #include "Profiler.h"
 #include "ShaderCache.h"
@@ -21,6 +23,7 @@
 #include "Utils/D3D.h"
 #include "Utils/FileSystem.h"
 #include "Utils/Game.h"
+#include "Utils/WeatherContext.h"
 
 #include <DirectXPackedVector.h>
 #include <DirectXTex.h>
@@ -217,11 +220,16 @@ namespace
 			return json{ { "error", "missing required parameter 'shortName'" }, { "action", action } };
 
 		if (action == "get") {
-			return RunOnMainThread([shortName]() -> json {
+			// Preserve the original read/edit/write contract. Inspection can opt in to the actual
+			// values after weather and location layers, without unapplying those layers first.
+			const bool effective = a_args.value("effective", false);
+			return RunOnMainThread([shortName, effective]() -> json {
 				auto* feature = Feature::FindFeatureByShortName(shortName);
 				if (!feature)
 					return json{ { "error", "feature not found or not loaded" }, { "shortName", shortName } };
-				SceneSettingsManager::SceneLayerGuard sceneLayerGuard;
+				std::optional<SceneSettingsManager::SceneLayerGuard> sceneLayerGuard;
+				if (!effective)
+					sceneLayerGuard.emplace();
 				json blob;
 				feature->SaveSettings(blob);
 				return blob;
@@ -819,6 +827,24 @@ namespace
 		json out = json::object();
 		out["frame_count"] = EnqueuedFrame();
 
+		// Observe completed CPU samples only. Asking for a snapshot must not
+		// poll a staging buffer or cause an exposure update on a menu frame.
+		if (auto& post = globals::features::postProcessing; post.loaded && globals::state) {
+			using Index = PostProcessing::FeaturePipelineIndex;
+			if (const auto* exposure = post.GetPipelineFeature<HistogramAutoExposure>(Index::AutoExposure)) {
+				const auto* local = post.GetPipelineFeature<LocalExposure>(Index::LocalExposure);
+				out["meter"] = {
+					{ "fullScreenMenu", globals::state->IsFullScreenMenuOpen() },
+					{ "renderToUI", static_cast<bool>(globals::state->permutationData.RenderToUI) },
+					{ "reset", exposure->resetAdaptation },
+					{ "luminance", exposure->preExposureLuminance },
+					{ "sampleFrame", exposure->preExposureCompletedFrame },
+					{ "flashHold", exposure->lightningHoldRemaining },
+					{ "localFrame", local && local->outputFrame != UINT64_MAX ? json(local->outputFrame) : json(nullptr) }
+				};
+			}
+		}
+
 		if (auto* cal = Util::Climate::GetCalendar()) {
 			json timeJson = json::object();
 			timeJson["gameHour"] = cal->gameHour ? cal->gameHour->value : cal->GetHour();
@@ -864,6 +890,32 @@ namespace
 				{ "cell", FormSummaryJson(cell) },
 				{ "worldspace", FormSummaryJson(world) },
 			};
+			if (const auto& lights = globals::features::lightLimitFix; cell && lights.loaded && lights.settings.EnableNativeEmitters) {
+				const auto* manager = SceneSettingsManager::GetSingleton();
+				const auto& window = WeatherContext::GetDaylight();
+				const auto fixtures = lights.GetNativeEmitters();
+				out["nativeLighting"] = json{
+					{ "roomProfile", manager ? manager->GetRoomProfileName(cell->GetFormID()) : std::string_view{} },
+					{ "daylight", json::array({ window.r, window.g, window.b }) },
+					{ "transmission", json::array({ window.transmissionR, window.transmissionG, window.transmissionB }) },
+					{ "retained", window.retained },
+					{ "valid", window.valid },
+					{ "fixtures", fixtures.size() },
+					{ "active", std::ranges::count_if(fixtures, [](const auto& e) { return e.active; }) },
+					{ "windows", std::ranges::count_if(fixtures, [](const auto& e) { return e.window; }) },
+					{ "bounded", lights.nativeRoomCount },
+					{ "panes", lights.nativePanes.size() }
+				};
+				if (const auto* sky = RE::Sky::GetSingleton()) {
+					out["nativeLighting"]["fog"] = {
+						{ "near", sky->fogNear }, { "far", sky->fogFar }, { "power", sky->fogPower }
+					};
+				}
+				for (const auto& emitter : fixtures) {
+					if (emitter.strength != 1.f || emitter.offset.SqrLength() > 0.f)
+						out["nativeLighting"]["adjusted"].push_back({ { "ref", emitter.refID }, { "strength", emitter.strength } });
+				}
+			}
 		} else {
 			out["player"] = nullptr;
 			out["location"] = nullptr;
@@ -1085,18 +1137,19 @@ namespace
 				report["position"] = json::array({ pos->x, pos->y, pos->z });
 				mutated = true;
 			}
+			// FreeCameraState stores pitch in x and yaw in y, in radians.
 			if (a_args.contains("yaw") && a_args["yaw"].is_number() && std::isfinite(a_args["yaw"].get<float>())) {
-				freeState->rotation.x = a_args["yaw"].get<float>();
+				freeState->rotation.y = a_args["yaw"].get<float>();
 				mutated = true;
 			} else if (a_args.contains("yawDeg") && a_args["yawDeg"].is_number() && std::isfinite(a_args["yawDeg"].get<float>())) {
-				freeState->rotation.x = a_args["yawDeg"].get<float>() * kDegToRad;
+				freeState->rotation.y = a_args["yawDeg"].get<float>() * kDegToRad;
 				mutated = true;
 			}
 			if (a_args.contains("pitch") && a_args["pitch"].is_number() && std::isfinite(a_args["pitch"].get<float>())) {
-				freeState->rotation.y = a_args["pitch"].get<float>();
+				freeState->rotation.x = a_args["pitch"].get<float>();
 				mutated = true;
 			} else if (a_args.contains("pitchDeg") && a_args["pitchDeg"].is_number() && std::isfinite(a_args["pitchDeg"].get<float>())) {
-				freeState->rotation.y = a_args["pitchDeg"].get<float>() * kDegToRad;
+				freeState->rotation.x = a_args["pitchDeg"].get<float>() * kDegToRad;
 				mutated = true;
 			}
 			if (hasRot)
@@ -1310,45 +1363,22 @@ namespace
 				src.unavailableReason = "Scene depth texture unavailable";
 			return src;
 		}
-		if (a_name == "ao") {
-			auto& ssgi = globals::features::screenSpaceGI;
-			if (!ssgi.loaded || !ssgi.settings.Enabled) {
-				src.unavailableReason = "ScreenSpaceGI is not loaded or disabled";
+		if (a_name == "ao" || a_name == "gi" || a_name == "gi_y" || a_name == "gi_cocg") {
+			// Capture the same history and SRVs that DeferredCompositeCS consumes.
+			// An inactive provider may still have a texture allocated from an old frame.
+			const auto* active = GetActiveGIBackend();
+			if (!active) {
+				src.unavailableReason = "No GI backend is active";
 				return src;
 			}
-			if (ssgi.texAoOutput && ssgi.texAoOutput->resource) {
-				src.texture.copy_from(ssgi.texAoOutput->resource.get());
-			} else {
-				src.unavailableReason = "ScreenSpaceGI AO texture not allocated";
+			const auto outputs = active->GetGIOutputs();
+			src.isHdrLinear = a_name != "ao";
+			if (outputs.valid) {
+				auto* view = a_name == "ao" ? outputs.ao : a_name == "gi_cocg" ? outputs.ilCoCg : outputs.ilYSh;
+				src.texture = TextureFromSrv(view, &src.viewFormat);
 			}
-			return src;
-		}
-		if (a_name == "gi" || a_name == "gi_y") {
-			src.isHdrLinear = true;
-			auto& ssgi = globals::features::screenSpaceGI;
-			if (!ssgi.loaded || !ssgi.settings.Enabled) {
-				src.unavailableReason = "ScreenSpaceGI is not loaded or disabled";
-				return src;
-			}
-			const auto& tex = ssgi.texIlY[ssgi.outputIlIdx % 2];
-			if (tex && tex->resource)
-				src.texture.copy_from(tex->resource.get());
-			else
-				src.unavailableReason = "ScreenSpaceGI indirect luminance texture not allocated";
-			return src;
-		}
-		if (a_name == "gi_cocg") {
-			src.isHdrLinear = true;
-			auto& ssgi = globals::features::screenSpaceGI;
-			if (!ssgi.loaded || !ssgi.settings.Enabled) {
-				src.unavailableReason = "ScreenSpaceGI is not loaded or disabled";
-				return src;
-			}
-			const auto& tex = ssgi.texIlCoCg[ssgi.outputIlIdx % 2];
-			if (tex && tex->resource)
-				src.texture.copy_from(tex->resource.get());
-			else
-				src.unavailableReason = "ScreenSpaceGI CoCg texture not allocated";
+			if (!src.texture)
+				src.unavailableReason = std::format("{} has no resolved {} buffer for this frame", active->GetGIBackendName(), a_name);
 			return src;
 		}
 		if (a_name == "ssr") {
@@ -1828,7 +1858,9 @@ namespace
 					}
 					available.push_back(std::move(item));
 				}
-				return json{ { "buffers", std::move(available) }, { "frame_count", EnqueuedFrame() } };
+				const auto* backend = GetActiveGIBackend();
+				return json{ { "buffers", std::move(available) }, { "frame_count", EnqueuedFrame() },
+					{ "giBackend", backend ? backend->GetGIBackendName() : "" } };
 			});
 		}
 
@@ -1873,6 +1905,7 @@ namespace
 		struct MainThreadCapturePack
 		{
 			uint frame = 0;
+			std::string giBackend;
 			bool screenshotRequested = false;
 			std::string screenshotDir;
 			std::string screenshotNote;
@@ -1884,6 +1917,8 @@ namespace
 		auto pack = std::make_shared<MainThreadCapturePack>();
 		json marshaled = RunOnMainThread([pack, requestedNames, includeScreenshot]() -> json {
 			pack->frame = EnqueuedFrame();
+			if (const auto* backend = GetActiveGIBackend())
+				pack->giBackend = backend->GetGIBackendName();
 			auto* device = globals::d3d::device;
 			auto* context = globals::d3d::context;
 			auto* renderer = globals::game::renderer;
@@ -2056,6 +2091,7 @@ namespace
 		json result{
 			{ "status", "completed" },
 			{ "captureId", captureId },
+			{ "giBackend", pack->giBackend },
 			{ "frame_count", pack->frame },
 			{ "outputDir", Util::PathHelpers::ToGenericUtf8(outDir) },
 			{ "format", format },
@@ -2085,10 +2121,10 @@ namespace
 			.description =
 				"All Community Shaders graphics-feature operations — enumerate, inspect settings, mutate settings, restore defaults, toggle on/off. Action-dispatched. "
 				"list: returns an array of {name,shortName,loaded,version,category,isCore,inMenu}; features with restart-gated settings also include restartFields:[{key,label,pending}]. "
-				"get: params shortName, returns the SaveSettings blob (null if the feature has no override; set/reset then no-op). "
+				"get: params shortName and optional effective. Returns the baseline by default. For inspection only, effective=true includes the current scene. "
 				"set: params shortName, settings (object). reset: params shortName, calls RestoreDefaultSettings. "
 				"toggle: params shortName, enabled (boolean, OPTIONAL — omit to flip the current loaded state); flips Feature::loaded.",
-			.inputSchema = json::parse(R"({"type":"object","properties":{"action":{"type":"string","enum":["list","get","set","reset","toggle"]},"shortName":{"type":"string"},"settings":{"type":"object"},"enabled":{"type":"boolean"}}})"),
+			.inputSchema = json::parse(R"({"type":"object","properties":{"action":{"type":"string","enum":["list","get","set","reset","toggle"]},"shortName":{"type":"string"},"settings":{"type":"object"},"enabled":{"type":"boolean"},"effective":{"type":"boolean"}}})"),
 			.readOnly = false,
 			.handler = &BuildFeatureResult,
 		});
@@ -2180,11 +2216,11 @@ namespace
 			.name = "rogue.scene",
 			.description =
 				"Inspect and control Skyrim scene state on the game thread for deterministic lookdev and benchmarks. Action-dispatched. "
-				"get (default): returns {time:{gameHour,timeScale,day,month,year,daysPassed}, weather:{current,last,override,transitionPct,currentGameHour,mode}, location:{interior,cell,worldspace}, player:{position,angle,angleDeg}, camera:{position,forward,freeCamera,fov,stateId}, frame_count}. "
+				"get (default): returns {time:{gameHour,timeScale,day,month,year,daysPassed}, weather:{current,last,override,transitionPct,currentGameHour,mode}, location:{interior,cell,worldspace}, player:{position,angle,angleDeg}, camera:{position,forward,freeCamera,fov,stateId}, frame_count}. When available, nativeLighting reports room and fixture coverage and meter reports completed luminance, frame numbers and menu state. "
 				"set_time: params gameHour (0-24) and/or timeScale (>=0; 0 pauses time). "
 				"set_weather: params weather (EditorID e.g. SkyrimClear or hex FormID e.g. 0x00081A), optional override (bool, default true), or release (bool). "
 				"teleport: params position ([x,y,z] or x/y/z), optional angle ([rx,ry,rz] rad) / angleDeg ([dx,dy,dz]) / yawDeg / pitchDeg, optional cell (EditorID for coc). "
-				"camera: params freeCamera (bool), freezeTime (bool), fov (20-140), position ([x,y,z] in free cam), yaw/pitch (rad) or yawDeg/pitchDeg. "
+				"camera: params freeCamera (bool), freezeTime (bool), fov (20-140), position ([x,y,z] in free cam), yaw/pitch (rad) or yawDeg/pitchDeg. freeRotation reports [pitch, yaw] (rad). "
 				"set: composite action applying any subset of time, weather, teleport, and camera in one main-thread call.",
 			.inputSchema = json::parse(R"({"type":"object","properties":{"action":{"type":"string","enum":["get","set_time","set_weather","teleport","camera","set"]},"gameHour":{"type":"number"},"timeScale":{"type":"number"},"weather":{"type":"string"},"override":{"type":"boolean"},"release":{"type":"boolean"},"cell":{"type":"string"},"position":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"angle":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"angleDeg":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"yaw":{"type":"number"},"pitch":{"type":"number"},"yawDeg":{"type":"number"},"pitchDeg":{"type":"number"},"freeCamera":{"type":"boolean"},"freezeTime":{"type":"boolean"},"cameraTarget":{"type":"boolean"},"fov":{"type":"number"}}})"),
 			.readOnly = false,
@@ -2195,7 +2231,7 @@ namespace
 			.name = "rogue.buffers",
 			.description =
 				"Dump diagnostic GPU render buffers (hdr, albedo, normal_roughness, depth, ao, gi, gi_cocg, ssr) to disk alongside an optional screenshot capture. Action-dispatched. "
-				"list: inspect live availability, dimensions, and DXGI format of each diagnostic buffer without writing files. "
+				"list: inspect the active GI backend, live availability, dimensions, and DXGI format of each diagnostic buffer without writing files. "
 				"capture (default): read back requested buffers (default [hdr,normal_roughness,depth,ao,gi,ssr], or \"all\") to PNG/DDS/PFM files and optionally trigger ScreenshotFeature (includeScreenshot default true); returns written file paths, skipped reasons, and screenshot status. "
 				"status: return the most recent buffer dump summary.",
 			.inputSchema = json::parse(R"({"type":"object","properties":{"action":{"type":"string","enum":["capture","status","list"]},"buffers":{"oneOf":[{"type":"string","enum":["all"]},{"type":"array","items":{"type":"string","enum":["hdr","albedo","normal_roughness","depth","ao","gi","gi_cocg","ssr","all"]}}]},"format":{"type":"string","enum":["png","dds","pfm","both","all"]},"outputDir":{"type":"string"},"prefix":{"type":"string"},"includeScreenshot":{"type":"boolean"},"exposure":{"type":"number"}}})"),
