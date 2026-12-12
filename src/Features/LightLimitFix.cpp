@@ -182,7 +182,7 @@ void LightLimitFix::DrawLTCSettings()
 			ImGui::Checkbox(T(TKEY("hide_interior_low_mist"), "Hide Low Interior Mist"), &settings.HideInteriorLowMist);
 			Util::AddTooltip(T(TKEY("hide_interior_low_mist_tip"), "Remove flat mist sheets near the floor. Keep distance fog, smoke, water spray and swirls."));
 			ImGui::Checkbox(T(TKEY("hide_interior_beams"), "Hide Painted Light Beams"), &settings.HideInteriorBeams);
-			Util::AddTooltip(T(TKEY("hide_interior_beams_tip"), "Hide the original slow fog beams near windows. Daylight and volumetric lighting still respond to the scene."));
+			Util::AddTooltip(T(TKEY("hide_interior_beams_tip"), "Hide painted fog shafts near windows. Keep drifting dust, daylight and volumetric lighting."));
 			NativeEmitterEditor::Draw(*this);
 		}
 	}

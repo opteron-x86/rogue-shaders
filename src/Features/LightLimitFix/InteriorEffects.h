@@ -38,12 +38,18 @@ namespace LLFInteriorEffects
 		return true;
 	}
 
-	constexpr Layer TextureLayer(std::string_view a_path)
+	constexpr uint8_t TextureLayers(std::string_view a_path)
 	{
 		if (PathEquals(a_path, "textures/effects/glowsoft01.dds"))
 			return Glow;
-		if (PathEquals(a_path, "textures/effects/cloudtile.dds") || PathEquals(a_path, "textures/effects/cloudtilelight.dds"))
+		if (PathEquals(a_path, "textures/effects/cloudtile.dds"))
 			return LowMist;
+		// Beam dust models paint the shaft with the same texture as low mist.
+		// Their separate DustTiny particle draw is never a candidate.
+		if (PathEquals(a_path, "textures/effects/cloudtilelight.dds"))
+			return LowMist | Beam;
+		if (PathEquals(a_path, "textures/effects/cloudtilelight_dim.dds"))
+			return Beam;
 		if (PathEquals(a_path, "textures/effects/cloudtest.dds") || PathEquals(a_path, "textures/effects/dimfog.dds"))
 			return Beam;
 		return None;
@@ -82,6 +88,28 @@ namespace LLFInteriorEffects
 				return PathEquals(a_model, adjusted[a_baseID - 0x1643Du]);
 			return a_baseID == 0xAAEDA && PathEquals(a_model, "fxmistlow01long_inverted.nif");
 		} else if (a_layer == Beam) {
+			if (a_baseID < 0xA6C3B) {
+				// Normal, large, dim, and large dim. Each series has five meshes.
+				constexpr uint32_t ids[][5]{
+					{ 0x6ED53, 0x65121, 0x6512C, 0x65128, 0x6ED47 },
+					{ 0x6ED5F, 0x6ED60, 0x6ED61, 0x6ED62, 0x6ED63 },
+					{ 0xA6C1F, 0xA6C20, 0xA696F, 0xA6C25, 0xA6C26 },
+					{ 0xA6C21, 0xA6C22, 0xA696E, 0xA6C23, 0xA6C24 }
+				};
+				constexpr std::string_view prefixes[]{
+					"fxambbeamdust", "fxambbeamdustbig", "fxambbeamdust_dim", "fxambbeamdustbig_dim"
+				};
+				if (a_model.size() < 6)
+					return false;
+				const auto suffix = a_model.substr(a_model.size() - 6);
+				if (suffix[0] != '0' || suffix[1] < '0' || suffix[1] > '4' || !PathEquals(suffix.substr(2), ".nif"))
+					return false;
+				for (size_t i = 0; i < std::size(prefixes); ++i) {
+					if (ids[i][suffix[1] - '0'] == a_baseID)
+						return PathEquals(a_model.substr(0, a_model.size() - 6), prefixes[i]);
+				}
+				return false;
+			}
 			if (a_baseID == 0xAA8F5 || a_baseID == 0xAA8F6)
 				return PathEquals(a_model, a_baseID == 0xAA8F5 ? "fxambbeamslowfogbrt02.nif" : "fxambbeamslowfogbrt01.nif");
 			constexpr std::string_view series[]{
@@ -99,9 +127,14 @@ namespace LLFInteriorEffects
 		return false;
 	}
 
-	constexpr bool IsStockEffect(Layer a_layer, uint32_t a_baseID, std::string_view a_model)
+	constexpr bool IsStockEffect(uint8_t a_layers, uint32_t a_baseID, std::string_view a_model)
 	{
 		constexpr std::string_view folder = "effects/ambient/";
-		return PathEquals(a_model.substr(0, folder.size()), folder) && Matches(a_layer, a_baseID, a_model.substr(folder.size()));
+		if (!PathEquals(a_model.substr(0, folder.size()), folder))
+			return false;
+		const auto leaf = a_model.substr(folder.size());
+		return ((a_layers & Glow) && Matches(Glow, a_baseID, leaf)) ||
+		       ((a_layers & LowMist) && Matches(LowMist, a_baseID, leaf)) ||
+		       ((a_layers & Beam) && Matches(Beam, a_baseID, leaf));
 	}
 }

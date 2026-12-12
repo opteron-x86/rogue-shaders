@@ -490,8 +490,8 @@ bool LightLimitFix::HideInteriorEffect(const RE::BSRenderPass& a_pass) const
 	auto* material = static_cast<RE::BSEffectShaderMaterial*>(property->GetMaterial());
 	if (!material || material->sourceTexturePath.empty())
 		return false;
-	const auto layer = LLFInteriorEffects::TextureLayer(material->sourceTexturePath);
-	if (!(interiorEffectsMask & layer))
+	const auto layer = static_cast<uint8_t>(interiorEffectsMask & LLFInteriorEffects::TextureLayers(material->sourceTexturePath));
+	if (!layer)
 		return false;
 
 	// Check the current owner on each matching draw. Neither the scene pointer
