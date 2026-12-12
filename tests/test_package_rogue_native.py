@@ -22,7 +22,7 @@ class NativePackageTests(unittest.TestCase):
         self.root = Path(work.name)
         self.plugin = self.root / "CommunityShaders.dll"
         markers = (b"Community Shaders", b"SKSEPlugin_Load", b"SKSEPlugin_Version", b"Rogue Native",
-                   b"NativeWindowIntensity", b"EnableInteriorCache", b"Rogue Native - Darker Interiors",
+                   b"NativeWindowIntensity", b"EnableInteriorCache", b"Rogue Native - D", b"Darker Interiors",
                    b"HideInteriorGlows", b"HideInteriorLowMist", b"HideInteriorBeams")
         self.plugin.write_bytes(fsr._build_synthetic_x64_dll(signed=False) + b"\0".join(markers))
 
@@ -136,7 +136,7 @@ class NativePackageTests(unittest.TestCase):
     def test_reject_invalid_and_development_plugins(self):
         valid = self.plugin.read_bytes()
         for image in (b"not a DLL", fsr._build_synthetic_x64_dll(), valid.replace(b"Rogue Native", b"legacy"),
-                      valid.replace(b"HideInteriorLowMist", b"legacy"), valid.replace(b"Darker Interiors", b"legacy"),
+                      valid.replace(b"HideInteriorLowMist", b"legacy"), valid.replace(b"HideInteriorBeams", b"legacy"),
                       valid + b"\\home\\author\\deps\\CommonLibSSE-NG\\include\\RE\\A.h\0",
                       valid + b"C:\\Users\\Author\\project\\bin\\CommunityShaders.pdb\0",
                       valid + b"Ws2_32.DLL",

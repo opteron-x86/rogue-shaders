@@ -67,10 +67,11 @@ def verify_plugin(dll: Path) -> None:
 
 def verify_plugin_payload(image: bytes, name: str) -> None:
     fsr.verify_x64_pe_dll(image, name, require_signature=False)
+    # Check serialized keys. Optimized string_view comparisons can split the
+    # longer preset name across constants. Validate both IDs in validate_pack.
     if not all(marker in image for marker in (b"Community Shaders", b"SKSEPlugin_Load", b"SKSEPlugin_Version",
                                               b"NativeWindowIntensity", b"EnableInteriorCache", b"HideInteriorGlows",
-                                              b"HideInteriorLowMist", b"HideInteriorBeams",
-                                              *(n.encode("ascii") for n in PACK_NAMES))):
+                                              b"HideInteriorLowMist", b"HideInteriorBeams", b"Rogue Native")):
         raise ValueError("Expected a Community Shaders SKSE plugin with Rogue Native support")
     if b"LoopbackServer: listening" in image or b"ws2_32.dll" in image.lower():
         raise ValueError("Build a release DLL with the loopback server disabled")
