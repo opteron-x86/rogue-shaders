@@ -1,0 +1,1336 @@
+{
+    "version": 1,
+    "profiles": {
+        "Inns": {
+            "cells": [
+                "0x17EC0~Dragonborn.esm",
+                "0x133C6~Skyrim.esm",
+                "0x13814~Skyrim.esm",
+                "0x13870~Skyrim.esm",
+                "0x138BE~Skyrim.esm",
+                "0x138CE~Skyrim.esm",
+                "0x13907~Skyrim.esm",
+                "0x13A5C~Skyrim.esm",
+                "0x13A5D~Skyrim.esm",
+                "0x13A7C~Skyrim.esm",
+                "0x13A7F~Skyrim.esm",
+                "0x1605E~Skyrim.esm",
+                "0x1677F~Skyrim.esm",
+                "0x16789~Skyrim.esm",
+                "0x16A0E~Skyrim.esm",
+                "0x16BDF~Skyrim.esm",
+                "0x16DFE~Skyrim.esm",
+                "0x3A184~Skyrim.esm",
+                "0x7144C~Skyrim.esm"
+            ],
+            "settings": {
+                "LinearLighting": {
+                    "ambientMult": 0.415,
+                    "pointLightMult": 1.02,
+                    "interiorFogDistance": 1.18,
+                    "interiorFogFalloff": 1.77,
+                    "directionalLightMult": 0.91,
+                    "volumetricLightMult": 0.15
+                },
+                "LightLimitFix": {
+                    "NativeWindowIntensity": 0.87,
+                    "NativeFireIntensity": 0.99
+                },
+                "RadianceCascadesGI": {
+                    "GIStrength": 1.0,
+                    "InteriorFallbackWeight": 0.18,
+                    "InteriorCacheWeight": 0.65
+                },
+                "PostProcessing": {
+                    "Histogram Auto Exposure": {
+                        "settings": {
+                            "ExposureCompensation": -0.36,
+                            "AdaptationRange": {
+                                "x": -2.72
+                            }
+                        }
+                    },
+                    "COD Bloom": {
+                        "settings": {
+                            "BlendFactor": 0.0057
+                        }
+                    },
+                    "Color Grading and Tone Mapping": {
+                        "settings": {
+                            "exposureTemperatureTint": {
+                                "y": 65.5
+                            },
+                            "oklchSaturation": {
+                                "x": 1.01
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "Homes": {
+            "cells": [
+                "0x17728~Dragonborn.esm",
+                "0x17729~Dragonborn.esm",
+                "0x17A00~Dragonborn.esm",
+                "0x17EBE~Dragonborn.esm",
+                "0x17EBF~Dragonborn.esm",
+                "0x17EC1~Dragonborn.esm",
+                "0x17EC2~Dragonborn.esm",
+                "0x17EC4~Dragonborn.esm",
+                "0x18277~Dragonborn.esm",
+                "0x1844F~Dragonborn.esm",
+                "0x18682~Dragonborn.esm",
+                "0x18F45~Dragonborn.esm",
+                "0x18F46~Dragonborn.esm",
+                "0x18F47~Dragonborn.esm",
+                "0x18F48~Dragonborn.esm",
+                "0x18F49~Dragonborn.esm",
+                "0x18F4A~Dragonborn.esm",
+                "0x1DA5D~Dragonborn.esm",
+                "0x2FEC~HearthFires.esm",
+                "0x11CB3~HearthFires.esm",
+                "0x16A56~HearthFires.esm",
+                "0x133C7~Skyrim.esm",
+                "0x133C8~Skyrim.esm",
+                "0x133CA~Skyrim.esm",
+                "0x13812~Skyrim.esm",
+                "0x1382D~Skyrim.esm",
+                "0x1383A~Skyrim.esm",
+                "0x13850~Skyrim.esm",
+                "0x13856~Skyrim.esm",
+                "0x13867~Skyrim.esm",
+                "0x1386C~Skyrim.esm",
+                "0x13871~Skyrim.esm",
+                "0x138CA~Skyrim.esm",
+                "0x138CF~Skyrim.esm",
+                "0x138E1~Skyrim.esm",
+                "0x13979~Skyrim.esm",
+                "0x139D1~Skyrim.esm",
+                "0x139D2~Skyrim.esm",
+                "0x139E7~Skyrim.esm",
+                "0x13A48~Skyrim.esm",
+                "0x13A72~Skyrim.esm",
+                "0x13A73~Skyrim.esm",
+                "0x13A78~Skyrim.esm",
+                "0x13A7A~Skyrim.esm",
+                "0x13A7D~Skyrim.esm",
+                "0x13A7E~Skyrim.esm",
+                "0x13A81~Skyrim.esm",
+                "0x13A83~Skyrim.esm",
+                "0x13A84~Skyrim.esm",
+                "0x13A85~Skyrim.esm",
+                "0x13A87~Skyrim.esm",
+                "0x13A88~Skyrim.esm",
+                "0x13A8C~Skyrim.esm",
+                "0x15238~Skyrim.esm",
+                "0x1525C~Skyrim.esm",
+                "0x161E9~Skyrim.esm",
+                "0x161EA~Skyrim.esm",
+                "0x161EC~Skyrim.esm",
+                "0x161ED~Skyrim.esm",
+                "0x161EE~Skyrim.esm",
+                "0x161EF~Skyrim.esm",
+                "0x161F0~Skyrim.esm",
+                "0x161F1~Skyrim.esm",
+                "0x161F3~Skyrim.esm",
+                "0x161F4~Skyrim.esm",
+                "0x161F7~Skyrim.esm",
+                "0x161FB~Skyrim.esm",
+                "0x161FC~Skyrim.esm",
+                "0x161FE~Skyrim.esm",
+                "0x16204~Skyrim.esm",
+                "0x16205~Skyrim.esm",
+                "0x16207~Skyrim.esm",
+                "0x16209~Skyrim.esm",
+                "0x1620B~Skyrim.esm",
+                "0x165A0~Skyrim.esm",
+                "0x165A8~Skyrim.esm",
+                "0x165AB~Skyrim.esm",
+                "0x165AC~Skyrim.esm",
+                "0x165AD~Skyrim.esm",
+                "0x165AE~Skyrim.esm",
+                "0x165AF~Skyrim.esm",
+                "0x165B1~Skyrim.esm",
+                "0x165B2~Skyrim.esm",
+                "0x16774~Skyrim.esm",
+                "0x16776~Skyrim.esm",
+                "0x16777~Skyrim.esm",
+                "0x16778~Skyrim.esm",
+                "0x16779~Skyrim.esm",
+                "0x1677D~Skyrim.esm",
+                "0x1677E~Skyrim.esm",
+                "0x16780~Skyrim.esm",
+                "0x16781~Skyrim.esm",
+                "0x16784~Skyrim.esm",
+                "0x16787~Skyrim.esm",
+                "0x16788~Skyrim.esm",
+                "0x1678B~Skyrim.esm",
+                "0x16A00~Skyrim.esm",
+                "0x16A05~Skyrim.esm",
+                "0x16A06~Skyrim.esm",
+                "0x16A07~Skyrim.esm",
+                "0x16A08~Skyrim.esm",
+                "0x16A09~Skyrim.esm",
+                "0x16A0B~Skyrim.esm",
+                "0x16A0D~Skyrim.esm",
+                "0x16BD1~Skyrim.esm",
+                "0x16BD3~Skyrim.esm",
+                "0x16BD4~Skyrim.esm",
+                "0x16BD6~Skyrim.esm",
+                "0x16BD8~Skyrim.esm",
+                "0x16BDD~Skyrim.esm",
+                "0x16BDE~Skyrim.esm",
+                "0x16D72~Skyrim.esm",
+                "0x16DF5~Skyrim.esm",
+                "0x16DFA~Skyrim.esm",
+                "0x16DFB~Skyrim.esm",
+                "0x16DFC~Skyrim.esm",
+                "0x16DFD~Skyrim.esm",
+                "0x16E00~Skyrim.esm",
+                "0x198DD~Skyrim.esm",
+                "0x198DE~Skyrim.esm",
+                "0x198DF~Skyrim.esm",
+                "0x198E0~Skyrim.esm",
+                "0x198E2~Skyrim.esm",
+                "0x1CB84~Skyrim.esm",
+                "0x1F7B3~Skyrim.esm",
+                "0x240B7~Skyrim.esm",
+                "0x36ED5~Skyrim.esm",
+                "0x37CC6~Skyrim.esm",
+                "0x5B5DD~Skyrim.esm",
+                "0x7D033~Skyrim.esm",
+                "0x8E906~Skyrim.esm",
+                "0x918D3~Skyrim.esm",
+                "0x9CCDD~Skyrim.esm",
+                "0x9CCDE~Skyrim.esm",
+                "0x9CCDF~Skyrim.esm",
+                "0xA6D8E~Skyrim.esm",
+                "0xC7348~Skyrim.esm",
+                "0xDB070~Skyrim.esm"
+            ],
+            "settings": {
+                "LinearLighting": {
+                    "ambientMult": 0.44,
+                    "pointLightMult": 1.01,
+                    "interiorFogDistance": 1.19,
+                    "interiorFogFalloff": 1.84,
+                    "directionalLightMult": 0.92,
+                    "volumetricLightMult": 0.15
+                },
+                "LightLimitFix": {
+                    "NativeWindowIntensity": 0.86,
+                    "NativeFireIntensity": 0.97
+                },
+                "RadianceCascadesGI": {
+                    "GIStrength": 1.01,
+                    "InteriorFallbackWeight": 0.18,
+                    "InteriorCacheWeight": 0.65
+                },
+                "PostProcessing": {
+                    "Histogram Auto Exposure": {
+                        "settings": {
+                            "ExposureCompensation": -0.3,
+                            "AdaptationRange": {
+                                "x": -2.8
+                            }
+                        }
+                    },
+                    "COD Bloom": {
+                        "settings": {
+                            "BlendFactor": 0.005
+                        }
+                    },
+                    "Color Grading and Tone Mapping": {
+                        "settings": {
+                            "exposureTemperatureTint": {
+                                "y": 65.2
+                            },
+                            "oklchSaturation": {
+                                "x": 1.0
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "Shops": {
+            "cells": [
+                "0x1772A~Dragonborn.esm",
+                "0x133C9~Skyrim.esm",
+                "0x13813~Skyrim.esm",
+                "0x138CB~Skyrim.esm",
+                "0x138D0~Skyrim.esm",
+                "0x13A76~Skyrim.esm",
+                "0x13A86~Skyrim.esm",
+                "0x15207~Skyrim.esm",
+                "0x165B3~Skyrim.esm",
+                "0x165B6~Skyrim.esm",
+                "0x165B7~Skyrim.esm",
+                "0x16782~Skyrim.esm",
+                "0x1678C~Skyrim.esm",
+                "0x169FE~Skyrim.esm",
+                "0x16A0F~Skyrim.esm",
+                "0x16A10~Skyrim.esm",
+                "0x16A11~Skyrim.esm",
+                "0x16BCE~Skyrim.esm",
+                "0x16BD9~Skyrim.esm",
+                "0x16BDB~Skyrim.esm",
+                "0x16BDC~Skyrim.esm",
+                "0x16DF6~Skyrim.esm",
+                "0x16DFF~Skyrim.esm",
+                "0x18BE0~Skyrim.esm",
+                "0x1DB4E~Skyrim.esm",
+                "0x1E11E~Skyrim.esm",
+                "0x3A183~Skyrim.esm",
+                "0x53081~Skyrim.esm"
+            ],
+            "settings": {
+                "LinearLighting": {
+                    "ambientMult": 0.49,
+                    "pointLightMult": 1.04,
+                    "interiorFogDistance": 1.17,
+                    "interiorFogFalloff": 1.68,
+                    "directionalLightMult": 0.96,
+                    "volumetricLightMult": 0.16
+                },
+                "LightLimitFix": {
+                    "NativeWindowIntensity": 0.91,
+                    "NativeFireIntensity": 0.92
+                },
+                "RadianceCascadesGI": {
+                    "GIStrength": 1.02,
+                    "InteriorFallbackWeight": 0.2,
+                    "InteriorCacheWeight": 0.65
+                },
+                "PostProcessing": {
+                    "Histogram Auto Exposure": {
+                        "settings": {
+                            "ExposureCompensation": -0.24,
+                            "AdaptationRange": {
+                                "x": -2.82
+                            }
+                        }
+                    },
+                    "COD Bloom": {
+                        "settings": {
+                            "BlendFactor": 0.0047
+                        }
+                    },
+                    "Color Grading and Tone Mapping": {
+                        "settings": {
+                            "exposureTemperatureTint": {
+                                "y": 64.8
+                            },
+                            "oklchSaturation": {
+                                "x": 1.01
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "Temples": {
+            "cells": [
+                "0x17EC3~Dragonborn.esm",
+                "0x13A71~Skyrim.esm",
+                "0x165A7~Skyrim.esm",
+                "0x16785~Skyrim.esm",
+                "0x16A02~Skyrim.esm",
+                "0x16A03~Skyrim.esm",
+                "0x16BD7~Skyrim.esm",
+                "0x16DF3~Skyrim.esm",
+                "0x3486E~Skyrim.esm",
+                "0x3EA9D~Skyrim.esm"
+            ],
+            "settings": {
+                "LinearLighting": {
+                    "ambientMult": 0.45,
+                    "pointLightMult": 1.02,
+                    "interiorFogDistance": 1.25,
+                    "interiorFogFalloff": 1.8,
+                    "directionalLightMult": 0.91,
+                    "volumetricLightMult": 0.14
+                },
+                "LightLimitFix": {
+                    "NativeWindowIntensity": 1.0,
+                    "NativeFireIntensity": 0.96
+                },
+                "RadianceCascadesGI": {
+                    "GIStrength": 1.01,
+                    "InteriorFallbackWeight": 0.19,
+                    "InteriorCacheWeight": 0.65
+                },
+                "PostProcessing": {
+                    "Histogram Auto Exposure": {
+                        "settings": {
+                            "ExposureCompensation": -0.36,
+                            "AdaptationRange": {
+                                "x": -2.77
+                            }
+                        }
+                    },
+                    "COD Bloom": {
+                        "settings": {
+                            "BlendFactor": 0.0062
+                        }
+                    },
+                    "Color Grading and Tone Mapping": {
+                        "settings": {
+                            "exposureTemperatureTint": {
+                                "y": 65.4
+                            },
+                            "oklchSaturation": {
+                                "x": 0.99
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "Great halls": {
+            "cells": [
+                "0x18F4B~Dragonborn.esm",
+                "0x13818~Skyrim.esm",
+                "0x138CC~Skyrim.esm",
+                "0x13A79~Skyrim.esm",
+                "0x13A80~Skyrim.esm",
+                "0x165A3~Skyrim.esm",
+                "0x1677C~Skyrim.esm",
+                "0x16A04~Skyrim.esm",
+                "0x16BD2~Skyrim.esm",
+                "0x16DF2~Skyrim.esm",
+                "0x213A0~Skyrim.esm",
+                "0x3B87D~Skyrim.esm",
+                "0x77289~Skyrim.esm",
+                "0x80C6A~Skyrim.esm",
+                "0x97298~Skyrim.esm",
+                "0x97299~Skyrim.esm"
+            ],
+            "settings": {
+                "LinearLighting": {
+                    "ambientMult": 0.39,
+                    "pointLightMult": 1.04,
+                    "interiorFogDistance": 1.24,
+                    "interiorFogFalloff": 1.72,
+                    "directionalLightMult": 0.9,
+                    "volumetricLightMult": 0.14
+                },
+                "LightLimitFix": {
+                    "NativeWindowIntensity": 0.96,
+                    "NativeFireIntensity": 0.93
+                },
+                "RadianceCascadesGI": {
+                    "GIStrength": 0.99,
+                    "InteriorFallbackWeight": 0.17,
+                    "InteriorCacheWeight": 0.65
+                },
+                "PostProcessing": {
+                    "Histogram Auto Exposure": {
+                        "settings": {
+                            "ExposureCompensation": -0.43,
+                            "AdaptationRange": {
+                                "x": -2.67
+                            }
+                        }
+                    },
+                    "COD Bloom": {
+                        "settings": {
+                            "BlendFactor": 0.0056
+                        }
+                    },
+                    "Color Grading and Tone Mapping": {
+                        "settings": {
+                            "exposureTemperatureTint": {
+                                "y": 65.0
+                            },
+                            "oklchSaturation": {
+                                "x": 1.01
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "Guild halls": {
+            "cells": [
+                "0x165B5~Skyrim.esm",
+                "0x16A0C~Skyrim.esm",
+                "0x16BCF~Skyrim.esm",
+                "0x16BD0~Skyrim.esm"
+            ],
+            "settings": {
+                "LinearLighting": {
+                    "ambientMult": 0.42,
+                    "pointLightMult": 1.02,
+                    "interiorFogDistance": 1.19,
+                    "interiorFogFalloff": 1.61,
+                    "directionalLightMult": 0.92,
+                    "volumetricLightMult": 0.14
+                },
+                "LightLimitFix": {
+                    "NativeWindowIntensity": 0.84,
+                    "NativeFireIntensity": 0.98
+                },
+                "RadianceCascadesGI": {
+                    "GIStrength": 1.01,
+                    "InteriorFallbackWeight": 0.17,
+                    "InteriorCacheWeight": 0.65
+                },
+                "PostProcessing": {
+                    "Histogram Auto Exposure": {
+                        "settings": {
+                            "ExposureCompensation": -0.37,
+                            "AdaptationRange": {
+                                "x": -2.69
+                            }
+                        }
+                    },
+                    "COD Bloom": {
+                        "settings": {
+                            "BlendFactor": 0.0054
+                        }
+                    },
+                    "Color Grading and Tone Mapping": {
+                        "settings": {
+                            "exposureTemperatureTint": {
+                                "y": 65.3
+                            },
+                            "oklchSaturation": {
+                                "x": 0.99
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "College": {
+            "cells": [
+                "0x1380E~Skyrim.esm",
+                "0x1380F~Skyrim.esm",
+                "0x13810~Skyrim.esm",
+                "0xCAB91~Skyrim.esm",
+                "0xCAB92~Skyrim.esm"
+            ],
+            "settings": {
+                "LinearLighting": {
+                    "ambientMult": 0.49,
+                    "pointLightMult": 1.04,
+                    "interiorFogDistance": 1.19,
+                    "interiorFogFalloff": 1.7,
+                    "directionalLightMult": 0.93,
+                    "volumetricLightMult": 0.16
+                },
+                "LightLimitFix": {
+                    "NativeWindowIntensity": 0.98,
+                    "NativeFireIntensity": 0.92
+                },
+                "RadianceCascadesGI": {
+                    "GIStrength": 1.02,
+                    "InteriorFallbackWeight": 0.2,
+                    "InteriorCacheWeight": 0.65
+                },
+                "PostProcessing": {
+                    "Histogram Auto Exposure": {
+                        "settings": {
+                            "ExposureCompensation": -0.27,
+                            "AdaptationRange": {
+                                "x": -2.83
+                            }
+                        }
+                    },
+                    "COD Bloom": {
+                        "settings": {
+                            "BlendFactor": 0.0058
+                        }
+                    },
+                    "Color Grading and Tone Mapping": {
+                        "settings": {
+                            "exposureTemperatureTint": {
+                                "y": 64.1
+                            },
+                            "oklchSaturation": {
+                                "x": 0.99
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "Cellars": {
+            "cells": [
+                "0x4849~HearthFires.esm",
+                "0x15154~HearthFires.esm",
+                "0x16A55~HearthFires.esm",
+                "0x16775~Skyrim.esm",
+                "0x27552~Skyrim.esm",
+                "0x3B698~Skyrim.esm",
+                "0x3D35A~Skyrim.esm",
+                "0x3DD34~Skyrim.esm",
+                "0x4761B~Skyrim.esm",
+                "0x5015C~Skyrim.esm",
+                "0x5015D~Skyrim.esm",
+                "0x5D01D~Skyrim.esm",
+                "0x65AB5~Skyrim.esm",
+                "0x65AB6~Skyrim.esm",
+                "0x6E2AC~Skyrim.esm",
+                "0x7947A~Skyrim.esm",
+                "0x89D51~Skyrim.esm",
+                "0xA1BFD~Skyrim.esm",
+                "0xA8B24~Skyrim.esm",
+                "0x10CEEA~Skyrim.esm"
+            ],
+            "settings": {
+                "LinearLighting": {
+                    "ambientMult": 0.27,
+                    "pointLightMult": 1.04,
+                    "interiorFogDistance": 1.21,
+                    "interiorFogFalloff": 1.57,
+                    "directionalLightMult": 0.73,
+                    "volumetricLightMult": 0.12
+                },
+                "LightLimitFix": {
+                    "NativeWindowIntensity": 0,
+                    "NativeFireIntensity": 0.99
+                },
+                "RadianceCascadesGI": {
+                    "GIStrength": 0.98,
+                    "InteriorFallbackWeight": 0.115,
+                    "InteriorCacheWeight": 0.53
+                },
+                "PostProcessing": {
+                    "Histogram Auto Exposure": {
+                        "settings": {
+                            "ExposureCompensation": -0.37,
+                            "AdaptationRange": {
+                                "x": -2.22
+                            }
+                        }
+                    },
+                    "COD Bloom": {
+                        "settings": {
+                            "BlendFactor": 0.0044
+                        }
+                    },
+                    "Color Grading and Tone Mapping": {
+                        "settings": {
+                            "exposureTemperatureTint": {
+                                "y": 65.0
+                            },
+                            "oklchSaturation": {
+                                "x": 0.97
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "Prisons": {
+            "cells": [
+                "0x19AD8~Dragonborn.esm",
+                "0x15279~Skyrim.esm",
+                "0x16203~Skyrim.esm",
+                "0x1AB5F~Skyrim.esm",
+                "0x1CE8A~Skyrim.esm",
+                "0x21594~Skyrim.esm",
+                "0x3016A~Skyrim.esm",
+                "0x34955~Skyrim.esm",
+                "0x352C7~Skyrim.esm",
+                "0x4A376~Skyrim.esm",
+                "0x52390~Skyrim.esm",
+                "0x563E2~Skyrim.esm",
+                "0x56E88~Skyrim.esm",
+                "0x5A01A~Skyrim.esm",
+                "0x5B88B~Skyrim.esm",
+                "0x5D010~Skyrim.esm",
+                "0x961FF~Skyrim.esm",
+                "0xA8B23~Skyrim.esm",
+                "0xEB440~Skyrim.esm",
+                "0xEF324~Skyrim.esm"
+            ],
+            "settings": {
+                "LinearLighting": {
+                    "ambientMult": 0.25,
+                    "pointLightMult": 1.02,
+                    "interiorFogDistance": 1.18,
+                    "interiorFogFalloff": 1.62,
+                    "directionalLightMult": 0.78,
+                    "volumetricLightMult": 0.12
+                },
+                "LightLimitFix": {
+                    "NativeWindowIntensity": 0.58,
+                    "NativeFireIntensity": 0.95
+                },
+                "RadianceCascadesGI": {
+                    "GIStrength": 0.98,
+                    "InteriorFallbackWeight": 0.13,
+                    "InteriorCacheWeight": 0.55
+                },
+                "PostProcessing": {
+                    "Histogram Auto Exposure": {
+                        "settings": {
+                            "ExposureCompensation": -0.42,
+                            "AdaptationRange": {
+                                "x": -2.26
+                            }
+                        }
+                    },
+                    "COD Bloom": {
+                        "settings": {
+                            "BlendFactor": 0.0046
+                        }
+                    },
+                    "Color Grading and Tone Mapping": {
+                        "settings": {
+                            "exposureTemperatureTint": {
+                                "y": 64.5
+                            },
+                            "oklchSaturation": {
+                                "x": 0.94
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "Crypts": {
+            "cells": [
+                "0xEB8~Dawnguard.esm",
+                "0x285D~Dawnguard.esm",
+                "0x142EF~Dragonborn.esm",
+                "0x1F288~Dragonborn.esm",
+                "0x24D9D~Dragonborn.esm",
+                "0x35F67~Dragonborn.esm",
+                "0x15254~Skyrim.esm",
+                "0x15261~Skyrim.esm",
+                "0x165AA~Skyrim.esm",
+                "0x16786~Skyrim.esm",
+                "0x16BD5~Skyrim.esm",
+                "0x23FD4~Skyrim.esm",
+                "0x261C6~Skyrim.esm",
+                "0x94BAB~Skyrim.esm",
+                "0xA1A61~Skyrim.esm",
+                "0xDD216~Skyrim.esm"
+            ],
+            "settings": {
+                "LinearLighting": {
+                    "ambientMult": 0.175,
+                    "pointLightMult": 1.04,
+                    "interiorFogDistance": 1.21,
+                    "interiorFogFalloff": 1.7,
+                    "directionalLightMult": 0.66,
+                    "volumetricLightMult": 0.11
+                },
+                "LightLimitFix": {
+                    "NativeWindowIntensity": 0,
+                    "NativeFireIntensity": 0.98
+                },
+                "RadianceCascadesGI": {
+                    "GIStrength": 0.96,
+                    "InteriorFallbackWeight": 0.09,
+                    "InteriorCacheWeight": 0.52
+                },
+                "PostProcessing": {
+                    "Histogram Auto Exposure": {
+                        "settings": {
+                            "ExposureCompensation": -0.48,
+                            "AdaptationRange": {
+                                "x": -1.91
+                            }
+                        }
+                    },
+                    "COD Bloom": {
+                        "settings": {
+                            "BlendFactor": 0.0045
+                        }
+                    },
+                    "Color Grading and Tone Mapping": {
+                        "settings": {
+                            "exposureTemperatureTint": {
+                                "y": 64.4
+                            },
+                            "oklchSaturation": {
+                                "x": 0.95
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "Mines": {
+            "cells": [
+                "0x142FC~Dragonborn.esm",
+                "0x1C080~Dragonborn.esm",
+                "0x3377B~Dragonborn.esm",
+                "0x1382E~Skyrim.esm",
+                "0x13901~Skyrim.esm",
+                "0x13909~Skyrim.esm",
+                "0x13978~Skyrim.esm",
+                "0x13A8A~Skyrim.esm",
+                "0x151F3~Skyrim.esm",
+                "0x1523C~Skyrim.esm",
+                "0x1528A~Skyrim.esm",
+                "0x161E7~Skyrim.esm",
+                "0x161F5~Skyrim.esm",
+                "0x161F6~Skyrim.esm",
+                "0x16200~Skyrim.esm",
+                "0x1B147~Skyrim.esm",
+                "0x2C778~Skyrim.esm",
+                "0x2C779~Skyrim.esm",
+                "0x2E760~Skyrim.esm",
+                "0x446BF~Skyrim.esm"
+            ],
+            "settings": {
+                "LinearLighting": {
+                    "ambientMult": 0.21,
+                    "pointLightMult": 1.04,
+                    "interiorFogDistance": 1.2,
+                    "interiorFogFalloff": 1.6,
+                    "directionalLightMult": 0.72,
+                    "volumetricLightMult": 0.11
+                },
+                "LightLimitFix": {
+                    "NativeWindowIntensity": 0,
+                    "NativeFireIntensity": 1.02
+                },
+                "RadianceCascadesGI": {
+                    "GIStrength": 0.99,
+                    "InteriorFallbackWeight": 0.115,
+                    "InteriorCacheWeight": 0.59
+                },
+                "PostProcessing": {
+                    "Histogram Auto Exposure": {
+                        "settings": {
+                            "ExposureCompensation": -0.43,
+                            "AdaptationRange": {
+                                "x": -2.06
+                            }
+                        }
+                    },
+                    "COD Bloom": {
+                        "settings": {
+                            "BlendFactor": 0.0044
+                        }
+                    },
+                    "Color Grading and Tone Mapping": {
+                        "settings": {
+                            "exposureTemperatureTint": {
+                                "y": 65.2
+                            },
+                            "oklchSaturation": {
+                                "x": 0.99
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "Nordic ruins": {
+            "cells": [
+                "0x142ED~Dragonborn.esm",
+                "0x142EE~Dragonborn.esm",
+                "0x142F0~Dragonborn.esm",
+                "0x142F6~Dragonborn.esm",
+                "0x19CD7~Dragonborn.esm",
+                "0x1A7A8~Dragonborn.esm",
+                "0x24CAD~Dragonborn.esm",
+                "0x3C7F5~Dragonborn.esm",
+                "0x151FB~Skyrim.esm",
+                "0x151FC~Skyrim.esm",
+                "0x15208~Skyrim.esm",
+                "0x15210~Skyrim.esm",
+                "0x15211~Skyrim.esm",
+                "0x15220~Skyrim.esm",
+                "0x15226~Skyrim.esm",
+                "0x15227~Skyrim.esm",
+                "0x1522A~Skyrim.esm",
+                "0x15262~Skyrim.esm",
+                "0x15265~Skyrim.esm",
+                "0x1527F~Skyrim.esm",
+                "0x15280~Skyrim.esm",
+                "0x1528C~Skyrim.esm",
+                "0x1529D~Skyrim.esm",
+                "0x152A1~Skyrim.esm",
+                "0x152B7~Skyrim.esm",
+                "0x152C1~Skyrim.esm",
+                "0x1AEC3~Skyrim.esm",
+                "0x1B7C0~Skyrim.esm",
+                "0x1D09A~Skyrim.esm",
+                "0x2031A~Skyrim.esm",
+                "0x22F52~Skyrim.esm",
+                "0x22F53~Skyrim.esm",
+                "0x2471A~Skyrim.esm",
+                "0x25E24~Skyrim.esm",
+                "0x28EDF~Skyrim.esm",
+                "0x2954C~Skyrim.esm",
+                "0x2954D~Skyrim.esm",
+                "0x2A03A~Skyrim.esm",
+                "0x2D524~Skyrim.esm",
+                "0x2D525~Skyrim.esm",
+                "0x2F83D~Skyrim.esm",
+                "0x2F83E~Skyrim.esm",
+                "0x2FD85~Skyrim.esm",
+                "0x317E7~Skyrim.esm",
+                "0x336FB~Skyrim.esm",
+                "0x33D68~Skyrim.esm",
+                "0x35604~Skyrim.esm",
+                "0x371DD~Skyrim.esm",
+                "0x371DE~Skyrim.esm",
+                "0x47817~Skyrim.esm",
+                "0x59398~Skyrim.esm",
+                "0x6CCBB~Skyrim.esm",
+                "0x83559~Skyrim.esm",
+                "0x8CDEE~Skyrim.esm",
+                "0x91872~Skyrim.esm",
+                "0xA0877~Skyrim.esm",
+                "0xA5A71~Skyrim.esm",
+                "0xA73F4~Skyrim.esm",
+                "0xA9194~Skyrim.esm",
+                "0xAB531~Skyrim.esm",
+                "0xABD31~Skyrim.esm",
+                "0xD9DC7~Skyrim.esm"
+            ],
+            "settings": {
+                "LinearLighting": {
+                    "ambientMult": 0.185,
+                    "pointLightMult": 1.04,
+                    "interiorFogDistance": 1.23,
+                    "interiorFogFalloff": 1.72,
+                    "directionalLightMult": 0.69,
+                    "volumetricLightMult": 0.105
+                },
+                "LightLimitFix": {
+                    "NativeWindowIntensity": 0,
+                    "NativeFireIntensity": 0.99
+                },
+                "RadianceCascadesGI": {
+                    "GIStrength": 0.98,
+                    "InteriorFallbackWeight": 0.1,
+                    "InteriorCacheWeight": 0.55
+                },
+                "PostProcessing": {
+                    "Histogram Auto Exposure": {
+                        "settings": {
+                            "ExposureCompensation": -0.52,
+                            "AdaptationRange": {
+                                "x": -1.93
+                            }
+                        }
+                    },
+                    "COD Bloom": {
+                        "settings": {
+                            "BlendFactor": 0.0049
+                        }
+                    },
+                    "Color Grading and Tone Mapping": {
+                        "settings": {
+                            "exposureTemperatureTint": {
+                                "y": 64.7
+                            },
+                            "oklchSaturation": {
+                                "x": 0.96
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "Dwarven ruins": {
+            "cells": [
+                "0x140A~Dawnguard.esm",
+                "0x142F1~Dragonborn.esm",
+                "0x142F9~Dragonborn.esm",
+                "0x142FA~Dragonborn.esm",
+                "0x173B2~Dragonborn.esm",
+                "0x173B3~Dragonborn.esm",
+                "0x1D502~Dragonborn.esm",
+                "0x1DD03~Dragonborn.esm",
+                "0x1DD04~Dragonborn.esm",
+                "0x34FD2~Dragonborn.esm",
+                "0x15237~Skyrim.esm",
+                "0x1523D~Skyrim.esm",
+                "0x1523F~Skyrim.esm",
+                "0x15257~Skyrim.esm",
+                "0x152BE~Skyrim.esm",
+                "0x152C3~Skyrim.esm",
+                "0x2D4E3~Skyrim.esm",
+                "0x30442~Skyrim.esm",
+                "0x361F9~Skyrim.esm",
+                "0x361FA~Skyrim.esm",
+                "0x37B76~Skyrim.esm",
+                "0x399D1~Skyrim.esm",
+                "0x466CB~Skyrim.esm",
+                "0x4C6DD~Skyrim.esm",
+                "0x527F2~Skyrim.esm",
+                "0x52CB5~Skyrim.esm",
+                "0x54B6F~Skyrim.esm",
+                "0x54B70~Skyrim.esm",
+                "0x55215~Skyrim.esm",
+                "0x56C1B~Skyrim.esm",
+                "0x571B4~Skyrim.esm",
+                "0x58663~Skyrim.esm",
+                "0x58B4C~Skyrim.esm",
+                "0x58B4D~Skyrim.esm",
+                "0x5912D~Skyrim.esm",
+                "0x5A856~Skyrim.esm",
+                "0x5A857~Skyrim.esm",
+                "0x69858~Skyrim.esm",
+                "0x7614C~Skyrim.esm",
+                "0x78124~Skyrim.esm",
+                "0x81972~Skyrim.esm",
+                "0xAF227~Skyrim.esm",
+                "0xBE46A~Skyrim.esm"
+            ],
+            "settings": {
+                "LinearLighting": {
+                    "ambientMult": 0.22,
+                    "pointLightMult": 1.03,
+                    "interiorFogDistance": 1.21,
+                    "interiorFogFalloff": 1.69,
+                    "directionalLightMult": 0.7,
+                    "volumetricLightMult": 0.12
+                },
+                "LightLimitFix": {
+                    "NativeWindowIntensity": 0,
+                    "NativeFireIntensity": 0.95
+                },
+                "RadianceCascadesGI": {
+                    "GIStrength": 1.0,
+                    "InteriorFallbackWeight": 0.12,
+                    "InteriorCacheWeight": 0.6
+                },
+                "PostProcessing": {
+                    "Histogram Auto Exposure": {
+                        "settings": {
+                            "ExposureCompensation": -0.48,
+                            "AdaptationRange": {
+                                "x": -2.07
+                            }
+                        }
+                    },
+                    "COD Bloom": {
+                        "settings": {
+                            "BlendFactor": 0.0052
+                        }
+                    },
+                    "Color Grading and Tone Mapping": {
+                        "settings": {
+                            "exposureTemperatureTint": {
+                                "y": 64.6
+                            },
+                            "oklchSaturation": {
+                                "x": 1.0
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "Fortresses": {
+            "cells": [
+                "0x142F8~Dragonborn.esm",
+                "0x18276~Dragonborn.esm",
+                "0x184F0~Dragonborn.esm",
+                "0x138CD~Skyrim.esm",
+                "0x13A7B~Skyrim.esm",
+                "0x13A89~Skyrim.esm",
+                "0x151FA~Skyrim.esm",
+                "0x15200~Skyrim.esm",
+                "0x15235~Skyrim.esm",
+                "0x15239~Skyrim.esm",
+                "0x1526A~Skyrim.esm",
+                "0x15273~Skyrim.esm",
+                "0x15275~Skyrim.esm",
+                "0x15276~Skyrim.esm",
+                "0x15277~Skyrim.esm",
+                "0x1527B~Skyrim.esm",
+                "0x1527C~Skyrim.esm",
+                "0x1527D~Skyrim.esm",
+                "0x15282~Skyrim.esm",
+                "0x15284~Skyrim.esm",
+                "0x15286~Skyrim.esm",
+                "0x15288~Skyrim.esm",
+                "0x1677A~Skyrim.esm",
+                "0x16DF4~Skyrim.esm",
+                "0x16EA1~Skyrim.esm",
+                "0x1AB60~Skyrim.esm",
+                "0x24771~Skyrim.esm",
+                "0x34864~Skyrim.esm",
+                "0x3F516~Skyrim.esm",
+                "0x414DD~Skyrim.esm",
+                "0x42BEC~Skyrim.esm",
+                "0x42BED~Skyrim.esm",
+                "0x45A1D~Skyrim.esm",
+                "0x5258C~Skyrim.esm",
+                "0x529DD~Skyrim.esm",
+                "0x580A2~Skyrim.esm",
+                "0x5F536~Skyrim.esm",
+                "0x71FFE~Skyrim.esm",
+                "0xB64B4~Skyrim.esm",
+                "0xEF325~Skyrim.esm"
+            ],
+            "settings": {
+                "LinearLighting": {
+                    "ambientMult": 0.32,
+                    "pointLightMult": 1.03,
+                    "interiorFogDistance": 1.19,
+                    "interiorFogFalloff": 1.61,
+                    "directionalLightMult": 0.82,
+                    "volumetricLightMult": 0.12
+                },
+                "LightLimitFix": {
+                    "NativeWindowIntensity": 0.73,
+                    "NativeFireIntensity": 0.99
+                },
+                "RadianceCascadesGI": {
+                    "GIStrength": 1.0,
+                    "InteriorFallbackWeight": 0.15,
+                    "InteriorCacheWeight": 0.65
+                },
+                "PostProcessing": {
+                    "Histogram Auto Exposure": {
+                        "settings": {
+                            "ExposureCompensation": -0.41,
+                            "AdaptationRange": {
+                                "x": -2.35
+                            }
+                        }
+                    },
+                    "COD Bloom": {
+                        "settings": {
+                            "BlendFactor": 0.0051
+                        }
+                    },
+                    "Color Grading and Tone Mapping": {
+                        "settings": {
+                            "exposureTemperatureTint": {
+                                "y": 65.0
+                            },
+                            "oklchSaturation": {
+                                "x": 0.97
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "Ice caves": {
+            "cells": [
+                "0x1C09~Dawnguard.esm",
+                "0x142E2~Dragonborn.esm",
+                "0x142F7~Dragonborn.esm",
+                "0x142FB~Dragonborn.esm",
+                "0x1BBFB~Dragonborn.esm",
+                "0x26E93~Dragonborn.esm",
+                "0x36798~Dragonborn.esm",
+                "0x151F2~Skyrim.esm",
+                "0x151F4~Skyrim.esm",
+                "0x151F5~Skyrim.esm",
+                "0x15206~Skyrim.esm",
+                "0x15215~Skyrim.esm",
+                "0x15223~Skyrim.esm",
+                "0x1525F~Skyrim.esm",
+                "0x1527E~Skyrim.esm",
+                "0x15281~Skyrim.esm",
+                "0x1529C~Skyrim.esm",
+                "0x152BA~Skyrim.esm",
+                "0x227B9~Skyrim.esm",
+                "0x25195~Skyrim.esm",
+                "0x35299~Skyrim.esm",
+                "0x3538D~Skyrim.esm",
+                "0x471DC~Skyrim.esm",
+                "0x7BC27~Skyrim.esm"
+            ],
+            "settings": {
+                "LinearLighting": {
+                    "ambientMult": 0.33,
+                    "pointLightMult": 1.02,
+                    "interiorFogDistance": 1.15,
+                    "interiorFogFalloff": 1.47,
+                    "directionalLightMult": 0.77,
+                    "volumetricLightMult": 0.13
+                },
+                "LightLimitFix": {
+                    "NativeWindowIntensity": 0,
+                    "NativeFireIntensity": 0.98
+                },
+                "RadianceCascadesGI": {
+                    "GIStrength": 0.98,
+                    "InteriorFallbackWeight": 0.15,
+                    "InteriorCacheWeight": 0.57
+                },
+                "PostProcessing": {
+                    "Histogram Auto Exposure": {
+                        "settings": {
+                            "ExposureCompensation": -0.5,
+                            "AdaptationRange": {
+                                "x": -2.22
+                            }
+                        }
+                    },
+                    "COD Bloom": {
+                        "settings": {
+                            "BlendFactor": 0.0045
+                        }
+                    },
+                    "Color Grading and Tone Mapping": {
+                        "settings": {
+                            "exposureTemperatureTint": {
+                                "y": 64.4
+                            },
+                            "oklchSaturation": {
+                                "x": 0.94
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "Deep caverns": {
+            "cells": [
+                "0x5EAB~Dawnguard.esm",
+                "0x3929E~Dragonborn.esm",
+                "0x151F6~Skyrim.esm",
+                "0x15201~Skyrim.esm",
+                "0x1521C~Skyrim.esm",
+                "0x15231~Skyrim.esm",
+                "0x15253~Skyrim.esm",
+                "0x1526D~Skyrim.esm",
+                "0x1526F~Skyrim.esm",
+                "0x15290~Skyrim.esm",
+                "0x152A5~Skyrim.esm",
+                "0x152B1~Skyrim.esm",
+                "0x1FC66~Skyrim.esm",
+                "0x275D8~Skyrim.esm",
+                "0x275D9~Skyrim.esm",
+                "0x33779~Skyrim.esm",
+                "0x3E908~Skyrim.esm",
+                "0x41777~Skyrim.esm",
+                "0x5C483~Skyrim.esm",
+                "0x67F2A~Skyrim.esm",
+                "0x681DD~Skyrim.esm",
+                "0xAA20C~Skyrim.esm"
+            ],
+            "settings": {
+                "LinearLighting": {
+                    "ambientMult": 0.17,
+                    "pointLightMult": 1.05,
+                    "interiorFogDistance": 1.19,
+                    "interiorFogFalloff": 1.65,
+                    "directionalLightMult": 0.66,
+                    "volumetricLightMult": 0.11
+                },
+                "LightLimitFix": {
+                    "NativeWindowIntensity": 0,
+                    "NativeFireIntensity": 0.99
+                },
+                "RadianceCascadesGI": {
+                    "GIStrength": 0.96,
+                    "InteriorFallbackWeight": 0.09,
+                    "InteriorCacheWeight": 0.52
+                },
+                "PostProcessing": {
+                    "Histogram Auto Exposure": {
+                        "settings": {
+                            "ExposureCompensation": -0.54,
+                            "AdaptationRange": {
+                                "x": -1.9
+                            }
+                        }
+                    },
+                    "COD Bloom": {
+                        "settings": {
+                            "BlendFactor": 0.0048
+                        }
+                    },
+                    "Color Grading and Tone Mapping": {
+                        "settings": {
+                            "exposureTemperatureTint": {
+                                "y": 64.5
+                            },
+                            "oklchSaturation": {
+                                "x": 0.96
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "Limestone caves": {
+            "cells": [
+                "0x8E52~Dawnguard.esm",
+                "0x9BDE~Dawnguard.esm",
+                "0x181C8~Dawnguard.esm",
+                "0x39EAC~Dragonborn.esm",
+                "0x151F9~Skyrim.esm",
+                "0x1522C~Skyrim.esm",
+                "0x15230~Skyrim.esm",
+                "0x15233~Skyrim.esm",
+                "0x1525D~Skyrim.esm",
+                "0x15268~Skyrim.esm",
+                "0x1526B~Skyrim.esm",
+                "0x1526C~Skyrim.esm",
+                "0x15296~Skyrim.esm",
+                "0x152A0~Skyrim.esm",
+                "0x152A2~Skyrim.esm",
+                "0x152A7~Skyrim.esm",
+                "0x152A8~Skyrim.esm",
+                "0x152AE~Skyrim.esm",
+                "0x152B0~Skyrim.esm",
+                "0x216BB~Skyrim.esm",
+                "0x2D5D1~Skyrim.esm",
+                "0x4401B~Skyrim.esm",
+                "0x4B8FB~Skyrim.esm",
+                "0x54226~Skyrim.esm",
+                "0x54D0E~Skyrim.esm",
+                "0x81DEC~Skyrim.esm",
+                "0xBA599~Skyrim.esm",
+                "0xDBF12~Skyrim.esm"
+            ],
+            "settings": {
+                "LinearLighting": {
+                    "ambientMult": 0.225,
+                    "pointLightMult": 1.04,
+                    "interiorFogDistance": 1.17,
+                    "interiorFogFalloff": 1.6,
+                    "directionalLightMult": 0.72,
+                    "volumetricLightMult": 0.115
+                },
+                "LightLimitFix": {
+                    "NativeWindowIntensity": 0,
+                    "NativeFireIntensity": 0.98
+                },
+                "RadianceCascadesGI": {
+                    "GIStrength": 0.98,
+                    "InteriorFallbackWeight": 0.12,
+                    "InteriorCacheWeight": 0.56
+                },
+                "PostProcessing": {
+                    "Histogram Auto Exposure": {
+                        "settings": {
+                            "ExposureCompensation": -0.48,
+                            "AdaptationRange": {
+                                "x": -2.03
+                            }
+                        }
+                    },
+                    "COD Bloom": {
+                        "settings": {
+                            "BlendFactor": 0.0045
+                        }
+                    },
+                    "Color Grading and Tone Mapping": {
+                        "settings": {
+                            "exposureTemperatureTint": {
+                                "y": 65.0
+                            },
+                            "oklchSaturation": {
+                                "x": 0.99
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

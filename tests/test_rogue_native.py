@@ -10,6 +10,7 @@ from test_scene_settings_policy import (
 
 
 PACK = ROOT / "package/SKSE/Plugins/CommunityShaders/Presets/Rogue Native"
+DARK = PACK.with_name("Rogue Native - Darker Interiors")
 
 
 def read(path):
@@ -90,14 +91,58 @@ class RogueNativeTests(unittest.TestCase):
             self.assertLess(mist, clear)
 
     def test_interiors_use_allowed_controls(self):
-        for path in sorted((PACK / "InteriorOnly").glob("*.json")):
-            data = read(path)
-            for key, number in leaves(data, (data["_feature"],)):
-                self.check_setting(key, number, self.locations)
-        for name, room in read("Locations/Rooms.json")["profiles"].items():
-            with self.subTest(room=name):
-                for key, number in leaves(room["settings"]):
+        for root in (PACK, DARK):
+            for path in sorted((root / "InteriorOnly").glob("*.json")):
+                data = read(path)
+                self.assertEqual(path.stem, f"{root.name}_{data['_feature']}")
+                for key, number in leaves(data, (data["_feature"],)):
                     self.check_setting(key, number, self.locations)
+            for name, room in read(root / "Locations/Rooms.json")["profiles"].items():
+                with self.subTest(pack=root.name, room=name):
+                    for key, number in leaves(room["settings"]):
+                        self.check_setting(key, number, self.locations)
+
+    def test_darker_interiors_preserves_exterior_and_boot_settings(self):
+        standard = read("Rogue Native.json")
+        darker = read(DARK / (DARK.name + ".json"))
+        self.assertEqual(darker["name"], DARK.name)
+        for key in ("name", "description", "tags"):
+            standard.pop(key)
+            darker.pop(key)
+        self.assertEqual(standard, darker)
+        for folder in ("Weather", "Baseline"):
+            paths = {p.name for p in (PACK / folder).glob("*.json")}
+            self.assertEqual(paths, {p.name for p in (DARK / folder).glob("*.json")})
+            for name in paths:
+                original, alternate = (read(root / folder / name) for root in (PACK, DARK))
+                if name == "LightLimitFix.json":
+                    self.assertTrue(original["HideInteriorGlows"] and original["HideInteriorLowMist"])
+                    self.assertFalse(original.pop("HideInteriorBeams"))
+                    self.assertTrue(alternate.pop("HideInteriorBeams"))
+                self.assertEqual(original, alternate, name)
+        self.assertFalse(any(DARK.rglob("SettingsUser.json")))
+        self.assertFalse(any(DARK.rglob("NativeEmitters.json")))
+
+    def test_darker_rooms_restrain_fill_and_keep_practical_lights(self):
+        normal = read("Locations/Rooms.json")["profiles"]
+        darker = read(DARK / "Locations/Rooms.json")["profiles"]
+        self.assertEqual(normal.keys(), darker.keys())
+        for key, room in darker.items():
+            with self.subTest(room=key):
+                self.assertEqual(room["cells"], normal[key]["cells"])
+                old, new = normal[key]["settings"], room["settings"]
+                self.assertLess(new["LinearLighting"]["ambientMult"], old["LinearLighting"]["ambientMult"])
+                self.assertGreaterEqual(new["LinearLighting"]["pointLightMult"], 1.0)
+                self.assertGreaterEqual(new["LightLimitFix"]["NativeFireIntensity"], 0.9)
+                self.assertLess(new["RadianceCascadesGI"]["InteriorFallbackWeight"],
+                                old["RadianceCascadesGI"]["InteriorFallbackWeight"])
+                hist = new["PostProcessing"]["Histogram Auto Exposure"]["settings"]
+                self.assertLess(hist["ExposureCompensation"], 0.0)
+                self.assertGreater(hist["AdaptationRange"]["x"], -3.2)
+        for room in ("Crypts", "Mines", "Nordic ruins", "Deep caverns"):
+            s = darker[room]["settings"]
+            self.assertLess(s["LinearLighting"]["ambientMult"], darker["Homes"]["settings"]["LinearLighting"]["ambientMult"])
+            self.assertEqual(s["LightLimitFix"]["NativeWindowIntensity"], 0.0)
 
     def test_native_requirements_and_exclusive_gi(self):
         pack = read("Rogue Native.json")

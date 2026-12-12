@@ -14,6 +14,17 @@ For a quick tour, stand inside the Bannered Mare near the hearth, look up at the
 
 **Disable Preset** removes the pack's scene and baseline layers. **Remove Baseline** removes only its feature defaults. Personal edits may continue to apply. Disable the preset and save before removing its files so RS can restore the previous startup settings. Use separate RS settings profiles if you share a mod manager's generated files between playthroughs.
 
+## Choose an interior
+
+Open **End → Presets** and apply one of the two packs. Each contains the same exterior lighting, weather, GI and color settings. Switching between them replaces the interior settings. A new profile starts on **Rogue Native**.
+
+| Preset | Indoors | A good place to compare |
+| --- | --- | --- |
+| **Rogue Native** | Brighter rooms with the original decorative window beams. | The Blue Palace throne room at noon. |
+| **Rogue Native - Darker Interiors** | Softer ambient light in homes and inns. Deeper shadows and less automatic brightening in crypts, mines, caves and ruins. Hides the painted window beams. | Face into Bilegulch Mine and light a torch. Look at the near timbers and the distant lamp. |
+
+Both packs hide the original white glow discs and low mist sheets in interiors. To bring a layer back, open **Lighting → Light Limit Fix → Hybrid LTC Area Lights → Rogue Native Lighting** and clear its **Hide** checkbox. See [placed interior effects](native-lighting.md#placed-interior-effects) for coverage. A saved personal setting can override either preset.
+
 ## How the look changes
 
 - **Outside** — 61 original weather records are grouped into 11 families. The exterior settings blend through time and weather changes. Sun, ambient color, cloud shadows, sky radiance, fog and camera controls work together. Skyrim still chooses the next weather, precipitation and storms. An unrecognized weather has no authored family treatment.

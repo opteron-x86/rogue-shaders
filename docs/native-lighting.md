@@ -18,6 +18,20 @@ This approximation cannot account for every wall, actor or prop. It uses the loa
 
 When the visible set exceeds the budget, apparent size, distance, intensity and author priority determine which lights contribute. An active fixture has a 20% score advantage. Up to a third of the budget stays available for other visible rooms, and the busiest room can take unused slots. A displaced light fades out before its replacement fades in. Flame flicker does not influence selection.
 
+## Placed interior effects
+
+The original game often places a bright disc above a candlestick or a textured plane across a hallway. These objects draw independently of the light. **Lighting → Light Limit Fix → Hybrid LTC Area Lights → Rogue Native Lighting** offers three switches while native area lighting is active.
+
+| Switch | Hidden objects | What stays visible |
+| --- | --- | --- |
+| Hide Interior Glow Orbs | Round fill and flat glow discs | Flames, light on nearby surfaces and camera bloom |
+| Hide Low Interior Mist | Dry, flat floor mist sheets | Distance fog, drifting swirls, steam, smoke and water spray |
+| Hide Painted Light Beams | Slow fog beams placed at windows | Window light, shadowing and the volumetric lighting pass |
+
+The switches default to off outside the native presets. Both presets enable the first two. **Rogue Native - Darker Interiors** also enables the third. Toggling a switch affects subsequent draws. It leaves the reference, its light and the save intact.
+
+The filter checks the current interior, an official reference and base record, the exact base ID, model path and effect texture. It skips objects from other plugins, dynamic objects and unknown owners. A loose replacement using the same original paths can still match. If a custom interior needs its own mist or glow removed, inspect that mod's records. Reducing bloom or turning off all fog will affect unrelated scenes.
+
 ## Daylight
 
 Tagged windows receive the retained exterior weather and the current time of day. The system works from the indoor time curve when no daylight is available. A window can still receive daylight when it has a game emittance source.

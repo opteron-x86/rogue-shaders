@@ -57,8 +57,8 @@ namespace
 	constexpr const char* kPipelineRevisionKey = "pipelineRevision";
 	constexpr const char* kDefaultPacksSeenKey = "defaultPacksSeen";
 	constexpr const char* kBootOriginalsKey = "bootOriginals";
+	using DefaultPackSelection::IsNativePack;
 	using DefaultPackSelection::kDefaultPackIds;
-	using DefaultPackSelection::kNativePack;
 
 	// Only a successful replacement of the shared preset state retires the old file.
 	void RetireLegacyState()
@@ -469,7 +469,7 @@ void UnifiedPresetCatalog::SetActivePackId(const std::string& id)
 
 std::string UnifiedPresetCatalog::GetActiveEffects11PresetId() const
 {
-	return activePackId.empty() || activePackId == kNativePack ? std::string() : GetEffects11PresetId(activePackId);
+	return activePackId.empty() || IsNativePack(activePackId) ? std::string() : GetEffects11PresetId(activePackId);
 }
 
 bool UnifiedPresetCatalog::UsePackPipeline(PostProcessingMode::Mode mode, bool allowDeferred)
@@ -515,7 +515,7 @@ void UnifiedPresetCatalog::DiscoverUnifiedPacks()
 		pack.rootPath = packRoot;
 		pack.valid = manifestError.empty();
 		pack.invalidReason = std::move(manifestError);
-		if (pack.valid && packId == kNativePack) {
+		if (pack.valid && IsNativePack(packId)) {
 			if (const auto issue = DefaultPackIssue(packId, meta, packRoot); !issue.empty()) {
 				pack.valid = false;
 				pack.invalidReason = I18n::GetSingleton()->Format("menu.presets.native_missing_asset",
@@ -790,7 +790,7 @@ bool UnifiedPresetCatalog::ApplyPack(const std::string& id, bool saveEffects11Cu
 		activePackId = id;
 		using PostProcessingMode::Mode;
 		if (!(pack->IsE11() && effectsSelected && UsePackPipeline(Mode::Effects11, !effectsLoaded)))
-			UsePackPipeline(Mode::PostProcessing, id == kNativePack);
+			UsePackPipeline(Mode::PostProcessing, IsNativePack(id));
 	}
 	if (pack->hasBaseline) {
 		std::erase(baselinePackIds, id);

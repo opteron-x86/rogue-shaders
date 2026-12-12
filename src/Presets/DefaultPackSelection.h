@@ -15,6 +15,13 @@ namespace DefaultPackSelection
 	using BootToggles = std::unordered_map<std::string, bool>;
 
 	inline constexpr std::string_view kNativePack = "Rogue Native";
+	inline constexpr std::string_view kDarkInteriors = "Rogue Native - Darker Interiors";
+	constexpr bool IsNativePack(std::string_view id)
+	{
+		return id == kNativePack || id == kDarkInteriors;
+	}
+
+	// The darker variant is a deliberate selection, never a first-run fallback.
 	inline constexpr std::array<std::string_view, 4> kDefaultPackIds{
 		kNativePack, "Pi-Cho Filmic", "Default Physical Sky", "Default Post Processing"
 	};
@@ -59,18 +66,18 @@ namespace DefaultPackSelection
 	// Read through the same Data tree as the emitter loader. It accepts both
 	// the current plugin-relative catalogs and the original Data/AreaLights.
 	template <class ReadObject>
-	std::string NativeAssetIssue(const nlohmann::json& manifest, const std::filesystem::path& pack,
+	std::string NativeAssetIssue(std::string_view id, const nlohmann::json& manifest, const std::filesystem::path& pack,
 		const std::filesystem::path& data, ReadObject read)
 	{
 		const auto requirements = manifest.find("requiredFeatures");
 		const auto boot = manifest.find("disableAtBoot");
 		if (requirements == manifest.end() || !requirements->is_array() || boot == manifest.end() || !boot->is_object())
-			return "Rogue Native.json";
+			return std::string(id) + ".json";
 		for (const auto* name : { "LightLimitFix", "LinearLighting", "PostProcessing", "SkySync", "SceneManager",
 				 "RadianceCascadesGI", "CloudShadows", "WetnessEffects", "Skylighting", "VolumetricLighting" }) {
 			if (std::find(requirements->begin(), requirements->end(), name) == requirements->end() ||
 				!boot->contains(name) || boot->at(name) != false)
-				return "Rogue Native.json";
+				return std::string(id) + ".json";
 			if (std::string_view(name) == "SceneManager")
 				continue;
 			const std::string path = "Baseline/" + std::string(name) + ".json";
@@ -79,7 +86,7 @@ namespace DefaultPackSelection
 				return path;
 		}
 		for (const auto* feature : { "RadianceCascadesGI", "LinearLighting", "PostProcessing" }) {
-			const auto path = "InteriorOnly/Rogue Native_" + std::string(feature) + ".json";
+			const auto path = "InteriorOnly/" + std::string(id) + "_" + feature + ".json";
 			const auto layer = read(pack / path);
 			if (!layer || !layer->contains("_feature") || layer->at("_feature") != feature)
 				return path;
@@ -129,8 +136,8 @@ namespace DefaultPackSelection
 			if (!installed(name))
 				return "Shaders/Features/" + name + ".ini";
 		}
-		if (id == kNativePack)
-			return NativeAssetIssue(manifest, pack, data, read);
+		if (IsNativePack(id))
+			return NativeAssetIssue(id, manifest, pack, data, read);
 		const auto baseline = read(pack / "Baseline/PostProcessing.json");
 		return baseline && !baseline->empty() ? "" : "Baseline/PostProcessing.json";
 	}

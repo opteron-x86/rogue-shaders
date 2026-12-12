@@ -66,6 +66,7 @@ namespace
 				const auto source = fs::path(from) / "SKSE/Plugins/CommunityShaders/Presets" / id;
 				if (id == kNativePack) {
 					fs::copy(source, native, fs::copy_options::recursive);
+					fs::copy(source.parent_path() / kDarkInteriors, packs / kDarkInteriors, fs::copy_options::recursive);
 				} else {
 					fs::create_directories(packs / id / "Baseline");
 					fs::copy_file(source / (std::string(id) + ".json"), packs / id / (std::string(id) + ".json"));
@@ -127,6 +128,18 @@ namespace
 		assert(manifest.at("backends").at("effects11") == false);
 		assert(manifest.at("disableAtBoot").at("Effects11") == true);
 		assert(!manifest.contains("requiredPlugins") || manifest.at("requiredPlugins").empty());
+
+		static_assert(IsNativePack(kDarkInteriors) && !IsNativePack("Rogue Native - Custom"));
+		const auto dark = packs / kDarkInteriors;
+		const auto darkManifest = Read(dark / (std::string(kDarkInteriors) + ".json")).value();
+		const auto darkIssue = [&]() { return NativeAssetIssue(kDarkInteriors, darkManifest, dark, data, Read); };
+		assert(darkIssue().empty());
+		const auto layer = "InteriorOnly/" + std::string(kDarkInteriors) + "_PostProcessing.json";
+		fs::rename(dark / layer, root / "hidden");
+		assert(darkIssue() == layer);
+		assert(fixture.Select() == kNativePack);
+		fs::rename(root / "hidden", dark / layer);
+		assert(!Choose(true, [](const std::string& id) { return id == kDarkInteriors; }));
 
 		const auto removeAndRestore = [&](const fs::path& path) {
 			fs::rename(path, root / "hidden");

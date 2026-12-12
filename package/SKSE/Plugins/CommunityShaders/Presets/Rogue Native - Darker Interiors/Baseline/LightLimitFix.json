@@ -1,0 +1,18 @@
+{
+    "EnableLTCAreaLights": true,
+    "EnableLTCPointLights": true,
+    "EnableNativeEmitters": true,
+    "NativeEmitterBudget": 12,
+    "NativeWindowIntensity": 1.0,
+    "NativeFireIntensity": 1.0,
+    "LTCAreaLightIntensity": 1.0,
+    "LTCAreaLightMaxDistance": 2304.0,
+    "EnableLocalShadows": true,
+    "LocalShadowFilterScale": 1.0,
+    "LocalShadowResolution": 0,
+    "LocalShadowSamples": 8,
+    "LocalShadowSlots": 16,
+    "HideInteriorGlows": true,
+    "HideInteriorLowMist": true,
+    "HideInteriorBeams": true
+}

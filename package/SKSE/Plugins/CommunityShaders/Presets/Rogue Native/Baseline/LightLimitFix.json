@@ -11,5 +11,8 @@
     "LocalShadowFilterScale": 1.0,
     "LocalShadowResolution": 0,
     "LocalShadowSamples": 8,
-    "LocalShadowSlots": 16
+    "LocalShadowSlots": 16,
+    "HideInteriorGlows": true,
+    "HideInteriorLowMist": true,
+    "HideInteriorBeams": false
 }

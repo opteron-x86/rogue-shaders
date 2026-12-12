@@ -167,13 +167,19 @@ namespace
 		}
 	}
 
-	void TestRooms(const Json& data)
+	void TestRooms(const Json& data, bool darkInteriors)
 	{
 		size_t total = 0;
 		auto profiles = RoomProfiles::Compile(data, Resolve);
 		assert(profiles.size() == 17);
 		for (const auto& profile : profiles) {
-			assert(!profile.cells.empty() && profile.count == 13);
+			// Dark rooms also control directional and volumetric light and the adaptation floor.
+			assert(!profile.cells.empty() && profile.count == (darkInteriors ? 16 : 13));
+			if (darkInteriors) {
+				const auto& linear = profile.settings.at("LinearLighting");
+				assert(linear.contains("directionalLightMult") && linear.contains("volumetricLightMult"));
+				assert(profile.settings.at("PostProcessing").at("Histogram Auto Exposure").at("settings").at("AdaptationRange").contains("x"));
+			}
 			total += profile.cells.size();
 			if (profile.name == "Inns")
 				assert(std::ranges::find(profile.cells, 0x1605Eu) != profile.cells.end());
@@ -223,6 +229,6 @@ int main(int argc, char** argv)
 	TestFogCurve();
 	TestLightColor();
 	TestWeather(Load(root / "Weather" / "Families.json"));
-	TestRooms(Load(root / "Locations" / "Rooms.json"));
+	TestRooms(Load(root / "Locations" / "Rooms.json"), root.filename() == "Rogue Native - Darker Interiors");
 	std::cout << "Rogue Native daylight, weather and room checks passed\n";
 }

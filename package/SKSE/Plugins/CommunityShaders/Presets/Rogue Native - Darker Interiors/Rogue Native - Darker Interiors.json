@@ -1,0 +1,47 @@
+{
+    "name": "Rogue Native - Darker Interiors",
+    "author": "Rogue Shaders",
+    "version": "1.1.0",
+    "csVersion": "2.0.3",
+    "type": "CS",
+    "backends": {
+        "effects11": false
+    },
+    "description": "Lower ambient light and gentler eye adaptation inside. Candles and windows guide the eye in towns. Carry a torch or Magelight into deeper ruins and caves. Outdoors the light, weather and grade match Rogue Native.",
+    "requiredFeatures": [
+        "LightLimitFix",
+        "LinearLighting",
+        "PostProcessing",
+        "SkySync",
+        "SceneManager",
+        "RadianceCascadesGI",
+        "CloudShadows",
+        "WetnessEffects",
+        "Skylighting",
+        "VolumetricLighting"
+    ],
+    "disableAtBoot": {
+        "LightLimitFix": false,
+        "LinearLighting": false,
+        "PostProcessing": false,
+        "SkySync": false,
+        "SceneManager": false,
+        "RadianceCascadesGI": false,
+        "CloudShadows": false,
+        "WetnessEffects": false,
+        "Skylighting": false,
+        "VolumetricLighting": false,
+        "Effects11": true,
+        "RayTracedGI": true,
+        "PhysicalSky": true,
+        "ProceduralSun": true
+    },
+    "tags": [
+        "Darker interiors",
+        "Torchlit dungeons",
+        "Native lighting",
+        "Vanilla weather",
+        "OpenDRT"
+    ],
+    "locationTransitionSeconds": 1.8
+}
