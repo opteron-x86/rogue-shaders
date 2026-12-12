@@ -39,7 +39,7 @@ void SceneSettingsManager::DrawWeatherLighting()
 	} else if (const auto profile = GetRoomProfileName(WeatherContext::Get().cell); !profile.empty()) {
 		ImGui::Text("%s   %.*s", T("feature.scene_manager.room_profile", "Room profile"), static_cast<int>(profile.size()), profile.data());
 		Util::Text::WrappedDisabled("%s", T("feature.scene_manager.room_profile_hint",
-			"The cell profile controls the room. Tagged windows respond to time and the last outdoor sky. Inspect individual lights in Light Limit Fix."));
+											  "The cell profile controls the room. Tagged windows respond to time and the last outdoor sky. Inspect individual lights in Light Limit Fix."));
 	} else {
 		ImGui::TextDisabled("%s", WeatherContext::Get().interior ?
 									  T("feature.scene_manager.weather_room", "Interior settings apply here. No window weather is active.") :

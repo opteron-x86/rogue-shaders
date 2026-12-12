@@ -96,9 +96,7 @@ namespace
 
 	std::string DefaultPackIssue(const std::string& id, const json& manifest, const std::filesystem::path& root)
 	{
-		return DefaultPackSelection::AssetIssue(id, manifest, root, Util::PathHelpers::GetDataPath(),
-			[](const std::filesystem::path& path) { return Util::FileHelpers::ReadJsonObject(path, "preset asset"); },
-			HasSupportedFeature);
+		return DefaultPackSelection::AssetIssue(id, manifest, root, Util::PathHelpers::GetDataPath(), [](const std::filesystem::path& path) { return Util::FileHelpers::ReadJsonObject(path, "preset asset"); }, HasSupportedFeature);
 	}
 
 	/** @brief The Effects 11 preset id a pack switches to, read off the form of its id. */
@@ -1029,9 +1027,7 @@ bool UnifiedPresetCatalog::CommitBootLayer(const BootToggles& previous, const Bo
 {
 	auto* state = globals::state;
 	const auto oldOriginals = bootOriginals;
-	const auto changes = DefaultPackSelection::ChangeBootLayer(previous, CollectBootToggles(), reapplied, bootOriginals,
-		[state](const auto& name) { return state->IsFeatureDisabled(name); },
-		[](const auto& name) { return RegisteredFeature(name)->IsDisabledByDefault(); });
+	const auto changes = DefaultPackSelection::ChangeBootLayer(previous, CollectBootToggles(), reapplied, bootOriginals, [state](const auto& name) { return state->IsFeatureDisabled(name); }, [](const auto& name) { return RegisteredFeature(name)->IsDisabledByDefault(); });
 
 	// Saving a preset must not save unrelated edits made in the same session.
 	const auto oldDisabled = state->GetDisabledFeatures();

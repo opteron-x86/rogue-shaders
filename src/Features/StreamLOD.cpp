@@ -1335,11 +1335,9 @@ void StreamLOD::DrawGeneralTab()
 		const float pct = adaptiveOut_.qualityScale * 100.0f;
 		const ImVec4 col = (pct >= 90.0f) ? theme.StatusPalette.SuccessColor : ((pct >= 55.0f) ? theme.StatusPalette.Warning : theme.StatusPalette.Error);
 		if (adaptiveOut_.cpuBoundGuarded) {
-			ImGui::TextColored(theme.StatusPalette.SuccessColor, T(TKEY("adaptive_scale_cpu_bound"),
-				"Adaptive Scale: %.0f%% (CPU-bound guard active — LOD unchanged)"), pct);
+			ImGui::TextColored(theme.StatusPalette.SuccessColor, T(TKEY("adaptive_scale_cpu_bound"), "Adaptive Scale: %.0f%% (CPU-bound guard active — LOD unchanged)"), pct);
 		} else if (pct < 99.5f) {
-			ImGui::TextColored(col, T(TKEY("adaptive_scale_reduced"),
-				"Adaptive Scale: %.0f%% (Objects %.0f%% | 3D Trees %.0f%% | Clutter +%.1f px | Landmarks Protected)"),
+			ImGui::TextColored(col, T(TKEY("adaptive_scale_reduced"), "Adaptive Scale: %.0f%% (Objects %.0f%% | 3D Trees %.0f%% | Clutter +%.1f px | Landmarks Protected)"),
 				pct,
 				adaptiveOut_.staticMidDistScale * 100.0f,
 				adaptiveOut_.tree3DMaxDistScale * 100.0f,
@@ -2022,7 +2020,7 @@ void StreamLOD::DrawWorldAndEffectsTab()
 
 			if (bundleSnap->seasonRulesLoaded > 0u) {
 				ImGui::TextDisabled(T(TKEY("season_active_swaps"),
-					"Active LOD: %s | %u swaps from %u file(s) (%zu terrain, %zu objects, %zu trees)%s"),
+										"Active LOD: %s | %u swaps from %u file(s) (%zu terrain, %zu objects, %zu trees)%s"),
 					std::string(streamlod::SeasonDisplayName(activeSeason_)).c_str(),
 					bundleSnap->seasonRulesLoaded,
 					bundleSnap->seasonRuleFiles,
@@ -2032,13 +2030,13 @@ void StreamLOD::DrawWorldAndEffectsTab()
 					bundleSnap->seasonHasSnowPlugin ? " + SnowOverSkyrim" : "");
 			} else {
 				ImGui::TextDisabled("%s", T(TKEY("season_no_swap_files"),
-					"No seasonal swap INIs found in Data\\Seasons\\ (launch once with Seasons of Skyrim SKSE to generate MainFormSwap_WIN.ini)."));
+											  "No seasonal swap INIs found in Data\\Seasons\\ (launch once with Seasons of Skyrim SKSE to generate MainFormSwap_WIN.ini)."));
 			}
 			if (settings.SeasonOverride != 0u) {
 				ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.85f, 0.35f, 1.0f));
 				ImGui::TextWrapped(T(TKEY("season_manual_override_hint"),
-					"Manual override affects Dynamic LOD only. Active cells follow Skyrim's live season (%s, month: %s). "
-					"Switch Season Selection to Auto to match active cells, or change the in-game month / po3_SeasonsOfSkyrim.ini Season Type and re-enter the exterior."),
+									   "Manual override affects Dynamic LOD only. Active cells follow Skyrim's live season (%s, month: %s). "
+									   "Switch Season Selection to Auto to match active cells, or change the in-game month / po3_SeasonsOfSkyrim.ini Season Type and re-enter the exterior."),
 					std::string(streamlod::SeasonDisplayName(autoSeason)).c_str(),
 					monthLabel);
 				ImGui::PopStyleColor();
@@ -2065,7 +2063,7 @@ void StreamLOD::DrawWorldAndEffectsTab()
 					break;
 				}
 				ImGui::TextDisabled(T(TKEY("season_calendar_status"),
-					"Skyrim Calendar: %s -> %s | po3_SeasonsOfSkyrim.ini: Season Type = %d (%s)"),
+										"Skyrim Calendar: %s -> %s | po3_SeasonsOfSkyrim.ini: Season Type = %d (%s)"),
 					monthLabel,
 					std::string(streamlod::SeasonDisplayName(autoSeason)).c_str(),
 					bundleSnap->seasonConfigType,

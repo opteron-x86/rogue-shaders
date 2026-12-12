@@ -221,7 +221,8 @@ void SceneSettingsManager::DiscoverRoomProfiles(const std::filesystem::path& fil
 					config.name = Util::GetFormDisplayName(id);
 				if (!config.overwriteTimeOfDayEnabled.has_value())
 					config.overwriteTimeOfDayEnabled = WeatherFamilies::InferPeriodMode(
-						config.entries, EntrySource::Overwrite, TimeOfDayPeriod::Count).value_or(false);
+						config.entries, EntrySource::Overwrite, TimeOfDayPeriod::Count)
+					                                       .value_or(false);
 				config.roomDefaults = defaults;
 				for (const auto& entry : *defaults)
 					if (!HasOverwriteEntryForPeriod(config.entries, entry))

@@ -181,7 +181,8 @@ namespace WeatherFamilies
 			Check(!name.empty() && group.is_object(), "Invalid weather family");
 			for (const auto& [key, value] : group.items())
 				Check(key == "forms" || key == "exterior" || key == "window" ||
-					(version == 2 && key == "windowTransmission"), "Unknown family key " + key);
+						  (version == 2 && key == "windowTransmission"),
+					"Unknown family key " + key);
 			Family family;
 			family.name = name;
 			if (auto transmission = group.find("windowTransmission"); transmission != group.end()) {

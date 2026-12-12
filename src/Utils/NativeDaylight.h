@@ -77,8 +77,9 @@ namespace WeatherContext::Native
 				return {};
 			const float age = time - lastExteriorTime;
 			// On a long wait indoors, ease toward an ordinary sky instead of keeping a storm forever.
-			const float keep = exterior ? 1.f :
-			                   std::isfinite(age) && age >= 0.f ? 1.f - Smooth((age - 1.f) / 3.f) : 0.f;
+			const float keep = exterior                         ? 1.f :
+			                   std::isfinite(age) && age >= 0.f ? 1.f - Smooth((age - 1.f) / 3.f) :
+			                                                      0.f;
 			Tint light = neutral;
 			if (keep > 0.f && outside.weather.currentWeatherId) {
 				const auto fromPack = [lookup](Id id, std::uint8_t flags) {

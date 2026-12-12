@@ -1374,7 +1374,8 @@ namespace
 			const auto outputs = active->GetGIOutputs();
 			src.isHdrLinear = a_name != "ao";
 			if (outputs.valid) {
-				auto* view = a_name == "ao" ? outputs.ao : a_name == "gi_cocg" ? outputs.ilCoCg : outputs.ilYSh;
+				auto* view = a_name == "ao" ? outputs.ao : a_name == "gi_cocg" ? outputs.ilCoCg :
+				                                                                 outputs.ilYSh;
 				src.texture = TextureFromSrv(view, &src.viewFormat);
 			}
 			if (!src.texture)

@@ -767,8 +767,8 @@ void SnowCover::Reload()
 			loadMaterial(alt_tex, 3);
 		}
 		const bool bundledOnly = main_tex.generic_string() == "textures/pbr/landscape/snow01" &&
-			(!alternate || alt_tex.generic_string() == "textures/pbr/landscape/snow02") &&
-			std::none_of(views.begin(), views.begin() + 6, [](const auto& view) { return !!view; });
+		                         (!alternate || alt_tex.generic_string() == "textures/pbr/landscape/snow02") &&
+		                         std::none_of(views.begin(), views.begin() + 6, [](const auto& view) { return !!view; });
 		if (bundledOnly)
 			logger::info("[Snow Cover] Using the bundled snow material for {}", currentWorldspace);
 		for (size_t i = 0; i < suffixes.size(); ++i) {

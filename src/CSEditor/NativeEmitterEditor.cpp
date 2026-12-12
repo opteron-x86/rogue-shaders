@@ -91,8 +91,7 @@ namespace NativeEmitterEditor
 		{
 			const float height = (ImGui::GetTextLineHeight() + ImGui::GetStyle().CellPadding.y * 2.f) *
 			                     ThemeManager::Constants::NATIVE_EMITTER_LIST_ROWS;
-			if (!ImGui::BeginTable("##NativeSources", 3, ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg |
-					ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchProp, { 0.f, height }))
+			if (!ImGui::BeginTable("##NativeSources", 3, ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchProp, { 0.f, height }))
 				return;
 			ImGui::TableSetupScrollFreeze(0, 1);
 			ImGui::TableSetupColumn(T(TKEY("source"), "Light source"), ImGuiTableColumnFlags_WidthStretch, 2.5f);
@@ -197,7 +196,8 @@ namespace NativeEmitterEditor
 				edited |= ImGui::DragFloat3(T(TKEY("offset"), "World offset"), offset, 0.5f, -1024.f, 1024.f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
 				if (edited)
 					result = lights.SetNativeEmitterOverride(selected, strength, { offset[0], offset[1], offset[2] }) ?
-					             Result::Updated : Result::InvalidReference;
+					             Result::Updated :
+					             Result::InvalidReference;
 				if (Util::Button(T(TKEY("reset"), "Use catalog values")))
 					result = lights.ResetNativeEmitterOverride(selected) ? Result::Updated : Result::InvalidReference;
 				ImGui::PopID();
