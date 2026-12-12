@@ -68,7 +68,12 @@ class NativePackageTests(unittest.TestCase):
             for link in re.findall(r"\]\(([^)]+)\)", guide):
                 if link.startswith(("https://", "#")):
                     continue
-                self.assertIn(posixpath.normpath(posixpath.join(folder, link)), files)
+                path, _, anchor = link.partition("#")
+                target = posixpath.normpath(posixpath.join(folder, path))
+                self.assertIn(target, files)
+                if anchor:
+                    headings = re.findall(r"^#+\s+(.+)$", files[target].decode("utf-8"), re.MULTILINE)
+                    self.assertIn(anchor, {h.casefold().replace(" ", "-") for h in headings}, link)
         lighting = files[f"{folder}/native-lighting.md"]
         self.assertIn(b"](../AreaLights/native.json)", lighting)
         self.assertIn(b"tests/NativeEmitters.cpp", lighting)
