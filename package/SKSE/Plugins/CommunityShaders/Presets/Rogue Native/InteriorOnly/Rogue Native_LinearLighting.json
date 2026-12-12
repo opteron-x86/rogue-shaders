@@ -1,0 +1,9 @@
+{
+    "_feature": "LinearLighting",
+    "_metadata": {
+        "description": "Keep pools of local light distinct from the ambient fill."
+    },
+    "ambientMult": 0.78,
+    "pointLightMult": 1.02,
+    "volumetricLightMult": 0.19
+}

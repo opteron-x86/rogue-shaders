@@ -1,8 +1,14 @@
 # Unified Presets
 
+**Rogue Native** includes its own lighting, room profiles, camera and weather settings.
+The game selects the weather. RS blends the family's settings with the time of day and
+passes daylight through supported windows. A clean profile prefers the bundled pack.
+For an existing profile choose **Presets → Rogue Native → Apply Preset**.
+See the [Rogue Native guide](../../../../../docs/rogue-native.md) for setup and authoring.
+
 Drop packs under this folder as `Presets/<PackId>/`.
 
-Metadata (`<PackId>.json` or `preset.json`) is **optional**. A classic ENB folder dropped here works as-is.
+Metadata (`<PackId>.json` or `preset.json`) is **optional**. The classic and nested ENB layouts below require a separate Effects 11 installation. The standalone Rogue Native package uses only the CS pipeline.
 
 ## Supported layouts
 

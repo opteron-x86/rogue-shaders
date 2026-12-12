@@ -235,14 +235,16 @@ namespace
 	void DrawBaselineDetails(const UnifiedPresetCatalog::PackInfo& pack)
 	{
 		ImGui::Spacing();
-		ImGui::TextDisabled("%s", T("menu.presets.baseline_layer_note",
-									  "Baseline settings are feature defaults applied beneath the Scene Manager, independent of the active pack. "
-									  "They win over saved settings until you change a value yourself."));
+		Util::Text::WrappedDisabled("%s", T("menu.presets.baseline_layer_note",
+											  "Baseline settings are feature defaults applied beneath the Scene Manager, independent of the active pack. "
+											  "They win over saved settings until you change a value yourself."));
 		if (!pack.baselineFeatures.empty()) {
 			ImGui::SeparatorText(T("menu.presets.baseline_features", "Baseline feature settings"));
 			for (const auto& featureName : pack.baselineFeatures) {
 				auto* feature = Feature::FindFeatureByShortName(featureName);
-				if (feature)
+				if (const auto boot = pack.disableAtBoot.find(featureName); boot != pack.disableAtBoot.end() && boot->second)
+					ImGui::BulletText("%s %s", featureName.c_str(), T("menu.presets.baseline_feature_disabled", "(disabled by this preset)"));
+				else if (feature)
 					ImGui::BulletText("%s", feature->GetDisplayName().c_str());
 				else
 					ImGui::BulletText("%s %s", featureName.c_str(), T("menu.presets.baseline_feature_unavailable", "(not available)"));

@@ -1,0 +1,1162 @@
+{
+    "version": 2,
+    "requires": [
+        "Skyrim.esm"
+    ],
+    "controls": {
+        "ExposureCompensation": [
+            "PostProcessing",
+            "Histogram Auto Exposure",
+            "settings",
+            "ExposureCompensation"
+        ],
+        "SkyWeight": [
+            "PostProcessing",
+            "Histogram Auto Exposure",
+            "settings",
+            "SkyWeight"
+        ],
+        "HighlightSuppression": [
+            "PostProcessing",
+            "Histogram Auto Exposure",
+            "settings",
+            "HighlightSuppression"
+        ],
+        "GIStrength": [
+            "RadianceCascadesGI",
+            "GIStrength"
+        ],
+        "GISaturation": [
+            "RadianceCascadesGI",
+            "GISaturation"
+        ],
+        "SkyRadianceWeight": [
+            "RadianceCascadesGI",
+            "SkyRadianceWeight"
+        ],
+        "Sunlight": [
+            "LinearLighting",
+            "directionalLightMult"
+        ],
+        "Ambient": [
+            "LinearLighting",
+            "ambientMult"
+        ],
+        "FogDistance": [
+            "LinearLighting",
+            "weatherFogDistance"
+        ],
+        "CloudShadow": [
+            "CloudShadows",
+            "Opacity"
+        ],
+        "BloomMix": [
+            "PostProcessing",
+            "COD Bloom",
+            "settings",
+            "BlendFactor"
+        ],
+        "BloomThreshold": [
+            "PostProcessing",
+            "COD Bloom",
+            "settings",
+            "Threshold"
+        ],
+        "Saturation": [
+            "PostProcessing",
+            "Color Grading and Tone Mapping",
+            "settings",
+            "oklchSaturation",
+            "x"
+        ],
+        "Temperature": [
+            "PostProcessing",
+            "Color Grading and Tone Mapping",
+            "settings",
+            "exposureTemperatureTint",
+            "y"
+        ],
+        "FogFalloff": [
+            "LinearLighting",
+            "weatherFogFalloff"
+        ],
+        "SunShafts": [
+            "LinearLighting",
+            "volumetricLightMult"
+        ],
+        "DirectColor": [
+            "LinearLighting",
+            "directionalSaturation"
+        ],
+        "AmbientColor": [
+            "LinearLighting",
+            "ambientSaturation"
+        ]
+    },
+    "families": {
+        "Clear": {
+            "forms": {
+                "0x10A230~Skyrim.esm": null,
+                "0x10A234~Skyrim.esm": null,
+                "0x10A237~Skyrim.esm": null,
+                "0x10A240~Skyrim.esm": null,
+                "0x10A7A5~Skyrim.esm": null,
+                "0x10E1E4~Skyrim.esm": null,
+                "0x10E1E6~Skyrim.esm": null,
+                "0x10E1E8~Skyrim.esm": null,
+                "0x10E1EA~Skyrim.esm": null,
+                "0x10E1EE~Skyrim.esm": null,
+                "0x10E1F2~Skyrim.esm": null,
+                "0x81A~Skyrim.esm": null
+            },
+            "windowTransmission": [
+                1.0,
+                0.99,
+                0.96
+            ],
+            "exterior": {
+                "base": {
+                    "ExposureCompensation": 0.0,
+                    "SkyWeight": 0.34,
+                    "HighlightSuppression": 0.46,
+                    "GIStrength": 1.0,
+                    "GISaturation": 0.9,
+                    "SkyRadianceWeight": 0.15,
+                    "Sunlight": 1.07,
+                    "Ambient": 0.92,
+                    "FogDistance": 1.06,
+                    "CloudShadow": 0.52,
+                    "BloomMix": 0.004,
+                    "BloomThreshold": 1.52,
+                    "Saturation": 1.025,
+                    "Temperature": 65.5,
+                    "FogFalloff": 1.72,
+                    "SunShafts": 0.075,
+                    "DirectColor": 1.0,
+                    "AmbientColor": 0.98
+                },
+                "Dawn": {
+                    "ExposureCompensation": -0.025,
+                    "Temperature": 66.14,
+                    "FogDistance": 0.954,
+                    "SkyRadianceWeight": 0.102,
+                    "BloomThreshold": 1.292,
+                    "CloudShadow": 0.39,
+                    "DirectColor": 0.87,
+                    "AmbientColor": 0.88,
+                    "SunShafts": 0.036
+                },
+                "Sunrise": {
+                    "ExposureCompensation": 0.035,
+                    "Temperature": 67.2,
+                    "FogDistance": 0.9964,
+                    "Sunlight": 1.1128,
+                    "Saturation": 1.0434,
+                    "BloomMix": 0.0048,
+                    "HighlightSuppression": 0.54,
+                    "SunShafts": 0.1185
+                },
+                "Sunset": {
+                    "ExposureCompensation": 0.035,
+                    "Temperature": 67.5,
+                    "FogDistance": 1.0494,
+                    "Sunlight": 1.1128,
+                    "Saturation": 1.0434,
+                    "BloomMix": 0.0048,
+                    "HighlightSuppression": 0.54,
+                    "SunShafts": 0.123
+                },
+                "Dusk": {
+                    "ExposureCompensation": -0.025,
+                    "Temperature": 66.5,
+                    "FogDistance": 1.007,
+                    "SkyRadianceWeight": 0.102,
+                    "BloomThreshold": 1.292,
+                    "CloudShadow": 0.39,
+                    "DirectColor": 0.91,
+                    "AmbientColor": 0.94,
+                    "SunShafts": 0.0398
+                },
+                "Night": {
+                    "ExposureCompensation": -0.16,
+                    "SkyWeight": 0.28,
+                    "Ambient": 0.7176,
+                    "GIStrength": 0.95,
+                    "GISaturation": 0.864,
+                    "SkyRadianceWeight": 0.0585,
+                    "CloudShadow": 0.1248,
+                    "BloomMix": 0.006,
+                    "BloomThreshold": 0.95,
+                    "Temperature": 65.25,
+                    "HighlightSuppression": 0.64,
+                    "Saturation": 0.9,
+                    "SunShafts": 0.0045,
+                    "DirectColor": 0.58,
+                    "AmbientColor": 0.73,
+                    "Sunlight": 0.6741
+                }
+            }
+        },
+        "Alpine sun": {
+            "forms": {
+                "0x10A23B~Skyrim.esm": null,
+                "0x10A244~Skyrim.esm": null,
+                "0x10E0F~Dawnguard.esm": null,
+                "0x10E10~Dawnguard.esm": null,
+                "0x10E1EC~Skyrim.esm": null,
+                "0x10E1F0~Skyrim.esm": null
+            },
+            "windowTransmission": [
+                0.89,
+                0.98,
+                1.09
+            ],
+            "exterior": {
+                "base": {
+                    "ExposureCompensation": -0.055,
+                    "SkyWeight": 0.43,
+                    "HighlightSuppression": 0.54,
+                    "GIStrength": 0.98,
+                    "GISaturation": 0.88,
+                    "SkyRadianceWeight": 0.17,
+                    "Sunlight": 1.0,
+                    "Ambient": 0.95,
+                    "FogDistance": 1.01,
+                    "CloudShadow": 0.45,
+                    "BloomMix": 0.0037,
+                    "BloomThreshold": 1.66,
+                    "Saturation": 1.0,
+                    "Temperature": 64.8,
+                    "FogFalloff": 1.62,
+                    "SunShafts": 0.069,
+                    "DirectColor": 1.0,
+                    "AmbientColor": 0.98
+                },
+                "Dawn": {
+                    "ExposureCompensation": -0.08,
+                    "Temperature": 65.568,
+                    "FogDistance": 0.909,
+                    "SkyRadianceWeight": 0.1156,
+                    "BloomThreshold": 1.411,
+                    "CloudShadow": 0.3375,
+                    "DirectColor": 0.87,
+                    "AmbientColor": 0.88,
+                    "SunShafts": 0.0331
+                },
+                "Sunrise": {
+                    "ExposureCompensation": -0.02,
+                    "Temperature": 66.84,
+                    "FogDistance": 0.9494,
+                    "Sunlight": 1.04,
+                    "Saturation": 1.018,
+                    "BloomMix": 0.0045,
+                    "HighlightSuppression": 0.62,
+                    "SunShafts": 0.109
+                },
+                "Sunset": {
+                    "ExposureCompensation": -0.02,
+                    "Temperature": 67.2,
+                    "FogDistance": 0.9999,
+                    "Sunlight": 1.04,
+                    "Saturation": 1.018,
+                    "BloomMix": 0.0045,
+                    "HighlightSuppression": 0.62,
+                    "SunShafts": 0.1132
+                },
+                "Dusk": {
+                    "ExposureCompensation": -0.08,
+                    "Temperature": 66.0,
+                    "FogDistance": 0.9595,
+                    "SkyRadianceWeight": 0.1156,
+                    "BloomThreshold": 1.411,
+                    "CloudShadow": 0.3375,
+                    "DirectColor": 0.91,
+                    "AmbientColor": 0.94,
+                    "SunShafts": 0.0366
+                },
+                "Night": {
+                    "SkyWeight": 0.28,
+                    "Ambient": 0.741,
+                    "GIStrength": 0.931,
+                    "GISaturation": 0.8448,
+                    "SkyRadianceWeight": 0.0663,
+                    "CloudShadow": 0.108,
+                    "BloomMix": 0.006,
+                    "BloomThreshold": 0.95,
+                    "Temperature": 64.9,
+                    "HighlightSuppression": 0.64,
+                    "Saturation": 0.9,
+                    "SunShafts": 0.0041,
+                    "DirectColor": 0.58,
+                    "AmbientColor": 0.73,
+                    "ExposureCompensation": -0.16,
+                    "Sunlight": 0.63
+                }
+            }
+        },
+        "Broken clouds": {
+            "forms": {
+                "0x10A233~Skyrim.esm": null,
+                "0x10A236~Skyrim.esm": null,
+                "0x10A23A~Skyrim.esm": null,
+                "0x10A243~Skyrim.esm": null,
+                "0x10A7A8~Skyrim.esm": null,
+                "0x10E1E3~Skyrim.esm": null,
+                "0x10E1E5~Skyrim.esm": null,
+                "0x10E1E7~Skyrim.esm": null,
+                "0x10E1E9~Skyrim.esm": null,
+                "0x10E1ED~Skyrim.esm": null,
+                "0x10E1F1~Skyrim.esm": null,
+                "0x12F89~Skyrim.esm": null
+            },
+            "windowTransmission": [
+                0.78,
+                0.83,
+                0.89
+            ],
+            "exterior": {
+                "base": {
+                    "ExposureCompensation": 0.005,
+                    "SkyWeight": 0.37,
+                    "HighlightSuppression": 0.5,
+                    "GIStrength": 1.0,
+                    "GISaturation": 0.89,
+                    "SkyRadianceWeight": 0.14,
+                    "Sunlight": 1.02,
+                    "Ambient": 0.95,
+                    "FogDistance": 1.0,
+                    "CloudShadow": 0.68,
+                    "BloomMix": 0.0042,
+                    "BloomThreshold": 1.44,
+                    "Saturation": 1.0,
+                    "Temperature": 65.0,
+                    "FogFalloff": 1.46,
+                    "SunShafts": 0.11,
+                    "DirectColor": 1.0,
+                    "AmbientColor": 0.98
+                },
+                "Dawn": {
+                    "ExposureCompensation": -0.02,
+                    "Temperature": 65.64,
+                    "FogDistance": 0.9,
+                    "SkyRadianceWeight": 0.0952,
+                    "BloomThreshold": 1.224,
+                    "CloudShadow": 0.51,
+                    "DirectColor": 0.87,
+                    "AmbientColor": 0.88,
+                    "SunShafts": 0.0528
+                },
+                "Sunrise": {
+                    "ExposureCompensation": 0.04,
+                    "Temperature": 66.7,
+                    "FogDistance": 0.94,
+                    "Sunlight": 1.0608,
+                    "Saturation": 1.018,
+                    "BloomMix": 0.005,
+                    "HighlightSuppression": 0.58,
+                    "SunShafts": 0.1738
+                },
+                "Sunset": {
+                    "ExposureCompensation": 0.04,
+                    "Temperature": 67.0,
+                    "FogDistance": 0.99,
+                    "Sunlight": 1.0608,
+                    "Saturation": 1.018,
+                    "BloomMix": 0.005,
+                    "HighlightSuppression": 0.58,
+                    "SunShafts": 0.1804
+                },
+                "Dusk": {
+                    "ExposureCompensation": -0.02,
+                    "Temperature": 66.0,
+                    "FogDistance": 0.95,
+                    "SkyRadianceWeight": 0.0952,
+                    "BloomThreshold": 1.224,
+                    "CloudShadow": 0.51,
+                    "DirectColor": 0.91,
+                    "AmbientColor": 0.94,
+                    "SunShafts": 0.0583
+                },
+                "Night": {
+                    "ExposureCompensation": -0.16,
+                    "SkyWeight": 0.28,
+                    "Ambient": 0.741,
+                    "GIStrength": 0.95,
+                    "GISaturation": 0.8544,
+                    "SkyRadianceWeight": 0.0546,
+                    "CloudShadow": 0.1632,
+                    "BloomMix": 0.006,
+                    "BloomThreshold": 0.95,
+                    "HighlightSuppression": 0.64,
+                    "Saturation": 0.9,
+                    "SunShafts": 0.0066,
+                    "DirectColor": 0.58,
+                    "AmbientColor": 0.73,
+                    "Sunlight": 0.6426
+                }
+            }
+        },
+        "Alpine cloud": {
+            "forms": {
+                "0x10A23F~Skyrim.esm": null,
+                "0x10A245~Skyrim.esm": null,
+                "0x10E0B~Dawnguard.esm": null,
+                "0x10E0E~Dawnguard.esm": null,
+                "0x10E1EB~Skyrim.esm": null,
+                "0x10E1EF~Skyrim.esm": null
+            },
+            "windowTransmission": [
+                0.7,
+                0.81,
+                0.93
+            ],
+            "exterior": {
+                "base": {
+                    "ExposureCompensation": -0.025,
+                    "SkyWeight": 0.42,
+                    "HighlightSuppression": 0.53,
+                    "GIStrength": 1.0,
+                    "GISaturation": 0.9,
+                    "SkyRadianceWeight": 0.16,
+                    "Sunlight": 0.99,
+                    "Ambient": 0.95,
+                    "FogDistance": 0.96,
+                    "CloudShadow": 0.57,
+                    "BloomMix": 0.0039,
+                    "BloomThreshold": 1.48,
+                    "Saturation": 0.99,
+                    "Temperature": 64.2,
+                    "FogFalloff": 1.37,
+                    "SunShafts": 0.1,
+                    "DirectColor": 1.0,
+                    "AmbientColor": 0.98
+                },
+                "Dawn": {
+                    "ExposureCompensation": -0.05,
+                    "Temperature": 64.84,
+                    "FogDistance": 0.864,
+                    "SkyRadianceWeight": 0.1088,
+                    "BloomThreshold": 1.258,
+                    "CloudShadow": 0.4275,
+                    "DirectColor": 0.87,
+                    "AmbientColor": 0.88,
+                    "SunShafts": 0.048
+                },
+                "Sunrise": {
+                    "ExposureCompensation": 0.01,
+                    "Temperature": 65.9,
+                    "FogDistance": 0.9024,
+                    "Sunlight": 1.0296,
+                    "Saturation": 1.0078,
+                    "BloomMix": 0.0047,
+                    "HighlightSuppression": 0.61,
+                    "SunShafts": 0.158
+                },
+                "Sunset": {
+                    "ExposureCompensation": 0.01,
+                    "Temperature": 66.2,
+                    "FogDistance": 0.9504,
+                    "Sunlight": 1.0296,
+                    "Saturation": 1.0078,
+                    "BloomMix": 0.0047,
+                    "HighlightSuppression": 0.61,
+                    "SunShafts": 0.164
+                },
+                "Dusk": {
+                    "ExposureCompensation": -0.05,
+                    "Temperature": 65.2,
+                    "FogDistance": 0.912,
+                    "SkyRadianceWeight": 0.1088,
+                    "BloomThreshold": 1.258,
+                    "CloudShadow": 0.4275,
+                    "DirectColor": 0.91,
+                    "AmbientColor": 0.94,
+                    "SunShafts": 0.053
+                },
+                "Night": {
+                    "ExposureCompensation": -0.16,
+                    "SkyWeight": 0.28,
+                    "Ambient": 0.741,
+                    "GIStrength": 0.95,
+                    "GISaturation": 0.864,
+                    "SkyRadianceWeight": 0.0624,
+                    "CloudShadow": 0.1368,
+                    "BloomMix": 0.006,
+                    "BloomThreshold": 0.95,
+                    "Temperature": 64.6,
+                    "HighlightSuppression": 0.64,
+                    "Saturation": 0.9,
+                    "SunShafts": 0.006,
+                    "DirectColor": 0.58,
+                    "AmbientColor": 0.73,
+                    "Sunlight": 0.6237
+                }
+            }
+        },
+        "Valley mist": {
+            "forms": {
+                "0x10A232~Skyrim.esm": null,
+                "0x10A235~Skyrim.esm": null,
+                "0x10A239~Skyrim.esm": null,
+                "0x10A23E~Skyrim.esm": null,
+                "0x10A7A7~Skyrim.esm": null,
+                "0x10FE7E~Skyrim.esm": null,
+                "0xC821E~Skyrim.esm": null
+            },
+            "windowTransmission": [
+                0.61,
+                0.69,
+                0.73
+            ],
+            "exterior": {
+                "base": {
+                    "ExposureCompensation": -0.01,
+                    "SkyWeight": 0.42,
+                    "HighlightSuppression": 0.5,
+                    "GIStrength": 0.97,
+                    "GISaturation": 0.83,
+                    "SkyRadianceWeight": 0.15,
+                    "Sunlight": 0.84,
+                    "Ambient": 1.0,
+                    "FogDistance": 0.87,
+                    "CloudShadow": 0.29,
+                    "BloomMix": 0.005,
+                    "BloomThreshold": 1.31,
+                    "Saturation": 0.94,
+                    "Temperature": 64.7,
+                    "FogFalloff": 1.55,
+                    "SunShafts": 0.095,
+                    "DirectColor": 1.0,
+                    "AmbientColor": 0.98
+                },
+                "Dawn": {
+                    "ExposureCompensation": -0.276,
+                    "Temperature": 65.084,
+                    "FogDistance": 0.783,
+                    "SkyRadianceWeight": 0.102,
+                    "BloomThreshold": 1.1135,
+                    "CloudShadow": 0.2175,
+                    "DirectColor": 0.87,
+                    "AmbientColor": 0.88,
+                    "SunShafts": 0.048
+                },
+                "Sunrise": {
+                    "ExposureCompensation": 0.025,
+                    "Temperature": 65.72,
+                    "FogDistance": 0.8178,
+                    "Sunlight": 0.8736,
+                    "Saturation": 0.9569,
+                    "BloomMix": 0.0058,
+                    "HighlightSuppression": 0.58,
+                    "SunShafts": 0.09
+                },
+                "Sunset": {
+                    "ExposureCompensation": 0.025,
+                    "Temperature": 65.9,
+                    "FogDistance": 0.8613,
+                    "Sunlight": 0.8736,
+                    "Saturation": 0.9569,
+                    "BloomMix": 0.0058,
+                    "HighlightSuppression": 0.58,
+                    "SunShafts": 0.102
+                },
+                "Dusk": {
+                    "ExposureCompensation": -0.276,
+                    "Temperature": 65.3,
+                    "FogDistance": 0.8265,
+                    "SkyRadianceWeight": 0.102,
+                    "BloomThreshold": 1.1135,
+                    "CloudShadow": 0.2175,
+                    "DirectColor": 0.91,
+                    "AmbientColor": 0.94,
+                    "SunShafts": 0.051
+                },
+                "Night": {
+                    "ExposureCompensation": -0.89,
+                    "SkyWeight": 0.28,
+                    "Ambient": 0.78,
+                    "GIStrength": 0.9215,
+                    "GISaturation": 0.7968,
+                    "SkyRadianceWeight": 0.0585,
+                    "CloudShadow": 0.0696,
+                    "BloomMix": 0.006,
+                    "BloomThreshold": 0.95,
+                    "Temperature": 62.6,
+                    "HighlightSuppression": 0.64,
+                    "Saturation": 0.9,
+                    "SunShafts": 0.008,
+                    "DirectColor": 0.58,
+                    "AmbientColor": 0.73,
+                    "Sunlight": 0.5292,
+                    "FogFalloff": 1.53
+                }
+            }
+        },
+        "Rain": {
+            "forms": {
+                "0x10A231~Skyrim.esm": null,
+                "0x10A238~Skyrim.esm": null,
+                "0x10A23D~Skyrim.esm": null,
+                "0x10A242~Skyrim.esm": null,
+                "0x10A7A6~Skyrim.esm": null,
+                "0xC821F~Skyrim.esm": null
+            },
+            "windowTransmission": [
+                0.46,
+                0.55,
+                0.64
+            ],
+            "exterior": {
+                "base": {
+                    "ExposureCompensation": -0.075,
+                    "SkyWeight": 0.4,
+                    "HighlightSuppression": 0.54,
+                    "GIStrength": 1.0,
+                    "GISaturation": 0.91,
+                    "SkyRadianceWeight": 0.12,
+                    "Sunlight": 0.8,
+                    "Ambient": 0.94,
+                    "FogDistance": 0.9,
+                    "CloudShadow": 0.4,
+                    "BloomMix": 0.005,
+                    "BloomThreshold": 1.3,
+                    "Saturation": 0.97,
+                    "Temperature": 63.4,
+                    "FogFalloff": 1.44,
+                    "SunShafts": 0.107,
+                    "DirectColor": 1.0,
+                    "AmbientColor": 0.98
+                },
+                "Dawn": {
+                    "ExposureCompensation": -0.223,
+                    "Temperature": 63.72,
+                    "FogDistance": 0.81,
+                    "SkyRadianceWeight": 0.0816,
+                    "BloomThreshold": 1.105,
+                    "CloudShadow": 0.3,
+                    "DirectColor": 0.87,
+                    "AmbientColor": 0.88,
+                    "SunShafts": 0.0514
+                },
+                "Sunrise": {
+                    "ExposureCompensation": -0.04,
+                    "Temperature": 64.25,
+                    "FogDistance": 0.846,
+                    "Sunlight": 0.832,
+                    "Saturation": 0.9875,
+                    "BloomMix": 0.0058,
+                    "HighlightSuppression": 0.62,
+                    "SunShafts": 0.1691
+                },
+                "Sunset": {
+                    "ExposureCompensation": -0.04,
+                    "Temperature": 64.4,
+                    "FogDistance": 0.891,
+                    "Sunlight": 0.832,
+                    "Saturation": 0.9875,
+                    "BloomMix": 0.0058,
+                    "HighlightSuppression": 0.62,
+                    "SunShafts": 0.1755
+                },
+                "Dusk": {
+                    "ExposureCompensation": -0.223,
+                    "Temperature": 63.9,
+                    "FogDistance": 0.855,
+                    "SkyRadianceWeight": 0.0816,
+                    "BloomThreshold": 1.105,
+                    "CloudShadow": 0.3,
+                    "DirectColor": 0.91,
+                    "AmbientColor": 0.94,
+                    "SunShafts": 0.0567
+                },
+                "Night": {
+                    "ExposureCompensation": -0.72,
+                    "SkyWeight": 0.28,
+                    "Ambient": 0.7332,
+                    "GIStrength": 0.95,
+                    "GISaturation": 0.8736,
+                    "SkyRadianceWeight": 0.0468,
+                    "CloudShadow": 0.096,
+                    "BloomMix": 0.006,
+                    "BloomThreshold": 0.95,
+                    "Temperature": 62.0,
+                    "HighlightSuppression": 0.64,
+                    "Saturation": 0.9,
+                    "SunShafts": 0.0064,
+                    "DirectColor": 0.58,
+                    "AmbientColor": 0.73,
+                    "Sunlight": 0.504,
+                    "FogFalloff": 1.46
+                }
+            }
+        },
+        "Thunder": {
+            "forms": {
+                "0x10A23C~Skyrim.esm": null,
+                "0x10A241~Skyrim.esm": null,
+                "0xC8220~Skyrim.esm": null
+            },
+            "windowTransmission": [
+                0.3,
+                0.39,
+                0.5
+            ],
+            "exterior": {
+                "base": {
+                    "ExposureCompensation": -0.135,
+                    "SkyWeight": 0.34,
+                    "HighlightSuppression": 0.64,
+                    "GIStrength": 1.01,
+                    "GISaturation": 0.9,
+                    "SkyRadianceWeight": 0.1,
+                    "Sunlight": 0.73,
+                    "Ambient": 0.91,
+                    "FogDistance": 0.81,
+                    "CloudShadow": 0.35,
+                    "BloomMix": 0.0053,
+                    "BloomThreshold": 1.28,
+                    "Saturation": 0.94,
+                    "Temperature": 63.0,
+                    "FogFalloff": 1.1,
+                    "SunShafts": 0.09,
+                    "DirectColor": 1.0,
+                    "AmbientColor": 0.98
+                },
+                "Dawn": {
+                    "ExposureCompensation": -0.16,
+                    "Temperature": 63.256,
+                    "FogDistance": 0.729,
+                    "SkyRadianceWeight": 0.068,
+                    "BloomThreshold": 1.088,
+                    "CloudShadow": 0.2625,
+                    "DirectColor": 0.87,
+                    "AmbientColor": 0.88,
+                    "SunShafts": 0.0432
+                },
+                "Sunrise": {
+                    "ExposureCompensation": -0.1,
+                    "Temperature": 63.68,
+                    "FogDistance": 0.7614,
+                    "Sunlight": 0.7592,
+                    "Saturation": 0.9569,
+                    "BloomMix": 0.0061,
+                    "HighlightSuppression": 0.72,
+                    "SunShafts": 0.1422
+                },
+                "Sunset": {
+                    "ExposureCompensation": -0.1,
+                    "Temperature": 63.8,
+                    "FogDistance": 0.8019,
+                    "Sunlight": 0.7592,
+                    "Saturation": 0.9569,
+                    "BloomMix": 0.0061,
+                    "HighlightSuppression": 0.72,
+                    "SunShafts": 0.1476
+                },
+                "Dusk": {
+                    "ExposureCompensation": -0.16,
+                    "Temperature": 63.4,
+                    "FogDistance": 0.7695,
+                    "SkyRadianceWeight": 0.068,
+                    "BloomThreshold": 1.088,
+                    "CloudShadow": 0.2625,
+                    "DirectColor": 0.91,
+                    "AmbientColor": 0.94,
+                    "SunShafts": 0.0477
+                },
+                "Night": {
+                    "ExposureCompensation": -0.16,
+                    "SkyWeight": 0.28,
+                    "Ambient": 0.7098,
+                    "GIStrength": 0.9595,
+                    "GISaturation": 0.864,
+                    "SkyRadianceWeight": 0.039,
+                    "CloudShadow": 0.084,
+                    "BloomMix": 0.006,
+                    "BloomThreshold": 0.95,
+                    "Temperature": 64.0,
+                    "Saturation": 0.9,
+                    "SunShafts": 0.0054,
+                    "DirectColor": 0.58,
+                    "AmbientColor": 0.73,
+                    "Sunlight": 0.4599
+                }
+            }
+        },
+        "Snowfall": {
+            "forms": {
+                "0x4D7FB~Skyrim.esm": null
+            },
+            "windowTransmission": [
+                0.67,
+                0.78,
+                0.91
+            ],
+            "exterior": {
+                "base": {
+                    "ExposureCompensation": -0.075,
+                    "SkyWeight": 0.49,
+                    "HighlightSuppression": 0.55,
+                    "GIStrength": 0.98,
+                    "GISaturation": 0.85,
+                    "SkyRadianceWeight": 0.17,
+                    "Sunlight": 0.89,
+                    "Ambient": 1.0,
+                    "FogDistance": 0.92,
+                    "CloudShadow": 0.36,
+                    "BloomMix": 0.0046,
+                    "BloomThreshold": 1.64,
+                    "Saturation": 0.96,
+                    "Temperature": 64.0,
+                    "FogFalloff": 1.6,
+                    "SunShafts": 0.12,
+                    "DirectColor": 1.0,
+                    "AmbientColor": 0.98
+                },
+                "Dawn": {
+                    "ExposureCompensation": -0.288,
+                    "Temperature": 64.448,
+                    "FogDistance": 0.828,
+                    "SkyRadianceWeight": 0.1156,
+                    "BloomThreshold": 1.394,
+                    "CloudShadow": 0.27,
+                    "DirectColor": 0.87,
+                    "AmbientColor": 0.88,
+                    "SunShafts": 0.0576
+                },
+                "Sunrise": {
+                    "ExposureCompensation": -0.04,
+                    "Temperature": 65.19,
+                    "FogDistance": 0.8648,
+                    "Sunlight": 0.9256,
+                    "Saturation": 0.9773,
+                    "BloomMix": 0.0054,
+                    "HighlightSuppression": 0.63,
+                    "SunShafts": 0.1896
+                },
+                "Sunset": {
+                    "ExposureCompensation": -0.04,
+                    "Temperature": 65.4,
+                    "FogDistance": 0.9108,
+                    "Sunlight": 0.9256,
+                    "Saturation": 0.9773,
+                    "BloomMix": 0.0054,
+                    "HighlightSuppression": 0.63,
+                    "SunShafts": 0.1968
+                },
+                "Dusk": {
+                    "ExposureCompensation": -0.288,
+                    "Temperature": 64.7,
+                    "FogDistance": 0.874,
+                    "SkyRadianceWeight": 0.1156,
+                    "BloomThreshold": 1.394,
+                    "CloudShadow": 0.27,
+                    "DirectColor": 0.91,
+                    "AmbientColor": 0.94,
+                    "SunShafts": 0.0636
+                },
+                "Night": {
+                    "ExposureCompensation": -0.93,
+                    "SkyWeight": 0.28,
+                    "Ambient": 0.78,
+                    "GIStrength": 0.931,
+                    "GISaturation": 0.816,
+                    "SkyRadianceWeight": 0.0663,
+                    "CloudShadow": 0.0864,
+                    "BloomMix": 0.006,
+                    "BloomThreshold": 0.95,
+                    "Temperature": 62.5,
+                    "HighlightSuppression": 0.64,
+                    "Saturation": 0.9,
+                    "SunShafts": 0.0072,
+                    "DirectColor": 0.58,
+                    "AmbientColor": 0.73,
+                    "Sunlight": 0.5607,
+                    "FogFalloff": 1.75
+                }
+            }
+        },
+        "Whiteout": {
+            "forms": {
+                "0xC8221~Skyrim.esm": null
+            },
+            "windowTransmission": [
+                0.51,
+                0.62,
+                0.73
+            ],
+            "exterior": {
+                "base": {
+                    "ExposureCompensation": -0.11,
+                    "SkyWeight": 0.49,
+                    "HighlightSuppression": 0.61,
+                    "GIStrength": 0.96,
+                    "GISaturation": 0.82,
+                    "SkyRadianceWeight": 0.16,
+                    "Sunlight": 0.76,
+                    "Ambient": 0.97,
+                    "FogDistance": 0.82,
+                    "CloudShadow": 0.25,
+                    "BloomMix": 0.0042,
+                    "BloomThreshold": 1.68,
+                    "Saturation": 0.92,
+                    "Temperature": 64.2,
+                    "FogFalloff": 1.5,
+                    "SunShafts": 0.102,
+                    "DirectColor": 1.0,
+                    "AmbientColor": 0.98
+                },
+                "Dawn": {
+                    "ExposureCompensation": -0.27,
+                    "Temperature": 64.392,
+                    "FogDistance": 0.738,
+                    "SkyRadianceWeight": 0.1088,
+                    "BloomThreshold": 1.428,
+                    "CloudShadow": 0.1875,
+                    "DirectColor": 0.87,
+                    "AmbientColor": 0.88,
+                    "SunShafts": 0.046
+                },
+                "Sunrise": {
+                    "ExposureCompensation": -0.075,
+                    "Temperature": 64.71,
+                    "FogDistance": 0.7708,
+                    "Sunlight": 0.7904,
+                    "Saturation": 0.9366,
+                    "BloomMix": 0.005,
+                    "HighlightSuppression": 0.69,
+                    "SunShafts": 0.13
+                },
+                "Sunset": {
+                    "ExposureCompensation": -0.075,
+                    "Temperature": 64.8,
+                    "FogDistance": 0.8118,
+                    "Sunlight": 0.7904,
+                    "Saturation": 0.9366,
+                    "BloomMix": 0.005,
+                    "HighlightSuppression": 0.69,
+                    "SunShafts": 0.143
+                },
+                "Dusk": {
+                    "ExposureCompensation": -0.27,
+                    "Temperature": 64.5,
+                    "FogDistance": 0.779,
+                    "SkyRadianceWeight": 0.1088,
+                    "BloomThreshold": 1.428,
+                    "CloudShadow": 0.1875,
+                    "DirectColor": 0.91,
+                    "AmbientColor": 0.94,
+                    "SunShafts": 0.052
+                },
+                "Night": {
+                    "ExposureCompensation": -0.87,
+                    "SkyWeight": 0.28,
+                    "Ambient": 0.7566,
+                    "GIStrength": 0.912,
+                    "GISaturation": 0.7872,
+                    "SkyRadianceWeight": 0.0624,
+                    "CloudShadow": 0.06,
+                    "BloomMix": 0.006,
+                    "BloomThreshold": 0.95,
+                    "Temperature": 62.8,
+                    "HighlightSuppression": 0.64,
+                    "Saturation": 0.9,
+                    "SunShafts": 0.006,
+                    "DirectColor": 0.58,
+                    "AmbientColor": 0.73,
+                    "Sunlight": 0.4788,
+                    "FogFalloff": 1.72
+                }
+            }
+        },
+        "Solstheim haze": {
+            "forms": {
+                "0x18471~Dragonborn.esm": null,
+                "0x1D760~Dragonborn.esm": null,
+                "0x31AC0~Dragonborn.esm": null,
+                "0x374B8~Dragonborn.esm": null,
+                "0x374B9~Dragonborn.esm": null,
+                "0x374BA~Dragonborn.esm": null
+            },
+            "windowTransmission": [
+                0.79,
+                0.64,
+                0.51
+            ],
+            "exterior": {
+                "base": {
+                    "ExposureCompensation": -0.035,
+                    "SkyWeight": 0.39,
+                    "HighlightSuppression": 0.52,
+                    "GIStrength": 1.0,
+                    "GISaturation": 0.94,
+                    "SkyRadianceWeight": 0.13,
+                    "Sunlight": 0.92,
+                    "Ambient": 0.93,
+                    "FogDistance": 0.96,
+                    "CloudShadow": 0.43,
+                    "BloomMix": 0.0047,
+                    "BloomThreshold": 1.41,
+                    "Saturation": 1.0,
+                    "Temperature": 66.4,
+                    "FogFalloff": 1.36,
+                    "SunShafts": 0.137,
+                    "DirectColor": 1.0,
+                    "AmbientColor": 0.98
+                },
+                "Dawn": {
+                    "ExposureCompensation": -0.06,
+                    "Temperature": 66.88,
+                    "FogDistance": 0.864,
+                    "SkyRadianceWeight": 0.0884,
+                    "BloomThreshold": 1.1985,
+                    "CloudShadow": 0.3225,
+                    "DirectColor": 0.87,
+                    "AmbientColor": 0.88,
+                    "SunShafts": 0.0658
+                },
+                "Sunrise": {
+                    "ExposureCompensation": 0.0,
+                    "Temperature": 67.675,
+                    "FogDistance": 0.9024,
+                    "Sunlight": 0.9568,
+                    "Saturation": 1.018,
+                    "BloomMix": 0.0055,
+                    "HighlightSuppression": 0.6,
+                    "SunShafts": 0.2165
+                },
+                "Sunset": {
+                    "ExposureCompensation": 0.0,
+                    "Temperature": 67.9,
+                    "FogDistance": 0.9504,
+                    "Sunlight": 0.9568,
+                    "Saturation": 1.018,
+                    "BloomMix": 0.0055,
+                    "HighlightSuppression": 0.6,
+                    "SunShafts": 0.2247
+                },
+                "Dusk": {
+                    "ExposureCompensation": -0.06,
+                    "Temperature": 67.15,
+                    "FogDistance": 0.912,
+                    "SkyRadianceWeight": 0.0884,
+                    "BloomThreshold": 1.1985,
+                    "CloudShadow": 0.3225,
+                    "DirectColor": 0.91,
+                    "AmbientColor": 0.94,
+                    "SunShafts": 0.0726
+                },
+                "Night": {
+                    "ExposureCompensation": -0.16,
+                    "SkyWeight": 0.28,
+                    "Ambient": 0.7254,
+                    "GIStrength": 0.95,
+                    "GISaturation": 0.9024,
+                    "SkyRadianceWeight": 0.0507,
+                    "CloudShadow": 0.1032,
+                    "BloomMix": 0.006,
+                    "BloomThreshold": 0.95,
+                    "Temperature": 65.7,
+                    "HighlightSuppression": 0.64,
+                    "Saturation": 0.9,
+                    "SunShafts": 0.0082,
+                    "DirectColor": 0.58,
+                    "AmbientColor": 0.73,
+                    "Sunlight": 0.5796
+                }
+            }
+        },
+        "Ash storm": {
+            "forms": {
+                "0x32336~Dragonborn.esm": null
+            },
+            "windowTransmission": [
+                0.45,
+                0.33,
+                0.23
+            ],
+            "exterior": {
+                "base": {
+                    "ExposureCompensation": -0.085,
+                    "SkyWeight": 0.41,
+                    "HighlightSuppression": 0.6,
+                    "GIStrength": 0.97,
+                    "GISaturation": 0.88,
+                    "SkyRadianceWeight": 0.11,
+                    "Sunlight": 0.72,
+                    "Ambient": 0.91,
+                    "FogDistance": 0.84,
+                    "CloudShadow": 0.27,
+                    "BloomMix": 0.005,
+                    "BloomThreshold": 1.42,
+                    "Saturation": 0.92,
+                    "Temperature": 67.0,
+                    "FogFalloff": 1.02,
+                    "SunShafts": 0.142,
+                    "DirectColor": 1.0,
+                    "AmbientColor": 0.98
+                },
+                "Dawn": {
+                    "ExposureCompensation": -0.11,
+                    "Temperature": 67.192,
+                    "FogDistance": 0.756,
+                    "SkyRadianceWeight": 0.0748,
+                    "BloomThreshold": 1.207,
+                    "CloudShadow": 0.2025,
+                    "DirectColor": 0.87,
+                    "AmbientColor": 0.88,
+                    "SunShafts": 0.0682
+                },
+                "Sunrise": {
+                    "ExposureCompensation": -0.05,
+                    "Temperature": 67.51,
+                    "FogDistance": 0.7896,
+                    "Sunlight": 0.7488,
+                    "Saturation": 0.9366,
+                    "BloomMix": 0.0058,
+                    "HighlightSuppression": 0.68,
+                    "SunShafts": 0.2244
+                },
+                "Sunset": {
+                    "ExposureCompensation": -0.05,
+                    "Temperature": 67.6,
+                    "FogDistance": 0.8316,
+                    "Sunlight": 0.7488,
+                    "Saturation": 0.9366,
+                    "BloomMix": 0.0058,
+                    "HighlightSuppression": 0.68,
+                    "SunShafts": 0.2329
+                },
+                "Dusk": {
+                    "ExposureCompensation": -0.11,
+                    "Temperature": 67.3,
+                    "FogDistance": 0.798,
+                    "SkyRadianceWeight": 0.0748,
+                    "BloomThreshold": 1.207,
+                    "CloudShadow": 0.2025,
+                    "DirectColor": 0.91,
+                    "AmbientColor": 0.94,
+                    "SunShafts": 0.0753
+                },
+                "Night": {
+                    "ExposureCompensation": -0.16,
+                    "SkyWeight": 0.28,
+                    "Ambient": 0.7098,
+                    "GIStrength": 0.9215,
+                    "GISaturation": 0.8448,
+                    "SkyRadianceWeight": 0.0429,
+                    "CloudShadow": 0.0648,
+                    "BloomMix": 0.006,
+                    "BloomThreshold": 0.95,
+                    "Temperature": 66.0,
+                    "HighlightSuppression": 0.64,
+                    "Saturation": 0.9,
+                    "SunShafts": 0.0085,
+                    "DirectColor": 0.58,
+                    "AmbientColor": 0.73,
+                    "Sunlight": 0.4536
+                }
+            }
+        }
+    }
+}

@@ -5,6 +5,7 @@
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 #include <winrt/base.h>
@@ -126,7 +127,7 @@ public:
 	/** @brief Sets and persists the active pack id. */
 	void SetActivePackId(const std::string& id);
 
-	/** @brief The Effects 11 preset the active pack selects, or empty when no pack is active. */
+	/** @brief The Effects 11 preset to load, empty for Rogue Native or no active pack. */
 	std::string GetActiveEffects11PresetId() const;
 
 	/** @brief The pipeline the last applied or disabled pack chose, if any. */
@@ -163,10 +164,9 @@ public:
 	 *  switches an Effects 11 pack's pipeline to Vanilla, and lets the scene layer and form edits fall back to the user's own. */
 	void DisableActivePack();
 
-	/** @brief Makes the best shipped default pack active and enables its Baseline the first time it becomes available
-	 *  (every required feature installed) while no other preset is in use. Runs once per session, before features load.
+	/** @brief Selects a complete shipped default only on the first boot of an empty profile, before features load.
 	 *  @return The applied pack's disableAtBoot object for the caller to merge, or nullopt when none was applied. */
-	std::optional<nlohmann::json> ApplyDefaultPackIfNew();
+	std::optional<nlohmann::json> ApplyDefaultPackIfNew(bool freshInstall);
 
 	/** @brief Ids of packs whose Baseline overwrites are enabled, in layering order (a later pack wins conflicts). */
 	const std::vector<std::string>& GetBaselinePackIds() const { return baselinePackIds; }
@@ -198,6 +198,8 @@ public:
 
 	/** @brief SettingsUser.json section holding the active pack state, written whenever it changes. */
 	static constexpr const char* kUserSettingsKey = "Presets";
+	/// Requests a complete replacement of that section alongside selected core settings.
+	static constexpr std::string_view kUserSettingsPointer = "/Presets";
 	/** @brief The active pack state as stored under kUserSettingsKey; State::Save writes it with the rest. */
 	nlohmann::json SerializeActiveState() const;
 
@@ -231,14 +233,11 @@ private:
 	 *  @return False when the user config could not be read or written. */
 	bool SaveActiveState() const;
 
-	/** @brief Enables a pack's Baseline overwrites as the last layer and reapplies them to the loaded features. */
-	void EnableBaseline(const PackInfo& pack);
-	/** @brief Removes the Baseline of every enabled pack that also ships CS or Effects 11 content, except keepId,
-	 *  and reverts the boot toggles those packs set to each feature's default. Pure Baseline packs stay stacked. */
-	void RemoveReplaceableBaselines(const std::string& keepId);
-	/** @brief Reverts boot toggles set by removed Baseline packs to any surviving Baseline pack's choice or each
-	 *  feature's default, leaving toggles the user changed since the pack set them untouched. */
-	void RevertBootToggles(const std::vector<const PackInfo*>& removed) const;
+	using BootToggles = std::unordered_map<std::string, bool>;
+	/** @brief Boot choices claimed by enabled Baselines, with later packs winning. */
+	BootToggles CollectBootToggles() const;
+	/** @brief Persist the next preset layer and its boot changes in one settings write. */
+	bool CommitBootLayer(const BootToggles& previous, const BootToggles& reapplied = {});
 	/** @brief Adds a pack whose Baseline sets settings the user changed to the pending overlap prompt. */
 	void QueueBaselineOverlap(const std::string& packId, const std::vector<Feature*>& features);
 
@@ -248,8 +247,9 @@ private:
 	 *  no unified pack of the same name already covers. */
 	void DiscoverEffects11Presets();
 	/** @brief Switches to the pipeline a pack chose, recording it as the pack layer's choice; the caller persists.
-	 *  @return False, recording nothing, when the pipeline cannot run. */
-	bool UsePackPipeline(PostProcessingMode::Mode mode);
+	 *  @param allowDeferred Record an installed but disabled pipeline to use at next startup.
+	 *  @return False when the pipeline can neither run now nor be deferred. */
+	bool UsePackPipeline(PostProcessingMode::Mode mode, bool allowDeferred = false);
 
 	/** @brief Decodes an image file into an SRV; false when missing or undecodable. */
 	static bool LoadTextureSRV(const std::filesystem::path& path, winrt::com_ptr<ID3D11ShaderResourceView>& outSRV);
@@ -257,7 +257,9 @@ private:
 	std::vector<PackInfo> packs;
 	std::string activePackId;
 	std::vector<std::string> baselinePackIds;
-	/// Shipped default packs already available at a past boot, so each is applied at most once.
+	/// Saved before the first layer takes ownership, including features that are disabled at startup.
+	BootToggles bootOriginals;
+	/// Keep the previous default selection history when upgrading an existing profile.
 	std::vector<std::string> defaultPacksSeen;
 	std::optional<PostProcessingMode::Mode> activePipeline;
 	uint32_t pipelineRevision = 0;

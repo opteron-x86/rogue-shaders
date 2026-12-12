@@ -606,7 +606,7 @@ void State::Load(bool a_allowReload)
 	}
 
 	// Before the layering below, so a newly applied default pack's Baseline and boot toggles take effect this launch.
-	const auto defaultPackBootToggles = UnifiedPresetCatalog::GetSingleton().ApplyDefaultPackIfNew();
+	const auto defaultPackBootToggles = UnifiedPresetCatalog::GetSingleton().ApplyDefaultPackIfNew(!errorDetected && userSettings.empty());
 
 	// Step 3: Layer each feature's settings; the user's edits win over Baseline packs
 	BaselineManager::GetSingleton()->DiscoverFiles();
@@ -856,7 +856,10 @@ bool State::SaveCoreSettings(std::span<const std::string_view> paths)
 		return false;
 	const auto current = CaptureCoreSettings();
 	json patch = json::object();
+	const bool withPresets = std::ranges::contains(paths, UnifiedPresetCatalog::kUserSettingsPointer);
 	for (const auto path : paths) {
+		if (path == UnifiedPresetCatalog::kUserSettingsPointer)
+			continue;
 		const json::json_pointer pointer{ std::string(path) };
 		if (!current.contains(pointer))
 			continue;
@@ -864,7 +867,7 @@ bool State::SaveCoreSettings(std::span<const std::string_view> paths)
 		if (!savedCore.contains(pointer) || savedCore.at(pointer) != value)
 			patch[pointer] = value;
 	}
-	if (patch.empty())
+	if (patch.empty() && !withPresets)
 		return true;
 
 	const auto configPath = Util::PathHelpers::GetSettingsUserPath();
@@ -877,6 +880,10 @@ bool State::SaveCoreSettings(std::span<const std::string_view> paths)
 	if (!settings)
 		return false;
 	settings->merge_patch(patch);
+	// The complete preset state and only its changed boot keys are one transaction.
+	// A merge patch of Presets would leave removed snapshots and overrides behind.
+	if (withPresets)
+		(*settings)[UnifiedPresetCatalog::kUserSettingsKey] = UnifiedPresetCatalog::GetSingleton().SerializeActiveState();
 	if (!Util::FileHelpers::WriteJsonAtomically(configPath, *settings, 1, "config"))
 		return false;
 	savedCore.merge_patch(patch);

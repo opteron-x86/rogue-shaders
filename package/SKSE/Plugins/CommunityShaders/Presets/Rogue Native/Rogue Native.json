@@ -1,0 +1,46 @@
+{
+    "name": "Rogue Native",
+    "author": "Rogue Shaders",
+    "version": "1.0.0",
+    "csVersion": "2.0.3",
+    "type": "CS",
+    "backends": {
+        "effects11": false
+    },
+    "description": "Daylight follows the weather through windows. Fires warm nearby wood and stone. Outdoors, light, mist and color change from first light to moonrise. Designed for the original Skyrim and DLC weathers.",
+    "requiredFeatures": [
+        "LightLimitFix",
+        "LinearLighting",
+        "PostProcessing",
+        "SkySync",
+        "SceneManager",
+        "RadianceCascadesGI",
+        "CloudShadows",
+        "WetnessEffects",
+        "Skylighting",
+        "VolumetricLighting"
+    ],
+    "disableAtBoot": {
+        "LightLimitFix": false,
+        "LinearLighting": false,
+        "PostProcessing": false,
+        "SkySync": false,
+        "SceneManager": false,
+        "RadianceCascadesGI": false,
+        "CloudShadows": false,
+        "WetnessEffects": false,
+        "Skylighting": false,
+        "VolumetricLighting": false,
+        "Effects11": true,
+        "RayTracedGI": true,
+        "PhysicalSky": true,
+        "ProceduralSun": true
+    },
+    "tags": [
+        "Native lighting",
+        "Vanilla weather",
+        "OpenDRT",
+        "Radiance Cascades GI"
+    ],
+    "locationTransitionSeconds": 1.8
+}

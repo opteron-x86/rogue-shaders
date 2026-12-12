@@ -1,0 +1,128 @@
+{
+    "Border": {
+        "enabled": false
+    },
+    "Camera": {
+        "enabled": false
+    },
+    "Depth of Field": {
+        "enabled": false
+    },
+    "Lens Flare": {
+        "enabled": false
+    },
+    "LUT": {
+        "enabled": false
+    },
+    "Motion Blur": {
+        "enabled": false
+    },
+    "Physical Glare": {
+        "enabled": false
+    },
+    "Physical Lens": {
+        "enabled": false
+    },
+    "Sun Rays": {
+        "enabled": false
+    },
+    "Vignette": {
+        "enabled": false
+    },
+    "cinematic_camera": {
+        "Enabled": false
+    },
+    "enable_effects11_post_pass": false,
+    "Histogram Auto Exposure": {
+        "enabled": true,
+        "settings": {
+            "AdaptArea": [
+                0.65,
+                0.6
+            ],
+            "AdaptSpeed": 2.35,
+            "AdaptationRange": [
+                -2.85,
+                0.5
+            ],
+            "DarkAdaptSpeed": 0.88,
+            "ExposureCompensation": 0.0,
+            "HighlightStartEV": 2.0,
+            "HighlightSuppression": 0.47,
+            "LightningHoldSeconds": 0.17,
+            "PurkinjeStrength": 0.0,
+            "SkyWeight": 0.34,
+            "SunDiscExclusion": 1.0,
+            "SunDiscRadius": 3.0,
+            "UseEVAdaptation": true
+        }
+    },
+    "COD Bloom": {
+        "enabled": true,
+        "settings": {
+            "BlendFactor": 0.004,
+            "Threshold": 1.5,
+            "ThresholdKnee": 0.8,
+            "DirtIntensity": 0.0,
+            "HalationStrength": 0.0,
+            "HighlightRolloff": 0.9
+        }
+    },
+    "Local Exposure": {
+        "enabled": true,
+        "settings": {
+            "Strength": 0.6,
+            "HighlightContrast": 0.75,
+            "ShadowContrast": 1.0,
+            "DetailStrength": 1.0,
+            "Clarity": 0.0,
+            "BaseBlend": 0.6,
+            "BlurredLuminanceKernelSize": 35.0,
+            "EdgeProtection": 0.95
+        }
+    },
+    "Color Grading and Tone Mapping": {
+        "enabled": true,
+        "settings": {
+            "enableTonemap": true,
+            "useOpenDrt": true,
+            "contrast": [
+                1.025,
+                1.025,
+                1.025,
+                0.0
+            ],
+            "skinProtection": 0.2,
+            "oklchSaturation": [
+                1.02,
+                1.0,
+                0.0,
+                0.0
+            ],
+            "exposureTemperatureTint": [
+                1.0,
+                65.0,
+                0.0,
+                0.0
+            ],
+            "shadowsGain": [
+                0.987,
+                1.0,
+                1.025,
+                0.0
+            ],
+            "midtonesGain": [
+                1.008,
+                1.0,
+                0.994,
+                0.0
+            ],
+            "highlightsGain": [
+                1.012,
+                1.003,
+                0.983,
+                0.0
+            ]
+        }
+    }
+}

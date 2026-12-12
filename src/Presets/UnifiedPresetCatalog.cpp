@@ -6,6 +6,7 @@
 #include "CSEditor/SceneManager/SceneManager.h"
 #include "CSEditor/SceneManager/SceneSettingsManager.h"
 #include "CSEditor/WeatherUtils.h"
+#include "DefaultPackSelection.h"
 #include "Feature.h"
 #include "Features/CSEditor.h"
 #include "Features/Effects11.h"
@@ -55,8 +56,17 @@ namespace
 	constexpr const char* kPipelineKey = "pipeline";
 	constexpr const char* kPipelineRevisionKey = "pipelineRevision";
 	constexpr const char* kDefaultPacksSeenKey = "defaultPacksSeen";
-	/// Packs shipped with Rogue Shaders and features, best first; each is a candidate only with its requiredFeatures installed.
-	constexpr std::array<std::string_view, 3> kDefaultPackIds = { "Pi-Cho Filmic", "Default Physical Sky", "Default Post Processing" };
+	constexpr const char* kBootOriginalsKey = "bootOriginals";
+	using DefaultPackSelection::kDefaultPackIds;
+	using DefaultPackSelection::kNativePack;
+
+	// Only a successful replacement of the shared preset state retires the old file.
+	void RetireLegacyState()
+	{
+		std::error_code ec;
+		if (Util::PathHelpers::GetUserSettingsRoot() == Util::PathHelpers::GetCommunityShaderPath())
+			std::filesystem::remove(Util::PathHelpers::GetUnifiedPresetsRealPath() / kLegacyActiveStateFileName, ec);
+	}
 
 	/** @brief Whether a pack id names one of the shipped default packs. */
 	bool IsDefaultPackId(const std::string& id)
@@ -64,17 +74,31 @@ namespace
 		return std::ranges::contains(kDefaultPackIds, std::string_view(id));
 	}
 
-	/** @brief A shipped default pack's manifest, or nullopt when the pack is absent or a required feature is not installed. */
-	std::optional<json> ReadAvailableDefaultPack(const std::string& packId)
+	// FindFeatureByShortName only finds loaded features. Neither a disabled
+	// feature nor a feature inspected on the first boot has loaded yet.
+	const Feature* RegisteredFeature(const std::string& name)
 	{
-		auto manifest = UnifiedPresetCatalog::ReadPackManifest(Util::PathHelpers::GetUnifiedPackPath(packId));
-		if (manifest.empty())
-			return std::nullopt;
-		std::error_code ec;
-		const bool installed = std::ranges::all_of(PackManifest::Read(manifest, packId).requiredFeatures, [&](const std::string& shortName) {
-			return std::filesystem::exists(Util::PathHelpers::GetFeatureIniPath(shortName), ec);
-		});
-		return installed ? std::optional(std::move(manifest)) : std::nullopt;
+		for (auto* feature : Feature::GetFeatureList())
+			if (feature->GetShortName() == name)
+				return feature;
+		return nullptr;
+	}
+
+	/** @brief Match the installed version check in Feature::Load without loading or enabling the feature. */
+	bool HasSupportedFeature(const std::string& name)
+	{
+		REL::Version minimum;
+		if (!Feature::IsFeatureKnown(name, &minimum) || !RegisteredFeature(name))
+			return false;
+		return DefaultPackSelection::HasCompatibleVersion<CSimpleIniA>(Util::PathHelpers::GetFeatureIniPath(name),
+			[&](const std::string& version) { return REL::Version(version).compare(minimum) != std::strong_ordering::less; });
+	}
+
+	std::string DefaultPackIssue(const std::string& id, const json& manifest, const std::filesystem::path& root)
+	{
+		return DefaultPackSelection::AssetIssue(id, manifest, root, Util::PathHelpers::GetDataPath(),
+			[](const std::filesystem::path& path) { return Util::FileHelpers::ReadJsonObject(path, "preset asset"); },
+			HasSupportedFeature);
 	}
 
 	/** @brief The Effects 11 preset id a pack switches to, read off the form of its id. */
@@ -342,6 +366,7 @@ void UnifiedPresetCatalog::LoadActiveState()
 	activePackId.clear();
 	baselinePackIds.clear();
 	defaultPacksSeen.clear();
+	bootOriginals.clear();
 	activePipeline.reset();
 	pipelineRevision = 0;
 	sceneControlOverrides = json::object();
@@ -374,6 +399,11 @@ void UnifiedPresetCatalog::LoadActiveState()
 					baselinePackIds.push_back(id.get<std::string>());
 			}
 		}
+		if (const auto saved = state->find(kBootOriginalsKey); saved != state->end() && saved->is_object()) {
+			for (const auto& [name, value] : saved->items())
+				if (value.is_boolean() && RegisteredFeature(name))
+					bootOriginals.emplace(name, value.get<bool>());
+		}
 		if (const auto seen = state->find(kDefaultPacksSeenKey); seen != state->end() && seen->is_array()) {
 			for (const auto& id : *seen)
 				if (id.is_string() && IsDefaultPackId(id.get<std::string>()))
@@ -383,6 +413,7 @@ void UnifiedPresetCatalog::LoadActiveState()
 		activePackId.clear();
 		baselinePackIds.clear();
 		defaultPacksSeen.clear();
+		bootOriginals.clear();
 		activePipeline.reset();
 		pipelineRevision = 0;
 		sceneControlOverrides = json::object();
@@ -394,6 +425,8 @@ json UnifiedPresetCatalog::SerializeActiveState() const
 	json state;
 	state["activePackId"] = activePackId;
 	state[kBaselinePackIdsKey] = baselinePackIds;
+	if (!bootOriginals.empty())
+		state[kBootOriginalsKey] = bootOriginals;
 	if (!defaultPacksSeen.empty())
 		state[kDefaultPacksSeenKey] = defaultPacksSeen;
 	if (activePipeline) {
@@ -412,7 +445,7 @@ bool UnifiedPresetCatalog::SaveActiveState() const
 	std::error_code ec;
 	auto document = std::filesystem::exists(path, ec) ? Util::FileHelpers::ReadJsonObject(path, "user config") :
 	                                                    std::optional<json>(json::object());
-	if (!document) {
+	if (ec || !document) {
 		logger::warn("[Presets] Active pack state not saved: {} could not be read", Util::PathHelpers::ToUtf8(path));
 		return false;
 	}
@@ -426,9 +459,7 @@ bool UnifiedPresetCatalog::SaveActiveState() const
 		logger::warn("[Presets] Failed to save active pack state: {}", e.what());
 		return false;
 	}
-	// Left behind, the old file would come back as the state the next time the user config goes missing.
-	if (Util::PathHelpers::GetUserSettingsRoot() == Util::PathHelpers::GetCommunityShaderPath())
-		std::filesystem::remove(Util::PathHelpers::GetUnifiedPresetsRealPath() / kLegacyActiveStateFileName, ec);
+	RetireLegacyState();
 	return true;
 }
 
@@ -440,16 +471,22 @@ void UnifiedPresetCatalog::SetActivePackId(const std::string& id)
 
 std::string UnifiedPresetCatalog::GetActiveEffects11PresetId() const
 {
-	return activePackId.empty() ? std::string() : GetEffects11PresetId(activePackId);
+	return activePackId.empty() || activePackId == kNativePack ? std::string() : GetEffects11PresetId(activePackId);
 }
 
-bool UnifiedPresetCatalog::UsePackPipeline(PostProcessingMode::Mode mode)
+bool UnifiedPresetCatalog::UsePackPipeline(PostProcessingMode::Mode mode, bool allowDeferred)
 {
-	// Only a pipeline that took effect is recorded, so the next boot runs what this session does.
-	if (!PostProcessingMode::Set(mode))
+	const bool applied = PostProcessingMode::Set(mode);
+	if (!applied && !allowDeferred)
 		return false;
 	activePipeline = mode;
 	++pipelineRevision;
+	if (!applied) {
+		// A disabled feature only becomes available on restart. Keep the
+		// chosen mode even if the user saves while its fallback is running.
+		PostProcessingMode::Load(json::object());
+		PostProcessingMode::ApplyPending();
+	}
 	return true;
 }
 
@@ -480,6 +517,13 @@ void UnifiedPresetCatalog::DiscoverUnifiedPacks()
 		pack.rootPath = packRoot;
 		pack.valid = manifestError.empty();
 		pack.invalidReason = std::move(manifestError);
+		if (pack.valid && packId == kNativePack) {
+			if (const auto issue = DefaultPackIssue(packId, meta, packRoot); !issue.empty()) {
+				pack.valid = false;
+				pack.invalidReason = I18n::GetSingleton()->Format("menu.presets.native_missing_asset",
+					{ { "file", issue } }, "Rogue Native requires a working copy of {file}.");
+			}
+		}
 		pack.type = ReadPresetType(meta, packId);
 		if (const auto disableAtBoot = meta.find(kDisableAtBootKey); disableAtBoot != meta.end() && disableAtBoot->is_object()) {
 			for (auto it = disableAtBoot->begin(); it != disableAtBoot->end(); ++it) {
@@ -714,108 +758,155 @@ bool UnifiedPresetCatalog::ApplyPack(const std::string& id, bool saveEffects11Cu
 	if (!pack || !pack->valid)
 		return false;
 
-	bool appliedAny = false;
-	bool effects11Applied = false;
-
-	if (pack->hasEffects11) {
-		auto& presetManager = PresetManager::GetSingleton();
-		presetManager.DiscoverPresets();
-
+	const auto previous = CollectBootToggles();
+	const auto oldIds = baselinePackIds;
+	const auto oldPack = activePackId;
+	const auto oldPipeline = activePipeline;
+	const auto oldRevision = pipelineRevision;
+	const auto oldMode = PostProcessingMode::Get();
+	const bool effectsLoaded = globals::features::effects11.loaded;
+	bool effectsSelected = false;
+	std::string oldEffectsPreset;
+	if (pack->hasEffects11 && (effectsLoaded || HasSupportedFeature("Effects11"))) {
+		auto& manager = PresetManager::GetSingleton();
+		manager.DiscoverPresets();
+		oldEffectsPreset = manager.GetActivePresetId();
 		const auto e11Id = GetEffects11PresetId(pack->id);
-		if (presetManager.SwitchPreset(e11Id, saveEffects11Current)) {
-			appliedAny = effects11Applied = true;
-		} else {
+		// Switching away from Native may restore Effects 11 only at the next
+		// boot. Do not run the FX reload path before the feature initialized.
+		effectsSelected = effectsLoaded ? manager.SwitchPreset(e11Id, saveEffects11Current) : manager.SetActivePreset(e11Id);
+		if (!effectsSelected)
 			logger::warn("[Presets] Failed to switch Effects11 preset '{}'", e11Id);
+	}
+	const bool replaceActive = effectsSelected || pack->hasCSPresets || pack->hasFormEdits;
+	if (!replaceActive && !pack->hasBaseline)
+		return false;
+
+	// Replacing an active pack is one transition. Independent Baselines stay
+	// in place, and the winning boot choices follow the resulting layer order.
+	if (replaceActive) {
+		std::erase_if(baselinePackIds, [&](const std::string& layer) {
+			const auto* prior = FindPack(layer);
+			return layer != id && prior && prior->HasReplaceablePayload();
+		});
+		activePackId = id;
+		using PostProcessingMode::Mode;
+		if (!(pack->IsE11() && effectsSelected && UsePackPipeline(Mode::Effects11, !effectsLoaded)))
+			UsePackPipeline(Mode::PostProcessing, id == kNativePack);
+	}
+	if (pack->hasBaseline) {
+		std::erase(baselinePackIds, id);
+		baselinePackIds.push_back(id);
+	}
+	if (!CommitBootLayer(previous, pack->disableAtBoot)) {
+		baselinePackIds = oldIds;
+		activePackId = oldPack;
+		activePipeline = oldPipeline;
+		pipelineRevision = oldRevision;
+		if (effectsSelected && !oldEffectsPreset.empty()) {
+			auto& manager = PresetManager::GetSingleton();
+			if (effectsLoaded)
+				manager.SwitchPreset(oldEffectsPreset, false);
+			else
+				manager.SetActivePreset(oldEffectsPreset);
 		}
+		PostProcessingMode::Set(oldMode);
+		return false;
 	}
 
-	if (pack->hasCSPresets || pack->hasFormEdits)
-		appliedAny = true;
-
-	// A Baseline-only pack is its own layer, so it must not displace the active Effects 11 / CS pack.
-	if (appliedAny) {
-		RemoveReplaceableBaselines(id);
-		// The scene layer always follows the active pack, so a pack without scene files clears it.
-		activePackId = id;
+	if (replaceActive) {
 		globals::features::sceneManager.ReloadOverwrites();
 		CSEditor::ReloadFormEdits();
-		// Applying a pack, even again, re-selects the pipeline it was authored for. An Effects 11 pack that cannot
-		// run falls back to Post Processing; without that either, the current pipeline stays.
-		using PostProcessingMode::Mode;
-		if (!(pack->IsE11() && effects11Applied && UsePackPipeline(Mode::Effects11)))
-			UsePackPipeline(Mode::PostProcessing);
-		SaveActiveState();
 	}
-
-	if (pack->hasBaseline) {
-		EnableBaseline(*pack);
-		appliedAny = true;
+	if (pack->hasBaseline || baselinePackIds != oldIds) {
+		BaselineManager::GetSingleton()->Refresh();
+		globals::state->ReapplySettingsLayers();
+		if (pack->hasBaseline) {
+			if (const auto edited = globals::state->FindEditsUnderPack(id); !edited.empty())
+				QueueBaselineOverlap(id, edited);
+		}
 	}
-
-	return appliedAny;
+	return true;
 }
 
 void UnifiedPresetCatalog::DisableActivePack()
 {
 	assert(!activePackId.empty());
-	const auto* pack = FindPack(activePackId);
-	if (pack && pack->hasEffects11)
+	const auto previous = CollectBootToggles();
+	const auto oldIds = baselinePackIds;
+	const auto oldPack = activePackId;
+	const auto oldPipeline = activePipeline;
+	const auto oldRevision = pipelineRevision;
+	const auto oldMode = PostProcessingMode::Get();
+	const bool removedBaseline = std::erase(baselinePackIds, activePackId) != 0;
+	if (const auto* pack = FindPack(activePackId); pack && pack->hasEffects11)
 		UsePackPipeline(PostProcessingMode::Mode::Vanilla);
-	if (RemoveBaseline(activePackId) && pack)
-		RevertBootToggles({ pack });
-	SetActivePackId("");
+	activePackId.clear();
+	if (!CommitBootLayer(previous)) {
+		baselinePackIds = oldIds;
+		activePackId = oldPack;
+		activePipeline = oldPipeline;
+		pipelineRevision = oldRevision;
+		PostProcessingMode::Set(oldMode);
+		return;
+	}
 	globals::features::sceneManager.ReloadOverwrites();
 	CSEditor::ReloadFormEdits();
+	if (removedBaseline) {
+		BaselineManager::GetSingleton()->Refresh();
+		globals::state->ReapplySettingsLayers();
+	}
 }
 
-std::optional<json> UnifiedPresetCatalog::ApplyDefaultPackIfNew()
+std::optional<json> UnifiedPresetCatalog::ApplyDefaultPackIfNew(bool freshInstall)
 {
 	static bool checked = false;
-	if (std::exchange(checked, true))
+	if (std::exchange(checked, true) || !freshInstall || !activePackId.empty() || activePipeline ||
+		!baselinePackIds.empty() || !defaultPacksSeen.empty() || !sceneControlOverrides.empty())
 		return std::nullopt;
 
-	std::string bestId;
-	std::optional<json> bestManifest;
-	bool bestIsNew = false;
-	bool anyNew = false;
-	for (const auto candidate : kDefaultPackIds) {
-		const std::string packId(candidate);
-		auto manifest = ReadAvailableDefaultPack(packId);
-		if (!manifest)
-			continue;
-		const bool isNew = !std::ranges::contains(defaultPacksSeen, packId);
-		if (isNew)
-			defaultPacksSeen.push_back(packId);
-		anyNew |= isNew;
-		if (!bestManifest) {
-			bestId = packId;
-			bestManifest = std::move(manifest);
-			bestIsNew = isNew;
+	const auto root = Util::PathHelpers::GetUserSettingsRoot();
+	const auto legacy = root == Util::PathHelpers::GetCommunityShaderPath() ?
+	                        Util::PathHelpers::GetUnifiedPresetsRealPath() / kLegacyActiveStateFileName :
+	                        std::filesystem::path{};
+	const bool clean = DefaultPackSelection::IsCleanProfile(root, legacy) && FormEditSources::ScanKeys(root).empty() &&
+	                   !PresetManager::GetSingleton().HasLegacyInstall();
+	json manifest;
+	const auto bestId = DefaultPackSelection::Choose(clean, [&](const std::string& id) {
+		const auto pack = Util::PathHelpers::GetUnifiedPackPath(id);
+		if (pack.empty())
+			return false;
+		manifest = ReadPackManifest(pack);
+		if (manifest.empty())
+			return false;
+		if (const auto issue = DefaultPackIssue(id, manifest, pack); !issue.empty()) {
+			logger::info("[Presets] Skipping incomplete default '{}', check {}", id, issue);
+			return false;
+		}
+		return true;
+	});
+	if (!bestId)
+		return std::nullopt;
+
+	// State::Load saves this state and the boot flags together once the
+	// features have loaded. No feature, pipeline or scene layer is live yet.
+	json toggles = json::object();
+	if (const auto boot = manifest.find(kDisableAtBootKey); boot != manifest.end() && boot->is_object()) {
+		for (const auto& [name, disabled] : boot->items()) {
+			const auto* feature = RegisteredFeature(name);
+			if (!feature || feature->IsAlwaysEnabled() || !disabled.is_boolean())
+				continue;
+			bootOriginals.emplace(name, feature->IsDisabledByDefault());
+			toggles[name] = disabled;
 		}
 	}
-	if (!anyNew)
-		return std::nullopt;
-
-	// Another default pack in use is replaced by a better one; anything the user picked is left alone.
-	const bool otherPresetInUse = (!activePackId.empty() && !IsDefaultPackId(activePackId)) ||
-	                              !std::ranges::all_of(baselinePackIds, IsDefaultPackId) ||
-	                              PresetManager::GetSingleton().HasLegacyInstall();
-	if (!bestIsNew || otherPresetInUse) {
-		SaveActiveState();
-		return std::nullopt;
-	}
-
-	// Set directly rather than through ApplyPack: no feature, pipeline or scene layer is loaded yet.
-	std::erase_if(baselinePackIds, IsDefaultPackId);
-	baselinePackIds.push_back(bestId);
-	activePackId = bestId;
+	defaultPacksSeen.push_back(*bestId);
+	baselinePackIds.push_back(*bestId);
+	activePackId = *bestId;
 	activePipeline = PostProcessingMode::Mode::PostProcessing;
 	++pipelineRevision;
-	SaveActiveState();
-	logger::info("[Presets] Applied default pack '{}'", bestId);
-
-	const auto disableAtBoot = bestManifest->find(kDisableAtBootKey);
-	return disableAtBoot != bestManifest->end() && disableAtBoot->is_object() ? *disableAtBoot : json::object();
+	logger::info("[Presets] Applied default pack '{}'", *bestId);
+	return toggles;
 }
 
 bool UnifiedPresetCatalog::IsBaselineEnabled(const std::string& id) const
@@ -833,36 +924,6 @@ void UnifiedPresetCatalog::ReapplyIfInUse(const std::string& id)
 	if (IsBaselineEnabled(id)) {
 		BaselineManager::GetSingleton()->Refresh();
 		globals::state->ReapplySettingsLayers();
-	}
-}
-
-void UnifiedPresetCatalog::EnableBaseline(const PackInfo& pack)
-{
-	// Re-enabling moves the pack to the end so it wins conflicts against the other Baseline packs.
-	std::erase(baselinePackIds, pack.id);
-	baselinePackIds.push_back(pack.id);
-	SaveActiveState();
-
-	BaselineManager::GetSingleton()->Refresh();
-	// The user's edits stay on top; features that are not loaded pick the pack up when they load.
-	globals::state->ReapplySettingsLayers();
-	if (const auto edited = globals::state->FindEditsUnderPack(pack.id); !edited.empty())
-		QueueBaselineOverlap(pack.id, edited);
-
-	// Disable-at-boot entries take effect on the next game start. Like a boot toggle they are saved with the
-	// rest of Settings, so enabling a pack never writes the user's unsaved edits.
-	if (!pack.disableAtBoot.empty()) {
-		auto* state = globals::state;
-		bool changed = false;
-		for (const auto& [featureName, disabled] : pack.disableAtBoot) {
-			if (state->IsFeatureDisabled(featureName) == disabled)
-				continue;
-			state->SetFeatureDisabled(featureName, disabled);
-			changed = true;
-			logger::info("[Presets] Baseline '{}': {} '{}' at boot", pack.id, disabled ? "disable" : "enable", featureName);
-		}
-		if (changed)
-			state->CheckCoreSettingsChanged();
 	}
 }
 
@@ -934,9 +995,14 @@ void UnifiedPresetCatalog::DrawBaselineOverlapPrompt()
 
 bool UnifiedPresetCatalog::RemoveBaseline(const std::string& id)
 {
+	const auto previous = CollectBootToggles();
+	const auto oldIds = baselinePackIds;
 	if (std::erase(baselinePackIds, id) == 0)
 		return false;
-	SaveActiveState();
+	if (!CommitBootLayer(previous)) {
+		baselinePackIds = oldIds;
+		return false;
+	}
 
 	BaselineManager::GetSingleton()->Refresh();
 	globals::state->ReapplySettingsLayers();
@@ -944,53 +1010,51 @@ bool UnifiedPresetCatalog::RemoveBaseline(const std::string& id)
 	return true;
 }
 
-void UnifiedPresetCatalog::RemoveReplaceableBaselines(const std::string& keepId)
+UnifiedPresetCatalog::BootToggles UnifiedPresetCatalog::CollectBootToggles() const
 {
-	std::vector<const PackInfo*> removed;
-	// Copied because RemoveBaseline edits the list.
-	for (const auto& id : std::vector<std::string>(baselinePackIds)) {
+	BootToggles result;
+	for (const auto& id : baselinePackIds) {
 		const auto* pack = FindPack(id);
-		if (id == keepId || !pack || !pack->HasReplaceablePayload())
-			continue;
-		RemoveBaseline(id);
-		removed.push_back(pack);
-	}
-
-	RevertBootToggles(removed);
-}
-
-void UnifiedPresetCatalog::RevertBootToggles(const std::vector<const PackInfo*>& removed) const
-{
-	if (removed.empty())
-		return;
-
-	// The highest-priority surviving pack that sets a toggle keeps owning it.
-	const auto survivingToggle = [this](const std::string& featureName) -> std::optional<bool> {
-		for (const auto& id : baselinePackIds | std::views::reverse) {
-			const auto* pack = FindPack(id);
-			if (!pack)
-				continue;
-			if (const auto it = pack->disableAtBoot.find(featureName); it != pack->disableAtBoot.end())
-				return it->second;
-		}
-		return std::nullopt;
-	};
-	auto* state = globals::state;
-	bool bootTogglesChanged = false;
-	for (const auto* pack : removed) {
 		if (!pack)
 			continue;
-		for (const auto& [featureName, disabled] : pack->disableAtBoot) {
-			// A toggle changed since the pack set it is the user's to keep.
-			if (state->IsFeatureDisabled(featureName) != disabled)
-				continue;
-			const auto* feature = Feature::FindFeatureByShortName(featureName);
-			state->SetFeatureDisabled(featureName, survivingToggle(featureName).value_or(feature && feature->IsDisabledByDefault()));
-			bootTogglesChanged = true;
+		for (const auto& [name, disabled] : pack->disableAtBoot) {
+			if (const auto* feature = RegisteredFeature(name); feature && !feature->IsAlwaysEnabled())
+				result[name] = disabled;
 		}
 	}
-	if (bootTogglesChanged)
-		state->CheckCoreSettingsChanged();
+	return result;
+}
+
+bool UnifiedPresetCatalog::CommitBootLayer(const BootToggles& previous, const BootToggles& reapplied)
+{
+	auto* state = globals::state;
+	const auto oldOriginals = bootOriginals;
+	const auto changes = DefaultPackSelection::ChangeBootLayer(previous, CollectBootToggles(), reapplied, bootOriginals,
+		[state](const auto& name) { return state->IsFeatureDisabled(name); },
+		[](const auto& name) { return RegisteredFeature(name)->IsDisabledByDefault(); });
+
+	// Saving a preset must not save unrelated edits made in the same session.
+	const auto oldDisabled = state->GetDisabledFeatures();
+	std::vector<std::string> keys;
+	for (const auto& [name, disabled] : changes) {
+		state->SetFeatureDisabled(name, disabled);
+		keys.push_back("/Disable at Boot/" + name);
+	}
+	// Reapplying also claims any unsaved change already at the requested value.
+	for (const auto& [name, disabled] : reapplied)
+		if (!changes.contains(name) && bootOriginals.contains(name))
+			keys.push_back("/Disable at Boot/" + name);
+	std::vector<std::string_view> paths(keys.begin(), keys.end());
+	paths.push_back(kUserSettingsPointer);
+	if (!state->SaveCoreSettings(paths)) {
+		state->GetDisabledFeatures() = oldDisabled;
+		bootOriginals = oldOriginals;
+		logger::warn("[Presets] Failed to save Baseline and boot choices");
+		return false;
+	}
+	RetireLegacyState();
+	state->CheckCoreSettingsChanged();
+	return true;
 }
 
 bool UnifiedPresetCatalog::MoveBaseline(const std::string& id, bool raise)
@@ -1002,9 +1066,10 @@ bool UnifiedPresetCatalog::MoveBaseline(const std::string& id, bool raise)
 	if (raise ? index + 1 >= baselinePackIds.size() : index == 0)
 		return false;
 	const size_t target = raise ? index + 1 : index - 1;
+	const auto previous = CollectBootToggles();
 	std::swap(baselinePackIds[index], baselinePackIds[target]);
 	// An order that is not saved would revert at the next start, so keep showing the one on disk.
-	if (!SaveActiveState()) {
+	if (!CommitBootLayer(previous)) {
 		std::swap(baselinePackIds[index], baselinePackIds[target]);
 		return false;
 	}
