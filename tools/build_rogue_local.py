@@ -330,6 +330,8 @@ def compile_dll(sysroot: Path, enable_loopback_server: bool = False) -> tuple[Pa
 
     prefix_map_flags = [
         f"/clang:-ffile-prefix-map={REPO_ROOT}=rogue-shaders",
+        # A linked worktree can use vendor headers outside REPO_ROOT.parent.
+        f"/clang:-ffile-prefix-map={BS_ROOT}=deps",
         f"/clang:-ffile-prefix-map={XWIN_ROOT}=xwin",
         f"/clang:-ffile-prefix-map={sysroot}=sysroot",
         f"/clang:-ffile-prefix-map={REPO_ROOT.parent}=src",

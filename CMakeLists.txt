@@ -666,6 +666,23 @@ endif()
 set(FEATURE_PATHS_SLASH ${FEATURE_PATHS})
 list(TRANSFORM FEATURE_PATHS_SLASH APPEND /)
 
+# Match the plugin's primary search path and the standalone local builder.
+# Track additions and deletions in these two small trees without a per-build
+# scan of all feature assets. The generated list changes only with membership.
+set(CS_CATALOG_SOURCE "${CMAKE_SOURCE_DIR}/features/Light Limit Fix/AreaLights")
+set(CS_CATALOG_DEST "SKSE/Plugins/CommunityShaders/AreaLights")
+set(CS_NATIVE_PRESET "SKSE/Plugins/CommunityShaders/Presets/Rogue Native")
+file(
+    GLOB_RECURSE CS_NATIVE_ASSETS
+    CONFIGURE_DEPENDS
+    LIST_DIRECTORIES FALSE
+    "${CS_CATALOG_SOURCE}/*"
+    "${CMAKE_SOURCE_DIR}/package/${CS_NATIVE_PRESET}/*"
+)
+set(CS_NATIVE_MANIFEST "${CMAKE_CURRENT_BINARY_DIR}/native_assets.txt")
+file(GENERATE OUTPUT "${CS_NATIVE_MANIFEST}" CONTENT "${CS_NATIVE_ASSETS}\n")
+set(CS_VERIFY_NATIVE "${CMAKE_SOURCE_DIR}/cmake/VerifyNativePackage.cmake")
+
 # Install logic for AIO package
 # To copy AIO package at a folder do `${CMAKE_COMMAND} --install ${CMAKE_BINARY_DIR} --prefix ${AIO_DIR}`
 # The AIO staging folder is wiped before a fresh install so removed files don't linger. Any other
@@ -701,6 +718,13 @@ install(
     DESTINATION .
     COMPONENT Shaders
     PATTERN "Tests" EXCLUDE
+    PATTERN "CORE" EXCLUDE
+    PATTERN "AreaLights" EXCLUDE
+)
+install(
+    DIRECTORY "${CS_CATALOG_SOURCE}/"
+    DESTINATION "${CS_CATALOG_DEST}"
+    COMPONENT Shaders
 )
 # Icon fonts + licenses live under src/Menu/Icons/glyphs; deploy under Icons/glyphs (not Fonts).
 # CONFIGURE_DEPENDS picks up new TTFs / LICENSE files without editing this list.
@@ -718,7 +742,6 @@ install(
     DESTINATION ${CS_ICON_FONT_DST_REL}
     COMPONENT Shaders
 )
-install(CODE "file(REMOVE \${CMAKE_INSTALL_PREFIX}/Core)" COMPONENT Shaders)
 
 # The rest of the Licenses folder lives in package/; these two sit at the repo root for GitHub.
 set(LICENSES_DESTINATION SKSE/Plugins/CommunityShaders/Licenses)
@@ -749,6 +772,9 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
     function(append_copy_if_different _cmds _srcs _src_base _dst_base)
         foreach(_src IN LISTS ${_srcs})
             file(RELATIVE_PATH _rel "${_src_base}" "${_src}")
+            if(_src_base STREQUAL "${CMAKE_SOURCE_DIR}/features/Light Limit Fix")
+                string(REGEX REPLACE "^AreaLights/" "${CS_CATALOG_DEST}/" _rel "${_rel}")
+            endif()
             set(_dst "${_dst_base}/${_rel}")
             get_filename_component(_dst_dir "${_dst}" DIRECTORY)
             list(
@@ -819,9 +845,9 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
         COMMAND
         ${CMAKE_COMMAND}
         -DMODE=AIO
-        -DAIO_DIR="${AIO_DIR}"
-        -DSOURCE_DIR="${CMAKE_SOURCE_DIR}"
-        -DFEATURE_PATHS_FILE="${_feature_paths_file}"
+        "-DAIO_DIR=${AIO_DIR}"
+        "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}"
+        "-DFEATURE_PATHS_FILE=${_feature_paths_file}"
         -P
         "${CMAKE_SOURCE_DIR}/cmake/CleanupStaleEntries.cmake"
     )
@@ -900,8 +926,10 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
             ${_prepare_aio_cmds}
         DEPENDS
             ${_AIO_PACKAGE_FILES}
+            ${CS_NATIVE_MANIFEST}
             ${PROJECT_NAME}
             ${CMAKE_SOURCE_DIR}/cmake/CleanupStaleEntries.cmake
+        VERBATIM
     )
 
     # If AIO was manually (or programmatically) deleted, the stamp is stale â€”
@@ -981,9 +1009,9 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
         COMMAND
         ${CMAKE_COMMAND}
         -DMODE=SHADERS
-        -DAIO_DIR="${AIO_DIR}"
-        -DSOURCE_DIR="${CMAKE_SOURCE_DIR}"
-        -DFEATURE_SHADER_PATHS_FILE="${_feature_shader_paths_file}"
+        "-DAIO_DIR=${AIO_DIR}"
+        "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}"
+        "-DFEATURE_SHADER_PATHS_FILE=${_feature_shader_paths_file}"
         -P
         "${CMAKE_SOURCE_DIR}/cmake/CleanupStaleEntries.cmake"
     )
@@ -1015,6 +1043,7 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
             ${_shader_copy_inputs}
             ${CMAKE_SOURCE_DIR}/cmake/CleanupStaleEntries.cmake
         COMMENT "Copying changed shaders into AIO/Shaders"
+        VERBATIM
     )
 
     # Standalone target for preparing shaders for CI validation
@@ -1272,6 +1301,7 @@ if(ZIP_TO_DIST)
         COMMAND
             ${CMAKE_COMMAND} -E copy $<TARGET_PDB_FILE:${PROJECT_NAME}>
             "${ZIP_DIR}/SKSE/Plugins/"
+        VERBATIM
     )
     foreach(FEATURE_PATH ${FEATURE_PATHS})
         if(EXISTS "${FEATURE_PATH}/CORE")
@@ -1281,14 +1311,20 @@ if(ZIP_TO_DIST)
                 COMMAND
                     ${CMAKE_COMMAND} -E copy_directory ${FEATURE_PATH}
                     "${ZIP_DIR}"
+                VERBATIM
             )
         endif()
     endforeach()
     add_custom_command(
         TARGET ${PROJECT_NAME}
         POST_BUILD
+        # This scratch tree is rebuilt from the feature roots on each link.
+        COMMAND
+            ${CMAKE_COMMAND} -E rename "${ZIP_DIR}/AreaLights"
+            "${ZIP_DIR}/${CS_CATALOG_DEST}"
         COMMAND ${CMAKE_COMMAND} -E remove "${ZIP_DIR}/CORE"
         COMMAND ${CMAKE_COMMAND} -E remove_directory "${ZIP_DIR}/Shaders/Tests"
+        VERBATIM
     )
 
     set(TARGET_ZIP "${PROJECT_NAME}-${UTC_NOW}.zip")
@@ -1300,6 +1336,7 @@ if(ZIP_TO_DIST)
             ${CMAKE_COMMAND} -E tar cf ${CMAKE_SOURCE_DIR}/dist/${TARGET_ZIP}
             --format=zip -- .
         WORKING_DIRECTORY ${ZIP_DIR}
+        VERBATIM
     )
 
     foreach(FEATURE_PATH ${FEATURE_PATHS} ${PACK_PATHS})
@@ -1318,6 +1355,7 @@ if(ZIP_TO_DIST)
                 ${CMAKE_SOURCE_DIR}/dist/${FEATURE}-${UTC_NOW}.zip --format=zip
                 -- .
             WORKING_DIRECTORY ${FEATURE_PATH}
+            VERBATIM
         )
     endforeach()
 endif()
@@ -1331,6 +1369,7 @@ if(AIO_ZIP_TO_DIST)
             COMMAND
                 ${CMAKE_COMMAND} -E remove_directory ${CMAKE_SOURCE_DIR}/dist
             COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_SOURCE_DIR}/dist
+            VERBATIM
         )
     endif()
 
@@ -1357,8 +1396,12 @@ if(AIO_ZIP_TO_DIST)
             COMMAND "${SEVENZ_EXECUTABLE}" ${SEVENZ_AIO_ARGS} "${AIO_ARCHIVE}" *
             COMMAND ${CMAKE_COMMAND} -E touch ${AIO_ZIP_STAMP}
             WORKING_DIRECTORY ${AIO_DIR}
-            DEPENDS PREPARE_AIO ${CMAKE_CURRENT_BINARY_DIR}/copy_shaders.stamp
+            DEPENDS
+                PREPARE_AIO
+                ${CMAKE_CURRENT_BINARY_DIR}/prepare_aio.stamp
+                ${CMAKE_CURRENT_BINARY_DIR}/copy_shaders.stamp
             COMMENT "Creating AIO archive ${AIO_ARCHIVE}"
+            VERBATIM
         )
     else()
         message(WARNING "7z not found; AIO archive will use uncompressed zip")
@@ -1369,8 +1412,12 @@ if(AIO_ZIP_TO_DIST)
             COMMAND ${CMAKE_COMMAND} -E tar cf ${AIO_ARCHIVE} --format=zip -- .
             COMMAND ${CMAKE_COMMAND} -E touch ${AIO_ZIP_STAMP}
             WORKING_DIRECTORY ${AIO_DIR}
-            DEPENDS PREPARE_AIO ${CMAKE_CURRENT_BINARY_DIR}/copy_shaders.stamp
+            DEPENDS
+                PREPARE_AIO
+                ${CMAKE_CURRENT_BINARY_DIR}/prepare_aio.stamp
+                ${CMAKE_CURRENT_BINARY_DIR}/copy_shaders.stamp
             COMMENT "Creating AIO archive ${AIO_ARCHIVE}"
+            VERBATIM
         )
     endif()
 
@@ -1398,7 +1445,7 @@ set(CORE_PACKAGE "${DIST_PATH}/${PROJECT_NAME}-${UTC_NOW}.zip")
 file(GLOB_RECURSE CORE_SOURCES "${CMAKE_SOURCE_DIR}/package/*")
 # Add SKSE plugin dll as dependency (use target-file generator expression so CMake
 # knows the actual output path of the target at build time)
-list(APPEND CORE_SOURCES "$<TARGET_FILE:${PROJECT_NAME}>" ${CS_ICON_FONT_FILES})
+list(APPEND CORE_SOURCES "$<TARGET_FILE:${PROJECT_NAME}>" ${CS_ICON_FONT_FILES} ${CS_NATIVE_MANIFEST})
 
 set(CORE_FEATURE_PATHS "${CMAKE_SOURCE_DIR}/package/")
 
@@ -1416,24 +1463,37 @@ file(MAKE_DIRECTORY ${FEATURE_PATH})
 add_custom_command(
     OUTPUT ${CORE_PACKAGE}
     DEPENDS ${PROJECT_NAME} ${CORE_SOURCES}
+    # Only the internal Core staging tree is cleaned. Never touch a live prefix.
+    COMMAND
+        ${CMAKE_COMMAND} -E rm -rf "${FEATURE_PATH}/${CS_CATALOG_DEST}"
+        "${FEATURE_PATH}/${CS_NATIVE_PRESET}" "${FEATURE_PATH}/AreaLights"
     COMMAND
         ${CMAKE_COMMAND} --install ${CMAKE_BINARY_DIR} --config $<CONFIG>
         --prefix ${FEATURE_PATH} --component SKSE
     COMMAND
         ${CMAKE_COMMAND} -E copy_directory ${CORE_FEATURE_PATHS} ${FEATURE_PATH}
     COMMAND
+        ${CMAKE_COMMAND} -E rename "${FEATURE_PATH}/AreaLights"
+        "${FEATURE_PATH}/${CS_CATALOG_DEST}"
+    COMMAND
         ${CMAKE_COMMAND} -E make_directory
         "${FEATURE_PATH}/${CS_ICON_FONT_DST_REL}"
     COMMAND
         ${CMAKE_COMMAND} -E copy ${CS_ICON_FONT_FILES}
         "${FEATURE_PATH}/${CS_ICON_FONT_DST_REL}/"
-    COMMAND ${CMAKE_COMMAND} -E rm -f -- ${FEATURE_PATH}/Core
+    COMMAND ${CMAKE_COMMAND} -E rm -f -- ${FEATURE_PATH}/CORE
     COMMAND ${CMAKE_COMMAND} -E remove_directory "${FEATURE_PATH}/Shaders/Tests"
     COMMAND ${CMAKE_COMMAND} -E tar cfv ${CORE_PACKAGE} --format=zip -- .
     WORKING_DIRECTORY ${FEATURE_PATH}
     COMMENT "Creating Core zip package"
+    VERBATIM
 )
-add_custom_target("Package-Core" DEPENDS ${CORE_PACKAGE})
+add_custom_target(
+    "Package-Core"
+    COMMAND ${CMAKE_COMMAND} "-DARCHIVE=${CORE_PACKAGE}" -P "${CS_VERIFY_NATIVE}"
+    DEPENDS ${CORE_PACKAGE}
+    VERBATIM
+)
 
 # Feature packages
 foreach(FEATURE_PATH ${FEATURE_PATHS})
@@ -1454,6 +1514,7 @@ foreach(FEATURE_PATH ${FEATURE_PATHS})
         WORKING_DIRECTORY "${FEATURE_PATH}"
         DEPENDS ${FEATURE_SOURCES}
         COMMENT "Creating ${FEATURE} zip package"
+        VERBATIM
     )
 
     string(REPLACE " " "" FEATURE ${FEATURE})
@@ -1473,6 +1534,7 @@ foreach(PACK_PATH ${PACK_PATHS})
         WORKING_DIRECTORY "${PACK_PATH}"
         DEPENDS ${PACK_SOURCES}
         COMMENT "Creating ${PACK} zip package"
+        VERBATIM
     )
 
     string(REPLACE " " "" PACK ${PACK})
@@ -1495,6 +1557,7 @@ else()
             ${CMAKE_COMMAND} --install ${CMAKE_BINARY_DIR} --config $<CONFIG>
             --prefix ${AIO_DIR}
         COMMENT "Installing to AIO folder"
+        VERBATIM
     )
     add_custom_target("AIO" DEPENDS ${AIO_DIR}/SKSE/Plugins/${PROJECT_NAME}.dll)
 endif()
@@ -1518,6 +1581,7 @@ if(TARGET PREPARE_AIO)
                 copy_shaders.stamp
                 ${PROJECT_NAME}
             COMMENT "Creating AIO archive (from prepared AIO dir)"
+            VERBATIM
         )
     else()
         add_custom_command(
@@ -1530,6 +1594,7 @@ if(TARGET PREPARE_AIO)
                 copy_shaders.stamp
                 ${PROJECT_NAME}
             COMMENT "Creating AIO zip package (from prepared AIO dir)"
+            VERBATIM
         )
     endif()
 else()
@@ -1568,7 +1633,22 @@ else()
         VERBATIM
     )
 endif()
-add_custom_target("Package-AIO-Manual" DEPENDS ${AIO_PACKAGE})
+# Both the shipping ALL preset and PR builds request this target. Check the
+# final ZIP or 7z itself before CI can upload an incomplete native experience.
+add_custom_target(
+    "Package-AIO-Manual"
+    COMMAND ${CMAKE_COMMAND} "-DARCHIVE=${AIO_PACKAGE}" -P "${CS_VERIFY_NATIVE}"
+    DEPENDS ${AIO_PACKAGE}
+    VERBATIM
+)
+if(ZIP_TO_DIST)
+    # The link-time ZIP does not run again after a JSON-only edit. Keep the
+    # companion Core archive current whenever a release bundle is requested.
+    add_dependencies(Package-AIO-Manual Package-Core)
+    if(TARGET AIO_ZIP_PACKAGE)
+        add_dependencies(AIO_ZIP_PACKAGE Package-Core)
+    endif()
+endif()
 
 message("*************************************************************")
 message("Community Shaders configuration complete")

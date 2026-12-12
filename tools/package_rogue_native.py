@@ -1,0 +1,338 @@
+#!/usr/bin/env python3
+"""Build a reproducible, Data-rooted Rogue Native ZIP from a checkout and a release DLL.
+
+The optional --fidelityfx directory must contain the full fetch_fsr_sdk.py
+--with-framegen set and its verification manifest. No installed mod tree is copied.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+from collections.abc import Iterable
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unicodedata import normalize
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+
+if __package__:
+    from . import fetch_fsr_sdk as fsr
+    from .build_rogue_local import _classify_feature_release_gate
+else:
+    import fetch_fsr_sdk as fsr
+    from build_rogue_local import _classify_feature_release_gate
+
+ROOT = Path(__file__).resolve().parents[1]
+PLUGIN = "SKSE/Plugins/CommunityShaders"
+PACK = f"{PLUGIN}/Presets/Rogue Native"
+FFX = "Shaders/Upscaling/FidelityFX"
+SDK_FILES = (*fsr.REQUIRED_DLLS, fsr.OPTIONAL_FRAMEGEN_DLL)
+BUNDLED_FFX = (fsr.REQUIRED_DLLS[0], fsr.OPTIONAL_FRAMEGEN_DLL)
+STREAMLINE = ("nvngx_dlss.dll", "sl.common.dll", "sl.dlss.dll", "sl.interposer.dll", "sl.pcl.dll", "sl.reflex.dll")
+VENDOR_DLLS = {f"{FFX}/{n}" for n in BUNDLED_FFX} | {f"Shaders/Upscaling/Streamline/{n}" for n in STREAMLINE}
+RUNTIME = {p.casefold(): p for p in ("Interface", "Shaders", "SKSE", "meshes", "ParticleLights", "Textures")}
+PRESETS = {"default physical sky", "default post processing", "modern filmic", "pi-cho filmic", "rogue native"}
+DOCS = ("rogue-native.md", "native-lighting.md", "native-rcgi.md", "native-post-processing.md",
+        "texture-streaming-compatibility.md")
+NOTICES = {
+    "TRADEMARKS.md": "TRADEMARKS.md",
+    "extern/dynamic-lod-streaming/LICENSE": "LICENSE-Dynamic-LOD.txt",
+    "extern/dynamic-lod-streaming/core/third_party/meshoptimizer/LICENSE.md": "LICENSE-meshoptimizer.md",
+    "extern/sk_hdr_png/LICENSE": "LICENSE-sk_hdr_png.txt",
+}
+NATIVE_FEATURES = ("LightLimitFix", "LinearLighting", "PostProcessing", "SkySync", "SceneManager",
+                   "RadianceCascadesGI", "CloudShadows", "WetnessEffects", "Skylighting", "VolumetricLighting")
+PERSONAL = {"meta.ini", "settingsuser.json", "settingsprofile.json", "scenemanager.json", "nativeemitters.json",
+            "featuredefaults.json", "communityshaders_imgui.ini", "imgui.ini", "enbseries.ini", "enblocal.ini"}
+EXCLUDED = {"effects11", "enbseries", "renderdoc", "shadercache", "scenesettings", "profiles", "tests", "__pycache__"}
+ASSETS = {".ini", ".json", ".hlsl", ".hlsli", ".png", ".jpg", ".dds", ".ttf", ".nif", ".wpc", ".md", ".txt", ".license"}
+Files = dict[str, Path | bytes]
+
+
+def check_file(source: Path) -> None:
+    if (source.is_symlink() or not source.is_file() or not source.stat().st_size
+            or (source.is_relative_to(ROOT) and source.resolve() != source)):
+        raise ValueError(f"Missing, linked or empty file {source}")
+
+
+def verify_plugin(dll: Path) -> None:
+    check_file(dll)
+    verify_plugin_payload(dll.read_bytes(), dll.name)
+
+
+def verify_plugin_payload(image: bytes, name: str) -> None:
+    fsr.verify_x64_pe_dll(image, name, require_signature=False)
+    if not all(marker in image for marker in (b"Community Shaders", b"SKSEPlugin_Load", b"SKSEPlugin_Version",
+                                              b"Rogue Native", b"NativeWindowIntensity", b"EnableInteriorCache")):
+        raise ValueError("Expected a Community Shaders SKSE plugin with Rogue Native support")
+    if b"LoopbackServer: listening" in image or b"ws2_32.dll" in image.lower():
+        raise ValueError("Build a release DLL with the loopback server disabled")
+    # Only scan our own binary. SDK DLLs can contain upstream debug metadata.
+    if re.search(rb"(?i)[/\\](?:home|users)[/\\][^/\\\0]{1,96}[/\\][ -~]{1,512}\.(?:cpp|hpp|h|pdb)\0", image):
+        raise ValueError("Remap compiler paths before packaging the release DLL")
+
+
+def read_object(source: Path) -> dict:
+    check_file(source)
+    data = json.loads(source.read_text(encoding="utf-8-sig"))
+    if not isinstance(data, dict) or not data:
+        raise ValueError(f"Expected a nonempty JSON object in {source}")
+    return data
+
+
+def sdk_manifest(sdk: Path) -> bytes:
+    """Keep verification data, omitting local source paths, download URLs and installation times."""
+    if sdk.is_symlink():
+        raise ValueError(f"Linked FidelityFX directory {sdk}")
+    manifest = read_object(sdk / fsr.MANIFEST_NAME)
+    records = manifest.get("files")
+    if not isinstance(records, dict):
+        raise ValueError("Missing FidelityFX file records")
+    tag = manifest.get("release_tag", "local")
+    if not isinstance(tag, str) or not re.fullmatch(r"v?2\.\d+(?:\.\d+)*(?:[-.][a-zA-Z0-9.-]+)?|local(?:-dir|-zip)?", tag):
+        raise ValueError("Expected a FidelityFX SDK 2.x or local release tag")
+    verified = {}
+    for name in SDK_FILES:
+        source = sdk / name
+        check_file(source)
+        payload = source.read_bytes()
+        info = fsr.verify_x64_pe_dll(payload, name)
+        digest = hashlib.sha256(payload).hexdigest()
+        record = records.get(name)
+        if not isinstance(record, dict) or str(record.get("sha256", "")).lower() != digest:
+            raise ValueError(f"Missing or mismatched FidelityFX SHA-256 for {name}")
+        if record.get("size_bytes", len(payload)) != len(payload):
+            raise ValueError(f"FidelityFX size mismatch for {name}")
+        verified[name] = {"sha256": digest, "size_bytes": len(payload), "authenticode_present": True,
+                          "authenticode_size": info["authenticode_size"]}
+    clean = {"sdk_repo": fsr.GITHUB_REPO, "release_tag": tag, "files": verified}
+    return (json.dumps(clean, indent=2, sort_keys=True) + "\n").encode()
+
+
+def check_paths(names: Iterable[str]) -> None:
+    """Windows and mod managers collapse path spellings that Linux can keep separate."""
+    spellings = {}
+    for name in names:
+        parts = name.split("/")
+        for index, part in enumerate(parts, 1):
+            if (not part or part.endswith((" ", ".")) or re.search(r'[\x00-\x1f<>:"\\|?*]', part)
+                    or re.fullmatch(r"(?i)(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?", part)):
+                raise ValueError(f"Unsafe game path {name!r}")
+            prefix = "/".join(parts[:index])
+            key = normalize("NFC", prefix).casefold()
+            is_file = index == len(parts)
+            previous = spellings.get(key)
+            if previous and (is_file or previous != (prefix, False)):
+                raise ValueError(f"Conflicting game paths {previous[0]!r} and {name!r}")
+            spellings[key] = (prefix, is_file)
+
+
+def release_asset(dest: str, replace_sdk: bool) -> bool:
+    """Only source assets go into the archive. Never copy a settings or SDK directory wholesale."""
+    parts = dest.casefold().split("/")
+    if any(p in EXCLUDED or p.startswith(".") for p in parts) or parts[-1] == "effects11.ini":
+        return False
+    if parts[-1] in PERSONAL:
+        raise ValueError(f"Unexpected personal file {dest}")
+    if parts[0] == "skse":
+        if parts[:3] == ["skse", "plugins", "communityshaders"] and len(parts) > 4:
+            if parts[3] == "presets" and parts[4] not in PRESETS | {"readme.md"}:
+                return False
+            if parts[3] not in ("licenses", "presets", "themes", "translations", "unifiedwatercache", "arealights"):
+                raise ValueError(f"Unexpected plugin data {dest}")
+            if parts[3] == "unifiedwatercache" and parts[4:] != ["tamriel_precache.wpc"]:
+                raise ValueError(f"Unexpected cache {dest}")
+        elif dest != "SKSE/Plugins/BehaviorDataInjector/SnowDeformation_BDI.json":
+            raise ValueError(f"Unexpected plugin data {dest}")
+    suffix = Path(dest).suffix.casefold()
+    if parts[-1] == fsr.MANIFEST_NAME:
+        raise ValueError("Provide a verified SDK via --fidelityfx")
+    if suffix == ".dll":
+        if dest not in VENDOR_DLLS:
+            raise ValueError(f"Unexpected binary {dest}")
+        return not (replace_sdk and dest.startswith(f"{FFX}/"))
+    if suffix not in ASSETS and parts[-1] != "license":
+        raise ValueError(f"Unexpected release file {dest}")
+    return True
+
+
+def validate_files(files: Files) -> None:
+    check_paths(files)
+    required = [
+        f"{PLUGIN}.dll", "TerrainHelper.esp", "THIRDPARTY.txt", "COPYING.txt", "EXCEPTIONS.md",
+        f"{PLUGIN}/Translations/en.json", f"{PLUGIN}/Licenses/THIRD_PARTY.md",
+        f"{PLUGIN}/Licenses/LICENSE-Perapechka-MIT.txt", f"{PLUGIN}/Licenses/LICENSE-SebH-MIT.txt",
+        "Shaders/Lighting.hlsl", "Shaders/DeferredCompositeCS.hlsl", "Shaders/LightLimitFix/LightLimitFix.hlsli",
+        "Shaders/RadianceCascadesGI/TraceCascade.cs.hlsl", "Shaders/RadianceCascadesGI/CaptureInterior.cs.hlsl",
+        "Shaders/PostProcessing/HistogramAutoExposure/histogram.cs.hlsl", "Shaders/PostProcessing/LUT/LutEval.hlsli",
+        "Shaders/PostProcessing/ColorGrading/Include/RenoDX.MIT.LICENSE", "Shaders/ProceduralLightning/LICENSE",
+        "Shaders/DetailMaps/Rules/Default.json", "Shaders/DetailMaps/Sets/CREDITS.md", f"{FFX}/license.md",
+        "Shaders/Upscaling/Streamline/license.txt", "Shaders/Upscaling/Streamline/nvngx_dlss.license.txt",
+        "Shaders/Upscaling/Streamline/reflex.license.txt",
+    ]
+    required += sorted(VENDOR_DLLS)
+    if f"{FFX}/{fsr.MANIFEST_NAME}" in files:
+        required += [f"{FFX}/{n}" for n in SDK_FILES]
+    required += [f"Shaders/SnowCover/default/main{s}.dds" for s in ("", "_n", "_rmaos")]
+    required += [f"Interface/CommunityShaders/Icons/glyphs/{n}" for n in (
+        "fa-solid-900.ttf", "game-icons.ttf", "tabler-icons.ttf",
+        "Font-Awesome-LICENSE.txt", "Game-Icons-LICENSE.txt", "Tabler-Icons-LICENSE.txt")]
+    required += [f"{PACK}/{n}" for n in ("Rogue Native.json", "Locations/Rooms.json", "Weather/Families.json")]
+    required += [f"{PLUGIN}/AreaLights/{n}.json" for n in ("defaults", "native", "rogue-rooms")]
+    baselines = (*NATIVE_FEATURES, "ScreenSpaceGI", "Upscaling", "ExponentialHeightFog", "ImageBasedLighting",
+                 "PhysicalSky", "ProceduralSun")
+    required += [f"{PACK}/Baseline/{n}.json" for n in baselines if n != "SceneManager"]
+    required += [f"{PACK}/InteriorOnly/Rogue Native_{n}.json" for n in ("LinearLighting", "PostProcessing", "RadianceCascadesGI")]
+    for name in required:
+        if name not in files:
+            raise ValueError(f"Missing native asset {name}")
+    manifest = read_object(files[f"{PACK}/Rogue Native.json"])
+    features = manifest.get("requiredFeatures")
+    boot = manifest.get("disableAtBoot")
+    backends = manifest.get("backends")
+    if (not isinstance(features, list) or not all(isinstance(f, str) for f in features)
+            or not set(NATIVE_FEATURES).issubset(features) or len(set(features)) != len(features)
+            or not isinstance(boot, dict) or boot.get("Effects11") is not True
+            or not isinstance(backends, dict) or backends.get("effects11") is not False or manifest.get("requiredPlugins")):
+        raise ValueError("Invalid standalone Rogue Native manifest")
+    for feature in features:
+        if boot.get(feature) is not False or f"Shaders/Features/{feature}.ini" not in files:
+            raise ValueError(f"Missing or disabled required feature {feature}")
+    for name, path in files.items():
+        if name.startswith(f"{PACK}/") and name.endswith(".json"):
+            data = read_object(path)
+            if "/InteriorOnly/" in name and name != f"{PACK}/InteriorOnly/Rogue Native_{data.get('_feature')}.json":
+                raise ValueError(f"Incorrect interior feature key in {name}")
+            for suffix, key in (("Locations/Rooms.json", "profiles"), ("Weather/Families.json", "families")):
+                if name.endswith(suffix) and (not isinstance(data.get(key), dict) or not data[key]):
+                    raise ValueError(f"No {key} in {name}")
+        elif name.startswith(f"{PLUGIN}/AreaLights/"):
+            catalog = read_object(path)
+            rules = catalog.get("emitters")
+            if (not isinstance(rules, list) or not rules or not all(isinstance(r, dict) and r.get("id") for r in rules)
+                    or (not name.endswith("/defaults.json") and catalog.get("native") is not True)):
+                raise ValueError(f"Invalid emitter catalog {name}")
+
+
+def install_guide(source: Path) -> bytes:
+    """Keep catalog links live and label repository-only examples in an installed copy."""
+    check_file(source)
+    text = source.read_text(encoding="utf-8")
+    text = text.replace("](../features/Light%20Limit%20Fix/AreaLights/", "](../AreaLights/")
+    text = re.sub(r"\[([^\]\n]+)\]\(\.\./((?:tests|src)/[^)\n]+)\)",
+                  lambda link: f"{link[1]} (source tree, `{link[2]}`)", text)
+    return text.encode("utf-8")
+
+
+def inventory(dll: Path, sdk: Path | None) -> Files:
+    verify_plugin(dll)
+    files: Files = {}
+
+    def add(source: Path | bytes, dest: str) -> None:
+        if dest in files:
+            raise ValueError(f"Duplicate game path {dest}")
+        if isinstance(source, Path):
+            check_file(source)
+        files[dest] = source
+
+    def tree(folder: Path, prefix: str) -> None:
+        if folder.is_symlink() or not folder.is_dir():
+            raise ValueError(f"Missing or linked source directory {folder}")
+        for source in sorted(folder.rglob("*")):
+            if source.is_symlink():
+                raise ValueError(f"Linked source {source}")
+            if source.is_dir():
+                continue
+            dest = prefix + source.relative_to(folder).as_posix()
+            if release_asset(dest, sdk is not None):
+                add(source, dest)
+
+    def runtime(folder: Path) -> None:
+        if folder.is_symlink() or not folder.is_dir():
+            raise ValueError(f"Missing or linked source directory {folder}")
+        for directory in sorted(folder.iterdir()):
+            root = RUNTIME.get(directory.name.casefold())
+            if root:
+                tree(directory, root + "/")
+
+    runtime(ROOT / "package")
+    tree(ROOT / "src/Menu/Icons/glyphs", "Interface/CommunityShaders/Icons/glyphs/")
+    tree(ROOT / "packs/Detail Maps Pack/Shaders", "Shaders/")
+    for feature in sorted((ROOT / "features").iterdir()):
+        if not feature.is_dir() or feature.name.casefold() == "effects11":
+            continue
+        if feature.is_symlink():
+            raise ValueError(f"Linked feature {feature}")
+        if not _classify_feature_release_gate(feature)[0]:
+            runtime(feature)
+    tree(ROOT / "features/Light Limit Fix/AreaLights", f"{PLUGIN}/AreaLights/")
+    for name in ("COPYING.txt", "EXCEPTIONS.md"):
+        add(ROOT / name, name)
+        add(ROOT / name, f"{PLUGIN}/Licenses/{name}")
+    for source, notice in NOTICES.items():
+        add(ROOT / source, f"{PLUGIN}/Licenses/{notice}")
+    for name in DOCS:
+        add(install_guide(ROOT / "docs" / name), f"{PLUGIN}/Docs/{name}")
+    add(ROOT / "features/Screenshot/THIRDPARTY.txt", "THIRDPARTY.txt")
+    add(ROOT / "features/Terrain Helper/TerrainHelper.esp", "TerrainHelper.esp")
+    add(dll, f"{PLUGIN}.dll")
+    if sdk:
+        add(sdk_manifest(sdk), f"{FFX}/{fsr.MANIFEST_NAME}")
+        for name in SDK_FILES:
+            add(sdk / name, f"{FFX}/{name}")
+    validate_files(files)
+    return files
+
+
+def package(files: Files, destination: Path) -> None:
+    if destination.suffix.lower() != ".zip" or destination.is_symlink():
+        raise ValueError("Choose a .zip file as the output")
+    check_paths(files)
+    manifest = files.get(f"{FFX}/{fsr.MANIFEST_NAME}")
+    sdk_files = json.loads(manifest)["files"] if isinstance(manifest, bytes) else {}
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=destination.parent) as scratch:
+        output = Path(scratch) / "staging.zip"
+        with ZipFile(output, "w") as archive:
+            for name, source in sorted(files.items()):
+                entry = ZipInfo(name)
+                entry.create_system = 3
+                entry.external_attr = 0o100644 << 16
+                if isinstance(source, Path):
+                    check_file(source)
+                payload = source if isinstance(source, bytes) else source.read_bytes()
+                if name == f"{PLUGIN}.dll":
+                    verify_plugin_payload(payload, name)
+                elif name in VENDOR_DLLS:
+                    fsr.verify_x64_pe_dll(payload, name)
+                if payload.startswith(b"version https://git-lfs.github.com/spec/v1"):
+                    raise ValueError(f"Unfetched Git LFS asset {name}")
+                if name.startswith(f"{FFX}/") and name.endswith(".dll") and sdk_files:
+                    if hashlib.sha256(payload).hexdigest() != sdk_files[Path(name).name]["sha256"]:
+                        raise ValueError(f"FidelityFX file changed during packaging: {name}")
+                archive.writestr(entry, payload, compress_type=ZIP_DEFLATED, compresslevel=6)
+        with ZipFile(output) as archive:
+            if archive.namelist() != sorted(files) or archive.testzip() is not None:
+                raise ValueError("Failed ZIP verification")
+        checksum = fsr.sha256_file(output)
+        os.replace(output, destination)
+    print(f"Verified {len(files)} files, {destination.stat().st_size} bytes")
+    print(f"{checksum}  {destination.name}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dll", required=True, type=Path, help="Release CommunityShaders.dll")
+    parser.add_argument("--fidelityfx", type=Path, help="Verified FidelityFX directory including SDK manifest")
+    parser.add_argument("--output", required=True, type=Path)
+    args = parser.parse_args()
+    try:
+        package(inventory(args.dll, args.fidelityfx), args.output)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+
+
+if __name__ == "__main__":
+    main()
