@@ -1871,14 +1871,27 @@ namespace
 	{
 		if (!a_pass || !a_pass->shader || a_pass->shader->shaderType.get() != RE::BSShader::Type::Effect)
 			return false;
-		const int slot = LLFEffectPass::DetachedLightSlot(a_pass->sceneLights, a_pass->numLights);
+		if (!a_pass->sceneLights || !a_pass->numLights)
+			return false;
+		auto* accumulator = *globals::game::currentAccumulator.get();
+		auto* scene = accumulator ? accumulator->GetRuntimeData().activeShadowSceneNode : nullptr;
+		// Use the owning scene arrays, never fields on the queued pointer,
+		// to recognize a retired world light. Menu scenes have private lights.
+		const auto ownsLight = [&](RE::BSLight* a_light) {
+			if (!scene || !globals::game::smState || scene != globals::game::smState->shadowSceneNode[0])
+				return true;
+			const auto& data = scene->GetRuntimeData();
+			const auto matches = [a_light](const auto& entry) { return entry.get() == a_light; };
+			return std::ranges::any_of(data.activeLights, matches) || std::ranges::any_of(data.activeShadowLights, matches);
+		};
+		const int slot = LLFEffectPass::DetachedLightSlot(a_pass->sceneLights, a_pass->numLights, ownsLight);
 		if (slot < 0)
 			return false;
 
 		static std::atomic_uint32_t skipped{ 0 };
 		const auto total = skipped.fetch_add(1, std::memory_order_relaxed) + 1;
 		if (std::has_single_bit(total))
-			logger::warn("[LLF] Skipped lit effect pass with detached NiLight (technique 0x{:08X}, slot {}, light count {}, total {})",
+			logger::warn("[LLF] Skipped lit effect pass with stale scene light (technique 0x{:08X}, slot {}, light count {}, total {})",
 				a_technique, slot, a_pass->numLights, total);
 		return true;
 	}

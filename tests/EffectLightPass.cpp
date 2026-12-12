@@ -83,14 +83,21 @@ int main()
 	Light attached{ &value };
 	Light detached{};
 	Light* const states[]{ nullptr, &attached, &detached };
-	assert(DetachedLightSlot<Light>(nullptr, 5) == -1);
+	constexpr auto live = [](const Light*) { return true; };
+	assert(DetachedLightSlot<Light>(nullptr, 5, live) == -1);
 	Light* one[]{ &detached };
-	assert(DetachedLightSlot(one, 0) == -1);
-	assert(DetachedLightSlot(one, 1) == 0);
+	assert(DetachedLightSlot(one, 0, live) == -1);
+	assert(DetachedLightSlot(one, 1, live) == 0);
 	one[0] = &attached;
-	assert(DetachedLightSlot(one, 1) == -1);
+	assert(DetachedLightSlot(one, 1, live) == -1);
 	Light* unlit[]{ nullptr, &detached };
-	assert(DetachedLightSlot(unlit, 2) == -1);
+	assert(DetachedLightSlot(unlit, 2, live) == -1);
+	Light removed{ &value };
+	Light* queued[]{ &attached, nullptr, &removed };
+	const auto current = [&](const Light* entry) { return entry != &removed; };
+	assert(DetachedLightSlot(queued, 3, live) == -1);
+	assert(DetachedLightSlot(queued, 3, current) == 2);
+	assert(DetachedLightSlot(queued, 2, current) == -1);
 
 	// Check every combination of empty, attached and detached slots, including
 	// a sixth light that the effect cannot address. The list must stay untouched.
@@ -107,7 +114,7 @@ int main()
 		}
 		const auto before = lights;
 		for (int count = 0; count <= 255; ++count) {
-			assert(DetachedLightSlot(lights.data(), count) == (first < count ? first : -1));
+			assert(DetachedLightSlot(lights.data(), count, live) == (first < count ? first : -1));
 			assert(before == lights);
 		}
 	}
