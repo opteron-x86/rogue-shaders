@@ -303,7 +303,7 @@ namespace texture_streaming
 
 	bool IsDescEligibleForStreaming(const D3D11_TEXTURE2D_DESC& a_desc, bool a_requireInitialData, const D3D11_SUBRESOURCE_DATA* a_initialData) noexcept
 	{
-		if (a_requireInitialData && a_initialData == nullptr) {
+		if (IsTiledTexture(a_desc) || (a_requireInitialData && a_initialData == nullptr)) {
 			return false;
 		}
 
@@ -362,7 +362,7 @@ namespace texture_streaming
 
 	bool CanSafelySkipMips(const D3D11_TEXTURE2D_DESC& a_desc, uint32_t a_skip, const D3D11_SUBRESOURCE_DATA* a_initialData) noexcept
 	{
-		if (a_skip == 0u || a_skip >= 16u) {
+		if (IsTiledTexture(a_desc) || a_skip == 0u || a_skip >= 16u) {
 			return false;
 		}
 

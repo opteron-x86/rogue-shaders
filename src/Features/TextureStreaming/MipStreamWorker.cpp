@@ -52,6 +52,13 @@ namespace texture_streaming
 		constexpr uint32_t kMaxRuntimeMipBias = 2u;
 		constexpr size_t kMaxJobsPerScheduleTick = 2u;
 
+		void ReportTiledTextureOnce()
+		{
+			static std::atomic_flag reported{};
+			if (!reported.test_and_set(std::memory_order_relaxed))
+				logger::info("[TextureStreaming] Skipping D3D11 tiled textures. Their owner manages residency. Use one texture streamer to avoid overlapping hooks.");
+		}
+
 		bool IsProtectedCharacterFeature(RE::BSShaderMaterial::Feature a_feature) noexcept
 		{
 			switch (a_feature) {
@@ -387,7 +394,7 @@ namespace texture_streaming
 		}
 
 		winrt::com_ptr<ID3D11Texture2D> tex2d;
-		if (FAILED(rawTex->QueryInterface(tex2d.put())) || !tex2d) {
+		if (FAILED(rawTex->QueryInterface(tex2d.put())) || !tex2d || ExcludeTiledTexture(tex2d.get())) {
 			return;
 		}
 
@@ -494,7 +501,24 @@ namespace texture_streaming
 		}
 	}
 
-	void MipStreamWorker::ErasePendingCreatedTexture(ID3D11Texture2D* a_texture)
+	bool MipStreamWorker::ExcludeTiledTexture(ID3D11Texture2D* a_texture, const D3D11_TEXTURE2D_DESC* a_liveDesc)
+	{
+		if (!a_texture)
+			return false;
+		D3D11_TEXTURE2D_DESC desc{};
+		if (!a_liveDesc) {
+			a_texture->GetDesc(&desc);
+			a_liveDesc = &desc;
+		}
+		if (!IsTiledTexture(*a_liveDesc))
+			return false;
+
+		ReportTiledTextureOnce();
+		ErasePendingCreatedTexture(a_texture, true);
+		return true;
+	}
+
+	void MipStreamWorker::ErasePendingCreatedTexture(ID3D11Texture2D* a_texture, bool a_includeUntrimmed)
 	{
 		if (a_texture == nullptr) {
 			return;
@@ -502,7 +526,7 @@ namespace texture_streaming
 
 		InvalidateEventLogTextureTag(a_texture);
 
-		if (!HasTrimmedPendingRecords()) {
+		if (!a_includeUntrimmed && !HasTrimmedPendingRecords()) {
 			return;
 		}
 
@@ -846,6 +870,9 @@ namespace texture_streaming
 					}
 				}
 				if (it != workerState_->registry.end()) {
+					// Descriptors are immutable. Only reuse a checked registration for the same texture and view.
+					if (it->second.externallyReplaced || it->second.currentTexture != rawTex || it->second.currentSRV != rawSrv)
+						return;
 					foundExisting = true;
 					it->second.lastUsedFrame = frame;
 					it->second.nearestDistanceSq = std::min(it->second.nearestDistanceSq, a_distSq);
@@ -884,6 +911,9 @@ namespace texture_streaming
 
 		D3D11_TEXTURE2D_DESC texDesc{};
 		tex2d->GetDesc(&texDesc);
+		// A matching creation record may bypass the normal size test, never the live ownership check.
+		if (ExcludeTiledTexture(tex2d.get(), &texDesc))
+			return;
 
 		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
 		rawSrv->GetDesc(&srvDesc);
@@ -1609,14 +1639,21 @@ namespace texture_streaming
 		if (FAILED(dev->CreateTexture2D(&texDesc, subData.data(), newTex.put())) || !newTex) {
 			return result;
 		}
-		Util::SetResourceName(newTex.get(), "TextureStreaming::StreamedTex");
-
 		if (isStopping()) {
 			if (shouldLeakOnExit()) {
 				(void)newTex.detach();
 			}
 			return result;
 		}
+
+		// A chained CreateTexture2D hook can substitute a tiled object even for our immutable request.
+		D3D11_TEXTURE2D_DESC actual{};
+		newTex->GetDesc(&actual);
+		if (IsTiledTexture(actual)) {
+			ReportTiledTextureOnce();
+			return result;
+		}
+		Util::SetResourceName(newTex.get(), "TextureStreaming::StreamedTex");
 
 		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
 		srvDesc.Format = srvFormat;

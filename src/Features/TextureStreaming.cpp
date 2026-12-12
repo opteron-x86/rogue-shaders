@@ -1062,10 +1062,11 @@ namespace
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
-	void EraseStalePendingIfNonTrimmed(TextureStreaming* a_instance, HRESULT a_hr, ID3D11Texture2D** a_outTexture)
+	void EraseStalePendingIfNonTrimmed(TextureStreaming* a_instance, HRESULT a_hr, ID3D11Texture2D** a_outTexture, const D3D11_TEXTURE2D_DESC* a_desc = nullptr)
 	{
 		if (SUCCEEDED(a_hr) && a_outTexture != nullptr && *a_outTexture != nullptr && a_instance != nullptr) {
-			a_instance->GetStreamWorker().ErasePendingCreatedTexture(*a_outTexture);
+			// Tiled allocations commonly have no initial data. Retire even untrimmed metadata on address reuse.
+			a_instance->GetStreamWorker().ErasePendingCreatedTexture(*a_outTexture, a_desc && texture_streaming::IsTiledTexture(*a_desc));
 		}
 	}
 
@@ -1088,12 +1089,13 @@ namespace
 				!instance->GetBudgetManager().IsEnabledFast() ||
 				g_shutdownStarted.load(std::memory_order_acquire) ||
 				a_desc == nullptr ||
+				texture_streaming::IsTiledTexture(*a_desc) ||
 				a_initialData == nullptr ||
 				a_outTexture == nullptr ||
 				t_inCreateTexture2DHook ||
 				texture_streaming::ScopedInternalCallGuard::IsActive()) {
 				const HRESULT hr = func(a_this, a_desc, a_initialData, a_outTexture);
-				EraseStalePendingIfNonTrimmed(instance, hr, a_outTexture);
+				EraseStalePendingIfNonTrimmed(instance, hr, a_outTexture, a_desc);
 				return hr;
 			}
 
@@ -1140,6 +1142,8 @@ namespace
 			if (skip == 0u) {
 				const HRESULT hr = func(a_this, a_desc, a_initialData, a_outTexture);
 				if (SUCCEEDED(hr) && *a_outTexture != nullptr) {
+					if (instance->GetStreamWorker().ExcludeTiledTexture(*a_outTexture))
+						return hr;
 					texture_streaming::CreatedTextureRecord rec{};
 					rec.normalizedPath = resolvedPath;
 					rec.category = category;
@@ -1168,6 +1172,12 @@ namespace
 			trimmedDesc.MipLevels = origMips - skip;
 
 			HRESULT hr = func(a_this, &trimmedDesc, a_initialData + skip, a_outTexture);
+			// Another hook can return a tiled texture for an ordinary request. Retry at the
+			// original size so the caller's unmodified SRV still addresses the full mip chain.
+			if (SUCCEEDED(hr) && *a_outTexture && instance->GetStreamWorker().ExcludeTiledTexture(*a_outTexture)) {
+				(*a_outTexture)->Release();
+				*a_outTexture = nullptr;
+			}
 			if (FAILED(hr) || *a_outTexture == nullptr) {
 				// Fail-safe fallback: never break texture loading if the driver rejects the shifted descriptor.
 				hr = func(a_this, a_desc, a_initialData, a_outTexture);
@@ -1236,6 +1246,8 @@ namespace
 				if (SUCCEEDED(a_resource->QueryInterface(liveTex.put())) && liveTex) {
 					D3D11_TEXTURE2D_DESC liveDesc{};
 					liveTex->GetDesc(&liveDesc);
+					if (instance->GetStreamWorker().ExcludeTiledTexture(liveTex.get(), &liveDesc))
+						return func(a_this, a_resource, a_desc, a_outSRV);
 					const uint32_t liveMips = liveDesc.MipLevels;
 					if (liveMips > 0u) {
 						const bool needsClamp = (a_desc->Texture2D.MostDetailedMip >= liveMips) ||

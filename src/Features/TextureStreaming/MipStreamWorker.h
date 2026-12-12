@@ -178,7 +178,10 @@ namespace texture_streaming
 		bool HasTrimmedPendingRecords() const noexcept { return trimmedRecordCount_.load(std::memory_order_acquire) > 0u; }
 
 		/** @brief Removes any stale pending record for a_texture when D3D11 allocates a non-trimmed texture at a reused address. */
-		void ErasePendingCreatedTexture(ID3D11Texture2D* a_texture);
+		void ErasePendingCreatedTexture(ID3D11Texture2D* a_texture, bool a_includeUntrimmed = false);
+
+		/** @brief Reject a live tiled resource even when a prior texture at this address matched a DDS. */
+		bool ExcludeTiledTexture(ID3D11Texture2D* a_texture, const D3D11_TEXTURE2D_DESC* a_liveDesc = nullptr);
 
 		/** @brief Increments pinned texture load counter without allocating a map entry. */
 		void RecordLoadTimePinned() noexcept { loadTimePinnedTotal_.fetch_add(1u, std::memory_order_relaxed); }

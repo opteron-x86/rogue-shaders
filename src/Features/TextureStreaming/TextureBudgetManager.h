@@ -119,7 +119,13 @@ namespace texture_streaming
 	/** @brief Estimates exact GPU memory footprint in bytes for a single-slice 2D BCn mip chain. */
 	uint64_t EstimateTexture2DBytes(uint32_t a_width, uint32_t a_height, uint32_t a_mipLevels, DXGI_FORMAT a_format) noexcept;
 
-	/** @brief Checks descriptor-level safety invariants (rejects RT/DS/UAV, cubes, arrays, staging/dynamic, non-BCn, small textures). */
+	/** @brief A tiled texture's owner manages its mip residency and views. RESOURCE_CLAMP alone is valid. */
+	constexpr bool IsTiledTexture(const D3D11_TEXTURE2D_DESC& a_desc) noexcept
+	{
+		return (a_desc.MiscFlags & D3D11_RESOURCE_MISC_TILED) != 0u;
+	}
+
+	/** @brief Checks descriptor-level safety invariants (rejects tiled, RT/DS/UAV, cubes, arrays, staging/dynamic, non-BCn, small textures). */
 	bool IsDescEligibleForStreaming(const D3D11_TEXTURE2D_DESC& a_desc, bool a_requireInitialData, const D3D11_SUBRESOURCE_DATA* a_initialData = nullptr) noexcept;
 
 	/** @brief Verifies shifting a BCn Texture2D descriptor by a_skip mips produces a valid D3D11 BCn mip chain. */

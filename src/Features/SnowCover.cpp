@@ -743,44 +743,37 @@ void SnowCover::Reload()
 			return view;
 		};
 
-		views[0] = loadDDS(std::filesystem::path(data_path / main_tex).replace_extension(".dds"));
-		if (!views[0]) {
-			logger::warn("Snow Cover: Error loading {}.dds texture", main_tex.generic_string());
-			views[0] = loadDDS(Util::PathHelpers::GetShadersPath() / "SnowCover" / "default" / "main.dds");
-		}
-		views[1] = loadDDS(std::filesystem::path(data_path / main_tex).concat("_n.dds"));
-		if (!views[1]) {
-			logger::warn("Snow Cover: Error loading {}_n.dds texture", main_tex.generic_string());
-			views[1] = loadDDS(Util::PathHelpers::GetShadersPath() / "SnowCover" / "default" / "main_n.dds");
-		}
-		views[2] = loadDDS(std::filesystem::path(data_path / main_tex).concat("_rmaos.dds"));
-		if (!views[2]) {
-			logger::warn("Snow Cover: Error loading {}_rmaos.dds texture", main_tex.generic_string());
-			views[2] = loadDDS(Util::PathHelpers::GetShadersPath() / "SnowCover" / "default" / "main_rmaos.dds");
-		}
-
-		if (config.contains("AltTexture") && config["AltTexture"] != "") {
+		// A stock install has neither optional landscape material. Keep each absent
+		// channel usable, including on packs supplying only custom diffuse maps.
+		const auto bundled = Util::PathHelpers::GetShadersPath() / "SnowCover" / "default" / "main";
+		constexpr std::array suffixes{ ".dds", "_n.dds", "_rmaos.dds" };
+		auto loadMaterial = [&](const std::filesystem::path& base, size_t first) {
+			for (size_t i = 0; i < suffixes.size(); ++i)
+				views[first + i] = loadDDS(i ? std::filesystem::path(data_path / base).concat(suffixes[i]) : std::filesystem::path(data_path / base).replace_extension(suffixes[i]));
+		};
+		loadMaterial(main_tex, 0);
+		const bool alternate = config.contains("AltTexture") && config["AltTexture"] != "";
+		if (alternate) {
 			alt_tex = std::filesystem::path(config["AltTexture"].get<std::string>());
 			copyString(alt_tex.generic_string().c_str(), altbuf, 256);
-			views[3] = loadDDS(std::filesystem::path(data_path / alt_tex).replace_extension(".dds"));
-			if (!views[3]) {
-				logger::warn("Snow Cover: Error loading {}.dds texture", alt_tex.generic_string());
-				views[3] = views[0];
+			loadMaterial(alt_tex, 3);
+		}
+		const bool bundledOnly = main_tex.generic_string() == "textures/pbr/landscape/snow01" &&
+			(!alternate || alt_tex.generic_string() == "textures/pbr/landscape/snow02") &&
+			std::none_of(views.begin(), views.begin() + 6, [](const auto& view) { return !!view; });
+		if (bundledOnly)
+			logger::info("[Snow Cover] Using the bundled snow material for {}", currentWorldspace);
+		for (size_t i = 0; i < suffixes.size(); ++i) {
+			if (!views[i]) {
+				if (!bundledOnly)
+					logger::warn("[Snow Cover] Cannot load {}{}, using bundled map", main_tex.generic_string(), suffixes[i]);
+				views[i] = loadDDS(std::filesystem::path(bundled).concat(suffixes[i]));
 			}
-			views[4] = loadDDS(std::filesystem::path(data_path / alt_tex).concat("_n.dds"));
-			if (!views[4]) {
-				logger::warn("Snow Cover: Error loading {}_n.dds texture", alt_tex.generic_string());
-				views[4] = views[1];
+			if (!views[i + 3]) {
+				if (alternate && !bundledOnly)
+					logger::warn("[Snow Cover] Cannot load {}{}, reusing main map", alt_tex.generic_string(), suffixes[i]);
+				views[i + 3] = views[i];
 			}
-			views[5] = loadDDS(std::filesystem::path(data_path / alt_tex).concat("_rmaos.dds"));
-			if (!views[5]) {
-				logger::warn("Snow Cover: Error loading {}_rmaos.dds texture", alt_tex.generic_string());
-				views[5] = views[2];
-			}
-		} else {
-			views[3] = views[0];
-			views[4] = views[1];
-			views[5] = views[2];
 		}
 
 		map_tex = std::filesystem::path(config["MapTexture"].get<std::string>());
@@ -790,6 +783,13 @@ void SnowCover::Reload()
 		if (!views[6]) {
 			logger::warn("Snow Cover: Error loading {}.dds texture", map_tex.generic_string());
 			views[6] = loadDDS(data_path / "textures" / "gray.dds");
+		}
+		if (std::any_of(views.begin(), views.end(), [](const auto& view) { return !view; })) {
+			status = "Snow Cover disabled. A required fallback texture could not be loaded.";
+			logger::error("[Snow Cover] {} Check {}", status, path.generic_string());
+			ResetWorldConfig();
+			ReleaseTextures();
+			return;
 		}
 		wsettings.EnableSnowCover = true;
 	} catch (const nlohmann::json::parse_error& e) {
