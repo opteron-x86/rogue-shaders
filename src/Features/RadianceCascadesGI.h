@@ -171,6 +171,8 @@ public:
 		float WorldProxyWeight = 1.0f;
 		float SkyRadianceWeight = 0.15f;
 		float InteriorFallbackWeight = 0.35f;
+		bool EnableInteriorCache = false;
+		float InteriorCacheWeight = 0.65f;
 
 		// Visual mix
 		float GIStrength = 1.0f;
@@ -257,9 +259,13 @@ public:
 		float MaxHistoryFrames;  // Accumulated-frame cap for the temporal filter (>= 1)
 		uint WriteResolveHistory;
 		uint UseProxyGrid;
+
+		float InteriorCacheWeight;  // 16B (row 20)
+		uint InteriorTimeMS;
+		DirectX::XMUINT2 Padding;
 	};
 	STATIC_ASSERT_ALIGNAS_16(RadianceCascadesCB);
-	static_assert(sizeof(RadianceCascadesCB) == 320);
+	static_assert(sizeof(RadianceCascadesCB) == 336);
 
 	bool recompileFlag = false;
 	// Whether the DX11 and DX12 trace shaders were compiled with ADAPTIVE_VRS (dev flag rcgi.vrsTrace)
@@ -300,6 +306,9 @@ public:
 	winrt::com_ptr<ID3D11SamplerState> skyWrapLinearSampler;
 
 	winrt::com_ptr<ID3D11ComputeShader> prepareRadianceCS;
+	winrt::com_ptr<ID3D11ComputeShader> captureInteriorCS;
+	winrt::com_ptr<ID3D11ComputeShader> interiorEnvironmentCS;
+	winrt::com_ptr<ID3D11ComputeShader> mergeInteriorCS;
 	winrt::com_ptr<ID3D11ComputeShader> traceCascadeCS;
 	winrt::com_ptr<ID3D11ComputeShader> mergeCascadeCS;
 	winrt::com_ptr<ID3D11ComputeShader> reduceCascadeCS;
@@ -323,6 +332,7 @@ private:
 	struct DX12CascadeResources;
 
 	CascadeDims ComputeCascadeDims(uint32_t a_cascadeIdx, uint32_t a_activeW, uint32_t a_activeH) const;
+	bool EnsureInteriorCache();
 	bool EnsureWorkingTextures(uint32_t a_fullW, uint32_t a_fullH);
 	bool EnsureCascadeAtlases(uint32_t a_fullW, uint32_t a_fullH);
 	void UpdateDebugAtlas(bool a_visible);
@@ -341,6 +351,10 @@ private:
 	uint32_t historyIdx = 0u;
 	bool useReducedMerge = false;
 	RCGI::History history;
+	eastl::unique_ptr<StructuredBuffer> interiorSurfaces;
+	eastl::unique_ptr<StructuredBuffer> interiorEnvironment;
+	bool interiorCacheActiveThisFrame = false;
+	bool interiorAllocationFailed = false;
 	bool loggedPath = false;
 	bool debugAllocationFailed = false;
 	bool outputReady = false;

@@ -77,8 +77,9 @@ Texture2D<float4> PhysSkySvLut : register(t16);
 
 #if defined(DYNAMIC_CUBEMAPS)
 TextureCube<float3> EnvReflectionsTexture : register(t17);
-TextureCube<float3> EnvTexture : register(t18);
 #endif
+
+#include "RadianceCascadesGI/InteriorEnvironment.hlsli"
 
 // Optional StreamLOD WorldSceneProxy far-field geometry bindings (gated by UseWorldSceneProxy).
 Texture2D<float> WorldTerrainHeight : register(t25);
@@ -130,16 +131,7 @@ rc_half3 EvaluateFarEnvironmentRadiance(float3 rayDirWS)
 	const bool isInterior = SharedData::InInterior || SharedData::HideSky;
 	rc_half3 result = rc_half3(0.0, 0.0, 0.0);
 	if (isInterior) {
-		float3 envColor = 0.0;
-#if defined(DYNAMIC_CUBEMAPS)
-		if (EnableDynamicCubemaps != 0u) {
-			envColor = ColorManagement::SceneToLinear(max(EnvTexture.SampleLevel(SamplerLinearClamp, rayDirWS, 4.0), 0.0));
-		} else
-#endif
-		{
-			envColor = ColorManagement::SceneToLinear(Color::Ambient(max(0.0, SharedData::GetAmbient(rayDirWS))));
-		}
-		result = RcToHalf3(RadianceCascades::CompressRadiance(envColor * (InteriorFallbackWeight * GIStrength)));
+		result = RcToHalf3(InteriorEnvironmentRadiance(rayDirWS));
 	} else {
 		// Exterior sky dome + subtle ground bounce below horizon
 		const rc_half upMask = RcToHalf(smoothstep(-0.15, 0.15, rayDirWS.z));
@@ -336,7 +328,37 @@ void TraceWorldFieldInterval(
 				maxCheck = min(maxCheck, WorldProxyGrid[list]);
 			}
 
-			[loop] for (uint i = 0u; i < maxCheck; ++i)
+			uint i = 0u;
+#if !defined(RCGI_SCALAR_GRID)
+			// Overlap four grid and sphere lookups on the far cascades. ProxyGrid::Build
+			// excludes invalid radii. All four spheres use the same ray interval, so the strict
+			// comparison below retains the original nearest hit and breaks ties in list order.
+			[branch] if (UseProxyGrid != 0u && CascadeIndex >= NearFieldCascades)
+			{
+				[loop] for (; i + 3u < maxCheck; i += 4u)
+				{
+					const uint first = list + 1u + i;
+					const uint4 ids = uint4(WorldProxyGrid[first], WorldProxyGrid[first + 1u],
+						WorldProxyGrid[first + 2u], WorldProxyGrid[first + 3u]);
+					float4 distances;
+					[unroll] for (uint lane = 0u; lane < 4u; ++lane)
+					{
+						const float4 sphere = WorldProxyPrimitives[ids[lane]].centerRadius;
+						distances[lane] = RadianceCascades::IntersectSphereInterval(originAbs, dirWS, sphere.xyz, sphere.w, tStart, tEnd);
+					}
+					[unroll] for (uint rank = 0u; rank < 4u; ++rank)
+					{
+						if (distances[rank] > 0.0 && distances[rank] < bestT) {
+							bestT = distances[rank];
+							bestIndex = ids[rank];
+						}
+					}
+				}
+			}
+#endif
+			// Finish partial batches here. Near-field continuations and direct lists use
+			// this loop for all candidates, including the radius check for external data.
+			[loop] for (; i < maxCheck; ++i)
 			{
 				uint index = UseProxyGrid != 0u ? WorldProxyGrid[list + 1u + i] : i;
 				float4 sphere = WorldProxyPrimitives[index].centerRadius;

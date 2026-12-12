@@ -15,8 +15,17 @@ namespace RCGI
 		std::uint32_t steps = 0;
 		float interval = 0, thickness = 0, bias = 0, bounce = 0;
 
+		bool interiorCache = false, interiorCubemap = false;
+
 		bool operator==(const HistoryKey&) const = default;
 	};
+
+	// A camera cut can stay inside the same cell. Allow fast turns in place, but
+	// never reuse a surface after a large translation or a non-finite transform.
+	inline bool InteriorCameraCut(float dx, float dy, float dz)
+	{
+		return !(dx * dx + dy * dy + dz * dz <= 192.0f * 192.0f);
+	}
 
 	struct History
 	{

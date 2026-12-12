@@ -137,6 +137,15 @@ namespace
 		assert(tick() && !tick());
 		key.thickness = 5.f;
 		assert(tick() && !tick());
+		key.interiorCache = true;
+		assert(tick() && !tick());
+		key.interiorCubemap = true;
+		assert(tick() && !tick());
+		assert(!RCGI::InteriorCameraCut(0, 0, 0));
+		assert(!RCGI::InteriorCameraCut(192, 0, 0));
+		assert(RCGI::InteriorCameraCut(0, -193, 0));
+		assert(RCGI::InteriorCameraCut(128, 128, 128));
+		assert(RCGI::InteriorCameraCut(std::numeric_limits<float>::quiet_NaN(), 0, 0));
 		frame = UINT32_MAX - 1;
 		assert(tick() && !tick());
 	}

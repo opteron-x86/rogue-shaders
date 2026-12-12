@@ -9,7 +9,7 @@
 #include "Common/SharedData.hlsli"
 #include "Common/Spherical Harmonics/SphericalHarmonics.hlsli"
 
-// Mirrors RadianceCascadesGI::RadianceCascadesCB in src/Features/RadianceCascadesGI.h (320 bytes).
+// Mirrors RadianceCascadesGI::RadianceCascadesCB in src/Features/RadianceCascadesGI.h (336 bytes).
 cbuffer RadianceCascadesCB : register(b1)
 {
 	row_major float4x4 PrevViewProjUnjittered;
@@ -80,6 +80,10 @@ cbuffer RadianceCascadesCB : register(b1)
 	float MaxHistoryFrames;  // Accumulated-frame cap for the temporal filter (>= 1)
 	uint WriteResolveHistory;
 	uint UseProxyGrid;
+
+	float InteriorCacheWeight;
+	uint InteriorTimeMS;
+	uint2 InteriorPadding;
 };
 
 SamplerState SamplerPointClamp : register(s0);

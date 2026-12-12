@@ -2,6 +2,7 @@
 #include "RadianceCascadesProxyGrid.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <directx/d3dx12.h>
@@ -47,6 +48,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	WorldProxyWeight,
 	SkyRadianceWeight,
 	InteriorFallbackWeight,
+	EnableInteriorCache,
+	InteriorCacheWeight,
 	GIStrength,
 	GISaturation,
 	MultiBounce,
@@ -740,7 +743,18 @@ void RadianceCascadesGI::DrawSettings()
 			ImGui::Text("%s", T(TKEY("sky_radiance_weight_tooltip"), "Weight for directional Physical Sky / Dynamic Cubemap radiance on escaping far-field rays. Kept subtle by default so primary IBL/ambient is not double-counted."));
 		}
 
+		ImGui::Checkbox(T(TKEY("enable_interior_cache"), "Remember Interior Lighting"), &settings.EnableInteriorCache);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("enable_interior_cache_tooltip"), "Use recently visible surfaces for indirect light when a ray leaves the screen indoors. Reserves 4 MiB for the room and fades samples over 1.8 seconds."));
+		}
 		if (showAdvanced) {
+			{
+				auto cacheGuard = Util::DisableGuard(!settings.EnableInteriorCache);
+				Util::PercentageSlider(T(TKEY("interior_cache_weight"), "Remembered Light Weight"), &settings.InteriorCacheWeight);
+				if (auto _tt = Util::HoverTooltipWrapper()) {
+					ImGui::Text("%s", T(TKEY("interior_cache_weight_tooltip"), "How much remembered light can replace the environment on an off-screen miss. Reduce this if bright objects leave a glow after moving."));
+				}
+			}
 			ImGui::SliderFloat(T(TKEY("interior_fallback_weight"), "Interior Environment Fallback"), &settings.InteriorFallbackWeight, 0.0f, 1.5f, "%.2f");
 			if (auto _tt = Util::HoverTooltipWrapper()) {
 				ImGui::Text("%s", T(TKEY("interior_fallback_weight_tooltip"), "Weight for interior Dynamic Cubemap / ambient fallback when rays exit the screen in interior cells."));
@@ -822,6 +836,14 @@ void RadianceCascadesGI::DrawDebugSection()
 	ImGui::Text(T(TKEY("debug_world_proxy"), "Dynamic LOD World Proxy: %s (%u primitives)"),
 		worldProxyActiveThisFrame ? T(TKEY("active"), "Active") : T(TKEY("inactive"), "Inactive"),
 		worldProxyCountThisFrame);
+	if (settings.EnableInteriorCache) {
+		if (!captureInteriorCS || !interiorEnvironmentCS || !mergeInteriorCS || interiorAllocationFailed)
+			ImGui::TextUnformatted(T(TKEY("debug_interior_fallback"), "Interior cache unavailable. Using the environment fallback."));
+		else if (interiorCacheActiveThisFrame)
+			ImGui::Text(T(TKEY("debug_interior_active"), "Interior cache active, %u spatial cascades"), settings.NearFieldCascades);
+		else
+			ImGui::TextUnformatted(T(TKEY("debug_interior_idle"), "Interior cache inactive"));
+	}
 	if (gridActiveThisFrame)
 		ImGui::Text(T(TKEY("debug_proxy_tiles"), "%u of %u proxy tiles exceed the %u-object limit"),
 			gridOverflowTiles, RCGI::ProxyGrid::kTiles, RCGI::ProxyGrid::kCapacity);
@@ -841,7 +863,7 @@ void RadianceCascadesGI::DrawDebugSection()
 
 	if (ImGui::TreeNode(T(TKEY("debug_merged_view"), "Inspect merged cascade"))) {
 		debugViewDrawnFrame.store(globals::state->frameCount, std::memory_order_relaxed);
-		const int maxCascade = std::max(0, static_cast<int>(settings.CascadeCount) - 1);
+		const int maxCascade = std::max(0, static_cast<int>(interiorCacheActiveThisFrame ? settings.NearFieldCascades : settings.CascadeCount) - 1);
 		debugCascadeIndex = std::clamp(debugCascadeIndex, 0, maxCascade);
 		ImGui::SliderInt(T(TKEY("debug_inspect_cascade"), "Inspect Cascade Level"), &debugCascadeIndex, 0, maxCascade, "%d", ImGuiSliderFlags_AlwaysClamp);
 		if (texDebugCascade && texDebugCascade->srv)
@@ -878,6 +900,7 @@ void RadianceCascadesGI::LoadSettings(json& o_json)
 	ClampFloatSetting(settings.SkylightingWeight, 0.0f, 1.5f, defaults.SkylightingWeight);
 	ClampFloatSetting(settings.WorldProxyWeight, 0.0f, 2.0f, defaults.WorldProxyWeight);
 	ClampFloatSetting(settings.SkyRadianceWeight, 0.0f, 2.0f, defaults.SkyRadianceWeight);
+	ClampFloatSetting(settings.InteriorCacheWeight, 0.0f, 1.0f, defaults.InteriorCacheWeight);
 	ClampFloatSetting(settings.InteriorFallbackWeight, 0.0f, 1.5f, defaults.InteriorFallbackWeight);
 	ClampFloatSetting(settings.GIStrength, 0.0f, 4.0f, defaults.GIStrength);
 	ClampFloatSetting(settings.GISaturation, 0.0f, 2.0f, defaults.GISaturation);
@@ -1060,6 +1083,36 @@ void RadianceCascadesGI::UpdateDebugAtlas(bool a_visible)
 	}
 }
 
+bool RadianceCascadesGI::EnsureInteriorCache()
+{
+	if (!captureInteriorCS || !interiorEnvironmentCS || !mergeInteriorCS || interiorAllocationFailed)
+		return false;
+	if (interiorSurfaces && interiorEnvironment)
+		return true;
+
+	try {
+		// Mirrors InteriorSurface.hlsli. At most three screen-space levels.
+		constexpr uint32_t cells = 64u * 64u * 32u;
+		constexpr uint32_t width = kBaseAngularRes << 2u;
+		using Surface = std::array<uint32_t, 8>;
+		auto surfaces = eastl::make_unique<StructuredBuffer>(StructuredBufferDesc<Surface>(cells, true, false), cells, "RadianceCascadesGI::InteriorSurfaces");
+		auto environment = eastl::make_unique<StructuredBuffer>(StructuredBufferDesc<float4>(width * width, true, false), width * width, "RadianceCascadesGI::InteriorEnvironment");
+		surfaces->CreateSRV();
+		surfaces->CreateUAV();
+		environment->CreateSRV();
+		environment->CreateUAV();
+		interiorSurfaces = std::move(surfaces);
+		interiorEnvironment = std::move(environment);
+		queuedResetHistory = true;
+		logger::info("[RadianceCascadesGI] Interior cache ready ({} world cells)", cells);
+		return true;
+	} catch (...) {
+		interiorAllocationFailed = true;
+		logger::warn("[RadianceCascadesGI] Interior cache allocation failed, using the full environment path");
+		return false;
+	}
+}
+
 bool RadianceCascadesGI::EnsureWorkingTextures(uint32_t a_fullW, uint32_t a_fullH)
 {
 	if (a_fullW == 0u || a_fullH == 0u)
@@ -1191,6 +1244,10 @@ bool RadianceCascadesGI::EnsureWorkingTextures(uint32_t a_fullW, uint32_t a_full
 
 void RadianceCascadesGI::ReleaseWorkingTextures()
 {
+	interiorSurfaces = nullptr;
+	interiorEnvironment = nullptr;
+	interiorCacheActiveThisFrame = false;
+	interiorAllocationFailed = false;
 	texRadiancePyramid = nullptr;
 	for (auto& uav : uavRadiancePyramid)
 		uav = nullptr;
@@ -1287,6 +1344,10 @@ void RadianceCascadesGI::ClearShaderCache()
 	queuedResetHistory = true;
 	outputReady = false;
 	prepareRadianceCS = nullptr;
+	captureInteriorCS = nullptr;
+	interiorEnvironmentCS = nullptr;
+	mergeInteriorCS = nullptr;
+	interiorAllocationFailed = false;
 	traceCascadeCS = nullptr;
 	mergeCascadeCS = nullptr;
 	reduceCascadeCS = nullptr;
@@ -1324,6 +1385,9 @@ void RadianceCascadesGI::CompileComputeShaders()
 	};
 
 	compile(L"Data\\Shaders\\RadianceCascadesGI\\PrepareRadiance.cs.hlsl", {}, prepareRadianceCS);
+	compile(L"Data\\Shaders\\RadianceCascadesGI\\CaptureInterior.cs.hlsl", {}, captureInteriorCS);
+	compile(L"Data\\Shaders\\RadianceCascadesGI\\InteriorEnvironment.cs.hlsl", traceDefines, interiorEnvironmentCS);
+	compile(L"Data\\Shaders\\RadianceCascadesGI\\MergeInterior.cs.hlsl", {}, mergeInteriorCS);
 	compile(L"Data\\Shaders\\RadianceCascadesGI\\TraceCascade.cs.hlsl", traceDefines, traceCascadeCS);
 	compile(L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl", {}, mergeCascadeCS);
 	compile(L"Data\\Shaders\\RadianceCascadesGI\\ReduceCascade.cs.hlsl", {}, reduceCascadeCS);
@@ -1657,6 +1721,7 @@ GIOutputs RadianceCascadesGI::GetGIOutputs() const
 void RadianceCascadesGI::DrawRadianceCascades()
 {
 	outputReady = false;
+	interiorCacheActiveThisFrame = false;
 	dx12ActiveThisFrame = false;
 
 	auto* imageSpaceManager = globals::game::imageSpaceManager;
@@ -1736,6 +1801,23 @@ void RadianceCascadesGI::DrawRadianceCascades()
 	const uint32_t hizMips = hiZReady ? globals::hiZPyramid->GetMipCount() : 1u;
 	const bool runPostPass = settings.EnableBilateralFilter || settings.TemporalBlend > 1e-3f;
 	const auto& scene = WeatherContext::Get();
+	const auto normalRoughness = rts[NORMALROUGHNESS];
+	const auto motionVectors = rts[RE::RENDER_TARGET::kMOTION_VECTOR];
+	const bool lightning = WeatherContext::LightningActive();
+	if (!settings.EnableInteriorCache) {
+		interiorSurfaces = nullptr;
+		interiorEnvironment = nullptr;
+		interiorAllocationFailed = false;
+	}
+	// HideSky alone is not a room identity. The compact path is only valid
+	// if the reference far intervals would have no exterior geometry or sky.
+	interiorCacheActiveThisFrame = settings.EnableInteriorCache && settings.InteriorCacheWeight > 0.0f &&
+	                               settings.GIStrength > 0.0f && scene.interiorCell && scene.cell != 0u &&
+	                               (shared.InInterior || shared.HideSky) && !lightning &&
+	                               normalRoughness.SRV && motionVectors.SRV && EnsureInteriorCache();
+	const auto& eye = globals::game::frameBufferCached.GetCameraPosAdjust();
+	const auto& prevEye = globals::game::frameBufferCached.GetCameraPreviousPosAdjust();
+	const bool cameraCut = interiorCacheActiveThisFrame && RCGI::InteriorCameraCut(eye.x - prevEye.x, eye.y - prevEye.y, eye.z - prevEye.z);
 	// Scene Manager can call LoadSettings every frame of a weather blend. Only
 	// reset for changes that invalidate the signal, leaving visual fades continuous.
 	const RCGI::HistoryKey key{
@@ -1757,10 +1839,12 @@ void RadianceCascadesGI::DrawRadianceCascades()
 		.interval = settings.BaseIntervalLength,
 		.thickness = settings.Thickness,
 		.bias = settings.NormalBias,
-		.bounce = settings.MultiBounce
+		.bounce = settings.MultiBounce,
+		.interiorCache = interiorCacheActiveThisFrame,
+		.interiorCubemap = interiorCacheActiveThisFrame && dynCubeReady
 	};
-	const bool discontinuity = history.Advance(frame, key, WeatherContext::LightningActive());
-	const bool resetHistory = queuedResetHistory.exchange(false) || discontinuity || globals::state->ShouldResetHistory();
+	const bool discontinuity = history.Advance(frame, key, lightning);
+	const bool resetHistory = queuedResetHistory.exchange(false) || discontinuity || cameraCut || globals::state->ShouldResetHistory();
 
 	RadianceCascadesCB cbData{};
 	cbData.PrevViewProjUnjittered = globals::game::frameBufferCached.GetCameraPreviousViewProjUnjittered();
@@ -1797,6 +1881,10 @@ void RadianceCascadesGI::DrawRadianceCascades()
 	cbData.BilateralDepthSigma = settings.BilateralDepthSigma;
 	cbData.BilateralNormalPower = settings.BilateralNormalPower;
 	cbData.InteriorFallbackWeight = settings.InteriorFallbackWeight;
+	if (interiorCacheActiveThisFrame) {
+		cbData.InteriorCacheWeight = settings.InteriorCacheWeight;
+		cbData.InteriorTimeMS = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+	}
 	cbData.EnableSpecularGI = settings.EnableSpecularGI ? 1u : 0u;
 	cbData.EnableSkylighting = skylightingReady ? 1u : 0u;
 	cbData.EnablePhysicalSky = physSkyReady ? 1u : 0u;
@@ -1813,8 +1901,6 @@ void RadianceCascadesGI::DrawRadianceCascades()
 	cbData.MaxHistoryFrames = std::clamp(1.0f / std::max(1.0f - settings.TemporalBlend, 0.05f), 1.0f, 20.0f);
 	cbData.WriteResolveHistory = runPostPass ? 0u : 1u;
 
-	auto normalRoughness = rts[NORMALROUGHNESS];
-	auto motionVectors = rts[RE::RENDER_TARGET::kMOTION_VECTOR];
 	auto albedo = rts[ALBEDO];
 	if (!motionVectors.SRV)
 		cbData.ResetHistory = 1u;
@@ -1896,6 +1982,28 @@ void RadianceCascadesGI::DrawRadianceCascades()
 		globals::profiler->EndPass();
 	}
 
+	if (interiorCacheActiveThisFrame) {
+		TracyD3D11Zone(globals::state->tracyCtx, "RadianceCascadesGI - Capture Interior");
+		globals::profiler->BeginPass("RadianceCascadesGI::Capture Interior");
+		ID3D11ShaderResourceView* inputs[] = { mainTarget.SRV, depthSRV, normalRoughness.SRV, motionVectors.SRV };
+		auto* surfaces = interiorSurfaces->UAV();
+		context->CSSetShaderResources(0, 4, inputs);
+		context->CSSetUnorderedAccessViews(0, 1, &surfaces, nullptr);
+		context->CSSetShader(captureInteriorCS.get(), nullptr, 0);
+		context->Dispatch(16, 16, 8);  // 4x4x4 threads per group cover the entire 64x64x32 volume.
+		resetViews();
+
+		auto* cube = dynCubeReady ? dynamicCubemaps.envTexture->srv.get() : nullptr;
+		auto* environment = interiorEnvironment->UAV();
+		context->CSSetShaderResources(18, 1, &cube);
+		context->CSSetUnorderedAccessViews(0, 1, &environment, nullptr);
+		context->CSSetShader(interiorEnvironmentCS.get(), nullptr, 0);
+		const uint32_t width = kBaseAngularRes << (nearCascades - 1u);
+		context->Dispatch(width, width, 1);
+		resetViews();
+		globals::profiler->EndPass();
+	}
+
 	// Pass 2 & 3: Trace cascades far-to-near (C-1 -> 0) and merge into interval-preserving merged atlas.
 	{
 		TracyD3D11Zone(globals::state->tracyCtx, "RadianceCascadesGI - Trace & Merge Cascades");
@@ -1924,11 +2032,12 @@ void RadianceCascadesGI::DrawRadianceCascades()
 			"RadianceCascadesGI::Merge C5"
 		};
 
-		const uint32_t inspectedCascade = static_cast<uint32_t>(std::clamp(debugCascadeIndex, 0, static_cast<int>(cascadeCount) - 1));
+		const uint32_t spatialCount = interiorCacheActiveThisFrame ? nearCascades : cascadeCount;
+		const uint32_t inspectedCascade = static_cast<uint32_t>(std::clamp(debugCascadeIndex, 0, static_cast<int>(spatialCount) - 1));
 		UpdateDebugAtlas((frame - debugViewDrawnFrame.load(std::memory_order_relaxed)) <= 2u);
 		ID3D11ShaderResourceView* vrsMaskSRV = vrsTraceCompiled ? globals::features::adaptiveVRS.GetShadingRateSRV() : nullptr;
 
-		for (int c = static_cast<int>(cascadeCount) - 1; c >= 0; --c) {
+		for (int c = static_cast<int>(spatialCount) - 1; c >= 0; --c) {
 			const uint32_t cascadeIdx = static_cast<uint32_t>(c);
 			const CascadeDims currDims = ComputeCascadeDims(cascadeIdx, activeW, activeH);
 			const CascadeDims nextDims = (cascadeIdx + 1u < cascadeCount) ?
@@ -2020,7 +2129,22 @@ void RadianceCascadesGI::DrawRadianceCascades()
 				globals::profiler->EndPass();
 			}
 
-			if (!isOutermost) {
+			if (interiorCacheActiveThisFrame && cascadeIdx + 1u == nearCascades) {
+				// DX11 and DX12 both return an unclosed near interval here.
+				// Replace all empty spatial levels with one directional lookup.
+				globals::profiler->BeginPass("RadianceCascadesGI::Merge Interior");
+				ID3D11ShaderResourceView* inputs[] = {
+					texCascadeTrace->srv.get(), texProbeDepth[depthWriteIdx]->srv.get(), normalRoughness.SRV,
+					depthSRV, interiorSurfaces->SRV(), interiorEnvironment->SRV()
+				};
+				auto* output = merged->uav.get();
+				context->CSSetShaderResources(0, 6, inputs);
+				context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
+				context->CSSetShader(mergeInteriorCS.get(), nullptr, 0);
+				context->Dispatch((currDims.atlasW + 7u) / 8u, (currDims.atlasH + 7u) / 8u, 1u);
+				resetViews();
+				globals::profiler->EndPass();
+			} else if (!isOutermost) {
 				if (useReducedMerge) {
 					// Read the complete far level before overwriting it with the next merged level.
 					globals::profiler->BeginPass(reduceNames[cascadeIdx]);

@@ -7,7 +7,7 @@
 //   - Wave-uniform coarse Hi-Z empty-space lockstep skipping
 //   - Exact jittered CameraViewProjInverse / CameraProj depth reconstruction & screen-space projection
 
-// Mirrors RadianceCascadesGI::RadianceCascadesCB in src/Features/RadianceCascadesGI.h (320 bytes).
+// Mirrors RadianceCascadesGI::RadianceCascadesCB in src/Features/RadianceCascadesGI.h (336 bytes).
 cbuffer RadianceCascadesCB : register(b1)
 {
 	row_major float4x4 PrevViewProjUnjittered;
@@ -78,6 +78,10 @@ cbuffer RadianceCascadesCB : register(b1)
 	float MaxHistoryFrames;
 	uint WriteResolveHistory;
 	uint UseProxyGrid;
+
+	float InteriorCacheWeight;
+	uint InteriorTimeMS;
+	uint2 InteriorPadding;
 };
 
 // Mirrors SharedDataCB::CameraData (offset 33 * 16 = 528 bytes) in src/SharedData.h.
