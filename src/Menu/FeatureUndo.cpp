@@ -13,10 +13,7 @@ namespace FeatureUndo
 		target.capture = [feature]() -> UndoHistory::SnapshotPtr {
 			if (!feature->loaded)
 				return nullptr;
-			SceneSettingsManager::SceneLayerGuard sceneLayerGuard;
-			nlohmann::json values;
-			feature->SaveSettings(values);
-			return UndoHistory::Capture(std::move(values));
+			return UndoHistory::Capture(SceneSettingsManager::ReadFeatureBaseline(*feature));
 		};
 		target.restore = [feature](const UndoHistory::Snapshot& snapshot) {
 			SceneSettingsManager::SceneLayerGuard sceneLayerGuard;

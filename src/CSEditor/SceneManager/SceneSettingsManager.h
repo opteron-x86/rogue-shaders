@@ -306,8 +306,10 @@ public:
 	/// Whether any applied value of the feature differs from its base, i.e. a layer is visibly overriding it.
 	bool IsFeatureOverridingBase(const std::string& featureShortName) const;
 
-	/// RAII suspend of the scene layer. Anything reading or writing a feature's *base* settings must
-	/// hold one, otherwise it captures an overridden value as if it were the user's choice.
+	/// Serialize a fresh baseline for inspection or undo without disturbing active transitions.
+	static json ReadFeatureBaseline(Feature& feature);
+
+	/// Suspend the scene layer while replacing live base settings. For read-only captures use ReadFeatureBaseline.
 	class SceneLayerGuard
 	{
 	public:
@@ -1346,6 +1348,7 @@ private:
 	json GetBaselineValue(const SettingAddress& address);
 	/// Feature settings with the live scene layer folded back out, cached until invalidated.
 	const json* GetFeatureBaseSnapshot(const std::string& featureShortName);
+	bool RestoreBaselineInCopy(const std::string& featureShortName, json& snapshot) const;
 	/** @brief Captures a baseline for each address that has none yet. */
 	void EnsureBaselines(std::span<const SettingAddress> addresses);
 	/** @brief Drops a feature's cached base snapshot; an empty name drops every feature's. */

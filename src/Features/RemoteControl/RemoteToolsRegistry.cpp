@@ -227,9 +227,8 @@ namespace
 				auto* feature = Feature::FindFeatureByShortName(shortName);
 				if (!feature)
 					return json{ { "error", "feature not found or not loaded" }, { "shortName", shortName } };
-				std::optional<SceneSettingsManager::SceneLayerGuard> sceneLayerGuard;
 				if (!effective)
-					sceneLayerGuard.emplace();
+					return SceneSettingsManager::ReadFeatureBaseline(*feature);
 				json blob;
 				feature->SaveSettings(blob);
 				return blob;

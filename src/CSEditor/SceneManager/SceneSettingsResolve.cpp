@@ -1013,22 +1013,43 @@ const json* SceneSettingsManager::GetFeatureBaseSnapshot(const std::string& feat
 	if (!feature || !TrySaveFeatureSettings(*feature, "snapshot settings", snapshot))
 		return nullptr;
 
-	// SaveSettings reports the live scene layer, so fold the applied addresses back to their baselines.
+	RestoreBaselineInCopy(featureShortName, snapshot);
+	return &featureBaseSnapshots.emplace(featureShortName, std::move(snapshot)).first->second;
+}
+
+json SceneSettingsManager::ReadFeatureBaseline(Feature& feature)
+{
+	// The resolver's snapshot may predate edits to unrelated settings. Start
+	// with a fresh serialization and restore only fields driven by the scene.
+	json snapshot;
+	feature.SaveSettings(snapshot);
+	if (auto* manager = GetSingleton(); manager && !manager->RestoreBaselineInCopy(feature.GetShortName(), snapshot)) {
+		// A feature may serialize different fields depending on its mode.
+		// Preserve the old read/edit/write contract for incomplete documents.
+		SceneLayerGuard suspend;
+		snapshot = nullptr;
+		feature.SaveSettings(snapshot);
+	}
+	return snapshot;
+}
+
+bool SceneSettingsManager::RestoreBaselineInCopy(const std::string& featureShortName, json& snapshot) const
+{
+	bool complete = true;
 	for (auto appliedIt = appliedSettings.lower_bound({ featureShortName, {}, {} });
 		appliedIt != appliedSettings.end() && appliedIt->first.featureShortName == featureShortName;
 		++appliedIt) {
 		const auto& address = appliedIt->first;
 		auto baselineIt = baselineSettings.find(address);
-		if (baselineIt == baselineSettings.end())
-			continue;
 		auto* setting = FindAllowedCatalogSetting(
 			address.featureShortName, address.settingPath, address.settingKey);
 		auto* value = setting ? GetCatalogSerializedValue(snapshot, *setting) : nullptr;
-		if (value && IsCompatibleSceneSettingValue(*value, baselineIt->second))
+		if (value && baselineIt != baselineSettings.end() && IsCompatibleSceneSettingValue(*value, baselineIt->second))
 			*value = baselineIt->second;
+		else
+			complete = false;
 	}
-
-	return &featureBaseSnapshots.emplace(featureShortName, std::move(snapshot)).first->second;
+	return complete;
 }
 
 void SceneSettingsManager::EnsureBaselines(std::span<const SettingAddress> addresses)

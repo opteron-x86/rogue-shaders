@@ -832,9 +832,7 @@ void State::CheckFeatureSettingsChanged(Feature* feature)
 	json saved = base != featureBases.end() ? base->second : json::object();
 	if (edits != userFeatureEdits.end())
 		Util::Settings::MergeSettings(saved, edits->second);
-	SceneSettingsManager::SceneLayerGuard sceneLayerGuard;
-	json current;
-	feature->SaveSettings(current);
+	const auto current = SceneSettingsManager::ReadFeatureBaseline(*feature);
 	if (DiffFromBase(current, saved).empty())
 		changedFeatures.erase(name);
 	else
@@ -1089,15 +1087,13 @@ void State::ReapplySettingsLayers()
 std::vector<Feature*> State::FindEditsUnderPack(const std::string& packId)
 {
 	std::vector<Feature*> features;
-	SceneSettingsManager::SceneLayerGuard sceneLayerGuard;
 	for (auto* feature : Feature::GetFeatureList()) {
 		if (!feature->loaded || !feature->UsesMainSettings())
 			continue;
 		const auto packData = GetPackFeatureData(packId, feature->GetShortName());
 		if (packData.empty())
 			continue;
-		json current;
-		feature->SaveSettings(current);
+		const auto current = SceneSettingsManager::ReadFeatureBaseline(*feature);
 		if (SharesSettings(DiffFromFeatureBase(feature->GetName(), current), packData))
 			features.push_back(feature);
 	}
@@ -1135,9 +1131,7 @@ bool State::HasEditsUnderBaselines(Feature* feature)
 	if (feature->loaded && feature->UsesMainSettings()) {
 		const auto packData = GetPackFeatureData({}, feature->GetShortName());
 		if (!packData.empty()) {
-			SceneSettingsManager::SceneLayerGuard sceneLayerGuard;
-			json current;
-			feature->SaveSettings(current);
+			const auto current = SceneSettingsManager::ReadFeatureBaseline(*feature);
 			shared = SharesSettings(DiffFromFeatureBase(name, current), packData);
 		}
 	}
@@ -1166,9 +1160,7 @@ bool State::HasUserEdits(Feature* feature)
 	bool edited = false;
 	if (feature->loaded && feature->UsesMainSettings()) {
 		if (const auto* base = GetFeatureBase(name)) {
-			SceneSettingsManager::SceneLayerGuard sceneLayerGuard;
-			json current;
-			feature->SaveSettings(current);
+			const auto current = SceneSettingsManager::ReadFeatureBaseline(*feature);
 			edited = !DiffFromBase(current, *base).empty();
 		}
 	}
@@ -1183,9 +1175,7 @@ json State::GetUserEdits(Feature* feature)
 	const auto* base = GetFeatureBase(feature->GetName());
 	if (!base)
 		return json::object();
-	SceneSettingsManager::SceneLayerGuard sceneLayerGuard;
-	json current;
-	feature->SaveSettings(current);
+	const auto current = SceneSettingsManager::ReadFeatureBaseline(*feature);
 	return DiffFromBase(current, *base);
 }
 
@@ -1194,10 +1184,6 @@ void State::PrimeUserEdits()
 	const auto stale = [this](Feature* feature) {
 		return feature->loaded && feature->UsesMainSettings() && !userEdits.contains(feature->GetName());
 	};
-	if (std::ranges::none_of(Feature::GetFeatureList(), stale))
-		return;
-	// One suspension for the lot; the guards HasUserEdits takes inside it only nest
-	SceneSettingsManager::SceneLayerGuard sceneLayerGuard;
 	for (auto* feature : Feature::GetFeatureList()) {
 		if (stale(feature))
 			HasUserEdits(feature);
