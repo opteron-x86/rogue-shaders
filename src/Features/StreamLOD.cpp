@@ -3,6 +3,7 @@
 #include "Features/RemoteControl/DevFlags.h"
 #include "Menu.h"
 #include "Utils/DebugSection.h"
+#include "Utils/UI.h"
 
 #include <algorithm>
 #include <bit>
@@ -1183,11 +1184,11 @@ void StreamLOD::DrawSettings()
 		const auto resolved = streamlod::ResolveConcretePreset(preset, vramBytes);
 		ImGui::SameLine();
 		if (preset == streamlod::QualityPreset::Auto) {
-			ImGui::TextDisabled("|  Preset: %.*s (Auto)",
+			ImGui::TextDisabled(T(TKEY("quality_preset_status_auto"), "|  Preset: %.*s (Auto)"),
 				static_cast<int>(streamlod::QualityPresetDisplayName(resolved).size()),
 				streamlod::QualityPresetDisplayName(resolved).data());
 		} else {
-			ImGui::TextDisabled("|  Preset: %.*s",
+			ImGui::TextDisabled(T(TKEY("quality_preset_status"), "|  Preset: %.*s"),
 				static_cast<int>(streamlod::QualityPresetDisplayName(preset).size()),
 				streamlod::QualityPresetDisplayName(preset).data());
 		}
@@ -1271,7 +1272,7 @@ void StreamLOD::DrawGeneralTab()
 		const float frac = std::clamp(static_cast<float>(usedGiB / std::max(budgetGiB, 0.01)), 0.0f, 1.0f);
 
 		if (!gpuVramInfo_.adapterName.empty()) {
-			ImGui::TextDisabled("%s (%.1f GB VRAM | Recommended: %.*s)",
+			ImGui::TextDisabled(T(TKEY("quality_preset_gpu_recommendation"), "%s (%.1f GB VRAM | Recommended: %.*s)"),
 				gpuVramInfo_.adapterName.c_str(),
 				totalGiB,
 				static_cast<int>(streamlod::QualityPresetDisplayName(rec).size()),
@@ -1334,15 +1335,17 @@ void StreamLOD::DrawGeneralTab()
 		const float pct = adaptiveOut_.qualityScale * 100.0f;
 		const ImVec4 col = (pct >= 90.0f) ? theme.StatusPalette.SuccessColor : ((pct >= 55.0f) ? theme.StatusPalette.Warning : theme.StatusPalette.Error);
 		if (adaptiveOut_.cpuBoundGuarded) {
-			ImGui::TextColored(theme.StatusPalette.SuccessColor, "Adaptive Scale: %.0f%% (CPU-bound guard active — LOD unchanged)", pct);
+			ImGui::TextColored(theme.StatusPalette.SuccessColor, T(TKEY("adaptive_scale_cpu_bound"),
+				"Adaptive Scale: %.0f%% (CPU-bound guard active — LOD unchanged)"), pct);
 		} else if (pct < 99.5f) {
-			ImGui::TextColored(col, "Adaptive Scale: %.0f%% (Objects %.0f%% | 3D Trees %.0f%% | Clutter +%.1f px | Landmarks Protected)",
+			ImGui::TextColored(col, T(TKEY("adaptive_scale_reduced"),
+				"Adaptive Scale: %.0f%% (Objects %.0f%% | 3D Trees %.0f%% | Clutter +%.1f px | Landmarks Protected)"),
 				pct,
 				adaptiveOut_.staticMidDistScale * 100.0f,
 				adaptiveOut_.tree3DMaxDistScale * 100.0f,
 				adaptiveOut_.staticMinPixelAdd);
 		} else {
-			ImGui::TextColored(col, "Adaptive Scale: 100%% (Full configured quality)");
+			ImGui::TextColored(col, T(TKEY("adaptive_scale_full"), "Adaptive Scale: 100%% (Full configured quality)"));
 		}
 	}
 
@@ -2018,7 +2021,8 @@ void StreamLOD::DrawWorldAndEffectsTab()
 			const char* monthLabel = (curMonth >= 0 && curMonth < 12) ? kMonthNames[curMonth] : "Unknown";
 
 			if (bundleSnap->seasonRulesLoaded > 0u) {
-				ImGui::TextDisabled("Active LOD: %s | %u swaps from %u file(s) (%zu terrain, %zu objects, %zu trees)%s",
+				ImGui::TextDisabled(T(TKEY("season_active_swaps"),
+					"Active LOD: %s | %u swaps from %u file(s) (%zu terrain, %zu objects, %zu trees)%s"),
 					std::string(streamlod::SeasonDisplayName(activeSeason_)).c_str(),
 					bundleSnap->seasonRulesLoaded,
 					bundleSnap->seasonRuleFiles,
@@ -2027,13 +2031,14 @@ void StreamLOD::DrawWorldAndEffectsTab()
 					bundleSnap->seasonStats.treeRules,
 					bundleSnap->seasonHasSnowPlugin ? " + SnowOverSkyrim" : "");
 			} else {
-				ImGui::TextDisabled("No seasonal swap INIs found in Data\\Seasons\\ (launch once with Seasons of Skyrim SKSE to generate MainFormSwap_WIN.ini).");
+				ImGui::TextDisabled("%s", T(TKEY("season_no_swap_files"),
+					"No seasonal swap INIs found in Data\\Seasons\\ (launch once with Seasons of Skyrim SKSE to generate MainFormSwap_WIN.ini)."));
 			}
 			if (settings.SeasonOverride != 0u) {
 				ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.85f, 0.35f, 1.0f));
-				ImGui::TextWrapped(
+				ImGui::TextWrapped(T(TKEY("season_manual_override_hint"),
 					"Manual override affects Dynamic LOD only. Active cells follow Skyrim's live season (%s, month: %s). "
-					"Switch Season Selection to Auto to match active cells, or change the in-game month / po3_SeasonsOfSkyrim.ini Season Type and re-enter the exterior.",
+					"Switch Season Selection to Auto to match active cells, or change the in-game month / po3_SeasonsOfSkyrim.ini Season Type and re-enter the exterior."),
 					std::string(streamlod::SeasonDisplayName(autoSeason)).c_str(),
 					monthLabel);
 				ImGui::PopStyleColor();
@@ -2059,7 +2064,8 @@ void StreamLOD::DrawWorldAndEffectsTab()
 					modeDesc = "Calendar";
 					break;
 				}
-				ImGui::TextDisabled("Skyrim Calendar: %s -> %s | po3_SeasonsOfSkyrim.ini: Season Type = %d (%s)",
+				ImGui::TextDisabled(T(TKEY("season_calendar_status"),
+					"Skyrim Calendar: %s -> %s | po3_SeasonsOfSkyrim.ini: Season Type = %d (%s)"),
 					monthLabel,
 					std::string(streamlod::SeasonDisplayName(autoSeason)).c_str(),
 					bundleSnap->seasonConfigType,
@@ -2166,7 +2172,7 @@ void StreamLOD::DrawCacheAndStatsTab()
 	const bool worldScanning = scanInProgress_.load(std::memory_order_acquire);
 	const bool clearing = cacheClearInProgress_.load(std::memory_order_acquire);
 	ImGui::BeginDisabled(worldScanning || clearing);
-	if (ImGui::Button(T(TKEY("rescan_plugins"), "Rescan Load Order"))) {
+	if (Util::Button(T(TKEY("rescan_plugins"), "Rescan Load Order"))) {
 		StartAsyncWorldDiscovery(true);
 	}
 	ImGui::EndDisabled();
@@ -2188,16 +2194,16 @@ void StreamLOD::DrawCacheAndStatsTab()
 		std::snprintf(progBuf, sizeof(progBuf), "Worldspace Resident: %u / %u (%.0f%%)", readyUnits, totalUnits, pct * 100.0f);
 		ImGui::ProgressBar(pct, ImVec2(-1.0f, 0.0f), progBuf);
 	} else {
-		ImGui::TextDisabled("Enter an exterior worldspace to stream and pre-warm LOD assets.");
+		ImGui::TextDisabled("%s", T(TKEY("cache_enter_exterior"), "Enter an exterior worldspace to stream and pre-warm LOD assets."));
 	}
 
 	ImGui::Spacing();
 	ImGui::SeparatorText(T(TKEY("cache_manager"), "Disk Cache Manager"));
 
-	ImGui::TextDisabled("Location: %s", streamlod::PathToUtf8(streamlod::host::GetStreamLODCacheDir()).c_str());
+	ImGui::TextDisabled(T(TKEY("cache_location"), "Location: %s"), streamlod::PathToUtf8(streamlod::host::GetStreamLODCacheDir()).c_str());
 
 	int cacheMaxGb = static_cast<int>(std::min(settings.CacheMaxSizeGB, 32u));
-	const char* cacheMaxFmt = (cacheMaxGb == 0) ? "Unlimited" : "%d GB";
+	const char* cacheMaxFmt = (cacheMaxGb == 0) ? T(TKEY("cache_unlimited"), "Unlimited") : "%d GB";
 	if (ImGui::SliderInt(T(TKEY("cache_max_gb"), "Auto Disk Cache Limit (0 = Unlimited)"), &cacheMaxGb, 0, 32, cacheMaxFmt)) {
 		settings.CacheMaxSizeGB = static_cast<uint32_t>(std::clamp(cacheMaxGb, 0, 32));
 	}
@@ -2209,12 +2215,12 @@ void StreamLOD::DrawCacheAndStatsTab()
 	const bool scanning = cacheScanInProgress_.load(std::memory_order_acquire);
 	const bool cacheBusy = scanning || clearing;
 	ImGui::BeginDisabled(cacheBusy);
-	if (ImGui::Button(clearing ? "Working..." : (scanning ? "Scanning..." : "Refresh Cache Sizes"))) {
+	if (Util::Button(clearing ? T(TKEY("cache_working"), "Working...") : (scanning ? T(TKEY("cache_scanning"), "Scanning...") : T(TKEY("cache_refresh"), "Refresh Cache Sizes")))) {
 		StartAsyncCacheInventoryScan();
 	}
 	if (settings.CacheMaxSizeGB > 0u) {
 		ImGui::SameLine();
-		if (ImGui::Button(T(TKEY("prune_cache_now"), "Prune Old Files Now"))) {
+		if (Util::Button(T(TKEY("prune_cache_now"), "Prune Old Files Now"))) {
 			const uint64_t capBytes = static_cast<uint64_t>(settings.CacheMaxSizeGB) * 1024ull * 1024ull * 1024ull;
 			StartAsyncCachePrune(capBytes);
 		}
@@ -2237,10 +2243,10 @@ void StreamLOD::DrawCacheAndStatsTab()
 
 	if (ImGui::BeginTable("##StreamLODCacheTable", 4,
 			ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
-		ImGui::TableSetupColumn("Cache Bucket", ImGuiTableColumnFlags_WidthStretch);
-		ImGui::TableSetupColumn("Files", ImGuiTableColumnFlags_WidthFixed, filesColW);
-		ImGui::TableSetupColumn("Disk Size", ImGuiTableColumnFlags_WidthFixed, sizeColW);
-		ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthFixed, actionColW);
+		ImGui::TableSetupColumn(T(TKEY("cache_col_bucket"), "Cache Bucket"), ImGuiTableColumnFlags_WidthStretch);
+		ImGui::TableSetupColumn(T(TKEY("cache_col_files"), "Files"), ImGuiTableColumnFlags_WidthFixed, filesColW);
+		ImGui::TableSetupColumn(T(TKEY("cache_col_disk_size"), "Disk Size"), ImGuiTableColumnFlags_WidthFixed, sizeColW);
+		ImGui::TableSetupColumn(T(TKEY("cache_col_action"), "Action"), ImGuiTableColumnFlags_WidthFixed, actionColW);
 		ImGui::TableHeadersRow();
 
 		auto drawBucketRow = [&](const char* label, const streamlod::DiskCacheStats& st, const char* btnLabel, std::string_view key, bool extraDisable = false) {
@@ -2280,7 +2286,7 @@ void StreamLOD::DrawCacheAndStatsTab()
 
 		ImGui::TableNextRow();
 		ImGui::TableNextColumn();
-		ImGui::TextUnformatted("Total Cache");
+		ImGui::TextUnformatted(T(TKEY("cache_total"), "Total Cache"));
 		ImGui::TableNextColumn();
 		if (invReady) {
 			ImGui::Text("%llu", static_cast<unsigned long long>(inv.total.entryCount));
@@ -2296,11 +2302,11 @@ void StreamLOD::DrawCacheAndStatsTab()
 		ImGui::TableNextColumn();
 		ImGui::BeginDisabled(cacheBusy || worldScanning);
 		if (!confirmClearAllCache_) {
-			if (ImGui::SmallButton("Clear All")) {
+			if (ImGui::SmallButton(T(TKEY("cache_clear_all"), "Clear All"))) {
 				confirmClearAllCache_ = true;
 			}
 		} else {
-			if (ImGui::SmallButton("Confirm")) {
+			if (ImGui::SmallButton(T(TKEY("cache_confirm"), "Confirm"))) {
 				ClearCacheBucket("all");
 			}
 			ImGui::SameLine();
@@ -2376,14 +2382,14 @@ void StreamLOD::DrawCacheAndStatsTab()
 		// Terrain
 		ImGui::TableNextRow();
 		ImGui::TableNextColumn();
-		ImGui::TextUnformatted("Terrain");
+		ImGui::TextUnformatted(T(TKEY("tab_terrain"), "Terrain"));
 		ImGui::TableNextColumn();
 		ImGui::Text("%u", lastTerrainDraws_);
 		ImGui::TableNextColumn();
 		drawTimeCell(terrainGpuMs);
 		ImGui::TableNextColumn();
 		if (tStats.atlasReady) {
-			ImGui::Text("%u^2 (%u/%u sec) | Near %u/%u | Far %u/%u | Macro %u/%u (%upx)",
+			ImGui::Text(T(TKEY("diag_terrain_details"), "%u^2 (%u/%u sec) | Near %u/%u | Far %u/%u | Macro %u/%u (%upx)"),
 				tStats.clipmapGridSize,
 				tStats.lastSectorsDrawn,
 				tStats.lastSectorsDrawn + tStats.lastSectorsCulled,
@@ -2392,22 +2398,22 @@ void StreamLOD::DrawCacheAndStatsTab()
 				tStats.macroChunksBaked, tStats.macroChunksTotal,
 				tStats.macroAtlasResolution);
 		} else if (tStats.atlasBuilding) {
-			ImGui::TextDisabled("Building heightmap atlas...");
+			ImGui::TextDisabled("%s", T(TKEY("diag_terrain_building_atlas"), "Building heightmap atlas..."));
 		} else {
-			ImGui::TextDisabled("Inactive");
+			ImGui::TextDisabled("%s", T(TKEY("debug_inactive"), "Inactive"));
 		}
 
 		// Static Objects
 		ImGui::TableNextRow();
 		ImGui::TableNextColumn();
-		ImGui::TextUnformatted("Static Objects");
+		ImGui::TextUnformatted(T(TKEY("quick_objects"), "Static Objects"));
 		ImGui::TableNextColumn();
 		ImGui::Text("%u", lastStaticDraws_);
 		ImGui::TableNextColumn();
 		drawTimeCell(staticGpuMs);
 		ImGui::TableNextColumn();
 		const float staticMeshMb = static_cast<float>(sStats.megaVertBytesUsed + sStats.megaIdxBytesUsed) / (1024.0f * 1024.0f);
-		ImGui::Text("%u/%u models (%u subs) | %u vis | %uk tris | %.1f MB",
+		ImGui::Text(T(TKEY("diag_static_details"), "%u/%u models (%u subs) | %u vis | %uk tris | %.1f MB"),
 			sStats.residentModels,
 			sStats.totalWorldspaceVariants,
 			sStats.activeSubmeshes,
@@ -2418,13 +2424,13 @@ void StreamLOD::DrawCacheAndStatsTab()
 		// 3D Trees
 		ImGui::TableNextRow();
 		ImGui::TableNextColumn();
-		ImGui::TextUnformatted("3D Trees");
+		ImGui::TextUnformatted(T(TKEY("diag_trees_3d"), "3D Trees"));
 		ImGui::TableNextColumn();
 		ImGui::Text("%u", lastTree3DDraws_);
 		ImGui::TableNextColumn();
 		drawTimeCell(tree3DGpuMs);
 		ImGui::TableNextColumn();
-		ImGui::Text("%u/%u models (%u tex) | %u vis | %uk tris",
+		ImGui::Text(T(TKEY("diag_trees_3d_details"), "%u/%u models (%u tex) | %u vis | %uk tris"),
 			m3Stats.residentModels,
 			m3Stats.totalModelsQueued,
 			m3Stats.uniqueTexturesResident,
@@ -2434,13 +2440,13 @@ void StreamLOD::DrawCacheAndStatsTab()
 		// Tree Impostors
 		ImGui::TableNextRow();
 		ImGui::TableNextColumn();
-		ImGui::TextUnformatted("Tree Impostors");
+		ImGui::TextUnformatted(T(TKEY("diag_tree_impostors"), "Tree Impostors"));
 		ImGui::TableNextColumn();
 		ImGui::Text("%u", lastImpostorDraws_);
 		ImGui::TableNextColumn();
 		drawTimeCell(impostorGpuMs);
 		ImGui::TableNextColumn();
-		ImGui::Text("%u/%u slices (%ux%u, %u cached) | %u vis",
+		ImGui::Text(T(TKEY("diag_impostor_details"), "%u/%u slices (%ux%u, %u cached) | %u vis"),
 			bStats.residentSlices,
 			bStats.totalModelsQueued,
 			bStats.sheetResolution, bStats.sheetResolution,
@@ -2450,13 +2456,13 @@ void StreamLOD::DrawCacheAndStatsTab()
 		// Lights & Effects
 		ImGui::TableNextRow();
 		ImGui::TableNextColumn();
-		ImGui::TextUnformatted("Lights & Effects");
+		ImGui::TextUnformatted(T(TKEY("diag_lights_effects"), "Lights & Effects"));
 		ImGui::TableNextColumn();
 		ImGui::Text("%u", lastVfxDraws_ + lastLightDraws_);
 		ImGui::TableNextColumn();
 		drawTimeCell(dynamicGpuMs);
 		ImGui::TableNextColumn();
-		ImGui::Text("%u lights | %u/%u effect models (%u inst)",
+		ImGui::Text(T(TKEY("diag_lights_effects_details"), "%u lights | %u/%u effect models (%u inst)"),
 			lStats.totalLights,
 			vStats.residentModels,
 			vStats.totalModels,
@@ -2467,13 +2473,13 @@ void StreamLOD::DrawCacheAndStatsTab()
 			const auto gStats = distantGrassManager_.GetStats();
 			ImGui::TableNextRow();
 			ImGui::TableNextColumn();
-			ImGui::TextUnformatted("Grass (Exp.)");
+			ImGui::TextUnformatted(T(TKEY("diag_grass_experimental"), "Grass (Exp.)"));
 			ImGui::TableNextColumn();
 			ImGui::Text("%u", lastGrassDraws_);
 			ImGui::TableNextColumn();
 			drawTimeCell(grassGpuMs);
 			ImGui::TableNextColumn();
-			ImGui::Text("%u blades | %u/%u species | %s",
+			ImGui::Text(T(TKEY("diag_grass_details"), "%u blades | %u/%u species | %s"),
 				gStats.lastEmittedBlades,
 				gStats.speciesResident,
 				gStats.speciesTotal,
@@ -2483,7 +2489,7 @@ void StreamLOD::DrawCacheAndStatsTab()
 		// Total
 		ImGui::TableNextRow();
 		ImGui::TableNextColumn();
-		ImGui::TextUnformatted("Total Dynamic LOD");
+		ImGui::TextUnformatted(T(TKEY("diag_total"), "Total Dynamic LOD"));
 		ImGui::TableNextColumn();
 		ImGui::Text("%u", lastFrameDrawCalls_);
 		ImGui::TableNextColumn();
@@ -2491,7 +2497,7 @@ void StreamLOD::DrawCacheAndStatsTab()
 		ImGui::TableNextColumn();
 		if (anyGpuSample && lastFrameDrawCalls_ > 0u) {
 			const float usPerCall = (totalGpuMs / static_cast<float>(lastFrameDrawCalls_)) * 1000.0f;
-			ImGui::Text("%.1f us/draw", usPerCall);
+			ImGui::Text(T(TKEY("diag_time_per_draw"), "%.1f us/draw"), usPerCall);
 		} else {
 			ImGui::TextDisabled("-");
 		}
@@ -2503,17 +2509,17 @@ void StreamLOD::DrawCacheAndStatsTab()
 
 	if (ImGui::BeginTable("##StreamLODStatusTable", 2,
 			ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp)) {
-		ImGui::TableSetupColumn("Key", ImGuiTableColumnFlags_WidthFixed, 130.0f);
-		ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
+		ImGui::TableSetupColumn(T(TKEY("diag_col_key"), "Key"), ImGuiTableColumnFlags_WidthFixed, 130.0f);
+		ImGui::TableSetupColumn(T(TKEY("diag_col_value"), "Value"), ImGuiTableColumnFlags_WidthStretch);
 
 		ImGui::TableNextRow();
 		ImGui::TableNextColumn();
-		ImGui::TextDisabled("World Index");
+		ImGui::TextDisabled("%s", T(TKEY("diag_world_index"), "World Index"));
 		ImGui::TableNextColumn();
 		{
 			std::scoped_lock lk(worldDataMutex_);
 			if (worldData_) {
-				ImGui::Text("%s — %u plugins, %u BSAs, %u PBR, %u BOS (%.0f ms, %s)",
+				ImGui::Text(T(TKEY("diag_world_index_details"), "%s — %u plugins, %u BSAs, %u PBR, %u BOS (%.0f ms, %s)"),
 					scanStatus_.c_str(),
 					worldData_->pluginsScanned,
 					worldData_->bsasMounted,
@@ -2528,12 +2534,12 @@ void StreamLOD::DrawCacheAndStatsTab()
 
 		ImGui::TableNextRow();
 		ImGui::TableNextColumn();
-		ImGui::TextDisabled("Active Worldspace");
+		ImGui::TextDisabled("%s", T(TKEY("diag_active_worldspace"), "Active Worldspace"));
 		ImGui::TableNextColumn();
 		if (activeWorldspaceId_ != streamlod::kInvalidFormId) {
 			const auto lodVis = streamlod::host::QueryEngineLodVisibility();
 			if (lastActiveGrid_.valid) {
-				ImGui::Text("%s (0x%08X) | Grid (%d,%d) %ux%u (%u attached) | %u trees%s",
+				ImGui::Text(T(TKEY("diag_worldspace_grid_details"), "%s (0x%08X) | Grid (%d,%d) %ux%u (%u attached) | %u trees%s"),
 					activeWorldspaceName_.empty() ? "<unnamed>" : activeWorldspaceName_.c_str(),
 					activeWorldspaceId_,
 					lastActiveGrid_.originCellX, lastActiveGrid_.originCellY,
@@ -2542,24 +2548,24 @@ void StreamLOD::DrawCacheAndStatsTab()
 					treeCullPipeline_.GetInstanceCount(),
 					lodVis.AllHidden() ? " | HIDDEN (tll)" : "");
 			} else {
-				ImGui::Text("%s (0x%08X) | %u trees%s",
+				ImGui::Text(T(TKEY("diag_worldspace_details"), "%s (0x%08X) | %u trees%s"),
 					activeWorldspaceName_.empty() ? "<unnamed>" : activeWorldspaceName_.c_str(),
 					activeWorldspaceId_,
 					treeCullPipeline_.GetInstanceCount(),
 					lodVis.AllHidden() ? " | HIDDEN (tll)" : "");
 			}
 		} else {
-			ImGui::TextDisabled("None (interior or menu)");
+			ImGui::TextDisabled("%s", T(TKEY("diag_worldspace_none"), "None (interior or menu)"));
 		}
 
 		ImGui::TableNextRow();
 		ImGui::TableNextColumn();
-		ImGui::TextDisabled("Pipeline State");
+		ImGui::TextDisabled("%s", T(TKEY("diag_pipeline_state"), "Pipeline State"));
 		ImGui::TableNextColumn();
 		const uint32_t prepassMode = GetEffectiveDepthPrepassMode();
 		const char* prepassModeStr = (prepassMode == 0u) ? "Off" : (prepassMode == 1u ? "Terrain+Trees" : (prepassMode == 2u ? "Large Occluders" : "Full"));
 		const char* prepassStateStr = lastDepthPrepassActive_ ? (lastPrepassUsedFallbackPerFrame_ ? "Active (fallback)" : "Active") : "Idle";
-		ImGui::Text("%s | Prepass: %s (%s) | Hi-Z: %s",
+		ImGui::Text(T(TKEY("diag_pipeline_details"), "%s | Prepass: %s (%s) | Hi-Z: %s"),
 			lastReverseZ_ ? "Reverse-Z" : "Standard-Z",
 			prepassModeStr,
 			prepassStateStr,
@@ -2570,9 +2576,9 @@ void StreamLOD::DrawCacheAndStatsTab()
 		if (settings.EnableBosSwaps && (treeBosOps + staticBosOps) > 0u) {
 			ImGui::TableNextRow();
 			ImGui::TableNextColumn();
-			ImGui::TextDisabled("BOS Overrides");
+			ImGui::TextDisabled("%s", T(TKEY("diag_bos_overrides"), "BOS Overrides"));
 			ImGui::TableNextColumn();
-			ImGui::Text("Trees: %u rem / %u swap / %u xform | Statics: %u rem / %u swap / %u xform",
+			ImGui::Text(T(TKEY("diag_bos_details"), "Trees: %u rem / %u swap / %u xform | Statics: %u rem / %u swap / %u xform"),
 				activeBosStats_.removedCount, activeBosStats_.swappedModelCount, activeBosStats_.transformedCount,
 				activeStaticBosStats_.removedCount, activeStaticBosStats_.swappedModelCount, activeStaticBosStats_.transformedCount);
 		}
@@ -2582,13 +2588,13 @@ void StreamLOD::DrawCacheAndStatsTab()
 		const uint32_t pendingStat = sStats.pendingPrepare + sStats.pendingUpload;
 		ImGui::TableNextRow();
 		ImGui::TableNextColumn();
-		ImGui::TextDisabled("Streaming Queues");
+		ImGui::TextDisabled("%s", T(TKEY("diag_streaming_queues"), "Streaming Queues"));
 		ImGui::TableNextColumn();
 		if (pendingImp + pending3D + pendingStat > 0u) {
-			ImGui::Text("Impostors: %u | 3D Trees: %u | Statics: %u (evicted: %u)",
+			ImGui::Text(T(TKEY("diag_queue_details"), "Impostors: %u | 3D Trees: %u | Statics: %u (evicted: %u)"),
 				pendingImp, pending3D, pendingStat, sStats.evictedModels);
 		} else {
-			ImGui::TextDisabled("Idle (evicted statics: %u)", sStats.evictedModels);
+			ImGui::TextDisabled(T(TKEY("diag_queue_idle"), "Idle (evicted statics: %u)"), sStats.evictedModels);
 		}
 
 		ImGui::EndTable();

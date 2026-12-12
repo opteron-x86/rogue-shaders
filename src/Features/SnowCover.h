@@ -289,7 +289,9 @@ public:
 	/** @brief Restarts the snowfall clock from the loaded save's game time. */
 	virtual void GameLoaded() override { GameReset(); }
 
-	virtual void DrawSettings();
+	virtual void DrawSettings() override;
+	virtual bool HasDebugSection() const override { return true; }
+	virtual void DrawDebugSection() override;
 
 	virtual void LoadSettings(json& o_json) override;
 	virtual void SaveSettings(json& o_json) override;

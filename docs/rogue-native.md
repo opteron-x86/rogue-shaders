@@ -27,6 +27,8 @@ Open **Light Limit Fix → Inspect native lights**. Select a marker and try **So
 
 For a visual comparison, hold the camera still and use **Hold Reference** in Post Processing. Change one setting, then drag **Reference on Left**. **Replace Reference** takes a new sample and **Clear Reference** releases it. This is a session-only view for flat-screen SDR on DX11 without frame generation.
 
+For weather checks, open the feature's **Debug** tab. **Procedural Lightning** can trigger a test strike outside. **Snow Cover** shows accumulation and snowfall density. **Snow Deformation** shows recent prints and lets you clear them. Weather changes take time to change the snow on the ground.
+
 ### Author a variant
 
 Copy `SKSE/Plugins/CommunityShaders/Presets/Rogue Native` under a new pack ID. Rename the manifest, its display name and the three interior filenames to match. Keep the original pack intact for comparisons.

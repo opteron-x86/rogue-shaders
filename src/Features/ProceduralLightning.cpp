@@ -7,6 +7,7 @@
 #include "ShaderCache.h"
 #include "State.h"
 #include "Utils/D3D.h"
+#include "Utils/DebugSection.h"
 #include "Utils/Game.h"
 #include "Utils/UI.h"
 
@@ -637,18 +638,22 @@ void ProceduralLightning::DrawSettings()
 		ImGui::SliderInt(T(TKEY("max_branch_depth"), "Fork Levels"), reinterpret_cast<int*>(&settings.MaxBranchDepth), 0, 5, "%d", ImGuiSliderFlags_AlwaysClamp);
 		ImGui::TreePop();
 	}
+}
 
-	if (ImGui::TreeNodeEx(T(TKEY("debug"), "Debug"))) {
-		if (Util::Button(T(TKEY("test_strike"), "Trigger Test Strike")))
-			testStrikeQueued = true;
-		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::TextWrapped("%s", T(TKEY("test_strike_tooltip"), "Fires a bolt now, in any weather. Outdoors only."));
+void ProceduralLightning::DrawDebugSection()
+{
+	Util::DebugSection section;
+	if (!section)
+		return;
 
-		ImGui::Text("%s: %llu", T(TKEY("total_strikes"), "Bolts drawn"), debug.strikes);
-		ImGui::Text("%s: %u", T(TKEY("last_segments"), "Last bolt segments"), debug.lastSegments);
-		ImGui::Text("%s: %llu", T(TKEY("rendered_frames"), "Rendered frames"), debug.renderedFrames);
-		ImGui::TreePop();
-	}
+	if (Util::Button(T(TKEY("test_strike"), "Trigger Test Strike")))
+		testStrikeQueued = true;
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextWrapped("%s", T(TKEY("test_strike_tooltip"), "Fires a bolt now, in any weather. Outdoors only."));
+
+	ImGui::Text("%s: %llu", T(TKEY("total_strikes"), "Bolts drawn"), debug.strikes);
+	ImGui::Text("%s: %u", T(TKEY("last_segments"), "Last bolt segments"), debug.lastSegments);
+	ImGui::Text("%s: %llu", T(TKEY("rendered_frames"), "Rendered frames"), debug.renderedFrames);
 }
 
 void ProceduralLightning::LoadSettings(json& o_json)

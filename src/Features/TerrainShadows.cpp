@@ -217,7 +217,7 @@ void TerrainShadows::DrawDebugSection()
 	const bool hasHeightMap = heightmaps.contains(curr_worldspace) || (cachedHeightmap && cachedHeightmap->worldspace == curr_worldspace);
 	ImGui::TextUnformatted(i18n->Format(TKEY("debug_has_height_map"), { { "value", hasHeightMap ? T(TKEY("debug_yes"), "yes") : T(TKEY("debug_no"), "no") } }, "Has height map: {value}").c_str());
 	if (usingLiveHeightmap_ && cachedHeightmap && cachedHeightmap->worldspace == curr_worldspace) {
-		ImGui::TextDisabled("Source: Dynamic LOD live terrain atlas");
+		ImGui::TextDisabled("%s", T(TKEY("debug_live_terrain_source"), "Source: Dynamic LOD live terrain atlas"));
 	}
 
 	ImGui::Separator();

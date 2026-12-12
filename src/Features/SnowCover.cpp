@@ -1,9 +1,12 @@
 #include "SnowCover.h"
 
+#include "I18n/I18n.h"
 #include "ShaderCache.h"
 #include "TruePBR/BSLightingShaderMaterialPBR.h"
 #include "Util.h"
+#include "Utils/DebugSection.h"
 #include "Utils/FileSystem.h"
+#include "Utils/UI.h"
 #include <DDSTextureLoader.h>
 #include <algorithm>
 #include <array>
@@ -13,6 +16,8 @@
 #include <memory>
 #include <mutex>
 #include <string.h>
+
+#define I18N_KEY_PREFIX "feature.snow_cover."
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	SnowCover::UserSettings,
@@ -175,27 +180,27 @@ static bool IsObjectLODTree(const char* a_name, const RE::BSShaderProperty* a_pr
 
 void SnowCover::DrawSettings()
 {
-	ImGui::Checkbox("Enable Nicer Foliage", (bool*)&settings.EnableExpensiveFoliage);
+	ImGui::Checkbox(T(TKEY("nicer_foliage"), "Enable Nicer Foliage"), (bool*)&settings.EnableExpensiveFoliage);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("Uses one more texture sample to put snow on edges of tree lods and grass.");
+		ImGui::Text("%s", T(TKEY("nicer_foliage_tooltip"), "Uses one more texture sample to put snow on edges of tree lods and grass."));
 	}
-	ImGui::Checkbox("Snow on Mobile Objects", (bool*)&settings.AffectHavok);
+	ImGui::Checkbox(T(TKEY("snow_on_mobile_objects"), "Snow on Mobile Objects"), (bool*)&settings.AffectHavok);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text(
-			"Movable clutter (Havok rigidbodies) such as barrels, crates and dropped items will receive snow.\n"
-			"Snow stays on them while they move instead of vanishing. It is projected from world space,\n"
-			"so it drifts across the surface while an object is tumbling. Actors are never affected.");
+		ImGui::Text("%s", T(TKEY("snow_on_mobile_objects_tooltip"),
+							  "Movable clutter (Havok rigidbodies) such as barrels, crates and dropped items will receive snow.\n"
+							  "Snow stays on them while they move instead of vanishing. It is projected from world space,\n"
+							  "so it drifts across the surface while an object is tumbling. Actors are never affected."));
 	}
-	ImGui::Checkbox("Tint Harvestable Plants", (bool*)&settings.AffectFloraTint);
+	ImGui::Checkbox(T(TKEY("tint_harvestable_plants"), "Tint Harvestable Plants"), (bool*)&settings.AffectFloraTint);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text(
-			"Lets the seasonal tree tint recolour harvestable flora such as mountain flowers,\n"
-			"lavender and deathbell. Their petals are not green, so the shift towards autumn\n"
-			"hues sends them to the wrong colour. Off by default; snow still settles on them.");
+		ImGui::Text("%s", T(TKEY("tint_harvestable_plants_tooltip"),
+							  "Lets the seasonal tree tint recolour harvestable flora such as mountain flowers,\n"
+							  "lavender and deathbell. Their petals are not green, so the shift towards autumn\n"
+							  "hues sends them to the wrong colour. Off by default; snow still settles on them."));
 	}
-	ImGui::SliderFloat("Snow Offset", &settings.SnowHeightOffset, -20000.0f, 20000.0f);
+	ImGui::SliderFloat(T(TKEY("snow_offset"), "Snow Offset"), &settings.SnowHeightOffset, -20000.0f, 20000.0f);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("Moves the altitude that snow appears at. For testing purposes.");
+		ImGui::Text("%s", T(TKEY("snow_offset_tooltip"), "Moves the altitude that snow appears at. For testing purposes."));
 	}
 	ImGui::SliderFloat(T("feature.snow_cover.rooftop_snow", "Rooftop Snow"), &settings.RooftopSnow, 0.0f, MAX_ROOFTOP_SNOW, "%.0f", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -212,233 +217,236 @@ void SnowCover::DrawSettings()
 			ImGui::TextWrapped("%s", T("feature.snow_cover.rooftop_exposure_tooltip", "How open to the sky a surface must be before it gets extra snow. Higher keeps it off eaves, balconies and covered walkways."));
 		}
 	}
-	ImGui::Checkbox("Melt Snow Near Fire", &fireMeltSettings.Enabled);
+	ImGui::Checkbox(T(TKEY("melt_near_fire"), "Melt Snow Near Fire"), &fireMeltSettings.Enabled);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text(
-			"Clears snow around placed fires (campfires, braziers, hearths).\n"
-			"Spells, projectiles and impacts are ignored. The %u nearest fires are used.",
+		ImGui::Text(T(TKEY("melt_near_fire_tooltip"),
+						"Clears snow around placed fires (campfires, braziers, hearths).\n"
+						"Spells, projectiles and impacts are ignored. The %u nearest fires are used."),
 			MAX_FIRE_MELT_SOURCES);
 	}
 	if (fireMeltSettings.Enabled) {
-		ImGui::SliderFloat("Fire Melt Radius", &fireMeltSettings.RadiusScale, 1.0f, 16.0f, "%.1fx");
+		ImGui::SliderFloat(T(TKEY("fire_melt_radius"), "Fire Melt Radius"), &fireMeltSettings.RadiusScale, 1.0f, 16.0f, "%.1fx");
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("Melt radius as a multiple of the fire's size.");
+			ImGui::Text("%s", T(TKEY("fire_melt_radius_tooltip"), "Melt radius as a multiple of the fire's size."));
 		}
-		ImGui::SliderFloat("Fire Melt Strength", &fireMeltSettings.Strength, 0.0f, 1.0f, "%.2f");
+		ImGui::SliderFloat(T(TKEY("fire_melt_strength"), "Fire Melt Strength"), &fireMeltSettings.Strength, 0.0f, 1.0f, "%.2f");
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("How much snow is removed at the fire. 1 = bare ground.");
+			ImGui::Text("%s", T(TKEY("fire_melt_strength_tooltip"), "How much snow is removed at the fire. 1 = bare ground."));
 		}
-		ImGui::Text("Tracked fires: %u", static_cast<uint32_t>(trackedFires.size()));
+		ImGui::Text(T(TKEY("tracked_fires"), "Tracked fires: %u"), static_cast<uint32_t>(trackedFires.size()));
 	}
-	ImGui::Checkbox("Survival Mode Cold", &survivalEnabled);
+	ImGui::Checkbox(T(TKEY("survival_mode_cold"), "Survival Mode Cold"), &survivalEnabled);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text(
-			"Snow-covered ground under the player counts as a Freezing area for Survival Mode\n"
-			"(Creation Club and Survival Mode Improved), so seasonal snow in mild regions makes you cold.");
+		ImGui::Text("%s", T(TKEY("survival_mode_cold_tooltip"),
+							  "Snow-covered ground under the player counts as a Freezing area for Survival Mode\n"
+							  "(Creation Club and Survival Mode Improved), so seasonal snow in mild regions makes you cold."));
 	}
 	if (survivalEnabled)
-		ImGui::Text("Snow at player: %.2f (%s)", survivalSnowAmount, survivalGlobal ? (survivalSnowy ? "freezing" : "clear") : "Survival Mode not found");
+		ImGui::Text(T(TKEY("snow_at_player"), "Snow at player: %.2f (%s)"), survivalSnowAmount,
+			survivalGlobal ?
+				(survivalSnowy ? T(TKEY("survival_freezing"), "freezing") : T(TKEY("survival_clear"), "clear")) :
+				T(TKEY("survival_missing"), "Survival Mode not found"));
 	ImGui::Separator();
-	ImGui::Text("Each config applies to one worldspace or interior cell.");
-	ImGui::Text("Saved config will be applied when you enter the worldspace.");
+	ImGui::Text("%s", T(TKEY("config_scope"), "Each config applies to one worldspace or interior cell."));
+	ImGui::Text("%s", T(TKEY("config_applied"), "Saved config will be applied when you enter the worldspace."));
 
-	if (ImGui::TreeNodeEx("Worldspace Config", ImGuiTreeNodeFlags_DefaultOpen)) {
-		ImGui::Text("Current worldspace/cell: %s", last_worldspace.c_str());
-		ImGui::Text("Config status: %s", status.c_str());
+	if (ImGui::TreeNodeEx(T(TKEY("worldspace_config"), "Worldspace Config"), ImGuiTreeNodeFlags_DefaultOpen)) {
+		ImGui::Text(T(TKEY("current_worldspace"), "Current worldspace/cell: %s"), last_worldspace.c_str());
+		ImGui::Text(T(TKEY("config_status"), "Config status: %s"), status.c_str());
 
 		ImGui::SameLine();
-		if (ImGui::Button("Reload")) {
+		if (Util::Button(T(TKEY("reload"), "Reload"))) {
 			last_worldspace = "";
 		}
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text(
-				"Reloads the config for current worldspace from file."
-				"Reload is required to load new texture paths.");
+			ImGui::Text("%s", T(TKEY("reload_tooltip"),
+								  "Reloads the config for current worldspace from file."
+								  "Reload is required to load new texture paths."));
 		}
 		ImGui::SameLine();
-		if (ImGui::Button("Save")) {
+		if (Util::Button(T(TKEY("save"), "Save"))) {
 			SaveConfig();
 		}
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("Saves the current config to a file.");
+			ImGui::Text("%s", T(TKEY("save_tooltip"), "Saves the current config to a file."));
 		}
 		ImGui::SameLine();
-		if (ImGui::Button("Defaults")) {
+		if (Util::Button(T(TKEY("defaults"), "Defaults"))) {
 			const uint enabled = wsettings.EnableSnowCover;
 			ResetWorldConfig();
 			wsettings.EnableSnowCover = enabled;
 		}
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("Resets the current config to default values.");
+			ImGui::Text("%s", T(TKEY("defaults_tooltip"), "Resets the current config to default values."));
 		}
 		ImGui::Separator();
-		ImGui::Checkbox("Enable Snow Cover", (bool*)&wsettings.EnableSnowCover);
+		ImGui::Checkbox(T(TKEY("enable_snow_cover"), "Enable Snow Cover"), (bool*)&wsettings.EnableSnowCover);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("Enables the feature. This is set automatically when a config is found.");
+			ImGui::Text("%s", T(TKEY("enable_snow_cover_tooltip"), "Enables the feature. This is set automatically when a config is found."));
 		}
 		if (wsettings.EnableSnowCover) {
-			ImGui::Checkbox("Affect Grass Tint", (bool*)&wsettings.AffectGrassTint);
+			ImGui::Checkbox(T(TKEY("affect_grass_tint"), "Affect Grass Tint"), (bool*)&wsettings.AffectGrassTint);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("Should grass turn yellow?");
+				ImGui::Text("%s", T(TKEY("affect_grass_tint_tooltip"), "Should grass turn yellow?"));
 			}
-			ImGui::Checkbox("Affect Tree Tint", (bool*)&wsettings.AffectTreeTint);
+			ImGui::Checkbox(T(TKEY("affect_tree_tint"), "Affect Tree Tint"), (bool*)&wsettings.AffectTreeTint);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("Should trees turn yellow?");
+				ImGui::Text("%s", T(TKEY("affect_tree_tint_tooltip"), "Should trees turn yellow?"));
 			}
-			ImGui::SliderFloat("Foliage Color Height Offset", &wsettings.FoliageHeightOffset, -2000.0f, 2000.0f);
+			ImGui::SliderFloat(T(TKEY("foliage_color_height_offset"), "Foliage Color Height Offset"), &wsettings.FoliageHeightOffset, -2000.0f, 2000.0f);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("How far below/above the snow line should the foliage color start changing?");
+				ImGui::Text("%s", T(TKEY("foliage_color_height_offset_tooltip"), "How far below/above the snow line should the foliage color start changing?"));
 			}
-			ImGui::SliderFloat("Blend smoothness", &wsettings.BlendSmoothness, 1.f, 10000.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+			ImGui::SliderFloat(T(TKEY("blend_smoothness"), "Blend smoothness"), &wsettings.BlendSmoothness, 1.f, 10000.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("How gradual the snow transition is.");
+				ImGui::Text("%s", T(TKEY("blend_smoothness_tooltip"), "How gradual the snow transition is."));
 			}
-			if (ImGui::TreeNodeEx("Distance")) {
-				ImGui::SliderFloat("Weather Fade Start", &wsettings.WeatherFadeStart, 0.0f, 200000.0f, "%.0f");
+			if (ImGui::TreeNodeEx(T(TKEY("distance"), "Distance"))) {
+				ImGui::SliderFloat(T(TKEY("weather_fade_start"), "Weather Fade Start"), &wsettings.WeatherFadeStart, 0.0f, 200000.0f, "%.0f");
 				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text(
-						"Camera distance at which weather-driven snow starts fading out.\n"
-						"Keep it above ~10000 or the fade lands on the terrain LOD and the snow front crawls with the camera.\n"
-						"Seasonal and altitude snow is never distance-faded.");
+					ImGui::Text("%s", T(TKEY("weather_fade_start_tooltip"),
+										  "Camera distance at which weather-driven snow starts fading out.\n"
+										  "Keep it above ~10000 or the fade lands on the terrain LOD and the snow front crawls with the camera.\n"
+										  "Seasonal and altitude snow is never distance-faded."));
 				}
-				ImGui::SliderFloat("Weather Fade End", &wsettings.WeatherFadeEnd, 0.0f, 300000.0f, "%.0f");
+				ImGui::SliderFloat(T(TKEY("weather_fade_end"), "Weather Fade End"), &wsettings.WeatherFadeEnd, 0.0f, 300000.0f, "%.0f");
 				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text("Camera distance at which weather-driven snow is gone entirely.");
+					ImGui::Text("%s", T(TKEY("weather_fade_end_tooltip"), "Camera distance at which weather-driven snow is gone entirely."));
 				}
-				ImGui::SliderFloat("Object Fade Start", &wsettings.ObjectFadeStart, 0.0f, 40000.0f, "%.0f");
+				ImGui::SliderFloat(T(TKEY("object_fade_start"), "Object Fade Start"), &wsettings.ObjectFadeStart, 0.0f, 40000.0f, "%.0f");
 				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text("Camera distance at which snow on statics and trees starts weakening.");
+					ImGui::Text("%s", T(TKEY("object_fade_start_tooltip"), "Camera distance at which snow on statics and trees starts weakening."));
 				}
-				ImGui::SliderFloat("Object Fade End", &wsettings.ObjectFadeEnd, 0.0f, 40000.0f, "%.0f");
+				ImGui::SliderFloat(T(TKEY("object_fade_end"), "Object Fade End"), &wsettings.ObjectFadeEnd, 0.0f, 40000.0f, "%.0f");
 				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text("Camera distance at which that falloff is complete.");
+					ImGui::Text("%s", T(TKEY("object_fade_end_tooltip"), "Camera distance at which that falloff is complete."));
 				}
-				ImGui::SliderFloat("Object Fade Amount", &wsettings.ObjectFadeAmount, 0.0f, 1.0f, "%.2f");
+				ImGui::SliderFloat(T(TKEY("object_fade_amount"), "Object Fade Amount"), &wsettings.ObjectFadeAmount, 0.0f, 1.0f, "%.2f");
 				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text(
-						"Fraction of snow removed from distant statics and trees.\n"
-						"Set to 0 to disable the falloff entirely. Keeps DynDOLOD ultra-tree billboards from reading as white slabs.");
+					ImGui::Text("%s", T(TKEY("object_fade_amount_tooltip"),
+										  "Fraction of snow removed from distant statics and trees.\n"
+										  "Set to 0 to disable the falloff entirely. Keeps DynDOLOD ultra-tree billboards from reading as white slabs."));
 				}
 				ImGui::TreePop();
 			}
-			if (ImGui::TreeNodeEx("Weather and Seasons")) {
-				ImGui::SliderInt("Maximum Summer Month", (int*)&MaxSummerMonth, 0, 11);
+			if (ImGui::TreeNodeEx(T(TKEY("weather_and_seasons"), "Weather and Seasons"))) {
+				ImGui::SliderInt(T(TKEY("max_summer_month"), "Maximum Summer Month"), (int*)&MaxSummerMonth, 0, 11);
 				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text("In which month is the snow line highest?");
+					ImGui::Text("%s", T(TKEY("max_summer_month_tooltip"), "In which month is the snow line highest?"));
 				}
-				ImGui::SliderInt("Maximum Winter Month", (int*)&MaxWinterMonth, 0, 11);
+				ImGui::SliderInt(T(TKEY("max_winter_month"), "Maximum Winter Month"), (int*)&MaxWinterMonth, 0, 11);
 				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text("In which month is the snow line lowest?");
+					ImGui::Text("%s", T(TKEY("max_winter_month_tooltip"), "In which month is the snow line lowest?"));
 				}
-				ImGui::SliderFloat("Summer Height Offset", &SummerHeightOffset, -20000.0f, 20000.0f);
+				ImGui::SliderFloat(T(TKEY("summer_height_offset"), "Summer Height Offset"), &SummerHeightOffset, -20000.0f, 20000.0f);
 				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text("What is the snow line altitude in summer?");
+					ImGui::Text("%s", T(TKEY("summer_height_offset_tooltip"), "What is the snow line altitude in summer?"));
 				}
-				ImGui::SliderFloat("Winter Height Offset", &WinterHeightOffset, -20000.0f, 20000.0f);
+				ImGui::SliderFloat(T(TKEY("winter_height_offset"), "Winter Height Offset"), &WinterHeightOffset, -20000.0f, 20000.0f);
 				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text("What is the snow line altitude in winter?");
+					ImGui::Text("%s", T(TKEY("winter_height_offset_tooltip"), "What is the snow line altitude in winter?"));
 				}
-				ImGui::SliderFloat("Snowing speed", &snowing_speed, 0.01f, 10.0f);
+				ImGui::SliderFloat(T(TKEY("snowing_speed"), "Snowing speed"), &snowing_speed, 0.01f, 10.0f);
 				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text("How fast snowy weather accumulates snow. Also depends on the weather settings.");
+					ImGui::Text("%s", T(TKEY("snowing_speed_tooltip"), "How fast snowy weather accumulates snow. Also depends on the weather settings."));
 				}
-				ImGui::SliderFloat("Melting speed", &melting_speed, 0.01f, 10.0f);
+				ImGui::SliderFloat(T(TKEY("melting_speed"), "Melting speed"), &melting_speed, 0.01f, 10.0f);
 				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text("How fast snow (under snow line) disappears when it is not snowing.");
+					ImGui::Text("%s", T(TKEY("melting_speed_tooltip"), "How fast snow (under snow line) disappears when it is not snowing."));
 				}
 				ImGui::TreePop();
 			}
 
-			if (ImGui::TreeNodeEx("Snow Map")) {
-				ImGui::InputText("Map texture", mapbuf, 128);
+			if (ImGui::TreeNodeEx(T(TKEY("snow_map"), "Snow Map"))) {
+				ImGui::InputText(T(TKEY("map_texture"), "Map texture"), mapbuf, 128);
 				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text("Path to the map texture relative to Data folder. Interpreted as grayscale.");
+					ImGui::Text("%s", T(TKEY("map_texture_tooltip"), "Path to the map texture relative to Data folder. Interpreted as grayscale."));
 				}
-				bool boundsChanged = ImGui::InputFloat("Min X", &mapMin.x, 0.0f, 10.0f);
-				boundsChanged |= ImGui::InputFloat("Min Y", &mapMin.y, 0.0f, 10.0f);
-				boundsChanged |= ImGui::InputFloat("Max X", &mapMax.x, 0.0f, 10.0f);
-				boundsChanged |= ImGui::InputFloat("Max Y", &mapMax.y, 0.0f, 10.0f);
+				bool boundsChanged = ImGui::InputFloat(T(TKEY("map_min_x"), "Min X"), &mapMin.x, 0.0f, 10.0f);
+				boundsChanged |= ImGui::InputFloat(T(TKEY("map_min_y"), "Min Y"), &mapMin.y, 0.0f, 10.0f);
+				boundsChanged |= ImGui::InputFloat(T(TKEY("map_max_x"), "Max X"), &mapMax.x, 0.0f, 10.0f);
+				boundsChanged |= ImGui::InputFloat(T(TKEY("map_max_y"), "Max Y"), &mapMax.y, 0.0f, 10.0f);
 				if (boundsChanged)
 					UpdateMapTransform();
 
 				map_tex = std::filesystem::path(mapbuf);
-				ImGui::SliderFloat("Snow Map Z Scale", &wsettings.mapZscale, 0.1f, 10000.0f);
+				ImGui::SliderFloat(T(TKEY("map_z_scale"), "Snow Map Z Scale"), &wsettings.mapZscale, 0.1f, 10000.0f);
 				ImGui::TreePop();
 			}
 			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("A grayscale map of the worldspace that offsets the altitude snow appears at. Relative to game Data folder, without '.dds' ");
+				ImGui::Text("%s", T(TKEY("snow_map_tooltip"), "A grayscale map of the worldspace that offsets the altitude snow appears at. Relative to game Data folder, without '.dds' "));
 			}
 
-			if (ImGui::TreeNodeEx("Material")) {
-				ImGui::SliderFloat("Min Angle", &wsettings.MinAngle, 0.0f, 1.0f);
+			if (ImGui::TreeNodeEx(T(TKEY("material"), "Material"))) {
+				ImGui::SliderFloat(T(TKEY("min_angle"), "Min Angle"), &wsettings.MinAngle, 0.0f, 1.0f);
 				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text("The angle snow starts appearing at. 0 = horizontal, 1 = vertical.");
+					ImGui::Text("%s", T(TKEY("min_angle_tooltip"), "The angle snow starts appearing at. 0 = horizontal, 1 = vertical."));
 				}
-				ImGui::SliderFloat("Max Angle", &wsettings.MaxAngle, 0.0f, 1.0f);
+				ImGui::SliderFloat(T(TKEY("max_angle"), "Max Angle"), &wsettings.MaxAngle, 0.0f, 1.0f);
 				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text("The angle snow is fully visible at. 0 = horizontal, 1 = vertical.");
+					ImGui::Text("%s", T(TKEY("max_angle_tooltip"), "The angle snow is fully visible at. 0 = horizontal, 1 = vertical."));
 				}
-				ImGui::InputText("Main texture", tbuf, 128);
+				ImGui::InputText(T(TKEY("main_texture"), "Main texture"), tbuf, 128);
 				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text("Path to the main texture relative to Data folder, without '.dds'. Needs to be a PBR texture with a diffuse, _n, and _rmaos.");
+					ImGui::Text("%s", T(TKEY("main_texture_tooltip"), "Path to the main texture relative to Data folder, without '.dds'. Needs to be a PBR texture with a diffuse, _n, and _rmaos."));
 				}
 				main_tex = std::string(tbuf);
-				ImGui::InputText("Alt texture", altbuf, 128);
+				ImGui::InputText(T(TKEY("alt_texture"), "Alt texture"), altbuf, 128);
 				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text("Optional path to the alternative texture relative to Data folder, without '.dds'. Needs to be a PBR texture with a diffuse, _n, and _rmaos.");
+					ImGui::Text("%s", T(TKEY("alt_texture_tooltip"), "Optional path to the alternative texture relative to Data folder, without '.dds'. Needs to be a PBR texture with a diffuse, _n, and _rmaos."));
 				}
 				alt_tex = std::string(altbuf);
-				ImGui::ColorEdit4("Main Tint", &wsettings.MainTint.x);
+				ImGui::ColorEdit4(T(TKEY("main_tint"), "Main Tint"), &wsettings.MainTint.x);
 				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text("Tint for the main texture. Alpha only affects the color but not roughness etc.");
+					ImGui::Text("%s", T(TKEY("main_tint_tooltip"), "Tint for the main texture. Alpha only affects the color but not roughness etc."));
 				}
-				ImGui::InputFloat("Main Specular", &wsettings.MainSpec, 0.0f, 1.0f);
+				ImGui::InputFloat(T(TKEY("main_specular"), "Main Specular"), &wsettings.MainSpec, 0.0f, 1.0f);
 				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text("The main specular multiplier. Most materials = 0.04, snow = 0.02");
+					ImGui::Text("%s", T(TKEY("main_specular_tooltip"), "The main specular multiplier. Most materials = 0.04, snow = 0.02"));
 				}
-				ImGui::ColorEdit4("Alt Tint", &wsettings.AltTint.x);
+				ImGui::ColorEdit4(T(TKEY("alt_tint"), "Alt Tint"), &wsettings.AltTint.x);
 				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text("Tint for the alternative texture. Alpha only affects the color but not roughness etc.");
+					ImGui::Text("%s", T(TKEY("alt_tint_tooltip"), "Tint for the alternative texture. Alpha only affects the color but not roughness etc."));
 				}
-				ImGui::InputFloat("Alt Specular", &wsettings.AltSpec, 0.0f, 1.0f);
+				ImGui::InputFloat(T(TKEY("alt_specular"), "Alt Specular"), &wsettings.AltSpec, 0.0f, 1.0f);
 				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text("The alternative specular multiplier. Most materials = 0.04, snow = 0.02");
+					ImGui::Text("%s", T(TKEY("alt_specular_tooltip"), "The alternative specular multiplier. Most materials = 0.04, snow = 0.02"));
 				}
-				ImGui::SliderFloat("Peak Main Angle", &wsettings.PeakMainAngle, 0.0f, 1.0f);
+				ImGui::SliderFloat(T(TKEY("peak_main_angle"), "Peak Main Angle"), &wsettings.PeakMainAngle, 0.0f, 1.0f);
 				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text("The angle at which the main texture is the strongest. The stronger wins. 0 = horizontal, 1 = vertical.");
+					ImGui::Text("%s", T(TKEY("peak_main_angle_tooltip"), "The angle at which the main texture is the strongest. The stronger wins. 0 = horizontal, 1 = vertical."));
 				}
-				ImGui::SliderFloat("Peak Alt Angle", &wsettings.PeakAltAngle, 0.0f, 1.0f);
+				ImGui::SliderFloat(T(TKEY("peak_alt_angle"), "Peak Alt Angle"), &wsettings.PeakAltAngle, 0.0f, 1.0f);
 				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text("The angle at which the alternative texture is the strongest. The stronger wins. 0 = horizontal, 1 = vertical.");
+					ImGui::Text("%s", T(TKEY("peak_alt_angle_tooltip"), "The angle at which the alternative texture is the strongest. The stronger wins. 0 = horizontal, 1 = vertical."));
 				}
-				ImGui::SliderFloat("UV Scale", &wsettings.UVScale, 0.1f, 10.f, "%.1f");
+				ImGui::SliderFloat(T(TKEY("uv_scale"), "UV Scale"), &wsettings.UVScale, 0.1f, 10.f, "%.1f");
 				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text("The UV scale of both textures.");
+					ImGui::Text("%s", T(TKEY("uv_scale_tooltip"), "The UV scale of both textures."));
 				}
-				ImGui::Text("Glint");
-				ImGui::SliderFloat("Screenspace Scale", &wsettings.ScreenSpaceScale, 0.f, 3.f, "%.3f");
-				ImGui::SliderFloat("Log Microfacet Density", &wsettings.LogMicrofacetDensity, 0.f, 40.f, "%.3f");
-				ImGui::SliderFloat("Microfacet Roughness", &wsettings.MicrofacetRoughness, 0.f, 1.f, "%.3f");
-				ImGui::SliderFloat("Density Randomization", &wsettings.DensityRandomization, 0.f, 5.f, "%.3f");
+				ImGui::Text("%s", T(TKEY("glint"), "Glint"));
+				ImGui::SliderFloat(T(TKEY("screenspace_scale"), "Screenspace Scale"), &wsettings.ScreenSpaceScale, 0.f, 3.f, "%.3f");
+				ImGui::SliderFloat(T(TKEY("log_microfacet_density"), "Log Microfacet Density"), &wsettings.LogMicrofacetDensity, 0.f, 40.f, "%.3f");
+				ImGui::SliderFloat(T(TKEY("microfacet_roughness"), "Microfacet Roughness"), &wsettings.MicrofacetRoughness, 0.f, 1.f, "%.3f");
+				ImGui::SliderFloat(T(TKEY("density_randomization"), "Density Randomization"), &wsettings.DensityRandomization, 0.f, 5.f, "%.3f");
 				ImGui::TreePop();
 			}
 		}
 		ImGui::TreePop();
 	}
+}
 
-	if (ImGui::TreeNodeEx("Debug Info")) {
-		ImGui::Text("Month: %.3f", perFrame.Month);
-		ImGui::Text("TimeSnowing: %.3f", perFrame.TimeSnowing);
-		ImGui::Text("SnowingDensity: %.3f", perFrame.SnowingDensity);
-		if (debug_text != nullptr)
-			ImGui::Text("Debug text: %s", debug_text);
+void SnowCover::DrawDebugSection()
+{
+	Util::DebugSection section;
+	if (!section)
+		return;
 
-		ImGui::TreePop();
-	}
-
-	ImGui::Spacing();
-	ImGui::Spacing();
+	ImGui::Text("%s  %.3f", T("feature.snow_cover.debug_month", "Month"), perFrame.Month);
+	ImGui::Text("%s  %.3f", T("feature.snow_cover.debug_accumulation", "Snow accumulation"), perFrame.TimeSnowing);
+	ImGui::Text("%s  %.3f", T("feature.snow_cover.debug_density", "Snowfall density"), perFrame.SnowingDensity);
+	if (debug_text != nullptr)
+		ImGui::TextUnformatted(debug_text);
 }
 
 SnowCover::PerFrame SnowCover::GetCommonBufferData()
@@ -574,7 +582,7 @@ void SnowCover::UpdateMapTransform()
 void SnowCover::SaveConfig()
 {
 	if (last_worldspace.empty() || last_worldspace == "none") {
-		status = "Not in a named worldspace or cell, nothing to save to.";
+		status = T(TKEY("status_no_worldspace"), "Not in a named worldspace or cell, nothing to save to.");
 		return;
 	}
 	map_tex = std::filesystem::path(mapbuf);
@@ -629,16 +637,16 @@ void SnowCover::SaveConfig()
 		file << config.dump(4);
 		file.close();
 		if (!file) {
-			status = std::format("Failed to save {}", path.generic_string());
+			status = I18n::GetSingleton()->Format(TKEY("status_save_failed"), { { "path", path.generic_string() } }, "Failed to save {path}");
 			logger::error("[Snow Cover] Failed to write {}", path.generic_string());
 			return;
 		}
 	} catch (const std::exception& e) {
-		status = std::format("Failed to save {}", path.generic_string());
+		status = I18n::GetSingleton()->Format(TKEY("status_save_failed"), { { "path", path.generic_string() } }, "Failed to save {path}");
 		logger::error("[Snow Cover] Error saving {}: {}", path.generic_string(), e.what());
 		return;
 	}
-	status = std::format("Saved {}", path.generic_string());
+	status = I18n::GetSingleton()->Format(TKEY("status_saved"), { { "path", path.generic_string() } }, "Saved {path}");
 }
 
 void SnowCover::ReleaseTextures()
@@ -663,13 +671,13 @@ void SnowCover::Reload()
 		ReleaseTextures();
 		path = (Util::PathHelpers::GetShadersPath() / "SnowCover" / curr_worldspace).replace_extension(std::filesystem::path(".json"));
 		if (!std::filesystem::exists(path)) {
-			status = std::format("Config doesn't exist {}", path.generic_string());
+			status = I18n::GetSingleton()->Format(TKEY("status_config_missing"), { { "path", path.generic_string() } }, "Config doesn't exist {path}");
 			wsettings.EnableSnowCover = false;
 			return;
 		}
 		fileStream = std::ifstream(path);
 		if (!fileStream.is_open()) {
-			status = std::string("Cannot open config.");
+			status = T(TKEY("status_open_failed"), "Cannot open config.");
 			wsettings.EnableSnowCover = false;
 			logger::error("[Snow Cover] Cannot open config at {}", path.generic_string());
 			return;
@@ -785,8 +793,8 @@ void SnowCover::Reload()
 			views[6] = loadDDS(data_path / "textures" / "gray.dds");
 		}
 		if (std::any_of(views.begin(), views.end(), [](const auto& view) { return !view; })) {
-			status = "Snow Cover disabled. A required fallback texture could not be loaded.";
-			logger::error("[Snow Cover] {} Check {}", status, path.generic_string());
+			status = T(TKEY("status_fallback_missing"), "Snow Cover disabled. A required fallback texture could not be loaded.");
+			logger::error("[Snow Cover] Snow Cover disabled. A required fallback texture could not be loaded. Check {}", path.generic_string());
 			ResetWorldConfig();
 			ReleaseTextures();
 			return;
@@ -804,10 +812,10 @@ void SnowCover::Reload()
 		return;
 	} catch (...) {
 		logger::error("[Snow Cover] unknown error when loading a config: {}", path.generic_string());
-		status = std::string("Unknown error.");
+		status = T(TKEY("status_unknown_error"), "Unknown error.");
 		return;
 	}
-	status = std::string("Loaded.");
+	status = T(TKEY("status_loaded"), "Loaded.");
 }
 
 void SnowCover::Prepass()
@@ -1374,3 +1382,5 @@ void SnowCover::LoadSnowMapCpu()
 		logger::warn("[Snow Cover] Could not read {} on the CPU, Survival Mode ground snow ignores the altitude map here", snowMapCpuPath.generic_string());
 	snowMapCpuPath.clear();
 }
+
+#undef I18N_KEY_PREFIX
