@@ -25,6 +25,7 @@ using json = nlohmann::json;
 #include "Presets/UnifiedPresetCatalog.h"
 #include "Utils/Form.h"
 #include "Utils/Logging.h"
+#include "Utils/WeatherContext.h"
 
 /// Manages interior, time-of-day, weather, and location-specific setting overrides.
 /// Applies catalog-backed settings in priority order and avoids redundant feature updates.
@@ -379,7 +380,7 @@ public:
 	float GetPeriodMidHour(TimeOfDayPeriod period) const;
 
 	/// Per-period blend weights for the current game hour. Weights sum to 1.
-	std::array<float, kPeriodCount> GetTimeOfDayFactors() const;
+	std::array<float, kPeriodCount> GetTimeOfDayFactors(float gameHour = GetCurrentGameHour()) const;
 
 	/** @brief The control's value: the user's, else the active preset's, else the default. */
 	float GetTransitionControl(TransitionControl control) const { return transitionControls[static_cast<size_t>(control)]; }
@@ -834,11 +835,21 @@ public:
 	void OnDataLoaded();
 
 	/// Current and outgoing weather with the sky's blend factor. Ids are 0 when no weather is active.
-	struct WeatherBlend
+	using WeatherBlend = WeatherContext::Blend;
+
+	bool IsWindowWeather(RE::FormID id) const;
+	/// The incoming weather, or the last matched window when an indoor blend fades to the room.
+	RE::FormID GetEditingWeatherId() const;
+	/// Compare two mapped weathers and optionally edit the incoming form's user layer.
+	void DrawWeatherLighting();
+	/// Whether a context is the live weather or a link of the player's location chain.
+	bool IsCurrentSceneContext(const SceneContextId& context) const;
+
+	/// A window weather is a separate form with its own settings. Its exterior peer is for identification only.
+	struct WeatherFamily
 	{
-		RE::FormID currentWeatherId = 0;
-		RE::FormID previousWeatherId = 0;
-		float lerp = 0.0f;
+		std::string name;
+		RE::FormID exteriorPeer = 0;
 	};
 
 	// --- Debug Inspection ---
@@ -913,6 +924,16 @@ public:
 		WeatherBlend weather;
 		std::string currentWeatherName;
 		std::string previousWeatherName;
+		std::string currentFamily, previousFamily;
+		std::string currentKey, previousKey;
+		std::string worldspaceKey;
+		std::size_t mappedWeatherCount = 0;
+		std::string currentEffectWeather, previousEffectWeather;
+		bool legacyWeatherAmbiguous = false;
+		bool legacyLightPlugin = false;
+		WeatherContext::Optics optics;
+		bool skyLitCell = false;
+		bool windowWeather = false;
 
 		// Load and resolver state
 		bool dataLoaded = false;
@@ -1110,7 +1131,8 @@ private:
 	/// Set whenever the committed context goes stale (a load, or no active entries), cleared only by
 	/// a resolve that commits again. Until then a cell change cannot be read as the player walking.
 	bool suppressLocationTransitionUntilContextResolved = false;
-	mutable RE::FormID cachedPreviousWeatherId = 0;
+	std::map<RE::FormID, WeatherFamily> weatherFamilies;
+	std::filesystem::path weatherFamilySource;
 	mutable RE::FormID cachedTargetLocationId = 0;
 	mutable RE::FormID cachedTargetCellId = 0;
 	mutable RE::FormID cachedTargetRegionId = 0;
@@ -1180,7 +1202,7 @@ private:
 	/** @brief Starts shifted by the applied blend length, which is capped so every shifted period fits it. */
 	BlendedPeriods GetBlendedPeriods() const;
 	/** @brief The shifted period the current hour is in, the one whose blend out the weights describe. */
-	static PeriodLookup FindBlendPeriod(const BlendedPeriods& blended);
+	static PeriodLookup FindBlendPeriod(const BlendedPeriods& blended, float gameHour = GetCurrentGameHour());
 
 	/// FindWinningContext's search against one period and weather (0 for none).
 	std::optional<SceneContextId> FindSupplyingContext(const SettingIdentity& setting, TimeOfDayPeriod period,
@@ -1210,11 +1232,10 @@ private:
 	bool HasWeatherEntryForPeriod(RE::FormID weatherId, const std::string& featureShortName,
 		const std::vector<std::string>& settingPath, const std::string& settingKey, TimeOfDayPeriod period,
 		std::optional<EntrySource> source = std::nullopt);
-	/** @brief The outgoing weather while blending, cached because the sky can drop it; 0 once the blend completes. */
-	RE::FormID GetEffectivePreviousWeatherId(const RE::Sky* sky, float weatherLerp) const;
-	/** @brief Samples the sky's current and outgoing weather and their blend factor. */
-	WeatherBlend GetWeatherBlend() const;
-	/** @brief The time-of-day layer's value for one period, user over overwrite, else the base value. */
+	/// Expand a pack's optional Weather/Families.json into ordinary lower-priority weather entries.
+	void DiscoverWeatherFamilies(const std::filesystem::path& file);
+	WeatherBlend GetSceneWeather() const;
+
 	json GetTimeOfDayPeriodFallbackValue(const json& baseValue, const std::string& featureShortName,
 		const std::vector<std::string>& settingPath, const std::string& settingKey, int periodIndex) const;
 
@@ -1225,7 +1246,7 @@ private:
 		std::array<float, kPeriodCount> timeOfDayFactors{};
 	};
 	/// Resamples the blend inputs. Call once at the top of any pass that runs the resolvers.
-	void RefreshBlendSnapshot(bool interior);
+	void RefreshBlendSnapshot();
 	BlendSnapshot blendSnapshot;
 
 	/// Active per-period values for one address, indexed by period.
@@ -1350,8 +1371,6 @@ private:
 		CopyConflictPolicy conflictPolicy, bool deferCommit, const CopyFeatureFilter& features);
 	/// Whether a context holds entries or is on the user's location list.
 	bool IsSceneContextAuthored(const SceneContextId& context) const;
-	/// Whether a context is the live weather or a link of the player's location chain.
-	bool IsCurrentSceneContext(const SceneContextId& context) const;
 	/// Exact: an eased value moves by far less than any tolerance would forgive, and a skipped apply
 	/// would accumulate that difference into a visible staircase.
 	static bool ResolvedValuesEqual(const json& lhs, const json& rhs);

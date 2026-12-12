@@ -309,22 +309,7 @@ namespace
 
 float SceneSettingsManager::GetCurrentGameHour()
 {
-	// Prefer calendar (ground truth), which the Weather Editor slider writes to.
-	// sky->currentGameHour may lag when timeScale is 0 (time paused).
-	auto calendar = Util::Climate::GetCalendar();
-	float hour = 12.0f;
-	if (calendar && calendar->gameHour)
-		hour = calendar->gameHour->value;
-	else if (auto sky = globals::game::sky)
-		hour = sky->currentGameHour;
-	if (!std::isfinite(hour))
-		hour = 12.0f;
-
-	// Normalize into [0, 24) so midnight is 0 and never 24.
-	hour = std::clamp(hour, 0.0f, 24.0f);
-	if (hour >= 24.0f)
-		hour = 0.0f;
-	return hour;
+	return Util::Climate::GetCurrentGameHour();
 }
 
 void SceneSettingsManager::SetGameHour(float hour)
@@ -400,12 +385,12 @@ SceneSettingsManager::BlendedPeriods SceneSettingsManager::GetBlendedPeriods() c
 	return blended;
 }
 
-std::array<float, SceneSettingsManager::kPeriodCount> SceneSettingsManager::GetTimeOfDayFactors() const
+std::array<float, SceneSettingsManager::kPeriodCount> SceneSettingsManager::GetTimeOfDayFactors(float gameHour) const
 {
 	std::array<float, kPeriodCount> factors{};
 	const auto blended = GetBlendedPeriods();
 	const auto& [starts, blendHours] = blended;
-	const auto lookup = FindBlendPeriod(blended);
+	const auto lookup = FindBlendPeriod(blended, gameHour);
 	if (lookup.index < 0) {
 		factors[static_cast<int>(TimeOfDayPeriod::Day)] = 1.0f;
 		return factors;
@@ -463,10 +448,10 @@ float SceneSettingsManager::EaseTransition(float linear) const
 	return std::lerp(progress, smoother, GetTransitionControl(TransitionControl::Ease));
 }
 
-SceneSettingsManager::PeriodLookup SceneSettingsManager::FindBlendPeriod(const BlendedPeriods& blended)
+SceneSettingsManager::PeriodLookup SceneSettingsManager::FindBlendPeriod(const BlendedPeriods& blended, float gameHour)
 {
 	// Blends are centred on the shifted starts.
-	float hour = GetCurrentGameHour() - blended.blendHours * 0.5f;
+	float hour = gameHour - blended.blendHours * 0.5f;
 	if (hour < 0.0f)
 		hour += 24.0f;
 	return FindPeriodForHour(blended.starts, hour);
@@ -711,7 +696,7 @@ void SceneSettingsManager::OnLoadingTransition()
 	// The cell can take several frames to arrive, so the committed context stays stale until a
 	// resolve actually succeeds. The sky is mid-transition on arrival, so its cache is stale too.
 	suppressLocationTransitionUntilContextResolved = true;
-	cachedPreviousWeatherId = 0;
+	WeatherContext::Reset();
 	ResolveAndApply(true, false);
 }
 
@@ -942,7 +927,9 @@ std::optional<SceneSettingsManager::SceneContextId> SceneSettingsManager::FindSu
 	for (auto target = locationTargets.rbegin(); target != locationTargets.rend(); ++target)
 		candidates.push_back(withActiveSet(
 			{ .type = SceneContextType::Location, .locationType = target->type, .locationFormKey = target->formKey }));
-	if (Util::IsInterior()) {
+	if (WeatherContext::Get().interior) {
+		if (IsWindowWeather(weatherId))
+			candidates.push_back(withActiveSet({ .type = SceneContextType::Weather, .weatherId = weatherId }));
 		candidates.push_back({ .type = SceneContextType::Interior });
 	} else {
 		if (weatherId != 0)
@@ -1090,6 +1077,11 @@ void SceneSettingsManager::ReloadOverwrites()
 		dropOverwrites(sourceEntries);
 	for (auto& [weatherId, config] : weatherSceneConfigs)
 		dropSceneOverwrites(config);
+	// Switching to a pack without families must not leave dozens of empty weather targets in the editor.
+	std::erase_if(weatherSceneConfigs, [this](const auto& item) {
+		const auto& [id, config] = item;
+		return weatherFamilies.contains(id) && config.entries.empty() && !config.userTimeOfDayEnabled.has_value();
+	});
 	for (auto& [configKey, config] : locationSceneConfigs)
 		dropSceneOverwrites(config);
 
@@ -1109,7 +1101,7 @@ void SceneSettingsManager::ReloadOverwrites()
 
 void SceneSettingsManager::OnDataLoaded()
 {
-	// The render thread's next Update loads location data; loading it here as well races that thread.
+	// The render thread's next Update resolves plugin keys for location and weather settings.
 	gameDataReady = true;
 }
 
@@ -1141,7 +1133,7 @@ bool SceneSettingsManager::TryEnsureWeatherDataLoaded()
 {
 	if (weatherDataLoaded)
 		return true;
-	if (!globals::game::sky || !RE::TESDataHandler::GetSingleton())
+	if (!gameDataReady || !globals::game::sky || !RE::TESDataHandler::GetSingleton())
 		return false;
 	if (!userSettingsDocumentLoaded)
 		LoadAllUserSettings();

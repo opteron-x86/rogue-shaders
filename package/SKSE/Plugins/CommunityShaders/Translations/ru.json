@@ -225,7 +225,6 @@
     "cs_editor.debug.weather": "Погода",
     "cs_editor.debug.weather_data_loaded": "Данные погоды загружены",
     "cs_editor.debug.weather_entries": "Записи погоды",
-    "cs_editor.debug.weather_is_not_blended_while_in_an_inter": "Погода не смешивается, пока вы находитесь в интерьере.",
     "cs_editor.debug.weights_used_by_the_last_resolve": "Веса, использованные при последнем разрешении",
     "cs_editor.debug.yes": "да",
     "cs_editor.delete": "Удалить",

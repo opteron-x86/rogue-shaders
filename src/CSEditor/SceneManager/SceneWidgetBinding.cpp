@@ -206,29 +206,22 @@ namespace
 		return found != cache.end() ? found->second : cache.emplace(a_page, Collect(a_page)).first->second;
 	}
 
-	/// The layers a page sits on top of, highest first: weather resolves over time of day, and a
-	/// location over whichever stack is running. Interior and the exterior stack never resolve at the
-	/// same time, so the live cell picks the one a location sits on, exactly as the resolver does.
+	/// Highest first. A window weather sits above the indoor layer, other weathers above time of day.
 	std::vector<SceneContextId> CollectLowerContexts(const SceneContextId& a_page)
 	{
 		std::vector<SceneContextId> lower;
-		if (a_page.type == SceneContextType::Location && Util::IsInterior()) {
-			lower.push_back({ .type = SceneContextType::Interior });
+		const auto* manager = SceneSettingsManager::GetSingleton();
+		if (a_page.type != SceneContextType::Weather && a_page.type != SceneContextType::Location)
 			return lower;
+		const bool location = a_page.type == SceneContextType::Location;
+		if (location && (!WeatherContext::Get().interior || manager->IsCurrentSceneContext(a_page))) {
+			if (auto id = manager->GetEditingWeatherId())
+				lower.push_back(WithActiveSet({ .type = SceneContextType::Weather, .weatherId = id }));
 		}
-
-		switch (a_page.type) {
-		case SceneContextType::Location:
-			if (const auto* sky = globals::game::sky; sky && sky->currentWeather)
-				lower.push_back(WithActiveSet({ .type = SceneContextType::Weather,
-					.weatherId = sky->currentWeather->GetFormID() }));
-			[[fallthrough]];
-		case SceneContextType::Weather:
+		if (location ? WeatherContext::Get().interior : manager->IsWindowWeather(a_page.weatherId))
+			lower.push_back({ .type = SceneContextType::Interior });
+		else
 			lower.push_back({ .type = SceneContextType::TimeOfDay, .period = SceneSettingsManager::kPeriods[0] });
-			break;
-		default:
-			break;
-		}
 		return lower;
 	}
 
@@ -333,22 +326,19 @@ namespace
 	std::vector<SceneContextId> CollectUpperContexts(const SceneContextId& a_page)
 	{
 		std::vector<SceneContextId> upper;
-		const bool interior = Util::IsInterior();
+		const bool interior = WeatherContext::Get().interior;
+		const auto* manager = SceneSettingsManager::GetSingleton();
 
 		switch (a_page.type) {
 		case SceneContextType::Interior:
-			if (!interior)
-				return upper;
-			break;
 		case SceneContextType::TimeOfDay:
-			if (interior)
+			if ((a_page.type == SceneContextType::Interior) != interior)
 				return upper;
-			if (const auto* sky = globals::game::sky; sky && sky->currentWeather)
-				upper.push_back(WithActiveSet({ .type = SceneContextType::Weather,
-					.weatherId = sky->currentWeather->GetFormID() }));
+			if (auto id = manager->GetEditingWeatherId())
+				upper.push_back(WithActiveSet({ .type = SceneContextType::Weather, .weatherId = id }));
 			break;
 		case SceneContextType::Weather:
-			if (interior)
+			if (interior != manager->IsWindowWeather(a_page.weatherId))
 				return upper;
 			break;
 		case SceneContextType::Location:

@@ -255,6 +255,16 @@ void SkySync::ApplyMoonlightColors(RE::Sky* sky)
 		*gVolumetricLighting = BlendNightVolumetricLighting(sky, currentWeight, lastWeight);
 }
 
+bool SkySync::HasLightningFlash(const RE::Sky* sky) const
+{
+	if (!sky || sky->mode.get() != RE::Sky::Mode::kFull)
+		return false;
+	const auto& physicalSky = globals::features::physicalSky;
+	if (physicalSky.lightning.OwnsWeather())
+		return physicalSky.IsRendering() && physicalSky.cbData.lightningColorIntensity.w > 0.f;
+	return (loaded && active && directionalFlashActive) || (!sky->lastWeather && sky->flash > 0.f);
+}
+
 float SkySync::GetDirectionalFlash(const RE::Sky* sky)
 {
 	if (globals::features::physicalSky.lightning.OwnsWeather())

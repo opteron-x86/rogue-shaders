@@ -7,7 +7,7 @@
 //   - Wave-uniform coarse Hi-Z empty-space lockstep skipping
 //   - Exact jittered CameraViewProjInverse / CameraProj depth reconstruction & screen-space projection
 
-// Mirrors RadianceCascadesGI::RadianceCascadesCB in src/Features/RadianceCascadesGI.h (304 bytes).
+// Mirrors RadianceCascadesGI::RadianceCascadesCB in src/Features/RadianceCascadesGI.h (320 bytes).
 cbuffer RadianceCascadesCB : register(b1)
 {
 	row_major float4x4 PrevViewProjUnjittered;
@@ -73,6 +73,11 @@ cbuffer RadianceCascadesCB : register(b1)
 	float2 TerrainHeightMinMax;
 	float DepthFadeScaleConst;
 	uint EnableBilateralFilter;
+
+	float MultiBounce;
+	float MaxHistoryFrames;
+	uint WriteResolveHistory;
+	uint UseProxyGrid;
 };
 
 // Mirrors SharedDataCB::CameraData (offset 33 * 16 = 528 bytes) in src/SharedData.h.
@@ -312,6 +317,18 @@ float LoadHiZStandardDepth(int2 mipCoord, int mip)
 	return ToStandardDepth(HiZPyramidTexture.Load(int3(clamp(mipCoord, int2(0, 0), hizMax), hizMip)).y);
 }
 
+// Mirrors RadianceCascades::StepJitter in RadianceCascadesGI/Common.hlsli (keep the two bit-identical).
+float StepJitter(uint2 probeCoord, uint2 dirCoord, uint frameIndex)
+{
+	uint h = probeCoord.x * 73856093u ^ probeCoord.y * 19349663u ^ dirCoord.x * 83492791u ^ dirCoord.y * 2654435761u;
+	h ^= h >> 16u;
+	h *= 0x7feb352du;
+	h ^= h >> 15u;
+	h *= 0x846ca68bu;
+	h ^= h >> 16u;
+	return frac(float(h & 0x00FFFFFFu) * (1.0 / 16777216.0) + float(frameIndex & 1023u) * 0.61803399);
+}
+
 void TraceNearFieldWaveCoherent(
 	float3 originWS,
 	float3 dirWS,
@@ -319,6 +336,7 @@ void TraceNearFieldWaveCoherent(
 	float tEnd,
 	uint cascadeIdx,
 	uint rayStepBudget,
+	float stepJitter,
 	bool laneActive,
 	out rc_half3 outRadiance,
 	out rc_half outTransmittance)
@@ -356,7 +374,8 @@ void TraceNearFieldWaveCoherent(
 	const float invSteps = rcp(float(steps));
 
 	const int coarseMip = (HiZMipCount > 2u) ? min(int(cascadeIdx) + 2, int(HiZMipCount) - 1) : 0;
-	const int fineMip = (cascadeIdx == 0u) ? 0 : min(int(cascadeIdx), 2);
+	// Mirrors the DX11 trace: without a Hi-Z pyramid the fine mip stops at the 2x2 depth reduction.
+	const int fineMip = (cascadeIdx == 0u) ? 0 : min(int(cascadeIdx), (HiZMipCount > 2u) ? 2 : 1);
 	const float radianceMip = clamp(float(cascadeIdx) * 1.15, 0.0, 4.0);
 	const float effectiveThickness = Thickness * (1.0 + 0.65 * float(cascadeIdx));
 
@@ -365,7 +384,7 @@ void TraceNearFieldWaveCoherent(
 	const int2 maxFull = max(int2(FrameDim) - 1, int2(0, 0));
 
 	bool laneStillTracing = rayValid;
-	float fracT = 0.5 * invSteps;
+	float fracT = stepJitter * invSteps;
 
 	[loop] for (uint step = 0u; step < steps; ++step)
 	{
@@ -487,7 +506,8 @@ void TraceNearFieldWaveCoherent(
 	rc_half3 radiance = rc_half3(0.0, 0.0, 0.0);
 	rc_half transmittance = rc_half(1.0);
 
-	TraceNearFieldWaveCoherent(originWS, dirWS, tStart, tEnd, CascadeIndex, rayStepBudget, laneActive, radiance, transmittance);
+	const float stepJitter = StepJitter(probeCoord, dirCoord, FrameIndex);
+	TraceNearFieldWaveCoherent(originWS, dirWS, tStart, tEnd, CascadeIndex, rayStepBudget, stepJitter, laneActive, radiance, transmittance);
 
 	if (inBounds) {
 		OutCascadeAtlas[dtid] = laneActive ?

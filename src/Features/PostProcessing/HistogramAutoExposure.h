@@ -32,8 +32,13 @@ struct HistogramAutoExposure : public PostProcessFeature
 		float2 AdaptArea = { .6f, .6f };
 
 		float AdaptSpeed = 1.5f;
+		bool UseEVAdaptation = false;
+		float DarkAdaptSpeed = 0.85f;
+		float LightningHoldSeconds = 0.f;
 
 		// metering weights
+		float HighlightSuppression = 0.f;
+		float HighlightStartEV = 2.f;
 		float SkyWeight = 1.f;         // Histogram weight multiplier for sky pixels (0 = ignore sky, 1 = full weight).
 		float SunDiscExclusion = 0.f;  // Suppresses sky metering inside the projected sun disc (0 = off, 1 = full exclusion).
 		float SunDiscRadius = 3.f;     // Angular radius in degrees around the sun center (smooth outer falloff).
@@ -49,6 +54,8 @@ struct HistogramAutoExposure : public PostProcessFeature
 
 	static constexpr uint32_t kMeteringFlagHasDepth = 1u << 0;
 	static constexpr uint32_t kMeteringFlagReverseZ = 1u << 1;
+	static constexpr uint32_t kMeteringFlagEVAdaptation = 1u << 2;
+	static constexpr uint32_t kMeteringFlagReset = 1u << 3;
 
 	// buffers
 	// Mirrors AutoExposureCB in features/Post Processing/Shaders/PostProcessing/HistogramAutoExposure/common.hlsli.
@@ -75,7 +82,9 @@ struct HistogramAutoExposure : public PostProcessFeature
 		uint32_t MeterWidth;
 		uint32_t MeterHeight;
 		uint32_t MeteringFlags;
-		uint32_t pad[3];
+		float DarkAdaptLerp;
+		float HighlightSuppression;
+		float HighlightStartEV;
 	};
 	STATIC_ASSERT_ALIGNAS_16(AutoExposureCB);
 	static_assert(sizeof(AutoExposureCB) == 112);
@@ -93,6 +102,9 @@ struct HistogramAutoExposure : public PostProcessFeature
 	static_assert(offsetof(AutoExposureCB, MeterWidth) == 88);
 	static_assert(offsetof(AutoExposureCB, MeterHeight) == 92);
 	static_assert(offsetof(AutoExposureCB, MeteringFlags) == 96);
+	static_assert(offsetof(AutoExposureCB, DarkAdaptLerp) == 100);
+	static_assert(offsetof(AutoExposureCB, HighlightSuppression) == 104);
+	static_assert(offsetof(AutoExposureCB, HighlightStartEV) == 108);
 	std::unique_ptr<ConstantBuffer> autoExposureCB = nullptr;
 	std::unique_ptr<StructuredBuffer> histogramSB = nullptr;
 	std::unique_ptr<StructuredBuffer> adaptationSB = nullptr;
@@ -110,11 +122,12 @@ struct HistogramAutoExposure : public PostProcessFeature
 
 	virtual void DrawSettings() override;
 	void DrawCameraExposureReadout();
+	void DrawMeterHistory() const;
+	void PollMeterReadback(bool histogramActive, bool cameraActive);
 
 	virtual void Draw(TextureInfo&) override;
 
-	/// Get the adaptation structured buffer SRV (contains a single float: adapted luminance).
-	/// Used by the Composite pass to apply exposure.
+	/// Element zero is the adapted luminance used by Composite and Effects 11. Element one is the raw meter.
 	ID3D11ShaderResourceView* GetAdaptationSRV() const { return adaptationSB && !resetAdaptation ? adaptationSB->SRV() : nullptr; }
 
 	/// Get the constant buffer containing exposure parameters (for Composite pass).
@@ -124,7 +137,15 @@ struct HistogramAutoExposure : public PostProcessFeature
 	winrt::com_ptr<ID3D11Buffer> histogramStagingBuffer = nullptr;
 	winrt::com_ptr<ID3D11Buffer> adaptationStagingBuffer = nullptr;
 	std::array<uint32_t, 256> histogramData = {};
+	// The raw and adapted EV100 values are paired in one GPU copy.
+	std::array<float2, 128> meterHistory = {};
+	size_t historyCount = 0;
+	size_t historyNext = 0;
+	bool histogramPending = false;
+	bool adaptationPending = false;
 	float adaptationValue = 0.f;
+	float meteredValue = 0.f;
+	float lightningHoldRemaining = 0.f;
 	bool resetAdaptation = true;
 	bool histogramReadbackRequested = false;
 	int64_t histogramReadbackRequestFrame = -1;

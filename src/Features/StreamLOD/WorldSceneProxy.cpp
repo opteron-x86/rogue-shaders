@@ -628,12 +628,18 @@ namespace streamlod::adapter
 			if (SUCCEEDED(ctx->Map(proxyBoundsBuf_->resource.get(), 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped))) {
 				std::memcpy(mapped.pData, primitivesCPU_.data(), primitivesCPU_.size() * sizeof(WorldProxyPrimitive));
 				ctx->Unmap(proxyBoundsBuf_->resource.get(), 0u);
+			} else {
+				// Never publish new CPU indices against the previous GPU contents.
+				snapshot_.proxyBoundsSRV = nullptr;
+				snapshot_.proxyPrimitiveCount = 0u;
+				proxyDirty_ = true;
+				return;
 			}
 		}
 
 		snapshot_.proxyBoundsSRV = proxyBoundsBuf_ ? proxyBoundsBuf_->srv.get() : nullptr;
 		snapshot_.proxyPrimitiveCount = static_cast<std::uint32_t>(primitivesCPU_.size());
-		++snapshot_.proxyRevision;
+		snapshot_.proxyRevision = ++proxySerial_;
 		lastBuildCamPos_ = cameraPos;
 		lastQueryRadius_ = queryRadius;
 		hasLastBuildCam_ = true;
@@ -739,7 +745,10 @@ namespace streamlod::adapter
 		std::span<const Vec4> modelMeanAlbedos,
 		std::uint64_t surfelAlbedoRevision)
 	{
-		if (!enabled || !initialized_ || worldspaceId_ == kInvalidFormId) {
+		// A loading frame can have no usable camera. Avoid converting it into integer tile bounds.
+		constexpr float worldLimit = 2147483648.f;
+		if (!enabled || !initialized_ || worldspaceId_ == kInvalidFormId || !std::isfinite(queryRadius) ||
+			!(std::abs(cameraPos.x) < worldLimit && std::abs(cameraPos.y) < worldLimit && std::abs(cameraPos.z) < worldLimit)) {
 			snapshot_.valid = false;
 			return;
 		}
@@ -817,7 +826,12 @@ namespace streamlod::adapter
 
 	WorldSceneProxySnapshot WorldSceneProxy::GetSnapshot() const noexcept
 	{
-		return snapshot_;
+		auto result = snapshot_;
+		if (result.valid && result.proxyPrimitiveCount == primitivesCPU_.size()) {
+			result.proxyPrimitives = primitivesCPU_;
+			result.proxyCameraXY = float2(lastBuildCamPos_.x, lastBuildCamPos_.y);
+		}
+		return result;
 	}
 
 	WorldSceneProxyStats WorldSceneProxy::GetStats() const noexcept

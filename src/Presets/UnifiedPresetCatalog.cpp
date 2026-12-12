@@ -351,7 +351,7 @@ void UnifiedPresetCatalog::LoadActiveState()
 		if (const auto section = userSettings->find(kUserSettingsKey); section != userSettings->end() && section->is_object())
 			state = *section;
 	}
-	if (!state)
+	if (!state && Util::PathHelpers::GetUserSettingsRoot() == Util::PathHelpers::GetCommunityShaderPath())
 		state = Util::FileHelpers::ReadJsonObject(Util::PathHelpers::GetUnifiedPresetsRealPath() / kLegacyActiveStateFileName, "active pack state");
 	if (!state)
 		return;
@@ -427,7 +427,8 @@ bool UnifiedPresetCatalog::SaveActiveState() const
 		return false;
 	}
 	// Left behind, the old file would come back as the state the next time the user config goes missing.
-	std::filesystem::remove(Util::PathHelpers::GetUnifiedPresetsRealPath() / kLegacyActiveStateFileName, ec);
+	if (Util::PathHelpers::GetUserSettingsRoot() == Util::PathHelpers::GetCommunityShaderPath())
+		std::filesystem::remove(Util::PathHelpers::GetUnifiedPresetsRealPath() / kLegacyActiveStateFileName, ec);
 	return true;
 }
 

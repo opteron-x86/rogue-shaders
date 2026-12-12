@@ -60,6 +60,9 @@ namespace Util
 		 */
 		std::filesystem::path GetCommunityShaderPath();
 
+		/// Writable settings and editor data. Preset packs and other resources stay in the shared Data tree.
+		const std::filesystem::path& GetUserSettingsRoot();
+
 		/**
 		 * Gets the CommunityShaders_ImGui.ini file path
 		 * @return Data / "SKSE" / "Plugins" / "CommunityShaders_ImGui.ini"
@@ -99,7 +102,7 @@ namespace Util
 
 		/**
 		 * Gets the SettingsUser.json file path
-		 * @return CommunityShaderPath / "SettingsUser.json"
+		 * @return GetUserSettingsRoot() / "SettingsUser.json"
 		 */
 		std::filesystem::path GetSettingsUserPath();
 
@@ -117,7 +120,7 @@ namespace Util
 
 		/**
 		 * Gets the SceneSettings directory path
-		 * @return CommunityShaderPath / "SceneSettings"
+		 * @return GetUserSettingsRoot() / "SceneSettings"
 		 */
 		std::filesystem::path GetSceneSettingsPath();
 

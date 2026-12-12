@@ -99,15 +99,12 @@ void SceneSettingsManager::ResolveAndApply(bool force, bool allowLocationTransit
 		return;
 	}
 
-	const bool interior = Util::IsInterior();
-	const auto hour = GetCurrentGameHour();
-	auto* location = player->GetCurrentLocation();
-	if (!location)
-		location = cell->GetLocation();
-	const auto* worldspace = player->GetWorldspace();
-	const auto locationId = location ? location->GetFormID() : 0;
-	const auto cellId = cell->GetFormID();
-	const auto worldspaceId = worldspace ? worldspace->GetFormID() : 0;
+	const auto& scene = WeatherContext::Get();
+	const bool interior = scene.interior;
+	const auto hour = scene.hour;
+	const auto locationId = scene.location;
+	const auto cellId = scene.cell;
+	const auto worldspaceId = scene.worldspace;
 	const auto regionId = GetActiveRegionId(cell);
 	const bool cellChanged = cellId != lastResolvedCellId;
 	// Regions overlap within a cell, so region-scoped settings can go stale without the cell changing.
@@ -122,14 +119,11 @@ void SceneSettingsManager::ResolveAndApply(bool force, bool allowLocationTransit
 	                                          lastResolvedCellId != 0 &&
 	                                          worldspaceId != 0 && worldspaceId == lastResolvedWorldspaceId;
 
-	if (!interior)
-		TryEnsureWeatherDataLoaded();
-	RefreshBlendSnapshot(interior);
+	RefreshBlendSnapshot();
 	const auto& weather = blendSnapshot.weather;
 
 	const auto transitionTime = GetPauseAwareTime();
-	// Indoors only location rules with time-of-day periods follow the hour.
-	const bool usesGameHour = !interior || !cachedLocationPeriodValues.empty();
+	const bool usesGameHour = !interior || weather.currentWeatherId || weather.previousWeatherId || !cachedLocationPeriodValues.empty();
 	const bool blendAdvanced = std::abs(weather.lerp - lastResolvedWeatherLerp) >= kBlendEpsilon ||
 	                           (usesGameHour && (lastResolvedHour < 0.0f || std::abs(hour - lastResolvedHour) >= kHourUpdateThreshold));
 	// Continuous blends reload every blended feature per resolve, so they share the transition tick rate.
@@ -472,23 +466,10 @@ void SceneSettingsManager::ClearLocationTransitions()
 	locationOverridesDirty = true;
 }
 
-void SceneSettingsManager::RefreshBlendSnapshot(bool interior)
+void SceneSettingsManager::RefreshBlendSnapshot()
 {
-	// Indoors there is no weather to blend, and sampling one would churn the resolver's change check.
-	blendSnapshot.weather = interior ? WeatherBlend{} : GetWeatherBlend();
-	blendSnapshot.timeOfDayFactors = GetTimeOfDayFactors();
-}
-
-SceneSettingsManager::WeatherBlend SceneSettingsManager::GetWeatherBlend() const
-{
-	WeatherBlend blend;
-	auto* sky = globals::game::sky;
-	if (!sky)
-		return blend;
-	blend.currentWeatherId = sky->currentWeather ? sky->currentWeather->GetFormID() : 0;
-	blend.lerp = std::isfinite(sky->currentWeatherPct) ? std::clamp(sky->currentWeatherPct, 0.0f, 1.0f) : 0.0f;
-	blend.previousWeatherId = GetEffectivePreviousWeatherId(sky, blend.lerp);
-	return blend;
+	blendSnapshot.weather = GetSceneWeather();
+	blendSnapshot.timeOfDayFactors = GetTimeOfDayFactors(WeatherContext::Get().hour);
 }
 
 SceneSettingsManager::SettingAddress SceneSettingsManager::GetEntryAddress(const SettingEntry& entry)
@@ -562,10 +543,10 @@ SceneSettingsManager::ResolvedSettingMap& SceneSettingsManager::BuildResolvedSet
 	} else {
 		timeOfDayValues = &BuildTimeOfDayValueGroups();
 		collectGroupedBaselines(*timeOfDayValues);
-		for (auto weatherId : { weather.currentWeatherId, weather.previousWeatherId })
-			if (weatherId != 0)
-				collectGroupedBaselines(BuildWeatherValueGroups(weatherId));
 	}
+	for (auto weatherId : { weather.currentWeatherId, weather.previousWeatherId })
+		if (weatherId != 0)
+			collectGroupedBaselines(BuildWeatherValueGroups(weatherId));
 
 	const auto& locationTargets = GetCurrentLocationTargetKeys();
 	const bool rebuildLocationOverrides = collectLocationTransitionDurations || !cachedLocationOverridesValid;
@@ -588,6 +569,11 @@ SceneSettingsManager::ResolvedSettingMap& SceneSettingsManager::BuildResolvedSet
 
 	if (interior) {
 		ResolveInteriorSettings(resolved);
+		// Only explicitly mapped sky-lit interiors reach this point with a weather. Never import outdoor periods.
+		if (weather.currentWeatherId || weather.previousWeatherId) {
+			static const PeriodSettingMap noExteriorPeriods;
+			ResolveWeatherSettings(resolved, noExteriorPeriods);
+		}
 	} else {
 		ResolveTimeOfDaySettings(resolved, *timeOfDayValues);
 		ResolveWeatherSettings(resolved, *timeOfDayValues);
@@ -855,7 +841,7 @@ void SceneSettingsManager::ResolveWeatherSettings(
 	ResolvedSettingMap& resolved, const PeriodSettingMap& timeOfDayValues) const
 {
 	const auto& weather = blendSnapshot.weather;
-	if (weather.currentWeatherId == 0)
+	if (!weather.currentWeatherId && !weather.previousWeatherId)
 		return;
 
 	const auto& factors = blendSnapshot.timeOfDayFactors;
@@ -888,8 +874,10 @@ void SceneSettingsManager::ResolveWeatherSettings(
 			resolvedIt != resolved.end() && SceneBlend::IsBlendable(resolvedIt->second))
 			lowerValue = resolvedIt->second;
 
-		const auto currentValue = resolveWeather(address, currentValues, baseline);
-		const auto previousValue = resolveWeather(address, previousValues, baseline);
+		// Missing periods use the original time-of-day value outdoors and the indoor layer in a windowed cell.
+		const auto& periodBase = timeOfDayValues.contains(address) ? baseline : lowerValue;
+		const auto currentValue = resolveWeather(address, currentValues, periodBase);
+		const auto previousValue = resolveWeather(address, previousValues, periodBase);
 		if (!currentValue && !previousValue)
 			return;
 		const auto from = previousValue.value_or(lowerValue);

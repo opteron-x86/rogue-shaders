@@ -3,7 +3,9 @@
 #include "ShaderTools/BSShaderHooks.h"
 #include "ShaderTools/LegacyGraphicsCompatibility.h"
 #include "Utils/ExternalEmittance.h"
+#include "Utils/Game.h"
 #include "Utils/VersionedRelocation.h"
+#include "Utils/WeatherFog.h"
 
 #include "EngineFix.h"
 #include "Feature.h"
@@ -25,6 +27,7 @@
 #include "Features/InteriorSun.h"
 #include "Features/LandscapeSeams.h"
 #include "Features/LightLimitFix.h"
+#include "Features/LinearLighting.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralAurora.h"
 #include "Features/RainRefraction.h"
@@ -401,7 +404,17 @@ namespace WeatherExtensions
 	{
 		static void thunk(RE::Sky* sky, float a_delta)
 		{
+			if (!sky)
+				return;
+			static WeatherFog::Distances fog;
+			fog.Restore(sky, sky->fogNear, sky->fogFar);
 			func(sky, a_delta);
+			if (sky->currentWeather && sky->mode.get() == RE::Sky::Mode::kFull) {
+				const float scale = globals::features::linearLighting.WeatherFogDistance(sky->currentWeather->GetFormID());
+				if (scale != 1.0f && !globals::state->IsFullScreenMenuOpen() && !Util::IsInterior() &&
+					!globals::features::effects11.IsActive())
+					fog.Apply(sky, sky->fogNear, sky->fogFar, scale);
+			}
 			// Moonlight colours feed Effects11's grading; the dim must follow it, as its colour filter lifts zero
 			globals::features::skySync.ApplyMoonlightColors(sky);
 			if (globals::features::effects11.loaded)

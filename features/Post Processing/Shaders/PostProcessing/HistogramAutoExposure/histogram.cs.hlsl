@@ -28,6 +28,8 @@ const static float LowPercent = 0.10;
 const static float HighPercent = 0.90;
 const static uint MeteringFlagHasDepth = 1u << 0;
 const static uint MeteringFlagReverseZ = 1u << 1;
+const static uint MeteringFlagEVAdaptation = 1u << 2;
+const static uint MeteringFlagReset = 1u << 3;
 
 // Increased thread count per group for better occupancy
 groupshared uint histogramShared[256];
@@ -80,7 +82,7 @@ float4 ComputeBoxBounds(float2 dims)
 	if (inBox) {
 		const bool hasDepth = (MeteringFlags & MeteringFlagHasDepth) != 0u;
 		const bool isReverseZ = (MeteringFlags & MeteringFlagReverseZ) != 0u;
-		const bool needsSkyCheck = hasDepth && (SkyWeight < 1.0 - 1e-4 || SunExclusionStrength > 1e-4);
+		const bool needsSkyCheck = hasDepth && (SkyWeight < 1.0 - 1e-4 || SunExclusionStrength > 1e-4 || HighlightSuppression > 0.0);
 
 		bool isSky = !hasDepth;
 		if (needsSkyCheck) {
@@ -114,7 +116,13 @@ float4 ComputeBoxBounds(float2 dims)
 
 			// Optimized bin calculation - avoid unnecessary saturate
 			if (luma > 1e-10) {
-				float histogramPos = saturate((log2(luma) - MinLogLum) * RcpLogLumRange);
+				float logLum = log2(luma);
+				// A fixed scene EV100 knee avoids exposure feedback. Never suppress the sky twice.
+				if (hasDepth && !isSky && HighlightSuppression > 0.0) {
+					float highlight = smoothstep(HighlightStartEV, HighlightStartEV + 3.0, logLum + 3.0);
+					effectiveWeight *= 1.0 - HighlightSuppression * highlight;
+				}
+				float histogramPos = saturate((logLum - MinLogLum) * RcpLogLumRange);
 				float fBin = FirstLuminanceBin + histogramPos * (LastLuminanceBin - FirstLuminanceBin);
 				uint bin0 = min((uint)fBin, LastLuminanceBin);
 				uint bin1 = min(bin0 + 1, LastLuminanceBin);
@@ -147,7 +155,9 @@ float4 ComputeBoxBounds(float2 dims)
 			totalWeight += (float)RWBufferHistogram[i];
 		}
 
-		float avgLum = max(1e-5, RWBufferAdaptation[0]);
+		bool reset = (MeteringFlags & MeteringFlagReset) != 0u;
+		float previous = reset ? 0.18 : max(1e-5, RWBufferAdaptation[0]);
+		float avgLum = previous;
 		if (totalWeight > 0.0) {
 			float lowCut = totalWeight * LowPercent;
 			float highCut = totalWeight * HighPercent;
@@ -181,7 +191,16 @@ float4 ComputeBoxBounds(float2 dims)
 			RWBufferHistogram[clearBin] = 0;
 		}
 
-		float adaptedLum = lerp(max(1e-5, RWBufferAdaptation[0]), avgLum, AdaptLerp);
+		float adaptedLum = avgLum;
+		if (!reset && avgLum != previous) {
+			if ((MeteringFlags & MeteringFlagEVAdaptation) != 0u) {
+				float response = avgLum < previous ? DarkAdaptLerp : AdaptLerp;
+				adaptedLum = response > 0.0 ? exp2(lerp(log2(previous), log2(avgLum), response)) : previous;
+			} else {
+				adaptedLum = lerp(previous, avgLum, AdaptLerp);
+			}
+		}
 		RWBufferAdaptation[0] = adaptedLum;
+		RWBufferAdaptation[1] = avgLum;
 	}
 }

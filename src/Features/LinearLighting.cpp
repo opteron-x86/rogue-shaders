@@ -8,6 +8,7 @@
 #include "Util.h"
 
 #include "Effects11.h"
+#include "ExponentialHeightFog.h"
 #include "Globals.h"
 #include "LightLimitFix/Common.h"
 #include "PhysicalSky.h"
@@ -18,6 +19,8 @@
 #include "Utils/ColorSpace.h"
 #include "Utils/Game.h"
 #include "Utils/VersionedRelocation.h"
+#include "Utils/WeatherContext.h"
+#include "Utils/WeatherFog.h"
 
 #define I18N_KEY_PREFIX "feature.linear_lighting."
 
@@ -29,6 +32,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	diffuseMidReflectance,
 	diffuseWhiteReflectance,
 	directionalLightMult,
+	weatherFogDistance,
 	pointLightMult,
 	ambientMult,
 	emitColorMult,
@@ -67,6 +71,8 @@ void LinearLighting::DrawSettings()
 	if (Util::BeginPillTabBar("##LinearLightingTabs")) {
 		if (Util::BeginPillTabItem(T(TKEY("tab_general"), "General"))) {
 			ImGui::SliderFloat(T(TKEY("directional_light_multiplier"), "Directional Light Multiplier"), &settings.directionalLightMult, 0.0f, 10.0f, "%.2f");
+			ImGui::SliderFloat(T(TKEY("weather_fog_distance"), "Weather Fog Distance"), &settings.weatherFogDistance, 0.5f, 1.5f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+			Util::AddTooltip(T(TKEY("weather_fog_distance_tooltip"), "Scales the near and far distances of the current outdoor fog. Values below one bring fog closer. Interiors, Physical Sky and Exponential Height Fog keep their own settings."));
 			ImGui::SliderFloat(T(TKEY("ambient_multiplier"), "Ambient Multiplier"), &settings.ambientMult, 0.0f, 10.0f, "%.2f");
 			ImGui::SliderFloat(T(TKEY("glowmap_multiplier"), "Glowmap Multiplier"), &settings.glowmapMult, 0.0f, 10.0f, "%.2f");
 
@@ -119,6 +125,7 @@ void LinearLighting::LoadSettings(json& o_json)
 			settings.diffuseWhiteReflectance = std::min(scale, 1.0f);
 	}
 	settings.fireEffectCurve = std::clamp(settings.fireEffectCurve, FireEffectCurveMin, FireEffectCurveMax);
+	settings.weatherFogDistance = WeatherFog::DistanceScale(settings.weatherFogDistance);
 	applyGameGamma = settings.gameGamma != configuredGameGamma;
 }
 
@@ -202,6 +209,11 @@ void LinearLighting::RestoreDefaultSettings()
 	applyGameGamma = settings.gameGamma != configuredGameGamma;
 }
 
+float LinearLighting::WeatherFogDistance(RE::FormID weather) const
+{
+	return weatherFog.load(std::memory_order_relaxed).ForWeather(weather);
+}
+
 LinearLighting::PerFrameData LinearLighting::GetCommonBufferData()
 {
 	auto data = PerFrameData{};
@@ -229,6 +241,20 @@ LinearLighting::PerFrameData LinearLighting::GetCommonBufferData()
 	data.fireEffectCurve = 1.0f;
 
 	data.isMainOrLoadingMenu = globals::state->IsMainOrLoadingMenuOpen();
+
+	// The sky hook runs outside scene resolution. Publish the scale together
+	// with its weather ID so a change of weather cannot reuse the old scale.
+	WeatherFog::Sample fog;
+	const auto& heightFog = globals::features::exponentialHeightFog;
+	const auto& sky = globals::features::physicalSky;
+	if (loaded && settings.weatherFogDistance != 1.0f && IsLinearLightingActive() &&
+		!data.isMainOrLoadingMenu && !globals::state->isMapMenuOpen &&
+		!(heightFog.loaded && heightFog.settings.enabled) && !(sky.loaded && sky.cbData.enabled)) {
+		const auto& scene = WeatherContext::Get();
+		if (!scene.interior && !scene.interiorCell && scene.fullSky)
+			fog = { scene.weather.currentWeatherId, settings.weatherFogDistance };
+	}
+	weatherFog.store(fog, std::memory_order_relaxed);
 
 	if (!loaded || !IsLinearLightingActive())
 		return data;

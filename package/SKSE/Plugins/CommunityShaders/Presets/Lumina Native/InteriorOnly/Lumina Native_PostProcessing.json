@@ -1,0 +1,16 @@
+{
+    "Histogram Auto Exposure": {
+        "settings": {
+            "AdaptationRange": {
+                "x": -3.25,
+                "y": 0.25
+            },
+            "HighlightStartEV": 0.5,
+            "HighlightSuppression": 0.8
+        }
+    },
+    "_feature": "PostProcessing",
+    "_metadata": {
+        "description": "Give windows and flames less influence over the room meter. Keep the same display transform and light colors."
+    }
+}

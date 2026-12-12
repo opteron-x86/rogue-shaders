@@ -65,7 +65,7 @@ namespace FormEditSources
 	std::filesystem::path ResolveFile(const FormKey& key)
 	{
 		std::error_code ec;
-		if (auto userFile = GetFilePath(Util::PathHelpers::GetCommunityShaderPath(), key); std::filesystem::exists(userFile, ec))
+		if (auto userFile = GetFilePath(Util::PathHelpers::GetUserSettingsRoot(), key); std::filesystem::exists(userFile, ec))
 			return userFile;
 		if (!GetPackFormKeys().contains(key))
 			return {};
@@ -104,7 +104,7 @@ namespace FormEditSources
 
 	FormKeySet GetEffectiveKeys()
 	{
-		auto keys = ScanKeys(Util::PathHelpers::GetCommunityShaderPath());
+		auto keys = ScanKeys(Util::PathHelpers::GetUserSettingsRoot());
 		const auto& pack = GetPackFormKeys();
 		keys.insert(pack.begin(), pack.end());
 		return keys;

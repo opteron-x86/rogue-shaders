@@ -223,7 +223,6 @@
     "cs_editor.debug.weather": "天气",
     "cs_editor.debug.weather_data_loaded": "天气数据已加载",
     "cs_editor.debug.weather_entries": "天气条目",
-    "cs_editor.debug.weather_is_not_blended_while_in_an_inter": "在室内时不混合天气。",
     "cs_editor.debug.weights_used_by_the_last_resolve": "上次解析使用的权重",
     "cs_editor.debug.yes": "是",
     "cs_editor.delete": "删除",

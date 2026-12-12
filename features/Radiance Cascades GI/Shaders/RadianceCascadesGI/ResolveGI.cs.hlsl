@@ -7,7 +7,7 @@
 //   u1 (t11): L1 Spherical Harmonics indirect luminance Y (R16G16B16A16_FLOAT)
 //   u2 (t12): Indirect chrominance CoCg (R16G16_FLOAT)
 //   u3 (t13): High-frequency glossy specular excess rgb + specular occlusion excess a (R16G16B16A16_FLOAT)
-//   u4:       Linear depth history for motion-reprojected temporal stabilization (R16_FLOAT)
+//   u4:       Packed surface history when the post pass is bypassed (R32_UINT)
 
 #include "RadianceCascadesGI/Common.hlsli"
 
@@ -20,7 +20,7 @@ RWTexture2D<unorm float> OutAo : register(u0);
 RWTexture2D<float4> OutIlY : register(u1);
 RWTexture2D<float2> OutIlCoCg : register(u2);
 RWTexture2D<float4> OutSpecular : register(u3);
-RWTexture2D<float> OutCurrentDepth : register(u4);
+RWTexture2D<uint> OutHistory : register(u4);
 
 [numthreads(8, 8, 1)] void main(uint2 dtid : SV_DispatchThreadID) {
 	const uint2 activeDim = uint2(FrameDim);
@@ -29,22 +29,26 @@ RWTexture2D<float> OutCurrentDepth : register(u4);
 
 	const float stdDepth = FrameBuffer::ToStandardDepth(DepthTexture.Load(int3(dtid, 0)).x);
 	if (stdDepth >= 1.0 - RadianceCascades::kSkyDepthEpsilon) {
+		if (WriteResolveHistory != 0u)
+			OutHistory[dtid] = 0u;
 		OutAo[dtid] = 0.0;
 		OutIlY[dtid] = 0.0;
 		OutIlCoCg[dtid] = 0.0;
-		OutSpecular[dtid] = 0.0;
-		OutCurrentDepth[dtid] = 0.0;
+		if (RadianceCascades::GlossyEnabled())
+			OutSpecular[dtid] = 0.0;
 		return;
 	}
 
 	const float linZ = RadianceCascades::StandardDepthToLinear(stdDepth);
-	OutCurrentDepth[dtid] = min(linZ, 65000.0);
 
 	if (linZ < RadianceCascades::kFirstPersonZ || linZ >= DepthFadeEnd) {
+		if (WriteResolveHistory != 0u)
+			OutHistory[dtid] = 0u;
 		OutAo[dtid] = 0.0;
 		OutIlY[dtid] = 0.0;
 		OutIlCoCg[dtid] = 0.0;
-		OutSpecular[dtid] = 0.0;
+		if (RadianceCascades::GlossyEnabled())
+			OutSpecular[dtid] = 0.0;
 		return;
 	}
 
@@ -157,10 +161,13 @@ RWTexture2D<float> OutCurrentDepth : register(u4);
 		}
 
 		if (!found) {
+			if (WriteResolveHistory != 0u)
+				OutHistory[dtid] = 0u;
 			OutAo[dtid] = 0.0;
 			OutIlY[dtid] = 0.0;
 			OutIlCoCg[dtid] = 0.0;
-			OutSpecular[dtid] = 0.0;
+			if (RadianceCascades::GlossyEnabled())
+				OutSpecular[dtid] = 0.0;
 			return;
 		}
 
@@ -179,17 +186,32 @@ RWTexture2D<float> OutCurrentDepth : register(u4);
 		}
 	}
 
+#ifndef RCGI_REFERENCE_RESOLVE
+	// Factor the normalized 2x2 spatial weights into one hardware bilinear
+	// sample and, on a depth edge, one corner. Subtracting det(W) / W11
+	// from W00 makes det(W) zero. Choose the larger opposite entry to keep
+	// the correction nonnegative and at most 1/2. Reuse the split for all directions.
+	const float4 weights = float4(probeWeights[0], probeWeights[1], probeWeights[2], probeWeights[3]);
+	const float det = weights.x * weights.w - weights.y * weights.z;
+	const float2 diagonal = det >= 0.0 ? weights.xw : weights.yz;
+	const float cornerW = abs(det) / max(max(diagonal.x, diagonal.y), 1e-6);
+	const bool bottom = diagonal.x > diagonal.y;
+	const float2 corner = float2((det >= 0.0) == bottom, bottom);
+	const float2 fraction = saturate((float2(weights.y + weights.w, weights.z + weights.w) - cornerW * corner) / (1.0 - cornerW));
+	const float2 probeUV = lerp(float2(probeCoords[0]), float2(probeCoords[3]), fraction) + 0.5;
+	const uint2 extraProbe = uint2(lerp(float2(probeCoords[0]), float2(probeCoords[3]), corner));
+#endif
+
 	// Integrate Cascade 0 angular probes into L1 SH Y, CoCg, Directional AO, and Glossy Specular.
 	const uint angRes = max(AngularRes, 2u);
 	const float invAngRes = rcp(float(angRes));
-	// Exact Lambertian normalization: (4*PI / N) / PI = 4 / N so uniform unit hemisphere yields 1.0 in SampleSSGI.
-	const float dOmegaOverPi = 4.0 * invAngRes * invAngRes;
 
 	const float specAlpha = roughness * roughness;
 	const float specExp = clamp(2.0 / max(specAlpha * specAlpha, 1e-3) - 2.0, 2.0, 64.0);
 
 	sh2 shY = SphericalHarmonics::Zero();
-	float2 coCgSum = 0.0;
+	float3 diffuseSum = 0.0;
+	float cosineSum = 0.0;
 	float aoVisSum = 0.0;
 	float aoWeightSum = 0.0;
 	float3 specRadSum = 0.0;
@@ -209,6 +231,7 @@ RWTexture2D<float> OutCurrentDepth : register(u4);
 				continue;
 
 			const uint2 tileOrigin = uint2(dx, dy) * ProbeGridDim;
+#ifdef RCGI_REFERENCE_RESOLVE
 			float4 sampleRT = 0.0;
 			[unroll] for (uint k = 0u; k < 4u; ++k)
 			{
@@ -216,19 +239,28 @@ RWTexture2D<float> OutCurrentDepth : register(u4);
 					sampleRT += Cascade0Merged.Load(int3(tileOrigin + probeCoords[k], 0)) * probeWeights[k];
 				}
 			}
+#else
+			float4 sampleRT = Cascade0Merged.SampleLevel(SamplerLinearClamp, (float2(tileOrigin) + probeUV) * RcpAtlasTexDim, 0);
+			[branch] if (cornerW > 1e-5)
+			{
+				const float4 correction = Cascade0Merged.Load(int3(tileOrigin + extraProbe, 0));
+				sampleRT = lerp(sampleRT, correction, cornerW);
+			}
+#endif
 
 			const float3 rad = max(sampleRT.rgb, 0.0) * hemiMask;
 			const float trans = saturate(sampleRT.a);
 			const float ndotl = saturate(ndotlRaw);
 
 			const float3 yCoCg = Color::RGBToYCoCg(rad);
-			shY += SphericalHarmonics::Evaluate(dirWS) * (yCoCg.x * dOmegaOverPi);
-			coCgSum += yCoCg.yz * (ndotl * dOmegaOverPi * GISaturation);
+			shY += SphericalHarmonics::Evaluate(dirWS) * yCoCg.x;
+			diffuseSum += yCoCg * ndotl;
+			cosineSum += hemiMask * ndotl;
 
 			aoVisSum += trans * ndotl;
 			aoWeightSum += ndotl;
 
-			if (EnableSpecularGI != 0u) {
+			if (RadianceCascades::GlossyEnabled()) {
 				float rdotl = saturate(dot(reflectDirWS, dirWS));
 				float specW = pow(max(rdotl, 1e-5), specExp) * ndotl;
 				specRadSum += rad * specW;
@@ -238,7 +270,19 @@ RWTexture2D<float> OutCurrentDepth : register(u4);
 		}
 	}
 
+	// Use one normalized cosine integral for all three channels. Keep the angular
+	// distribution of the SH coefficients for low-frequency specular, scaling the
+	// entire lobe so the deferred decoder returns the same Y as the direct integral.
+	const float3 diffuse = diffuseSum / max(cosineSum, 1e-5);
+	float2 coCgSum = diffuse.yz * GISaturation;
 	RadianceCascades::EnforceL1SHRealizability(shY, coCgSum, normalWS);
+	if (diffuse.x > 1e-6 && shY.x > 1e-6) {
+		const float decoded = SphericalHarmonics::SHHallucinateZH3Irradiance(shY, normalWS);
+		shY *= diffuse.x / max(decoded, 1e-6);
+	} else {
+		shY = SphericalHarmonics::Zero();
+		coCgSum = 0.0;
+	}
 
 	const float rawOcclusion = 1.0 - saturate(aoVisSum / max(aoWeightSum, 1e-4));
 	const float depthFade = 1.0 - RadianceCascades::GetDepthFade(linZ);
@@ -249,7 +293,7 @@ RWTexture2D<float> OutCurrentDepth : register(u4);
 
 	// High-frequency glossy specular excess over the low-frequency L1 SH lobe already evaluated in SampleSSGISpecular.
 	float4 resolvedSpec = 0.0;
-	if (EnableSpecularGI != 0u && specWeightSum > 1e-5) {
+	if (RadianceCascades::GlossyEnabled() && specWeightSum > 1e-5) {
 		const float glossyFactor = smoothstep(0.75, 0.15, roughness);
 		if (glossyFactor > 1e-3) {
 			const float3 dirSpecRad = specRadSum / specWeightSum;
@@ -267,5 +311,8 @@ RWTexture2D<float> OutCurrentDepth : register(u4);
 	OutAo[dtid] = saturate(RadianceCascades::SanitizeFloat(resolvedAo));
 	OutIlY[dtid] = RadianceCascades::SanitizeFloat4(resolvedY);
 	OutIlCoCg[dtid] = RadianceCascades::SanitizeFloat2(resolvedCoCg);
-	OutSpecular[dtid] = RadianceCascades::SanitizeFloat4(max(resolvedSpec, 0.0));
+	if (RadianceCascades::GlossyEnabled())
+		OutSpecular[dtid] = RadianceCascades::SanitizeFloat4(max(resolvedSpec, 0.0));
+	if (WriteResolveHistory != 0u)
+		OutHistory[dtid] = RadianceCascades::PackHistory(linZ, normalWS, 1.0);
 }

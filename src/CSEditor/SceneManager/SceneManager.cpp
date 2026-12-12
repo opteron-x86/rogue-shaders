@@ -197,6 +197,7 @@ namespace
 			DrawFormIdField(T("cs_editor.debug.cell_form_id", "Cell form ID"), snapshot.cellId);
 			DrawField(T("cs_editor.debug.location", "Location"), snapshot.locationName);
 			DrawFormIdField(T("cs_editor.debug.location_form_id", "Location form ID"), snapshot.locationId);
+			DrawField(T("cs_editor.debug.worldspace_key", "Worldspace plugin key"), snapshot.worldspaceKey);
 			ImGui::EndTable();
 		}
 
@@ -245,18 +246,35 @@ namespace
 	void DrawWeather(const DebugSnapshot& snapshot)
 	{
 		if (BeginFieldTable("Weather")) {
+			DrawField(T("cs_editor.debug.weather_family_forms", "Weather forms in families"), std::to_string(snapshot.mappedWeatherCount));
 			DrawField(T("cs_editor.debug.current_weather", "Current weather"), snapshot.currentWeatherName);
 			DrawFormIdField(T("cs_editor.debug.current_weather_form_id", "Current weather form ID"), snapshot.weather.currentWeatherId);
+			DrawField(T("cs_editor.debug.weather_key", "Current plugin key"), snapshot.currentKey);
+			DrawField(T("cs_editor.debug.weather_family", "Current family"), snapshot.currentFamily);
+			DrawField(T("cs_editor.debug.effect_weather", "Effects 11 current ID / index"), snapshot.currentEffectWeather);
 			DrawField(T("cs_editor.debug.previous_weather", "Previous weather"), snapshot.previousWeatherName);
 			DrawFormIdField(T("cs_editor.debug.previous_weather_form_id", "Previous weather form ID"), snapshot.weather.previousWeatherId);
+			DrawField(T("cs_editor.debug.outgoing_weather_key", "Previous plugin key"), snapshot.previousKey);
+			DrawField(T("cs_editor.debug.outgoing_weather_family", "Previous family"), snapshot.previousFamily);
+			DrawField(T("cs_editor.debug.outgoing_effect_weather", "Effects 11 previous ID / index"), snapshot.previousEffectWeather);
 			DrawField(T("cs_editor.debug.transition_lerp", "Transition lerp"), std::format("{:.4f}", snapshot.weather.lerp));
+			DrawFlag(T("cs_editor.debug.skylit_cell", "Interior with sky lighting"), snapshot.skyLitCell);
+			DrawFlag(T("cs_editor.debug.mapped_window", "Matched window weather"), snapshot.windowWeather);
+			DrawField(T("cs_editor.debug.rain_wetness", "Rain / wetness"), std::format("{:.2f} / {:.2f}", snapshot.optics.rain, snapshot.optics.wetness));
+			DrawField(T("cs_editor.debug.sun_altitude", "Sun altitude (degrees)"),
+				snapshot.optics.sunAltitudeDegrees ? std::format("{:.1f}", *snapshot.optics.sunAltitudeDegrees) : kMissingValue);
+			DrawFlag(T("cs_editor.debug.lightning_flash", "Lightning flash"), snapshot.optics.lightning);
 			DrawFormIdField(T("cs_editor.debug.current_at_last_resolve", "Current at last resolve"), snapshot.lastWeather.currentWeatherId);
 			DrawFormIdField(T("cs_editor.debug.previous_at_last_resolve", "Previous at last resolve"), snapshot.lastWeather.previousWeatherId);
 			DrawField(T("cs_editor.debug.lerp_at_last_resolve", "Lerp at last resolve"), std::format("{:.4f}", snapshot.lastWeather.lerp));
 			ImGui::EndTable();
 		}
-		if (snapshot.interior)
-			Util::Text::Disabled(T("cs_editor.debug.weather_is_not_blended_while_in_an_inter", "Weather is not blended while in an interior."));
+		if (snapshot.interior && !snapshot.windowWeather)
+			Util::Text::Disabled(T("cs_editor.debug.unmapped_interior", "No window weather matched. Using indoor settings."));
+		if (snapshot.legacyWeatherAmbiguous)
+			Util::Text::Disabled(T("cs_editor.debug.legacy_weather_conflict", "Multiple weather forms share this Effects 11 ID."));
+		if (snapshot.legacyLightPlugin)
+			Util::Text::Disabled(T("cs_editor.debug.legacy_weather_light", "Effects 11 IDs for light plugins depend on load order."));
 	}
 
 	void DrawResolverState(const DebugSnapshot& snapshot)
@@ -486,6 +504,8 @@ void SceneManager::DrawSettings()
 {
 	Util::DrawSectionHeader(T("feature.scene_manager.applying_now", "Applying Now"), false, false);
 	DrawApplyingNow();
+	if (EditorWindow::CanBeOpen())
+		DrawWeatherLighting();
 
 	Util::DrawSectionHeader(T("feature.scene_manager.transitions", "Transitions"), false, false);
 	const auto drawTransitionControl = [this](TransitionControl control, const char* label, const char* format,

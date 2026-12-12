@@ -25,7 +25,9 @@ cbuffer AutoExposureCB : register(b1)
 	uint MeterWidth;
 	uint MeterHeight;
 	uint MeteringFlags;
-	uint3 pad;
+	float DarkAdaptLerp;
+	float HighlightSuppression;
+	float HighlightStartEV;
 };
 
 #endif

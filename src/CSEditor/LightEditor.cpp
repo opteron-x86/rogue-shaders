@@ -1063,7 +1063,7 @@ void LightEditor::DrawAdjustments(const ImVec2& size)
 /** @brief Light editor add-popup preferences file. */
 static std::filesystem::path GetPopupPrefsPath()
 {
-	return Util::PathHelpers::GetCommunityShaderPath() / "LightEditorPrefs.json";
+	return Util::PathHelpers::GetUserSettingsRoot() / "LightEditorPrefs.json";
 }
 
 void LightEditor::SavePopupPrefs() const

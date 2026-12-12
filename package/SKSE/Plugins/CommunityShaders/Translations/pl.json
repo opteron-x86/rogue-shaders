@@ -225,7 +225,6 @@
     "cs_editor.debug.weather": "Pogoda",
     "cs_editor.debug.weather_data_loaded": "Dane pogody wczytane",
     "cs_editor.debug.weather_entries": "Wpisy pogody",
-    "cs_editor.debug.weather_is_not_blended_while_in_an_inter": "Pogoda nie jest mieszana, gdy gracz przebywa we wnętrzu.",
     "cs_editor.debug.weights_used_by_the_last_resolve": "Wagi użyte przy ostatnim rozwiązaniu",
     "cs_editor.debug.yes": "tak",
     "cs_editor.delete": "Usuń",

@@ -249,6 +249,10 @@ try {
 	};
 
 	if (exportScene) {
+		// Preserve plugin guards and optional peers even when their plugins are absent locally.
+		// Only exact entries and user edits belong in per-form folders.
+		if (!weatherFamilySource.empty() && !copyPackFile(weatherFamilySource, "Weather/Families.json"))
+			return false;
 		const auto resolveEntryFileSource = [](const SettingEntry* entry) -> std::optional<std::filesystem::path> {
 			if (entry->deleted || !entry->value.is_string() || entry->value.get_ref<const std::string&>().empty())
 				return std::nullopt;
@@ -310,6 +314,9 @@ try {
 									 std::string_view sceneLabel, const json& extraMetadata = json::object()) {
 			const auto directory = GetOverwriteDir(baseDir, context.period);
 			for (const auto& [identity, entry] : BuildEffectiveContextEntries(sourceEntries, context, true)) {
+				if (context.type == SceneContextType::Weather && entry->source == EntrySource::Overwrite &&
+					!weatherFamilySource.empty() && entry->sourcePath == weatherFamilySource)
+					continue;
 				auto& file = files[{ directory, identity.featureShortName }];
 				file.allowedRoot = allowedRoot;
 				file.typeDescription = GetOverwriteTypeDescription(sceneLabel, context.period);
@@ -497,7 +504,7 @@ try {
 			// The pack now supplies these values; loose copies would shadow it.
 			for (const auto& edit : formEdits) {
 				std::error_code removeEc;
-				std::filesystem::remove(FormEditSources::GetFilePath(Util::PathHelpers::GetCommunityShaderPath(), edit.key), removeEc);
+				std::filesystem::remove(FormEditSources::GetFilePath(Util::PathHelpers::GetUserSettingsRoot(), edit.key), removeEc);
 			}
 			CSEditor::ReloadFormEdits();
 		}
@@ -656,6 +663,8 @@ void SceneSettingsManager::DiscoverLocationOverwritesForTarget(const std::filesy
 
 void SceneSettingsManager::DiscoverWeatherOverwrites()
 {
+	weatherFamilies.clear();
+	weatherFamilySource.clear();
 	const auto countWeatherEntries = [this] {
 		return std::accumulate(weatherSceneConfigs.begin(), weatherSceneConfigs.end(), size_t{ 0 },
 			[](size_t total, const auto& config) { return total + config.second.entries.size(); });
@@ -679,6 +688,10 @@ void SceneSettingsManager::DiscoverWeatherOverwrites()
 
 		DiscoverWeatherOverwritesForSpid(weatherId, weatherDirectory);
 	}
+
+	const auto families = baseDir / "Families.json";
+	if (std::filesystem::is_regular_file(families, ec))
+		DiscoverWeatherFamilies(families);
 
 	if (countWeatherEntries() != previousEntryCount)
 		BumpEntryPresentationRevision();

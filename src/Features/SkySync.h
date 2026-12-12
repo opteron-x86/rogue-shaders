@@ -140,6 +140,9 @@ public:
 	/** @brief Blend of the bodies the directional light comes from, for discs and transmittance that should follow the light rather than the shadow direction. */
 	DirectionalLightBlend GetDirectionalLightBlend(const RE::Sky* sky) const;
 
+	/// True during a visible lightning pulse, including the frame before the engine clears its flash timer.
+	bool HasLightningFlash(const RE::Sky* sky) const;
+
 private:
 	enum class CellFlagExt : uint16_t
 	{

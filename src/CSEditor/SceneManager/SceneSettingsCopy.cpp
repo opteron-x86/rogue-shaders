@@ -622,10 +622,7 @@ bool SceneSettingsManager::IsCurrentSceneContext(const SceneContextId& context) 
 {
 	switch (context.type) {
 	case SceneContextType::Weather:
-		{
-			const auto* sky = globals::game::sky;
-			return sky && sky->currentWeather && sky->currentWeather->GetFormID() == context.weatherId;
-		}
+		return context.weatherId && GetEditingWeatherId() == context.weatherId;
 	case SceneContextType::Location:
 		return std::ranges::any_of(GetCurrentLocationTargetKeys(), [&](const auto& target) {
 			return IsSameSceneContext(context, { .type = SceneContextType::Location,

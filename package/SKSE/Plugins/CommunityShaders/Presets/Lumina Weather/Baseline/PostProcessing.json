@@ -1,0 +1,73 @@
+{
+    "Border": {
+        "enabled": false
+    },
+    "COD Bloom": {
+        "enabled": false
+    },
+    "Camera": {
+        "enabled": false
+    },
+    "Color Grading and Tone Mapping": {
+        "enabled": true,
+        "settings": {
+            "enableTonemap": true,
+            "useOpenDrt": true
+        }
+    },
+    "Depth of Field": {
+        "enabled": false
+    },
+    "Histogram Auto Exposure": {
+        "enabled": true,
+        "settings": {
+            "AdaptArea": [
+                0.65,
+                0.6
+            ],
+            "AdaptSpeed": 2.4,
+            "AdaptationRange": [
+                -2.8,
+                0.5
+            ],
+            "DarkAdaptSpeed": 0.85,
+            "ExposureCompensation": 0.0,
+            "HighlightStartEV": 2.0,
+            "HighlightSuppression": 0.45,
+            "LightningHoldSeconds": 0.14,
+            "PurkinjeStrength": 0.0,
+            "SkyWeight": 0.35,
+            "SunDiscExclusion": 1.0,
+            "SunDiscRadius": 3.0,
+            "UseEVAdaptation": true
+        }
+    },
+    "LUT": {
+        "enabled": false
+    },
+    "Lens Flare": {
+        "enabled": false
+    },
+    "Local Exposure": {
+        "enabled": false
+    },
+    "Motion Blur": {
+        "enabled": false
+    },
+    "Physical Glare": {
+        "enabled": false
+    },
+    "Physical Lens": {
+        "enabled": false
+    },
+    "Sun Rays": {
+        "enabled": false
+    },
+    "Vignette": {
+        "enabled": false
+    },
+    "cinematic_camera": {
+        "Enabled": false
+    },
+    "enable_effects11_post_pass": false
+}

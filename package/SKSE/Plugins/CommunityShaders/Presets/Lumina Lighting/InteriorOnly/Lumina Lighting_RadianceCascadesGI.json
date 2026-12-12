@@ -1,0 +1,9 @@
+{
+    "_feature": "RadianceCascadesGI",
+    "_metadata": {
+        "description": "Favor the color of nearby surfaces over broad environment fill in rooms."
+    },
+    "GIStrength": 1.05,
+    "GISaturation": 0.95,
+    "InteriorFallbackWeight": 0.26
+}

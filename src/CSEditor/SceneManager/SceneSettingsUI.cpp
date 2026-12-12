@@ -1119,12 +1119,9 @@ std::optional<SceneSettingsManager::SceneContextId> SceneSettingsUI::ResolveCurr
 	case Interior:
 		return SceneSettingsManager::SceneContextId{ .type = Interior };
 	case Weather:
-		{
-			auto* sky = globals::game::sky;
-			if (!sky || !sky->currentWeather)
-				return std::nullopt;
-			return SceneSettingsManager::SceneContextId{ .type = Weather, .weatherId = sky->currentWeather->GetFormID() };
-		}
+		if (auto id = manager->GetEditingWeatherId())
+			return SceneSettingsManager::SceneContextId{ .type = Weather, .weatherId = id };
+		return std::nullopt;
 	default:
 		{
 			// Outermost first, so the last listed link is the narrowest: the one whose settings win here.

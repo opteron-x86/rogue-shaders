@@ -1,8 +1,12 @@
 #include "SceneSettingsManager.h"
 
+#include "Features/Effects11.h"
+#include "Features/Effects11/EffectManager.h"
+#include "Features/Effects11/WeatherManager.h"
 #include "Globals.h"
 #include "SceneSettingsInternal.h"
 #include "State.h"
+#include "Utils/Form.h"
 #include "Utils/Game.h"
 
 #include <algorithm>
@@ -48,16 +52,47 @@ SceneSettingsManager::DebugSnapshot SceneSettingsManager::GetDebugSnapshot() con
 	snapshot.blendFactors = blendSnapshot.timeOfDayFactors;
 
 	snapshot.menuOpen = globals::state && globals::state->IsMainOrLoadingMenuOpen();
-	snapshot.interior = Util::IsInterior();
-	snapshot.gameHour = GetCurrentGameHour();
+	const auto& scene = WeatherContext::Get();
+	snapshot.interior = scene.interior;
+	snapshot.gameHour = scene.hour;
 	snapshot.period = GetCurrentPeriod();
-	snapshot.timeOfDayFactors = GetTimeOfDayFactors();
+	snapshot.timeOfDayFactors = GetTimeOfDayFactors(scene.hour);
 
-	// Sampled live rather than from the resolver, so an interior still shows what the sky is doing.
-	// Observing must not advance the resolver's weather tracking, which an interior would not.
-	const auto trackedPreviousWeatherId = cachedPreviousWeatherId;
-	snapshot.weather = GetWeatherBlend();
-	cachedPreviousWeatherId = trackedPreviousWeatherId;
+	// Show what the sky reported even when the scene resolver rejects an indoor endpoint.
+	const auto appliedWeather = GetSceneWeather();
+	snapshot.weather = scene.weather;
+	snapshot.mappedWeatherCount = weatherFamilies.size();
+	if (scene.worldspace)
+		snapshot.worldspaceKey = Util::FormIdToSpid(scene.worldspace);
+	snapshot.optics = WeatherContext::GetOptics();
+	snapshot.skyLitCell = scene.skyLitCell;
+	snapshot.windowWeather = scene.interior && (appliedWeather.currentWeatherId || appliedWeather.previousWeatherId);
+	const auto describeWeather = [&](RE::FormID id, std::string& key, std::string& family, std::string& effect) {
+		if (!id)
+			return;
+		key = Util::FormIdToSpid(id);
+		if (auto it = weatherFamilies.find(id); it != weatherFamilies.end()) {
+			family = it->second.name;
+			if (it->second.exteriorPeer)
+				family += std::format(" ({})", Util::FormIdToSpid(it->second.exteriorPeer));
+		}
+		if (!globals::features::effects11.loaded || !EffectManager::GetSingleton().IsInitialized())
+			return;
+		const auto& manager = WeatherManager::GetSingleton();
+		const auto mapped = manager.GetEffectiveWeatherID(id, scene);
+		effect = std::format("{:06X} / {}", mapped, manager.GetWeatherIndex(mapped));
+		snapshot.legacyLightPlugin |= (id >> 24) == 0xFE;
+		if (auto* handler = RE::TESDataHandler::GetSingleton(); handler && gameDataReady) {
+			for (const auto* form : handler->GetFormArray<RE::TESWeather>()) {
+				if (form && form->GetFormID() != id && ((id ^ form->GetFormID()) & WeatherManager::LocalFormIDMask) == 0) {
+					snapshot.legacyWeatherAmbiguous = true;
+					break;
+				}
+			}
+		}
+	};
+	describeWeather(scene.weather.currentWeatherId, snapshot.currentKey, snapshot.currentFamily, snapshot.currentEffectWeather);
+	describeWeather(scene.weather.previousWeatherId, snapshot.previousKey, snapshot.previousFamily, snapshot.previousEffectWeather);
 	snapshot.currentWeatherName = FormatDebugFormName(snapshot.weather.currentWeatherId);
 	snapshot.previousWeatherName = FormatDebugFormName(snapshot.weather.previousWeatherId);
 
@@ -110,8 +145,8 @@ SceneSettingsManager::DebugSnapshot SceneSettingsManager::GetDebugSnapshot() con
 		snapshot.weatherLayers.push_back({
 			.name = FormatDebugFormName(weatherId),
 			.detail = std::format("{:08X}", weatherId),
-			.matchesCurrentScene = weatherId == snapshot.weather.currentWeatherId ||
-			                       weatherId == snapshot.weather.previousWeatherId,
+			.matchesCurrentScene = weatherId == appliedWeather.currentWeatherId ||
+			                       weatherId == appliedWeather.previousWeatherId,
 			.entries = buildEntries(config.entries, SceneType::TimeOfDay),
 		});
 	}
@@ -134,8 +169,8 @@ SceneSettingsManager::DebugSnapshot SceneSettingsManager::GetDebugSnapshot() con
 	};
 	// Each group build is revision-gated, but they are loop-invariant, so hoist the lookups too.
 	const auto& timeOfDayValues = BuildTimeOfDayValueGroups();
-	const auto& currentWeatherValues = BuildWeatherValueGroups(snapshot.weather.currentWeatherId);
-	const auto& previousWeatherValues = BuildWeatherValueGroups(snapshot.weather.previousWeatherId);
+	const auto& currentWeatherValues = BuildWeatherValueGroups(appliedWeather.currentWeatherId);
+	const auto& previousWeatherValues = BuildWeatherValueGroups(appliedWeather.previousWeatherId);
 	for (const auto& [address, value] : appliedSettings) {
 		DebugResolvedSetting resolvedSetting{
 			.feature = address.featureShortName,

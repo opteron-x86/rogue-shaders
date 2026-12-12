@@ -7,6 +7,7 @@
 
 #include "Buffer.h"
 #include "GIBackend.h"
+#include "RadianceCascadesHistory.h"
 
 /**
  * @brief Direction-first 3D Hybrid Radiance Cascades Global Illumination feature.
@@ -75,7 +76,8 @@ public:
 
 	// IGIBackend
 	/** @brief Returns true when RadianceCascadesGI is loaded, enabled, and all shaders are valid. */
-	bool IsGIActive() const override { return loaded && settings.Enabled && ShadersOK(); }
+	// The trace and resolve use mono camera matrices with no eye index, so the feature stays off in VR.
+	bool IsGIActive() const override { return loaded && settings.Enabled && ShadersOK() && !REL::Module::IsVR(); }
 	/** @brief Executes the Radiance Cascades pipeline via the unified GI backend contract. */
 	void RenderGI() override { DrawRadianceCascades(); }
 	/** @brief Returns the current frame's t10-t13 SRVs matching DeferredCompositeCS.hlsl. */
@@ -173,6 +175,7 @@ public:
 		// Visual mix
 		float GIStrength = 1.0f;
 		float GISaturation = 0.9f;
+		float MultiBounce = 0.0f;  // Share of last frame's resolved GI fed back into the radiance input as extra bounces
 		float AOPower = 1.0f;
 		float SpecularStrength = 0.65f;
 
@@ -180,7 +183,7 @@ public:
 		bool EnableBilateralFilter = true;
 		float BilateralDepthSigma = 12.0f;
 		float BilateralNormalPower = 16.0f;
-		float TemporalBlend = 0.55f;  // Variance-clamped temporal stabilization default for rock-solid foliage AO
+		float TemporalBlend = 0.9f;  // Longest history share kept per frame: up to 1 / (1 - TemporalBlend) accumulated frames
 	} settings;
 
 	/** @brief GPU constant buffer layout mirrored in RadianceCascadesGI/Common.hlsli (register b1). */
@@ -249,9 +252,14 @@ public:
 		float2 TerrainHeightMinMax;  // 16B (row 18)
 		float DepthFadeScaleConst;
 		uint EnableBilateralFilter;
+
+		float MultiBounce;       // 16B (row 19) effective feedback share (0 when history is invalid)
+		float MaxHistoryFrames;  // Accumulated-frame cap for the temporal filter (>= 1)
+		uint WriteResolveHistory;
+		uint UseProxyGrid;
 	};
 	STATIC_ASSERT_ALIGNAS_16(RadianceCascadesCB);
-	static_assert(sizeof(RadianceCascadesCB) == 304);
+	static_assert(sizeof(RadianceCascadesCB) == 320);
 
 	bool recompileFlag = false;
 	// Whether the DX11 and DX12 trace shaders were compiled with ADAPTIVE_VRS (dev flag rcgi.vrsTrace)
@@ -268,7 +276,9 @@ public:
 
 	// Direction-first cascade atlases (RGBA16F: rgb = linear radiance, a = transmittance)
 	eastl::unique_ptr<Texture2D> texCascadeTrace;
-	std::array<eastl::unique_ptr<Texture2D>, 2> texCascadeMerged;
+	eastl::unique_ptr<Texture2D> texCascadeMerged;
+	// Quarter-size angular averages, or a second full atlas for the direct merge reference.
+	eastl::unique_ptr<Texture2D> texCascadeAux;
 	std::array<eastl::unique_ptr<Texture2D>, 2> texProbeDepth;
 	eastl::unique_ptr<Texture2D> texDebugCascade;
 
@@ -277,7 +287,8 @@ public:
 	std::array<eastl::unique_ptr<Texture2D>, 2> texIlY;
 	std::array<eastl::unique_ptr<Texture2D>, 2> texIlCoCg;
 	std::array<eastl::unique_ptr<Texture2D>, 2> texSpecular;
-	std::array<eastl::unique_ptr<Texture2D>, 2> texPrevDepth;
+	// R32_UINT stores half depth, an octahedral world normal and accumulated frames per pixel.
+	std::array<eastl::unique_ptr<Texture2D>, 2> texHistory;
 
 	eastl::unique_ptr<Texture2D> texAoFiltered;
 	eastl::unique_ptr<Texture2D> texIlYFiltered;
@@ -291,6 +302,11 @@ public:
 	winrt::com_ptr<ID3D11ComputeShader> prepareRadianceCS;
 	winrt::com_ptr<ID3D11ComputeShader> traceCascadeCS;
 	winrt::com_ptr<ID3D11ComputeShader> mergeCascadeCS;
+	winrt::com_ptr<ID3D11ComputeShader> reduceCascadeCS;
+	winrt::com_ptr<ID3D11ComputeShader> mergeReducedCS;
+	winrt::com_ptr<ID3D11ComputeShader> mergeEmptyCS;
+	winrt::com_ptr<ID3D11ComputeShader> resolveDiffuseCS;
+	winrt::com_ptr<ID3D11ComputeShader> bilateralDiffuseCS;
 	winrt::com_ptr<ID3D11ComputeShader> resolveGICS;
 	winrt::com_ptr<ID3D11ComputeShader> bilateralFilterCS;
 
@@ -309,10 +325,11 @@ private:
 	CascadeDims ComputeCascadeDims(uint32_t a_cascadeIdx, uint32_t a_activeW, uint32_t a_activeH) const;
 	bool EnsureWorkingTextures(uint32_t a_fullW, uint32_t a_fullH);
 	bool EnsureCascadeAtlases(uint32_t a_fullW, uint32_t a_fullH);
+	void UpdateDebugAtlas(bool a_visible);
 	void ReleaseWorkingTextures();
 	void ReleaseDX12Resources(bool a_waitForGpu);
 	bool PrepareDX12DepthInterop(uint32_t a_width, uint32_t a_height);
-	WorldSceneProxyBindings QueryWorldSceneProxy() const;
+	WorldSceneProxyBindings QueryWorldSceneProxy();
 
 	uint32_t fullWidth = 0u;
 	uint32_t fullHeight = 0u;
@@ -322,13 +339,22 @@ private:
 	uint32_t allocatedProbeHeight = 0u;
 
 	uint32_t historyIdx = 0u;
-	uint32_t finalMergedIdx = 0u;
-	uint32_t lastDrawnFrame = UINT32_MAX;
+	bool useReducedMerge = false;
+	RCGI::History history;
+	bool loggedPath = false;
+	bool debugAllocationFailed = false;
 	bool outputReady = false;
+	bool dx12InitAttempted = false;
 	bool dx12ActiveThisFrame = false;
 	bool worldProxyActiveThisFrame = false;
 	uint32_t worldProxyCountThisFrame = 0u;
+	eastl::unique_ptr<StructuredBuffer> proxyGrid;
+	uint64_t gridRevision = 0u;
+	uint32_t gridOverflowTiles = 0u;
+	bool gridActiveThisFrame = false;
 	int debugCascadeIndex = 0;
+	// The debug allocation and copy are limited to the expanded cascade viewer.
+	std::atomic<uint32_t> debugViewDrawnFrame{ UINT32_MAX - 2u };
 
 	WorldSceneProxyProvider worldSceneProxyProvider;
 	std::unique_ptr<DX12CascadeResources> dx12Resources;

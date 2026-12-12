@@ -1,0 +1,34 @@
+{
+    "author": "Rogue Shaders",
+    "backends": {
+        "effects11": false
+    },
+    "csVersion": "2.0.3",
+    "description": "NAT.CS III weather controls indirect light, sun, fog, bloom and grading. Interiors use local bounce with restrained ambient fill. Helios adds optional window profiles. Keep the Lumina Baseline enabled for local shadows.",
+    "disableAtBoot": {
+        "LightLimitFix": false,
+        "LinearLighting": false,
+        "PostProcessing": false,
+        "SkySync": false,
+        "SceneManager": false,
+        "RadianceCascadesGI": false
+    },
+    "locationTransitionSeconds": 2.0,
+    "name": "Lumina Lighting",
+    "requiredFeatures": [
+        "LightLimitFix",
+        "LinearLighting",
+        "PostProcessing",
+        "SkySync",
+        "SceneManager",
+        "RadianceCascadesGI"
+    ],
+    "tags": [
+        "Lumina",
+        "NAT.CS III",
+        "OpenDRT",
+        "Radiance Cascades GI"
+    ],
+    "type": "CS",
+    "version": "1.0.0"
+}

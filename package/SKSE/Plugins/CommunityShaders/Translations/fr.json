@@ -225,7 +225,6 @@
     "cs_editor.debug.weather": "Météo",
     "cs_editor.debug.weather_data_loaded": "Données météo chargées",
     "cs_editor.debug.weather_entries": "Entrées météo",
-    "cs_editor.debug.weather_is_not_blended_while_in_an_inter": "La météo n'est pas mélangée lorsque vous êtes à l'intérieur.",
     "cs_editor.debug.weights_used_by_the_last_resolve": "Poids utilisés lors de la dernière résolution",
     "cs_editor.debug.yes": "oui",
     "cs_editor.delete": "Supprimer",

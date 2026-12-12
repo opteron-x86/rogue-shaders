@@ -72,8 +72,35 @@ namespace Util
 			return GetDataPath() / "SKSE" / "Plugins" / "CommunityShaders";
 		}
 
+		const std::filesystem::path& GetUserSettingsRoot()
+		{
+			// Resolve once through the VFS so a settings reload cannot switch the destination of a save.
+			static const auto root = [] {
+				const auto shared = GetCommunityShaderPath();
+				const auto marker = FileHelpers::ReadJsonObject(shared / "SettingsProfile.json", "settings profile", 1024);
+				if (!marker)
+					return shared;
+
+				const auto id = marker->find("id");
+				if (id != marker->end() && id->is_string()) {
+					const auto& name = id->get_ref<const std::string&>();
+					constexpr auto allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_- ";
+					if (!name.empty() && name.size() <= 64 && name.find_first_not_of(allowed) == std::string::npos &&
+						FileHelpers::SanitizeFileName(name) == name) {
+						logger::info("Using settings profile '{}'", name);
+						return shared / "Profiles" / name;
+					}
+				}
+				logger::warn("Invalid id in SettingsProfile.json, using shared settings");
+				return shared;
+			}();
+			return root;
+		}
+
 		std::filesystem::path GetImGuiIniPath()
 		{
+			if (GetUserSettingsRoot() != GetCommunityShaderPath())
+				return GetUserSettingsRoot() / "CommunityShaders_ImGui.ini";
 			return GetDataPath() / "SKSE" / "Plugins" / "CommunityShaders_ImGui.ini";
 		}
 
@@ -104,7 +131,7 @@ namespace Util
 
 		std::filesystem::path GetSettingsUserPath()
 		{
-			return GetCommunityShaderPath() / "SettingsUser.json";
+			return GetUserSettingsRoot() / "SettingsUser.json";
 		}
 
 		std::filesystem::path GetThemesPath()
@@ -119,7 +146,7 @@ namespace Util
 
 		std::filesystem::path GetSceneSettingsPath()
 		{
-			return GetCommunityShaderPath() / "SceneSettings";
+			return GetUserSettingsRoot() / "SceneSettings";
 		}
 
 		std::filesystem::path GetUnifiedWaterCachePath()

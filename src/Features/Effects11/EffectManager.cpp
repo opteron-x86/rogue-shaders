@@ -13,6 +13,7 @@
 #include "Overlays/PresetOverlays.h"
 #include "State.h"
 #include "Utils/Game.h"
+#include "Utils/WeatherContext.h"
 
 #include "PresetManager.h"
 #include "SettingManager.h"
@@ -1007,7 +1008,7 @@ void EffectManager::UpdateCommonData()
 	commonData = {};
 	currentWeatherID = previousWeatherID = 0;
 
-	auto sky = globals::game::sky;
+	const auto& scene = WeatherContext::Get();
 
 	// Update timer
 	{
@@ -1032,38 +1033,27 @@ void EffectManager::UpdateCommonData()
 		frameCount++;
 	}
 
-	// Update weather
-	{
-		if (sky) {
-			if (sky->lastWeather)
-				cachedLastWeather = sky->lastWeather;
-			auto* lastWeather = sky->lastWeather ? sky->lastWeather : cachedLastWeather;
-
-			auto& weatherManager = WeatherManager::GetSingleton();
-			constexpr auto localMask = WeatherManager::LocalFormIDMask;
-			uint32_t currentID = sky->currentWeather ? sky->currentWeather->formID & localMask : 0;
-			uint32_t lastID = lastWeather ? lastWeather->formID & localMask : 0;
-
-			currentWeatherID = weatherManager.GetEffectiveWeatherID(currentID);
-			previousWeatherID = weatherManager.GetEffectiveWeatherID(lastID);
-			commonData.weather[0] = static_cast<float>(currentWeatherID);
-			commonData.weather[1] = static_cast<float>(previousWeatherID);
-			commonData.weather[2] = sky->currentWeatherPct;
-			commonData.weather[3] = sky->currentGameHour;
-
-			commonData.enbWeather[0] = static_cast<float>(weatherManager.GetWeatherIndex(currentWeatherID));
+	// Keep the ENB ABI at the edge. Scene resolution uses full IDs, even for light plugins.
+	commonData.weather[3] = scene.hour;
+	commonData.enbWeather[3] = scene.hour;
+	if (scene.weather.currentWeatherId) {
+		auto& weatherManager = WeatherManager::GetSingleton();
+		currentWeatherID = weatherManager.GetEffectiveWeatherID(scene.weather.currentWeatherId, scene);
+		previousWeatherID = weatherManager.GetEffectiveWeatherID(scene.weather.previousWeatherId, scene);
+		commonData.weather[0] = static_cast<float>(currentWeatherID);
+		commonData.weather[1] = static_cast<float>(previousWeatherID);
+		commonData.weather[2] = scene.weather.lerp;
+		commonData.enbWeather[0] = static_cast<float>(weatherManager.GetWeatherIndex(currentWeatherID));
+		if (scene.weather.previousWeatherId)
 			commonData.enbWeather[1] = static_cast<float>(weatherManager.GetWeatherIndex(previousWeatherID));
-			commonData.enbWeather[2] = commonData.weather[2];
-			commonData.enbWeather[3] = commonData.weather[3];
-		}
+		commonData.enbWeather[2] = scene.weather.lerp;
 	}
 
 	// Update time of day
 	{
 		auto& settingManager = SettingManager::GetSingleton();
 
-		// Clamp current time to valid range
-		float currentTime = sky ? std::clamp(sky->currentGameHour, 0.0f, 24.0f) : 12.0f;
+		float currentTime = scene.hour;
 
 		// Load time of day settings using cached IDs
 		const float nightTime = settingManager.GetValue<float>(ids.nightTime);
@@ -1073,7 +1063,7 @@ void EffectManager::UpdateCommonData()
 		const float sunsetTime = settingManager.GetValue<float>(ids.sunsetTime);
 		const float duskDuration = settingManager.GetValue<float>(ids.duskDuration);
 
-		commonData.eInteriorFactor = Util::IsInterior() ? 1.0f : 0.0f;
+		commonData.eInteriorFactor = scene.interior ? 1.0f : 0.0f;
 
 		// Initialize and set factors
 		float factors[static_cast<int>(TimeOfDayFactorIndex::Count)] = { 0.0f };
@@ -1233,16 +1223,12 @@ void EffectManager::UpdateCursorData()
 
 void EffectManager::UpdateLightParameters()
 {
-	auto sky = globals::game::sky;
-	if (!sky || !sky->sun || !sky->sun->root || !sky->root)
-		return;
-
-	const float visibility = Util::GetSunVisibility(sky->sun);
+	const auto& sunDirection = WeatherContext::GetSun();
+	const float visibility = sunDirection.visibility;
 	if (visibility <= 0.0f)
 		return;
 
-	// Sky Sync repositions the sun node, so its offset from the sky root is the synced sun direction
-	const auto sunDirection = sky->sun->root->world.translate - sky->root->world.translate;
+	// Use the same normalized Sky Sync direction as the histogram and physical camera.
 	const auto viewProj = globals::game::frameBufferCached.GetCameraViewProjUnjittered().Transpose();
 	const auto clip = DirectX::SimpleMath::Vector4::Transform(DirectX::SimpleMath::Vector4(sunDirection.x, sunDirection.y, sunDirection.z, 0.0f), viewProj);
 	if (clip.w <= 0.0f)

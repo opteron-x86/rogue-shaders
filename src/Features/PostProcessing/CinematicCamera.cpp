@@ -2,12 +2,11 @@
 
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
 #include "Features/PhysicalSky.h"
-#include "Features/SkySync.h"
-#include "Features/WetnessEffects.h"
 #include "I18n/I18n.h"
 #include "Menu.h"
 #include "PhysicalLens.h"
 #include "Util.h"
+#include "Utils/WeatherContext.h"
 
 #include <algorithm>
 #include <cmath>
@@ -94,13 +93,6 @@ namespace CinematicCamera
 			return t * t * (3.0f - 2.0f * t);
 		}
 
-		float LinearStepScalar(float a_edge0, float a_edge1, float a_x)
-		{
-			if (a_edge1 <= a_edge0)
-				return a_x >= a_edge1 ? 1.0f : 0.0f;
-			return std::clamp((a_x - a_edge0) / (a_edge1 - a_edge0), 0.0f, 1.0f);
-		}
-
 		float3 GetCameraForwardWorld()
 		{
 			const auto invViewT = globals::game::frameBufferCached.GetCameraViewInverse().Transpose();
@@ -142,45 +134,14 @@ namespace CinematicCamera
 		const float3 camForward = GetCameraForwardWorld();
 		out.cameraPitchSin = std::clamp(camForward.z, -1.0f, 1.0f);
 
-		if (Util::IsInterior())
-			return out;
-
-		auto* sky = globals::game::sky;
-		if (!sky || sky->mode.get() != RE::Sky::Mode::kFull)
+		const auto& scene = WeatherContext::Get();
+		if (scene.interior || !scene.fullSky)
 			return out;
 
 		out.exterior = true;
-
-		float rawRain = 0.0f;
-		float rawWetness = 0.0f;
-		const auto& wetnessEffects = globals::features::wetnessEffects;
-		if (wetnessEffects.loaded && wetnessEffects.settings.EnableWetnessEffects) {
-			const auto wetData = wetnessEffects.GetCommonBufferData();
-			rawRain = std::isfinite(wetData.Raining) ? std::clamp(wetData.Raining, 0.0f, 1.0f) : 0.0f;
-			rawWetness = std::isfinite(wetData.Wetness) ? std::clamp(wetData.Wetness, 0.0f, 1.0f) : 0.0f;
-		} else if (auto* precip = sky->precip) {
-			// Fallback when WetnessEffects is disabled: mirror Sky::IsRaining() fade thresholds.
-			float currentRaining = 0.0f;
-			float lastRaining = 0.0f;
-			if (precip->currentPrecip && sky->currentWeather)
-				currentRaining = WetnessEffects::GetRainIntensity(precip->currentPrecip, sky->currentWeather);
-			if (precip->lastPrecip && sky->lastWeather)
-				lastRaining = WetnessEffects::GetRainIntensity(precip->lastPrecip, sky->lastWeather);
-
-			float currentWeight = 0.0f;
-			if (sky->currentWeather && sky->currentWeather->data.flags.any(RE::TESWeather::WeatherDataFlag::kRainy)) {
-				const float fadeIn = sky->currentWeather->data.precipitationBeginFadeIn * (1.0f / 255.0f);
-				currentWeight = LinearStepScalar(fadeIn, 1.0f, sky->currentWeatherPct);
-			}
-			float lastWeight = 0.0f;
-			if (sky->lastWeather && sky->lastWeather->data.flags.any(RE::TESWeather::WeatherDataFlag::kRainy)) {
-				const float fadeOut = sky->lastWeather->data.precipitationEndFadeOut * (1.0f / 255.0f);
-				lastWeight = 1.0f - LinearStepScalar(0.0f, fadeOut, sky->currentWeatherPct);
-			}
-			rawRain = std::clamp(currentRaining * currentWeight + lastRaining * lastWeight, 0.0f, 1.0f);
-			rawWetness = rawRain;
-		}
-
+		const auto& optics = WeatherContext::GetOptics();
+		const float rawRain = optics.rain;
+		const float rawWetness = optics.wetness;
 		out.rainIntensity = rawRain;
 		out.wetness = rawWetness;
 
@@ -212,23 +173,16 @@ namespace CinematicCamera
 	SunOpticalState SampleSunOpticalState(float a_offscreenMargin)
 	{
 		SunOpticalState out{};
-		if (Util::IsInterior())
+		const auto& scene = WeatherContext::Get();
+		if (scene.interior || !scene.fullSky)
 			return out;
 
-		auto* sky = globals::game::sky;
-		if (!sky || sky->mode.get() != RE::Sky::Mode::kFull || !sky->sun || !sky->sun->root || !sky->root)
-			return out;
-
-		const float sunVis = Util::GetSunVisibility(sky->sun);
+		const auto& sun = WeatherContext::GetSun();
+		const float sunVis = sun.visibility;
 		if (sunVis <= 1e-4f)
 			return out;
 
-		const auto rawDir = globals::features::skySync.GetCelestialDirection(sky, SkySync::Caster::Sun);
-		const float dirLenSq = rawDir.x * rawDir.x + rawDir.y * rawDir.y + rawDir.z * rawDir.z;
-		if (!std::isfinite(dirLenSq) || dirLenSq <= 1e-8f)
-			return out;
-		const float invDirLen = 1.0f / std::sqrt(dirLenSq);
-		out.sunDir = { rawDir.x * invDirLen, rawDir.y * invDirLen, rawDir.z * invDirLen };
+		out.sunDir = { sun.x, sun.y, sun.z };
 
 		const float3 camForward = GetCameraForwardWorld();
 		out.forwardDot = std::clamp(
@@ -265,19 +219,11 @@ namespace CinematicCamera
 		// (volumetric cloud occlusion is sampled directly from TexVolTr on the GPU when active).
 		float weatherAtten = 1.0f;
 		if (!out.hasVolClouds) {
-			float sunGlare = 1.0f;
-			if (sky->currentWeather || sky->lastWeather) {
-				const float pct = std::clamp(sky->currentWeatherPct, 0.0f, 1.0f);
-				const float curGlare = sky->currentWeather ? (sky->currentWeather->data.sunGlare * (1.0f / 255.0f)) : 0.0f;
-				const float lastGlare = sky->lastWeather ? (sky->lastWeather->data.sunGlare * (1.0f / 255.0f)) : curGlare;
-				sunGlare = std::lerp(lastGlare, curGlare, pct);
-			}
 			// Many clear weather mods author sunGlare in 0.25..1.0; keep full strength above 0.35
 			// and fade smoothly toward zero in heavily overcast/stormy weather.
-			weatherAtten = SmoothStepScalar(0.02f, 0.35f, sunGlare);
+			weatherAtten = SmoothStepScalar(0.02f, 0.35f, scene.sunGlare);
 		}
-		const auto weather = SampleExteriorRainWetness();
-		weatherAtten *= (1.0f - 0.85f * weather.rainIntensity);
+		weatherAtten *= (1.0f - 0.85f * WeatherContext::GetOptics().rain);
 
 		out.visibility = std::clamp(sunVis * horizonVis * weatherAtten, 0.0f, 1.0f);
 		if (out.visibility <= 1e-4f)

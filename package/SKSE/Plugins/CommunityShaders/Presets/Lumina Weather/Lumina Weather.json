@@ -1,0 +1,31 @@
+{
+    "author": "Rogue Shaders",
+    "backends": {
+        "effects11": false
+    },
+    "csVersion": "2.0.3",
+    "description": "NAT.CS III weather families adjust exposure and sky metering through the day. Window adjustments require a matching Helios weather in a sky-lit room. Keep the Lumina Baseline enabled for local shadows.",
+    "disableAtBoot": {
+        "LightLimitFix": false,
+        "LinearLighting": false,
+        "PostProcessing": false,
+        "SkySync": false,
+        "SceneManager": false
+    },
+    "locationTransitionSeconds": 2.0,
+    "name": "Lumina Weather",
+    "requiredFeatures": [
+        "LightLimitFix",
+        "LinearLighting",
+        "PostProcessing",
+        "SkySync",
+        "SceneManager"
+    ],
+    "tags": [
+        "Lumina",
+        "NAT.CS III",
+        "OpenDRT"
+    ],
+    "type": "CS",
+    "version": "1.0.0"
+}

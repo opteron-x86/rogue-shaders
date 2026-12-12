@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import math
 import re
 import tempfile
@@ -1474,6 +1475,163 @@ class SceneSettingsCatalogGeneratorTests(unittest.TestCase):
         self.assertEqual(binding.control_kind, "ShiftSliderFloat3")
         self.assertEqual(binding.numeric_transform, "Log2")
         self.assertEqual((binding.minimum, binding.maximum), (0.0625, 16.0))
+
+    def test_lumina_exposure_settings_are_bound(self):
+        pack = REPO_ROOT / "package/SKSE/Plugins/CommunityShaders/Presets/Lumina Native"
+        baseline = json.loads((pack / "Baseline/PostProcessing.json").read_text(encoding="utf-8"))
+        interior = json.loads((pack / "InteriorOnly/Lumina Native_PostProcessing.json").read_text(encoding="utf-8"))
+        self.assertEqual(interior["_feature"], "PostProcessing")
+        meter = "Histogram Auto Exposure"
+        controls = baseline[meter]["settings"]
+        self.assertTrue(controls["UseEVAdaptation"])
+        self.assertGreater(controls["AdaptSpeed"], controls["DarkAdaptSpeed"])
+        self.assertGreater(interior[meter]["settings"]["HighlightSuppression"], controls["HighlightSuppression"])
+        for settings in (controls, interior[meter]["settings"]):
+            for name, value in settings.items():
+                if isinstance(value, list):
+                    value = dict(zip("xyzw", value))
+                components = value.keys() if isinstance(value, dict) else (None,)
+                for component in components:
+                    with self.subTest(setting=name, component=component):
+                        path = f"{meter}/settings" + (f"/{name}" if component else "")
+                        entry = self.entries_by_id[("PostProcessing", path, component or name)]
+                        self.assertIn(CONTROLLABLE_FLAG, entry["flags"])
+
+    def test_rcgi_scene_overrides_are_visual_and_blendable(self):
+        policy = (REPO_ROOT / "src/CSEditor/SceneManager/SceneSettingsPolicy.h").read_text(encoding="utf-8")
+        common = {"GIStrength", "GISaturation", "AOPower", "SpecularStrength"}
+        for group, controls in (
+            ("kLocationFeatureWhitelist", common | {"InteriorFallbackWeight"}),
+            ("kTimeOfDayFeatureWhitelist", common | {"SkyRadianceWeight", "SkylightingWeight", "WorldProxyWeight"}),
+        ):
+            rows = policy.split(group, 1)[1].split("};", 1)[0]
+            paths = [re.findall(r'"([^"]+)"', line) for line in rows.splitlines()
+                     if '"RadianceCascadesGI"' in line]
+            self.assertCountEqual(paths, [["RadianceCascadesGI", control] for control in controls])
+            for name in controls:
+                with self.subTest(scene=group, setting=name):
+                    entry = self.entries_by_id[("RadianceCascadesGI", "", name)]
+                    for flag in ("Persisted", "SceneControllable", "Transitionable"):
+                        self.assertIn(flag, entry["flags"])
+                    self.assertLess(entry["minimum"], entry["maximum"])
+
+    def test_lumina_weather_families_are_numeric_and_bound(self):
+        packs = REPO_ROOT / "package/SKSE/Plugins/CommunityShaders/Presets"
+        pack = packs / "Lumina Weather"
+        native = packs / "Lumina Native"
+        for file in (native / "Baseline").glob("*.json"):
+            self.assertEqual(file.read_bytes(), (pack / "Baseline" / file.name).read_bytes())
+        self.assertEqual((native / "InteriorOnly/Lumina Native_PostProcessing.json").read_bytes(),
+                         (pack / "InteriorOnly/Lumina Weather_PostProcessing.json").read_bytes())
+        manifest = json.loads((pack / "Weather/Families.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["feature"], "PostProcessing")
+        self.assertEqual(manifest["path"], ["Histogram Auto Exposure", "settings"])
+        self.assertEqual(manifest["requires"], ["NAT-ENB.esp", "NAT-CS.esp"])
+        self.assertEqual(manifest["excludes"], ["NAT-CS.ENB.esp"])
+        seen = set()
+        windows = set()
+        for family, group in manifest["families"].items():
+            for key, peer in group["forms"].items():
+                self.assertRegex(key, r"^0x[0-9A-F]{1,6}~(Skyrim\.esm|NAT-ENB\.esp|Dawnguard\.esm|Update\.esm)$")
+                self.assertNotIn(key, seen)
+                seen.add(key)
+                if peer:
+                    self.assertRegex(peer, r"^0x[0-9A-F]{1,6}~Helios(?:_NAT III)?\.esp$")
+                    self.assertNotIn(peer, windows)
+                    windows.add(peer)
+                    self.assertIn("window", group)
+            for mode in ("exterior", "window"):
+                for period, controls in group.get(mode, {}).items():
+                    for key, value in controls.items():
+                        with self.subTest(family=family, mode=mode, period=period, setting=key):
+                            entry = self.entries_by_id[(manifest["feature"], "/".join(manifest["path"]), key)]
+                            for flag in ("Persisted", "SceneControllable", "Transitionable"):
+                                self.assertIn(flag, entry["flags"])
+                            self.assertTrue(math.isfinite(value))
+                            self.assertLessEqual(entry["minimum"], value)
+                            self.assertLessEqual(value, entry["maximum"])
+                            if mode == "window":
+                                self.assertEqual(key, "ExposureCompensation")
+                                self.assertLessEqual(abs(value), 0.06)
+        self.assertEqual((len(manifest["families"]), len(seen), len(windows)), (9, 72, 19))
+        self.assertEqual({p for p in windows if p.endswith("~Helios.esp")}, {"0xAA1~Helios.esp"})
+
+    def test_lumina_lighting_addresses_and_fallbacks(self):
+        packs = REPO_ROOT / "package/SKSE/Plugins/CommunityShaders/Presets"
+        pack = packs / "Lumina Lighting"
+
+        def read(file):
+            return json.loads(file.read_text(encoding="utf-8"))
+
+        manifest = read(pack / "Weather/Families.json")
+        original = read(packs / "Lumina Weather/Weather/Families.json")
+        meta = read(pack / "Lumina Lighting.json")
+        self.assertIn("RadianceCascadesGI", meta["requiredFeatures"])
+        self.assertFalse(meta["backends"]["effects11"])
+        self.assertFalse((pack / "Baseline/RadianceCascadesGI.json").exists())
+        self.assertEqual(manifest["version"], 2)
+        for key in ("requires", "excludes"):
+            self.assertEqual(manifest[key], original[key])
+        self.assertEqual(manifest["families"].keys(), original["families"].keys())
+        controls = manifest["controls"]
+        self.assertEqual(len(controls), 12)
+        self.assertEqual({v[-1] for v in controls.values() if v[0] == "RadianceCascadesGI"},
+                         {"GIStrength", "GISaturation", "SkyRadianceWeight"})
+        policy = (REPO_ROOT / "src/CSEditor/SceneManager/SceneSettingsPolicy.h").read_text(encoding="utf-8")
+
+        def paths(section):
+            body = policy.split(section, 1)[1].split("};", 1)[0]
+            return [re.findall(r'"([^"]+)"', line) for line in body.splitlines() if '"' in line]
+
+        allowed = paths("kTimeOfDayFeatureWhitelist")
+        blocked = paths("kSettingBlacklist")
+        self.assertEqual([p for p in allowed if p[0] == "LinearLighting"],
+                         [["LinearLighting", "directionalLightMult"], ["LinearLighting", "weatherFogDistance"]])
+
+        def validate(address, value, weather=True):
+            if weather:
+                self.assertTrue(any(address[:len(p)] == p for p in allowed), address)
+            self.assertFalse(any(address[:len(p)] == p for p in blocked), address)
+            entry = self.entries_by_id[(address[0], "/".join(address[1:-1]), address[-1])]
+            for flag in ("Persisted", "SceneControllable", "Transitionable"):
+                self.assertIn(flag, entry["flags"])
+            self.assertIsInstance(value, float)
+            self.assertTrue(math.isfinite(value))
+            self.assertLessEqual(entry["minimum"], value)
+            self.assertLessEqual(value, entry["maximum"])
+
+        for family, group in manifest["families"].items():
+            old = original["families"][family]
+            self.assertEqual(old["forms"], group["forms"])
+            self.assertEqual(set(group["exterior"]["base"]), set(controls))
+            self.assertLess(group["exterior"]["Night"]["SkyRadianceWeight"],
+                            group["exterior"]["base"]["SkyRadianceWeight"])
+            self.assertEqual("window" in group, "window" in old)
+            for mode in ("exterior", "window"):
+                for period, values in group.get(mode, {}).items():
+                    for alias, value in old[mode].get(period, {}).items():
+                        self.assertEqual(values[alias], value)
+                    for alias, value in values.items():
+                        with self.subTest(family=family, mode=mode, period=period, control=alias):
+                            validate(controls[alias], value)
+                            if mode == "window":
+                                self.assertIn(alias, {"GIStrength", "GISaturation", "ExposureCompensation"})
+        room = read(pack / "InteriorOnly/Lumina Lighting_RadianceCascadesGI.json")
+        self.assertEqual(room["_feature"], "RadianceCascadesGI")
+        self.assertEqual(set(room) - {"_metadata", "_feature"},
+                         {"GIStrength", "GISaturation", "InteriorFallbackWeight"})
+        for key, value in room.items():
+            if not key.startswith("_"):
+                validate([room["_feature"], key], value, weather=False)
+        self.assertLess(room["InteriorFallbackWeight"], 0.35)
+        self.assertEqual(read(pack / "Baseline/LinearLighting.json")["weatherFogDistance"], 1.)
+        post = read(pack / "Baseline/PostProcessing.json")
+        self.assertTrue(post["COD Bloom"]["enabled"])
+        self.assertEqual(post["COD Bloom"]["settings"]["BlendFactor"], 0.)
+        self.assertFalse(post["enable_effects11_post_pass"])
+        self.assertFalse(post["Physical Glare"]["enabled"])
+        self.assertEqual(post["Histogram Auto Exposure"],
+                         read(packs / "Lumina Weather/Baseline/PostProcessing.json")["Histogram Auto Exposure"])
 
     def test_catalog_satisfies_the_build_time_minimum(self):
         GENERATOR.validate_entries(self.entries, *CMAKE_CATALOG_FLOORS, FEATURE_FLOORS)

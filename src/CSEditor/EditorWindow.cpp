@@ -1822,7 +1822,7 @@ void EditorWindow::ShowSettingsWindow()
 /** @brief Path of the editor's own settings file in the CommunityShaders folder. */
 static std::filesystem::path GetEditorSettingsPath(const std::string& settingsFilename)
 {
-	return Util::PathHelpers::GetCommunityShaderPath() / (settingsFilename + ".json");
+	return Util::PathHelpers::GetUserSettingsRoot() / (settingsFilename + ".json");
 }
 
 void EditorWindow::Save()

@@ -1,10 +1,18 @@
 // Builds a 5-mip half-resolution linear surface radiance pyramid from kMAIN, masking sky pixels
 // so the sun disc and sky gradient cannot bleed into near-field screen-space bounce samples.
+// With MultiBounce > 0, last frame's resolved GI (reprojected) times albedo is added as extra emitted
+// light, so each frame carries one more bounce than the last.
 
 #include "RadianceCascadesGI/Common.hlsli"
 
 Texture2D<float4> MainColorTexture : register(t0);
 Texture2D<float> DepthTexture : register(t1);
+Texture2D<float4> PrevIlYTexture : register(t2);     // Last frame's final L1 SH luminance (history)
+Texture2D<float2> PrevIlCoCgTexture : register(t3);  // Last frame's final chroma (history)
+Texture2D<uint> PrevHistoryTexture : register(t4);   // Last frame's depth and world normal
+Texture2D<float2> MotionVectorTexture : register(t5);
+Texture2D<unorm float3> NormalRoughnessTexture : register(t6);
+Texture2D<unorm float3> AlbedoTexture : register(t7);
 
 RWTexture2D<float3> OutRadianceMip0 : register(u0);
 RWTexture2D<float3> OutRadianceMip1 : register(u1);
@@ -31,6 +39,49 @@ float3 LoadLinearSurfaceRadiance(int2 fullCoord, int2 maxCoord)
 	return RadianceCascades::CompressRadiance(lin);
 }
 
+// Last frame's GI irradiance at this surface, decoded exactly as DeferredCompositeCS SampleSSGI does,
+// times albedo and MultiBounce. Returns 0 where the reprojected history belongs to another surface.
+float3 LoadMultiBounceRadiance(int2 fullCoord, int2 maxCoord)
+{
+	const int2 px = clamp(fullCoord, int2(0, 0), maxCoord);
+	const float stdZ = FrameBuffer::ToStandardDepth(DepthTexture.Load(int3(px, 0)).x);
+	if (stdZ >= 1.0 - RadianceCascades::kSkyDepthEpsilon)
+		return 0.0;
+	const float linZ = RadianceCascades::StandardDepthToLinear(stdZ);
+	if (linZ < RadianceCascades::kFirstPersonZ)
+		return 0.0;
+
+	const float2 uv = (float2(px) + 0.5) * RcpFrameDim;
+	const float2 motion = MotionVectorTexture.Load(int3(px, 0)).xy;
+	if (!RadianceCascades::IsFiniteFloat(motion.x) || !RadianceCascades::IsFiniteFloat(motion.y))
+		return 0.0;
+	const float2 prevUV = uv + motion;
+	if (any(prevUV < 0.0) || any(prevUV >= 1.0))
+		return 0.0;
+	const int2 prevPx = clamp(int2(prevUV * FrameDim), int2(0, 0), maxCoord);
+
+	// Same camera-motion-aware depth match as the temporal filter.
+	const float3 currWS = RadianceCascades::ReconstructWorldPos(uv, stdZ);
+	const float3 prevRelWS = currWS + FrameBuffer::CameraPosAdjust.xyz - FrameBuffer::CameraPreviousPosAdjust.xyz;
+	const float predictedPrevLinZ = max(mul(FrameBuffer::CameraPreviousViewProjUnjittered, float4(prevRelWS, 1.0)).w, 1.0);
+	const float3 normalVS = RadianceCascades::SafeNormalize(GBuffer::DecodeNormal(NormalRoughnessTexture.Load(int3(px, 0)).xy), float3(0.0, 0.0, -1.0));
+	const float3 normalWS = RadianceCascades::SafeNormalize(mul(FrameBuffer::CameraViewInverse, float4(normalVS, 0.0)).xyz, float3(0.0, 0.0, 1.0));
+	const uint packed = PrevHistoryTexture.Load(int3(prevPx, 0));
+	const float confidence = RadianceCascades::HistoryConfidence(packed, predictedPrevLinZ, normalWS);
+	if (confidence <= 1e-4)
+		return 0.0;
+	const float4 ilYSh = PrevIlYTexture.Load(int3(prevPx, 0));
+	float ilY = 0.0;
+	if (ilYSh.x > 1e-6) {
+		ilY = (dot(ilYSh.yzw, ilYSh.yzw) > 1e-12) ?
+		          SphericalHarmonics::SHHallucinateZH3Irradiance(ilYSh, normalWS) :
+		          max(0.0, SphericalHarmonics::FuncProductIntegral(ilYSh, SphericalHarmonics::EvaluateCosineLobe(normalWS)));
+	}
+	const float3 il = max(0.0, Color::YCoCgToRGB(float3(ilY, PrevIlCoCgTexture.Load(int3(prevPx, 0)).xy)));
+	const float3 linAlbedo = ColorManagement::SceneToLinear(AlbedoTexture.Load(int3(px, 0)) / Color::PBRLightingScale);
+	return RadianceCascades::SanitizeFloat3(il * linAlbedo * (MultiBounce * confidence));
+}
+
 float3 Reduce2x2(uint2 gtid, uint stride)
 {
 	return 0.25 * (gsRadiance[gtid.x][gtid.y] +
@@ -47,6 +98,12 @@ float3 Reduce2x2(uint2 gtid, uint stride)
 							  LoadLinearSurfaceRadiance(base + int2(1, 0), maxFull) +
 							  LoadLinearSurfaceRadiance(base + int2(0, 1), maxFull) +
 							  LoadLinearSurfaceRadiance(base + int2(1, 1), maxFull));
+
+	// One history sample per half-res texel: indirect light is smooth, so the 2x2 average adds little.
+	[branch] if (MultiBounce > 0.0)
+	{
+		color = RadianceCascades::CompressRadiance(color + LoadMultiBounceRadiance(base, maxFull));
+	}
 
 	uint2 mip0Dim;
 	OutRadianceMip0.GetDimensions(mip0Dim.x, mip0Dim.y);

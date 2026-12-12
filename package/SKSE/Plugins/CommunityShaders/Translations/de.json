@@ -225,7 +225,6 @@
     "cs_editor.debug.weather": "Wetter",
     "cs_editor.debug.weather_data_loaded": "Wetterdaten geladen",
     "cs_editor.debug.weather_entries": "Wetter-Einträge",
-    "cs_editor.debug.weather_is_not_blended_while_in_an_inter": "Im Innenbereich wird das Wetter nicht überblendet.",
     "cs_editor.debug.weights_used_by_the_last_resolve": "Gewichte der letzten Auflösung",
     "cs_editor.debug.yes": "ja",
     "cs_editor.delete": "Löschen",

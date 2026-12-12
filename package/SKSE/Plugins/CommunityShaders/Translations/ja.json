@@ -223,7 +223,6 @@
     "cs_editor.debug.weather": "天候",
     "cs_editor.debug.weather_data_loaded": "天候データを読み込みました",
     "cs_editor.debug.weather_entries": "天候のエントリ",
-    "cs_editor.debug.weather_is_not_blended_while_in_an_inter": "屋内にいる間は天候を混合しません。",
     "cs_editor.debug.weights_used_by_the_last_resolve": "前回の解決で使用された重み",
     "cs_editor.debug.yes": "はい",
     "cs_editor.delete": "削除",

@@ -1,5 +1,9 @@
 #pragma once
 
+#include "Utils/WeatherFog.h"
+
+#include <atomic>
+
 struct LinearLighting : Feature
 {
 	static LinearLighting* GetSingleton()
@@ -40,6 +44,7 @@ struct LinearLighting : Feature
 
 		// Lighting multipliers
 		float directionalLightMult = 1.0f;
+		float weatherFogDistance = 1.0f;
 		float pointLightMult = 1.0f;
 		float ambientMult = 1.0f;
 		float emitColorMult = 1.0f;
@@ -102,6 +107,8 @@ struct LinearLighting : Feature
 	PerFrameData GetCommonBufferData();
 
 	bool IsLinearLightingActive() const;
+	/// Distance scale for the current exterior weather, published by the renderer.
+	float WeatherFogDistance(RE::FormID weather) const;
 	bool IsACEScgActive() const { return IsLinearLightingActive() && configuredACEScg; }
 	RE::NiColor SRGBToWorking(RE::NiColor color) const;
 	void SRGBToWorking(float* color) const;
@@ -114,6 +121,7 @@ struct LinearLighting : Feature
 	void ClearSunlightColor(const RE::NiLight* light);
 
 private:
+	std::atomic<WeatherFog::Sample> weatherFog{};
 	void ApplyGameGamma();
 
 	std::string gameGammaDefine = "1.6";

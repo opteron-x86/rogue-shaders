@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Utils/WeatherContext.h"
+
 #include <filesystem>
 #include <string>
 #include <unordered_map>
@@ -26,7 +28,7 @@ public:
 	/// @brief Gets the effective weather ID, checking for location-based overrides first.
 	/// @param actualWeatherID The real weather form ID from the game
 	/// @return Location-mapped weather ID if applicable, otherwise the actual weather ID
-	uint32_t GetEffectiveWeatherID(uint32_t actualWeatherID);
+	uint32_t GetEffectiveWeatherID(uint32_t actualWeatherID, const WeatherContext::Snapshot& scene) const;
 
 	/// @brief Gets the ENB SDK weather index of a weather ID: N for its [WEATHERnnn] section.
 	/// @return 0 when the weather is not listed or EnableMultipleWeathers is off ("weather not captured")

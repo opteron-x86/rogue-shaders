@@ -85,6 +85,8 @@ namespace streamlod
 		// Coarse world-space proxy primitives (mountains, static architecture, tree canopies)
 		ID3D11ShaderResourceView* proxyBoundsSRV = nullptr;  ///< `StructuredBuffer<WorldProxyPrimitive>` (32B/entry)
 		std::uint32_t proxyPrimitiveCount = 0u;
+		std::span<const WorldProxyPrimitive> proxyPrimitives{};  ///< CPU mirror of this revision, valid on this frame's render thread.
+		float2 proxyCameraXY{};
 
 		// Resident GPU mesh & instance stream references for Phase 3 DXR BLAS/TLAS
 		ID3D11ShaderResourceView* staticInstancesSRV = nullptr;
@@ -247,6 +249,7 @@ namespace streamlod
 			bool lastMacroAlbedoReady_ = false;
 			std::uint64_t lastStaticGeoRev_ = 0u;
 			std::uint64_t lastProxySurfelRev_ = 0u;
+			std::uint64_t proxySerial_ = 0u;  // Unique even across worldspace resets.
 
 			WorldSceneProxySnapshot snapshot_{};
 		};

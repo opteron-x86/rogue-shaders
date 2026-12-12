@@ -233,7 +233,7 @@ void Widget::DrawDeleteConfirmationModal(const char* popupId)
 
 std::string Widget::GetSaveFilePath() const
 {
-	return FormEditSources::GetFilePath(Util::PathHelpers::GetCommunityShaderPath(), GetFormKey()).string();
+	return FormEditSources::GetFilePath(Util::PathHelpers::GetUserSettingsRoot(), GetFormKey()).string();
 }
 
 std::string Widget::GetFolderName() const

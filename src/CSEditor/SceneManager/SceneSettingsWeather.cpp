@@ -1,24 +1,28 @@
 #include "SceneSettingsManager.h"
 
 #include "SceneSettingsInternal.h"
+#include "WeatherFamilies.h"
 
 #include <algorithm>
 #include <cmath>
 
 using namespace SceneSettingsInternal;
 
-RE::FormID SceneSettingsManager::GetEffectivePreviousWeatherId(const RE::Sky* sky, float weatherLerp) const
+bool SceneSettingsManager::IsWindowWeather(RE::FormID id) const
 {
-	if (!sky)
-		return 0;
-	if (weatherLerp >= 1.0f) {
-		if (sky->currentWeather)
-			cachedPreviousWeatherId = sky->currentWeather->GetFormID();
-		return 0;
-	}
-	if (sky->lastWeather)
-		cachedPreviousWeatherId = sky->lastWeather->GetFormID();
-	return cachedPreviousWeatherId;
+	auto it = weatherFamilies.find(id);
+	return it != weatherFamilies.end() && it->second.exteriorPeer != 0;
+}
+
+SceneSettingsManager::WeatherBlend SceneSettingsManager::GetSceneWeather() const
+{
+	return WeatherContext::ForScene(WeatherContext::Get(), [this](auto id) { return IsWindowWeather(id); });
+}
+
+RE::FormID SceneSettingsManager::GetEditingWeatherId() const
+{
+	const auto weather = GetSceneWeather();
+	return weather.currentWeatherId ? weather.currentWeatherId : weather.previousWeatherId;
 }
 
 // --- Per-Weather Scene Settings ---
@@ -62,8 +66,16 @@ std::optional<json> SceneSettingsManager::ResolveWeatherLowerValue(RE::FormID we
 	auto baseline = GetBaselineValue(address);
 	if (!SceneBlend::IsBlendable(baseline))
 		return std::nullopt;
-	json lowerValue = GetTimeOfDayPeriodFallbackValue(baseline,
-		address.featureShortName, address.settingPath, address.settingKey, periodIndex);
+	json lowerValue = baseline;
+	if (IsWindowWeather(weatherId)) {
+		ResolvedSettingMap interior;
+		ResolveInteriorSettings(interior);
+		if (auto it = interior.find(address); it != interior.end() && SceneBlend::IsBlendable(it->second))
+			lowerValue = it->second;
+	} else {
+		lowerValue = GetTimeOfDayPeriodFallbackValue(baseline,
+			address.featureShortName, address.settingPath, address.settingKey, periodIndex);
+	}
 	// Only a user entry has the weather overwrite layer beneath it. A capture deliberately passes
 	// the overwrite layer here so it resolves to the value that applies without any mod.
 	if (selectedSource != EntrySource::User)
@@ -166,8 +178,15 @@ void SceneSettingsManager::SetSceneTimeOfDayEnabled(const SceneContextId& contex
 
 void SceneSettingsManager::RefreshTimeOfDayModes()
 {
-	for (auto& [weatherId, config] : weatherSceneConfigs)
+	for (auto& [weatherId, config] : weatherSceneConfigs) {
 		config.RefreshTimeOfDayMode();
+		// Older user files have entries without a pinned mode. Keep those edits visible when a
+		// family supplies both flat and per-period defaults for the first time.
+		if (weatherFamilies.contains(weatherId) && !config.userTimeOfDayEnabled.has_value())
+			config.timeOfDayEnabled = WeatherFamilies::InferPeriodMode(
+				config.entries, EntrySource::User, TimeOfDayPeriod::Count)
+			                              .value_or(config.timeOfDayEnabled);
+	}
 	for (auto& [configKey, config] : locationSceneConfigs)
 		config.RefreshTimeOfDayMode();
 }

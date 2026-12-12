@@ -1,9 +1,13 @@
 // Direction-first 3D Hybrid Radiance Cascade Trace Pass (DX11 SM 5.0).
 //
 // Cascades 0..NearFieldCascades-1 trace screen-space intervals against the shared Hi-Z depth pyramid
-// and prefiltered linear radiance with Reverse-Z & thickness disocclusion handling.
-// Higher cascades trace world-space intervals against Skylighting's 256x256x128 3D sky-visibility
-// volume, optional StreamLOD WorldSceneProxy (t25-t27), and PhysicalSky / DynamicCubemaps fallback.
+// and prefiltered linear radiance with Reverse-Z & thickness disocclusion handling; the part of a ray
+// that leaves the screen continues against the world-space proxies and terrain.
+// Higher cascades trace world-space intervals against the optional StreamLOD WorldSceneProxy (t25-t27).
+// Rays still open after the outermost cascade take PhysicalSky / DynamicCubemaps / ambient sky radiance,
+// scaled by Skylighting's directional sky visibility at the probe. Skylighting never feeds transmittance:
+// transmittance becomes RC's AO, and Lighting.hlsl already applies Skylighting to the ambient that AO
+// multiplies, so folding it in here would occlude the sky twice.
 
 #include "RadianceCascadesGI/Common.hlsli"
 
@@ -80,6 +84,25 @@ TextureCube<float3> EnvTexture : register(t18);
 Texture2D<float> WorldTerrainHeight : register(t25);
 Texture2D<float4> WorldTerrainAlbedo : register(t26);
 StructuredBuffer<WorldProxyPrimitive> WorldProxyPrimitives : register(t27);
+StructuredBuffer<uint> WorldProxyGrid : register(t4);
+
+// Six signed origin coordinates followed by 32x32, 8x8 and 2x2 tiles and one
+// ranked fallback. Each list has one count and 48 indices (RadianceCascadesProxyGrid.h).
+uint ProxyListOffset(float2 midpoint, float length)
+{
+	uint tile = 1092u;
+	if (length <= 65536.0) {
+		uint level = length <= 4096.0 ? 0u : (length <= 16384.0 ? 1u : 2u);
+		uint dim = 32u >> (level * 2u);
+		int2 origin = asint(uint2(WorldProxyGrid[level * 2u], WorldProxyGrid[level * 2u + 1u]));
+		int2 local = int2(floor(midpoint * (float(dim) / 131072.0))) - origin;
+		if (all(local >= 0) && all(local < int(dim))) {
+			uint start = level == 0u ? 0u : (level == 1u ? 1024u : 1088u);
+			tile = start + uint(local.y) * dim + uint(local.x);
+		}
+	}
+	return 6u + tile * 49u;
+}
 
 #if defined(ADAPTIVE_VRS)
 // Optional conservative 16x16 shading-rate mask bound when ADAPTIVE_VRS is enabled.
@@ -116,7 +139,7 @@ rc_half3 EvaluateFarEnvironmentRadiance(float3 rayDirWS)
 		{
 			envColor = ColorManagement::SceneToLinear(Color::Ambient(max(0.0, SharedData::GetAmbient(rayDirWS))));
 		}
-		result = RcToHalf3(RadianceCascades::CompressRadiance(envColor * InteriorFallbackWeight));
+		result = RcToHalf3(RadianceCascades::CompressRadiance(envColor * (InteriorFallbackWeight * GIStrength)));
 	} else {
 		// Exterior sky dome + subtle ground bounce below horizon
 		const rc_half upMask = RcToHalf(smoothstep(-0.15, 0.15, rayDirWS.z));
@@ -137,8 +160,8 @@ rc_half3 EvaluateFarEnvironmentRadiance(float3 rayDirWS)
 
 		rc_half3 skyColorH = RcToHalf3(skyColor);
 		rc_half3 groundBounceH = RcToHalf3(ColorManagement::SceneToLinear(Color::Ambient(max(0.0, SharedData::GetAmbient(float3(0.0, 0.0, 1.0))))) * 0.2);
-		rc_half3 envH = lerp(groundBounceH, skyColorH, upMask) * RcToHalf(SkyRadianceWeight);
-		result = RcToHalf3(RadianceCascades::CompressRadiance(float3(envH)));
+		rc_half3 envH = lerp(groundBounceH, skyColorH, upMask);
+		result = RcToHalf3(RadianceCascades::CompressRadiance(float3(envH) * (SkyRadianceWeight * GIStrength)));
 	}
 	return result;
 }
@@ -146,6 +169,9 @@ rc_half3 EvaluateFarEnvironmentRadiance(float3 rayDirWS)
 // Screen-space Hi-Z ray march over [tStart, tEnd] for near-field cascades.
 // All ray origins, directions, projections, Hi-Z coordinates, and depths remain strictly FP32;
 // radiance accumulation is safely promoted to min16float unless ADAPTIVE_VRS_DISABLE_FP16 is set.
+// outExitT receives the world-space distance where the ray left the screen (or tStart when the whole
+// interval is behind the camera) so the caller can continue it against world-space geometry; it is -1
+// when the ray hit something or stayed on screen for the whole interval.
 void TraceNearFieldInterval(
 	float3 originWS,
 	float3 dirWS,
@@ -153,11 +179,14 @@ void TraceNearFieldInterval(
 	float tEnd,
 	uint cascadeIdx,
 	uint rayStepBudget,
+	float stepJitter,
 	out rc_half3 outRadiance,
-	out rc_half outTransmittance)
+	out rc_half outTransmittance,
+	out float outExitT)
 {
 	outRadiance = rc_half3(0.0, 0.0, 0.0);
 	outTransmittance = rc_half(1.0);
+	outExitT = -1.0;
 
 	const float3 originVS = mul(FrameBuffer::CameraView, float4(originWS, 1.0)).xyz;
 	const float3 dirVS = mul((float3x3)FrameBuffer::CameraView, dirWS);
@@ -167,12 +196,15 @@ void TraceNearFieldInterval(
 
 	// Clip segment against camera near plane so projection never divides by negative or tiny Z.
 	const float zNear = max(SharedData::CameraData.y * 1.05, 1.0);
-	if (p0VS.z <= zNear && p1VS.z <= zNear)
+	const bool exitsNear = p1VS.z < zNear;
+	if (p0VS.z <= zNear && p1VS.z <= zNear) {
+		outExitT = tStart;
 		return;
+	}
 	if (p0VS.z < zNear) {
 		float alpha = (zNear - p0VS.z) / max(p1VS.z - p0VS.z, 1e-5);
 		p0VS = lerp(p0VS, p1VS, saturate(alpha));
-	} else if (p1VS.z < zNear) {
+	} else if (exitsNear) {
 		float alpha = (zNear - p0VS.z) / min(p1VS.z - p0VS.z, -1e-5);
 		p1VS = lerp(p0VS, p1VS, saturate(alpha));
 	}
@@ -185,16 +217,19 @@ void TraceNearFieldInterval(
 	const float invSteps = rcp(float(steps));
 
 	// Adaptive Hi-Z coarse mip skips empty space quickly; fine mip validates surface thickness.
+	// Without a Hi-Z pyramid (HiZMipCount <= 2) mips >= 2 are unavailable, so the fine mip stops at the
+	// 2x2 depth reduction instead of reading an unbound texture as sky.
 	const int coarseMip = (HiZMipCount > 2u) ? min(int(cascadeIdx) + 2, int(HiZMipCount) - 1) : 0;
-	const int fineMip = (cascadeIdx == 0u) ? 0 : min(int(cascadeIdx), 2);
+	const int fineMip = (cascadeIdx == 0u) ? 0 : min(int(cascadeIdx), (HiZMipCount > 2u) ? 2 : 1);
 	const float radianceMip = clamp(float(cascadeIdx) * 1.15, 0.0, 4.0);
 	const float effectiveThickness = Thickness * (1.0 + 0.65 * float(cascadeIdx));
 
 	const float2 coarseMipDim = max(FrameDim * exp2(-float(coarseMip)), 1.0);
 	const float2 fineMipDim = max(FrameDim * exp2(-float(fineMip)), 1.0);
 
-	// Stratified step phase anchored per probe-direction avoids banding while staying temporally static.
-	float fracT = 0.5 * invSteps;
+	// Step phase jittered per probe-direction and per frame (see StepJitter); the temporal filter
+	// averages the varying sample positions instead of leaving fixed banding.
+	float fracT = stepJitter * invSteps;
 
 	[loop] for (uint step = 0u; step < steps; ++step)
 	{
@@ -246,15 +281,34 @@ void TraceNearFieldInterval(
 			}
 		}
 	}
+
+	// A miss can leave the frustum after the last jittered sample, including through
+	// the near plane. Continue from the actual boundary so jitter never moves it.
+	const float3 upper = float3(1.0, 1.0, 1.0 - RadianceCascades::kSkyDepthEpsilon);
+	[branch] if (UseWorldSceneProxy != 0u && (exitsNear || any(s1 < 0.0) || any(s1 >= upper)))
+	{
+		if (any(s0 < 0.0) || any(s0 >= upper)) {
+			outExitT = tStart;
+			return;
+		}
+		// Convert signed screen margins to homogeneous distances with view Z.
+		// Only the planes crossed by the far endpoint constrain the exit.
+		const float3 from = ((s1 < 0.0) ? s0 : (upper - s0)) * p0VS.z;
+		const float3 beyond = max(-s1, s1 - upper) * p1VS.z;
+		const float3 fraction = (beyond > 0.0) ? from / max(from + beyond, 1e-6) : 1.0;
+		const float u = min(fraction.x, min(fraction.y, fraction.z));
+		outExitT = clamp(dot(lerp(p0VS, p1VS, u) - originVS, dirVS), tStart, tEnd);
+	}
 }
 
-// World-space mid/far-field trace over [tStart, tEnd] using StreamLOD WorldSceneProxy and Skylighting 3D volume.
+// World-space mid/far-field trace over [tStart, tEnd] against the StreamLOD WorldSceneProxy proxies and terrain.
 void TraceWorldFieldInterval(
 	float3 originWS,
 	float3 dirWS,
 	float tStart,
 	float tEnd,
 	uint rayStepBudget,
+	float stepJitter,
 	out rc_half3 outRadiance,
 	out rc_half outTransmittance)
 {
@@ -271,45 +325,42 @@ void TraceWorldFieldInterval(
 	{
 		const float3 originAbs = originWS + FrameBuffer::CameraPosAdjust.xyz;
 
-		// 1a. Coarse mountain/building/tree bounding sphere proxy list (t27).
+		float bestT = tEnd + 1.0;
+		uint bestIndex = 0u;
 		if (WorldProxyPrimitiveCount > 0u) {
-			const uint maxCheck = min(WorldProxyPrimitiveCount, 48u);
-			float bestT = tEnd + 1.0;
-			float4 bestAlbedoEmissive = 0.0;
-			float3 bestNormal = float3(0.0, 0.0, 1.0);
+			uint list = 0u;
+			uint maxCheck = min(WorldProxyPrimitiveCount, 48u);
+			[branch] if (UseProxyGrid != 0u)
+			{
+				list = ProxyListOffset(originAbs.xy + dirWS.xy * (0.5 * (tStart + tEnd)), tEnd - tStart);
+				maxCheck = min(maxCheck, WorldProxyGrid[list]);
+			}
 
 			[loop] for (uint i = 0u; i < maxCheck; ++i)
 			{
-				WorldProxyPrimitive prim = WorldProxyPrimitives[i];
-				if (prim.centerRadius.w <= 0.0)
+				uint index = UseProxyGrid != 0u ? WorldProxyGrid[list + 1u + i] : i;
+				float4 sphere = WorldProxyPrimitives[index].centerRadius;
+				if (sphere.w <= 0.0)
 					continue;
-				float hitT = RadianceCascades::IntersectSphereInterval(originAbs, dirWS, prim.centerRadius.xyz, prim.centerRadius.w, tStart, min(tEnd, bestT));
+				float hitT = RadianceCascades::IntersectSphereInterval(originAbs, dirWS, sphere.xyz, sphere.w, tStart, min(tEnd, bestT));
 				if (hitT > 0.0 && hitT < bestT) {
 					bestT = hitT;
-					bestAlbedoEmissive = prim.albedoEmissive;
-					float3 hitPos = originAbs + dirWS * hitT;
-					bestNormal = RadianceCascades::SafeNormalize(hitPos - prim.centerRadius.xyz, float3(0.0, 0.0, 1.0));
+					bestIndex = index;
 				}
-			}
-
-			if (bestT <= tEnd) {
-				rc_half ndotl = RcToHalf(saturate(dot(bestNormal, sunDir)));
-				rc_half3 proxyAlbedoH = RcToHalf3(bestAlbedoEmissive.rgb);
-				rc_half proxyEmissiveH = RcToHalf(bestAlbedoEmissive.a);
-				rc_half3 litProxyH = proxyAlbedoH * (sunColorH * (ndotl * rc_half(Math::INV_PI)) + ambientFillH * rc_half(0.5) + proxyEmissiveH);
-				outRadiance = RcToHalf3(RadianceCascades::CompressRadiance(float3(litProxyH) * WorldProxyWeight * GIStrength));
-				outTransmittance = rc_half(0.0);
-				return;
 			}
 		}
 
-		// 1b. CDLOD terrain heightfield + macro albedo clipmap (t25, t26).
+		// Only terrain in front of the nearest sphere can occlude it. Test the
+		// endpoint too, so a long jittered step cannot jump over a nearby hill.
 		if (TerrainOriginAndScale.z > 0.0 && TerrainOriginAndScale.w > 0.0) {
 			const uint terrainSteps = min(max(rayStepBudget, 4u), 12u);
 			const float stepLen = (tEnd - tStart) / float(terrainSteps);
 			[loop] for (uint s = 0u; s < terrainSteps; ++s)
 			{
-				float t = tStart + (float(s) + 0.5) * stepLen;
+				float t = tStart + (float(s) + stepJitter) * stepLen;
+				if (s > 0u && t - stepLen >= bestT)
+					break;
+				t = (bestT <= tEnd && s + 1u == terrainSteps) ? bestT : min(t, bestT);
 				float3 sampleAbs = originAbs + dirWS * t;
 				float2 terrainUV = (sampleAbs.xy - TerrainOriginAndScale.xy) * TerrainOriginAndScale.zw;
 				if (any(terrainUV < 0.0) || any(terrainUV > 1.0))
@@ -327,38 +378,38 @@ void TraceWorldFieldInterval(
 				}
 			}
 		}
-	}
 
-	// 2. Skylighting 256x256x128 3D sky-visibility probe volume for off-screen world occlusion.
+		if (bestT <= tEnd) {
+			WorldProxyPrimitive hit = WorldProxyPrimitives[bestIndex];
+			float3 hitPos = originAbs + dirWS * bestT;
+			float3 normal = RadianceCascades::SafeNormalize(hitPos - hit.centerRadius.xyz, float3(0.0, 0.0, 1.0));
+			rc_half ndotl = RcToHalf(saturate(dot(normal, sunDir)));
+			rc_half3 lit = RcToHalf3(hit.albedoEmissive.rgb) * (sunColorH * (ndotl * rc_half(Math::INV_PI)) + ambientFillH * rc_half(0.5) + RcToHalf(hit.albedoEmissive.a));
+			outRadiance = RcToHalf3(RadianceCascades::CompressRadiance(float3(lit) * WorldProxyWeight * GIStrength));
+			outTransmittance = rc_half(0.0);
+		}
+	}
+}
+
+// Skylighting's directional sky visibility from the probe toward dirWS, blended by SkylightingWeight
+// (1 = open sky). Skylighting stores visibility from a point, which already covers every occluder along
+// the ray, so it is sampled once at the probe rather than per interval.
+float EvaluateSkyVisibility(float3 originWS, float3 dirWS)
+{
+	float skyVis = 1.0;
 #if defined(SKYLIGHTING)
+	const bool isInterior = SharedData::InInterior || SharedData::HideSky;
 	[branch] if (EnableSkylighting != 0u && !isInterior && SkylightingWeight > 0.0)
 	{
-		// Sample two stratified points along the world-space interval inside the probe volume.
-		float visAccum = 0.0;
-		float weightAccum = 0.0;
-		[unroll] for (uint s = 0u; s < 2u; ++s)
-		{
-			float fracS = (s == 0u) ? 0.3 : 0.75;
-			float3 sampleMS = originWS + dirWS * lerp(tStart, tEnd, fracS);
-			float fade = Skylighting::GetFadeOutFactor(sampleMS);
-			if (fade > 1e-3) {
-				sh2 skySH = Skylighting::Sample(sampleMS, dirWS);
-				float dirVis = saturate(SphericalHarmonics::Unproject(skySH, dirWS));
-				visAccum += lerp(1.0, dirVis, fade);
-				weightAccum += 1.0;
-			}
-		}
-
-		if (weightAccum > 0.0) {
-			float avgVis = visAccum / weightAccum;
-			rc_half skyTrans = RcToHalf(lerp(1.0, avgVis, saturate(SkylightingWeight)));
-			// Occluded off-screen architecture contributes subtle bounced ambient fill proportional to occlusion.
-			rc_half occludedFrac = saturate(rc_half(1.0) - skyTrans);
-			outRadiance += RcToHalf3(RadianceCascades::CompressRadiance(float3(ambientFillH) * (0.25 * float(occludedFrac) * GIStrength)));
-			outTransmittance *= skyTrans;
+		const float fade = Skylighting::GetFadeOutFactor(originWS);
+		if (fade > 1e-3) {
+			sh2 skySH = Skylighting::Sample(originWS, dirWS);
+			const float dirVis = saturate(SphericalHarmonics::Unproject(skySH, dirWS));
+			skyVis = lerp(1.0, dirVis, saturate(SkylightingWeight) * fade);
 		}
 	}
 #endif
+	return skyVis;
 }
 
 [numthreads(8, 8, 1)] void main(uint2 dtid : SV_DispatchThreadID) {
@@ -412,16 +463,31 @@ void TraceWorldFieldInterval(
 
 	rc_half3 radiance = rc_half3(0.0, 0.0, 0.0);
 	rc_half transmittance = rc_half(1.0);
+	const float stepJitter = RadianceCascades::StepJitter(probeCoord, dirCoord, FrameIndex);
 
 	if (CascadeIndex < NearFieldCascades) {
-		TraceNearFieldInterval(originWS, dirWS, tStart, tEnd, CascadeIndex, rayStepBudget, radiance, transmittance);
+		float exitT;
+		TraceNearFieldInterval(originWS, dirWS, tStart, tEnd, CascadeIndex, rayStepBudget, stepJitter, radiance, transmittance, exitT);
+		// Continue the off-screen remainder against world proxies and terrain.
+		[branch] if (exitT >= 0.0 && exitT < tEnd && UseWorldSceneProxy != 0u)
+		{
+			rc_half3 worldRadiance;
+			rc_half worldTransmittance;
+			TraceWorldFieldInterval(originWS, dirWS, exitT, tEnd, rayStepBudget, stepJitter, worldRadiance, worldTransmittance);
+			radiance += transmittance * worldRadiance;
+			transmittance *= worldTransmittance;
+		}
 	} else {
-		TraceWorldFieldInterval(originWS, dirWS, tStart, tEnd, rayStepBudget, radiance, transmittance);
+		TraceWorldFieldInterval(originWS, dirWS, tStart, tEnd, rayStepBudget, stepJitter, radiance, transmittance);
 	}
 
-	// Outermost cascade closes open rays with directional sky / interior environment radiance.
+	// Outermost cascade closes open rays with directional sky / interior environment radiance. The share
+	// of sky Skylighting reports as blocked off screen is replaced by dim bounced ambient from the occluder.
 	if (CascadeIndex == CascadeCount - 1u && transmittance > rc_half(1e-4)) {
-		radiance += transmittance * EvaluateFarEnvironmentRadiance(dirWS);
+		const float skyVis = EvaluateSkyVisibility(originWS, dirWS);
+		const float3 ambientFill = ColorManagement::SceneToLinear(Color::Ambient(max(0.0, SharedData::GetAmbient(float3(0.0, 0.0, 1.0)))));
+		const float3 occluderFill = RadianceCascades::CompressRadiance(ambientFill * (0.25 * (1.0 - skyVis) * GIStrength));
+		radiance += transmittance * (EvaluateFarEnvironmentRadiance(dirWS) * RcToHalf(skyVis) + RcToHalf3(occluderFill));
 	}
 
 	OutCascadeAtlas[dtid] = float4(RadianceCascades::SanitizeFloat3(max(float3(radiance), 0.0)), saturate(RadianceCascades::SanitizeFloat(float(transmittance))));

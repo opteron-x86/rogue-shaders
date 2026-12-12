@@ -9,7 +9,7 @@
 #include "Common/SharedData.hlsli"
 #include "Common/Spherical Harmonics/SphericalHarmonics.hlsli"
 
-// Mirrors RadianceCascadesGI::RadianceCascadesCB in src/Features/RadianceCascadesGI.h (304 bytes).
+// Mirrors RadianceCascadesGI::RadianceCascadesCB in src/Features/RadianceCascadesGI.h (320 bytes).
 cbuffer RadianceCascadesCB : register(b1)
 {
 	row_major float4x4 PrevViewProjUnjittered;
@@ -75,6 +75,11 @@ cbuffer RadianceCascadesCB : register(b1)
 	float2 TerrainHeightMinMax;
 	float DepthFadeScaleConst;
 	uint EnableBilateralFilter;
+
+	float MultiBounce;       // Effective feedback share of last frame's GI (0 when history is invalid)
+	float MaxHistoryFrames;  // Accumulated-frame cap for the temporal filter (>= 1)
+	uint WriteResolveHistory;
+	uint UseProxyGrid;
 };
 
 SamplerState SamplerPointClamp : register(s0);
@@ -90,6 +95,15 @@ struct WorldProxyPrimitive
 
 namespace RadianceCascades
 {
+	bool GlossyEnabled()
+	{
+#ifdef RCGI_DIFFUSE_ONLY
+		return false;
+#else
+		return EnableSpecularGI != 0u;
+#endif
+	}
+
 	static const float kFirstPersonZ = 18.0;
 	static const float kSkyDepthEpsilon = 1e-6;
 	static const float kMaxBounceLuminance = 24.0;
@@ -139,7 +153,8 @@ namespace RadianceCascades
 		return radiance;
 	}
 
-	// Equal-area octahedral sphere decode: uv in [0, 1]^2 -> unit world-space direction (Z-up friendly).
+	// Standard (not equal-area) octahedral sphere decode: uv in [0, 1]^2 -> unit world-space direction (Z-up friendly).
+	// ResolveGI normalizes the hemisphere response of this grid at each surface.
 	float3 OctDecode(float2 uv)
 	{
 		float2 f = uv * 2.0 - 1.0;
@@ -159,6 +174,35 @@ namespace RadianceCascades
 			n.xy = (1.0 - abs(n.yx)) * signNotZero;
 		}
 		return n.xy * 0.5 + 0.5;
+	}
+
+	// One integer fetch per history tap. The low 16 bits store scaled linear depth (up to
+	// 131008 units), the next 10 store a world-space normal, the upper 6 count half frames.
+	// Zero is reserved for sky, hands and invalid history.
+	uint PackHistory(float depth, float3 normalWS, float frames)
+	{
+		uint2 oct = uint2(round(saturate(OctEncode(normalWS)) * 31.0));
+		uint count = uint(round(clamp(frames * 2.0, 2.0, 63.0)));
+		return f32tof16(depth * 0.5) | (oct.x << 16u) | (oct.y << 21u) | (count << 26u);
+	}
+
+	float HistoryFrames(uint packed)
+	{
+		return float(packed >> 26u) * 0.5;
+	}
+
+	float HistoryConfidence(uint packed, float predictedDepth, float3 normalWS)
+	{
+		float depth = 2.0 * f16tof32(packed & 0xffffu);
+		if ((packed >> 26u) == 0u || !IsFiniteFloat(depth) || !IsFiniteFloat(predictedDepth) || predictedDepth < kFirstPersonZ)
+			return 0.0;
+
+		// Allow small subpixel depth differences on a sloped surface. The previous
+		// 15% cutoff accepted a background plane behind a projecting doorframe.
+		float relDiff = abs(predictedDepth - depth) / max(predictedDepth, 64.0);
+		float2 oct = float2((packed >> 16u) & 31u, (packed >> 21u) & 31u) / 31.0;
+		float alignment = dot(normalWS, OctDecode(oct));
+		return (1.0 - smoothstep(0.01, 0.04, relDiff)) * smoothstep(0.75, 0.95, alignment);
 	}
 
 	// Direction-first probe atlas indexing: each angular cell owns a contiguous (probeGridDim.x x probeGridDim.y) spatial tile.
@@ -294,23 +338,35 @@ namespace RadianceCascades
 		}
 	}
 
-	// Ray-sphere closest positive intersection in [tMin, tMax]; returns -1.0 on miss.
+	// Ray entry into a proxy bounding sphere within [tMin, tMax]; returns -1.0 on miss.
+	// Only the entry point counts: a ray that starts inside the sphere would otherwise "hit" the sphere's
+	// far wall, which is not geometry, so a probe inside a large proxy (a mountain) would read as enclosed.
 	float IntersectSphereInterval(float3 origin, float3 dir, float3 center, float radius, float tMin, float tMax)
 	{
 		float3 oc = origin - center;
 		float b = dot(oc, dir);
 		float c = dot(oc, oc) - radius * radius;
+		if (c <= 0.0)
+			return -1.0;
 		float disc = b * b - c;
 		if (disc < 0.0)
 			return -1.0;
-		float root = sqrt(disc);
-		float t0 = -b - root;
-		if (t0 >= tMin && t0 <= tMax)
-			return t0;
-		float t1 = -b + root;
-		if (t1 >= tMin && t1 <= tMax)
-			return t1;
-		return -1.0;
+		float t0 = -b - sqrt(disc);
+		return (t0 >= tMin && t0 <= tMax) ? t0 : -1.0;
+	}
+
+	// Per-frame step phase in [0, 1) for a probe direction: a hashed per-(probe, direction) offset plus a
+	// golden-ratio advance each frame, so a fixed step count samples different depths every frame and the
+	// temporal filter averages the result instead of leaving fixed banding.
+	float StepJitter(uint2 probeCoord, uint2 dirCoord, uint frameIndex)
+	{
+		uint h = probeCoord.x * 73856093u ^ probeCoord.y * 19349663u ^ dirCoord.x * 83492791u ^ dirCoord.y * 2654435761u;
+		h ^= h >> 16u;
+		h *= 0x7feb352du;
+		h ^= h >> 15u;
+		h *= 0x846ca68bu;
+		h ^= h >> 16u;
+		return frac(float(h & 0x00FFFFFFu) * (1.0 / 16777216.0) + float(frameIndex & 1023u) * 0.61803399);
 	}
 }
 

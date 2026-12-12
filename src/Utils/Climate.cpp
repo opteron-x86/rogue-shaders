@@ -70,6 +70,26 @@ namespace Util::Climate
 		return weights;
 	}
 
+	float GetCurrentGameHour()
+	{
+		// Prefer calendar (ground truth), which the Weather Editor slider writes to.
+		// sky->currentGameHour may lag when timeScale is 0 (time paused).
+		auto calendar = GetCalendar();
+		float hour = 12.0f;
+		if (calendar && calendar->gameHour)
+			hour = calendar->gameHour->value;
+		else if (auto sky = globals::game::sky)
+			hour = sky->currentGameHour;
+		if (!std::isfinite(hour))
+			hour = 12.0f;
+
+		// Normalize into [0, 24) so midnight is 0 and never 24.
+		hour = std::clamp(hour, 0.0f, 24.0f);
+		if (hour >= 24.0f)
+			hour = 0.0f;
+		return hour;
+	}
+
 	RE::Calendar* GetCalendar()
 	{
 		return globals::game::calendar ? globals::game::calendar : RE::Calendar::GetSingleton();

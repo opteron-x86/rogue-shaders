@@ -83,6 +83,8 @@ void WeatherManager::LoadWeatherList()
 
 		weatherEntries[sectionName] = std::move(entry);
 		for (uint32_t weatherID : weatherEntries[sectionName].weatherIDs) {
+			if (auto prior = weatherIDMap.find(weatherID); prior != weatherIDMap.end() && prior->second != sectionName)
+				logger::warn("[WeatherManager] Weather {:06X} appears in {} and {}. Using {}.", weatherID, prior->second, sectionName, sectionName);
 			weatherIDMap[weatherID] = sectionName;
 		}
 	}
@@ -206,51 +208,14 @@ void WeatherManager::LoadLocationWeather()
 	logger::info("[WeatherManager] Loaded location weather for {} worldspaces", locationWeatherMap.size());
 }
 
-uint32_t WeatherManager::GetEffectiveWeatherID(uint32_t actualWeatherID)
+uint32_t WeatherManager::GetEffectiveWeatherID(uint32_t fullId, const WeatherContext::Snapshot& scene) const
 {
-	auto& effectManager = EffectManager::GetSingleton();
-	if (!SettingManager::GetSingleton().GetValue<bool>(effectManager.ids.enableLocationWeather)) {
+	const auto actualWeatherID = fullId & LocalFormIDMask;
+	const auto worldSpaceID = scene.cellWorldspace & LocalFormIDMask;
+	const auto locationID = scene.cellLocation & LocalFormIDMask;
+	if (!fullId || !locationID || locationWeatherMap.empty() ||
+		!SettingManager::GetSingleton().GetValue<bool>(EffectManager::GetSingleton().ids.enableLocationWeather))
 		return actualWeatherID;
-	}
-
-	if (locationWeatherMap.empty()) {
-		return actualWeatherID;
-	}
-
-	auto player = RE::PlayerCharacter::GetSingleton();
-	if (!player) {
-		return actualWeatherID;
-	}
-
-	RE::TESObjectCELL* parentCell = nullptr;
-	try {
-		parentCell = player->GetParentCell();
-	} catch (...) {
-		return actualWeatherID;
-	}
-
-	if (!parentCell) {
-		return actualWeatherID;
-	}
-
-	uint32_t worldSpaceID = 0;
-	uint32_t locationID = 0;
-
-	try {
-		if (auto worldSpace = parentCell->GetRuntimeData().worldSpace) {
-			worldSpaceID = worldSpace->GetFormID() & LocalFormIDMask;
-		}
-
-		if (auto location = parentCell->GetLocation()) {
-			locationID = location->GetFormID() & LocalFormIDMask;
-		}
-	} catch (...) {
-		return actualWeatherID;
-	}
-
-	if (locationID == 0) {
-		return actualWeatherID;
-	}
 
 	auto worldIt = locationWeatherMap.find(worldSpaceID);
 	if (worldIt == locationWeatherMap.end()) {

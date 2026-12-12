@@ -225,7 +225,6 @@
     "cs_editor.debug.weather": "Clima",
     "cs_editor.debug.weather_data_loaded": "Datos meteorológicos cargados",
     "cs_editor.debug.weather_entries": "Entradas de clima",
-    "cs_editor.debug.weather_is_not_blended_while_in_an_inter": "El clima no se mezcla mientras se está en un interior.",
     "cs_editor.debug.weights_used_by_the_last_resolve": "Pesos usados en la última resolución",
     "cs_editor.debug.yes": "sí",
     "cs_editor.delete": "Eliminar",

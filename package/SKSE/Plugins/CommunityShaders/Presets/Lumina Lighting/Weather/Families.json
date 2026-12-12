@@ -1,0 +1,555 @@
+{
+    "version": 2,
+    "requires": [
+        "NAT-ENB.esp",
+        "NAT-CS.esp"
+    ],
+    "excludes": [
+        "NAT-CS.ENB.esp"
+    ],
+    "controls": {
+        "ExposureCompensation": [
+            "PostProcessing",
+            "Histogram Auto Exposure",
+            "settings",
+            "ExposureCompensation"
+        ],
+        "SkyWeight": [
+            "PostProcessing",
+            "Histogram Auto Exposure",
+            "settings",
+            "SkyWeight"
+        ],
+        "HighlightSuppression": [
+            "PostProcessing",
+            "Histogram Auto Exposure",
+            "settings",
+            "HighlightSuppression"
+        ],
+        "GIStrength": [
+            "RadianceCascadesGI",
+            "GIStrength"
+        ],
+        "GISaturation": [
+            "RadianceCascadesGI",
+            "GISaturation"
+        ],
+        "SkyRadianceWeight": [
+            "RadianceCascadesGI",
+            "SkyRadianceWeight"
+        ],
+        "Sunlight": [
+            "LinearLighting",
+            "directionalLightMult"
+        ],
+        "FogDistance": [
+            "LinearLighting",
+            "weatherFogDistance"
+        ],
+        "BloomMix": [
+            "PostProcessing",
+            "COD Bloom",
+            "settings",
+            "BlendFactor"
+        ],
+        "BloomThreshold": [
+            "PostProcessing",
+            "COD Bloom",
+            "settings",
+            "Threshold"
+        ],
+        "Saturation": [
+            "PostProcessing",
+            "Color Grading and Tone Mapping",
+            "settings",
+            "oklchSaturation",
+            "x"
+        ],
+        "Temperature": [
+            "PostProcessing",
+            "Color Grading and Tone Mapping",
+            "settings",
+            "exposureTemperatureTint",
+            "y"
+        ]
+    },
+    "families": {
+        "Clear": {
+            "forms": {
+                "0x23667~NAT-ENB.esp": "0x9BD~Helios_NAT III.esp",
+                "0x7F00~NAT-ENB.esp": "0x99B~Helios_NAT III.esp",
+                "0x53C2~NAT-ENB.esp": "0x9BA~Helios_NAT III.esp",
+                "0x3DF4~NAT-ENB.esp": "0x9A8~Helios_NAT III.esp",
+                "0x10A234~Skyrim.esm": null,
+                "0x10E1E8~Skyrim.esm": null,
+                "0x10A23B~Skyrim.esm": null,
+                "0x10E1EC~Skyrim.esm": null,
+                "0x10E0F~Dawnguard.esm": null,
+                "0x10E10~Dawnguard.esm": null,
+                "0x10A230~Skyrim.esm": null,
+                "0x10E1E6~Skyrim.esm": null,
+                "0x81A~Skyrim.esm": null,
+                "0x10E1F2~Skyrim.esm": null,
+                "0x10A237~Skyrim.esm": null,
+                "0x10E1EA~Skyrim.esm": null,
+                "0x10A244~Skyrim.esm": null,
+                "0x10E1F0~Skyrim.esm": null,
+                "0x10A240~Skyrim.esm": null,
+                "0x10E1EE~Skyrim.esm": null,
+                "0x10A7A5~Skyrim.esm": null,
+                "0x10E1E4~Skyrim.esm": null
+            },
+            "exterior": {
+                "base": {
+                    "ExposureCompensation": 0.0,
+                    "SkyWeight": 0.32,
+                    "HighlightSuppression": 0.45,
+                    "GIStrength": 1.0,
+                    "GISaturation": 0.9,
+                    "SkyRadianceWeight": 0.15,
+                    "Sunlight": 1.0,
+                    "FogDistance": 1.0,
+                    "BloomMix": 0.004,
+                    "BloomThreshold": 1.5,
+                    "Saturation": 1.0,
+                    "Temperature": 65.0
+                },
+                "Dawn": {
+                    "ExposureCompensation": -0.025,
+                    "SkyRadianceWeight": 0.11,
+                    "Temperature": 67.0
+                },
+                "Dusk": {
+                    "ExposureCompensation": -0.025,
+                    "SkyRadianceWeight": 0.11,
+                    "Temperature": 67.0
+                },
+                "Night": {
+                    "ExposureCompensation": -0.05,
+                    "GIStrength": 0.96,
+                    "SkyRadianceWeight": 0.07,
+                    "Temperature": 64.0,
+                    "BloomThreshold": 1.0
+                }
+            },
+            "window": {
+                "base": {
+                    "ExposureCompensation": 0.04,
+                    "GIStrength": 1.07,
+                    "GISaturation": 0.95
+                },
+                "Night": {
+                    "ExposureCompensation": 0.0,
+                    "GIStrength": 1.05,
+                    "GISaturation": 0.95
+                }
+            }
+        },
+        "Cloudy": {
+            "forms": {
+                "0x10A236~Skyrim.esm": null,
+                "0x10E1E7~Skyrim.esm": null,
+                "0x10A23F~Skyrim.esm": null,
+                "0x10E1EB~Skyrim.esm": null,
+                "0x10E0E~Dawnguard.esm": null,
+                "0x10E0B~Dawnguard.esm": null,
+                "0x10A233~Skyrim.esm": null,
+                "0x10E1E5~Skyrim.esm": null,
+                "0x12F89~Skyrim.esm": null,
+                "0x10E1F1~Skyrim.esm": null,
+                "0x10A23A~Skyrim.esm": null,
+                "0x10E1E9~Skyrim.esm": null,
+                "0x10A245~Skyrim.esm": null,
+                "0x10E1EF~Skyrim.esm": null,
+                "0x10A243~Skyrim.esm": null,
+                "0x10E1ED~Skyrim.esm": null,
+                "0x10A7A8~Skyrim.esm": null,
+                "0x10E1E3~Skyrim.esm": null
+            },
+            "exterior": {
+                "base": {
+                    "ExposureCompensation": -0.03,
+                    "SkyWeight": 0.32,
+                    "HighlightSuppression": 0.42,
+                    "GIStrength": 1.0,
+                    "GISaturation": 0.89,
+                    "SkyRadianceWeight": 0.15,
+                    "Sunlight": 0.98,
+                    "FogDistance": 1.0,
+                    "BloomMix": 0.005,
+                    "BloomThreshold": 1.5,
+                    "Saturation": 0.99,
+                    "Temperature": 65.0
+                },
+                "Dawn": {
+                    "ExposureCompensation": -0.04,
+                    "SkyRadianceWeight": 0.109,
+                    "Temperature": 67.0
+                },
+                "Dusk": {
+                    "ExposureCompensation": -0.04,
+                    "SkyRadianceWeight": 0.109,
+                    "Temperature": 67.0
+                },
+                "Night": {
+                    "ExposureCompensation": -0.05,
+                    "GIStrength": 0.96,
+                    "SkyRadianceWeight": 0.068,
+                    "Temperature": 64.0,
+                    "BloomThreshold": 1.0
+                }
+            }
+        },
+        "Overcast": {
+            "forms": {
+                "0x53D2~NAT-ENB.esp": "0x9BB~Helios_NAT III.esp",
+                "0x53D1~NAT-ENB.esp": "0x9A9~Helios_NAT III.esp",
+                "0x53C4~NAT-ENB.esp": "0x9C6~Helios_NAT III.esp",
+                "0x53B6~NAT-ENB.esp": "0x997~Helios_NAT III.esp",
+                "0x53BE~NAT-ENB.esp": "0x999~Helios_NAT III.esp",
+                "0x53BD~NAT-ENB.esp": "0x998~Helios_NAT III.esp",
+                "0x5943~NAT-ENB.esp": "0x9AA~Helios_NAT III.esp"
+            },
+            "exterior": {
+                "base": {
+                    "ExposureCompensation": -0.08,
+                    "SkyWeight": 0.3,
+                    "HighlightSuppression": 0.4,
+                    "GIStrength": 0.98,
+                    "GISaturation": 0.87,
+                    "SkyRadianceWeight": 0.14,
+                    "Sunlight": 0.95,
+                    "FogDistance": 0.98,
+                    "BloomMix": 0.005,
+                    "BloomThreshold": 1.4,
+                    "Saturation": 0.98,
+                    "Temperature": 64.0
+                },
+                "Dawn": {
+                    "ExposureCompensation": -0.07,
+                    "SkyRadianceWeight": 0.101,
+                    "Temperature": 66.0
+                },
+                "Dusk": {
+                    "ExposureCompensation": -0.07,
+                    "SkyRadianceWeight": 0.101,
+                    "Temperature": 66.0
+                },
+                "Night": {
+                    "ExposureCompensation": -0.06,
+                    "GIStrength": 0.941,
+                    "SkyRadianceWeight": 0.062,
+                    "Temperature": 63.0,
+                    "BloomThreshold": 1.0
+                }
+            },
+            "window": {
+                "base": {
+                    "ExposureCompensation": -0.02,
+                    "GIStrength": 1.062,
+                    "GISaturation": 0.944
+                },
+                "Night": {
+                    "ExposureCompensation": 0.0,
+                    "GIStrength": 1.05,
+                    "GISaturation": 0.95
+                }
+            }
+        },
+        "Fog": {
+            "forms": {
+                "0x10A235~Skyrim.esm": null,
+                "0x10A23E~Skyrim.esm": null,
+                "0x10A232~Skyrim.esm": null,
+                "0xC821E~Skyrim.esm": null,
+                "0x10A239~Skyrim.esm": null,
+                "0x10A7A7~Skyrim.esm": null,
+                "0x10FE7E~Skyrim.esm": "0xAA1~Helios.esp"
+            },
+            "exterior": {
+                "base": {
+                    "ExposureCompensation": 0.1,
+                    "SkyWeight": 0.25,
+                    "HighlightSuppression": 0.35,
+                    "GIStrength": 0.96,
+                    "GISaturation": 0.85,
+                    "SkyRadianceWeight": 0.13,
+                    "Sunlight": 0.94,
+                    "FogDistance": 0.94,
+                    "BloomMix": 0.007,
+                    "BloomThreshold": 1.5,
+                    "Saturation": 0.97,
+                    "Temperature": 65.0
+                },
+                "Dawn": {
+                    "ExposureCompensation": 0.06,
+                    "SkyRadianceWeight": 0.095,
+                    "Temperature": 67.0
+                },
+                "Dusk": {
+                    "ExposureCompensation": 0.06,
+                    "SkyRadianceWeight": 0.095,
+                    "Temperature": 67.0
+                },
+                "Night": {
+                    "ExposureCompensation": 0.02,
+                    "GIStrength": 0.922,
+                    "SkyRadianceWeight": 0.06,
+                    "Temperature": 64.0,
+                    "BloomThreshold": 1.0
+                }
+            },
+            "window": {
+                "base": {
+                    "ExposureCompensation": 0.02,
+                    "GIStrength": 1.054,
+                    "GISaturation": 0.94
+                },
+                "Night": {
+                    "ExposureCompensation": 0.0,
+                    "GIStrength": 1.05,
+                    "GISaturation": 0.95
+                }
+            }
+        },
+        "Fog and rain": {
+            "forms": {
+                "0x53C7~NAT-ENB.esp": "0x99A~Helios_NAT III.esp"
+            },
+            "exterior": {
+                "base": {
+                    "ExposureCompensation": -0.04,
+                    "SkyWeight": 0.26,
+                    "HighlightSuppression": 0.38,
+                    "GIStrength": 0.94,
+                    "GISaturation": 0.83,
+                    "SkyRadianceWeight": 0.12,
+                    "Sunlight": 0.91,
+                    "FogDistance": 0.93,
+                    "BloomMix": 0.007,
+                    "BloomThreshold": 1.4,
+                    "Saturation": 0.96,
+                    "Temperature": 64.0
+                },
+                "Dawn": {
+                    "ExposureCompensation": -0.035,
+                    "SkyRadianceWeight": 0.087,
+                    "Temperature": 66.0
+                },
+                "Dusk": {
+                    "ExposureCompensation": -0.035,
+                    "SkyRadianceWeight": 0.087,
+                    "Temperature": 66.0
+                },
+                "Night": {
+                    "ExposureCompensation": -0.03,
+                    "GIStrength": 0.902,
+                    "SkyRadianceWeight": 0.055,
+                    "Temperature": 63.0,
+                    "BloomThreshold": 1.0
+                }
+            },
+            "window": {
+                "base": {
+                    "ExposureCompensation": -0.02,
+                    "GIStrength": 1.046,
+                    "GISaturation": 0.936
+                },
+                "Night": {
+                    "ExposureCompensation": 0.0,
+                    "GIStrength": 1.05,
+                    "GISaturation": 0.95
+                }
+            }
+        },
+        "Rain": {
+            "forms": {
+                "0x10A23D~Skyrim.esm": null,
+                "0x10A231~Skyrim.esm": null,
+                "0xC821F~Skyrim.esm": null,
+                "0x10A238~Skyrim.esm": null,
+                "0x10A242~Skyrim.esm": null,
+                "0x10A7A6~Skyrim.esm": null
+            },
+            "exterior": {
+                "base": {
+                    "ExposureCompensation": -0.12,
+                    "SkyWeight": 0.28,
+                    "HighlightSuppression": 0.4,
+                    "GIStrength": 0.94,
+                    "GISaturation": 0.85,
+                    "SkyRadianceWeight": 0.12,
+                    "Sunlight": 0.92,
+                    "FogDistance": 0.97,
+                    "BloomMix": 0.006,
+                    "BloomThreshold": 1.3,
+                    "Saturation": 0.97,
+                    "Temperature": 64.0
+                },
+                "Dawn": {
+                    "ExposureCompensation": -0.1,
+                    "SkyRadianceWeight": 0.087,
+                    "Temperature": 66.0
+                },
+                "Dusk": {
+                    "ExposureCompensation": -0.1,
+                    "SkyRadianceWeight": 0.087,
+                    "Temperature": 66.0
+                },
+                "Night": {
+                    "ExposureCompensation": -0.08,
+                    "GIStrength": 0.902,
+                    "SkyRadianceWeight": 0.055,
+                    "Temperature": 63.0,
+                    "BloomThreshold": 1.0
+                }
+            }
+        },
+        "Thunderstorm": {
+            "forms": {
+                "0x10A23C~Skyrim.esm": null,
+                "0xC8220~Skyrim.esm": null,
+                "0x10A241~Skyrim.esm": null
+            },
+            "exterior": {
+                "base": {
+                    "ExposureCompensation": -0.2,
+                    "SkyWeight": 0.24,
+                    "HighlightSuppression": 0.4,
+                    "GIStrength": 0.9,
+                    "GISaturation": 0.8,
+                    "SkyRadianceWeight": 0.1,
+                    "Sunlight": 0.86,
+                    "FogDistance": 0.9,
+                    "BloomMix": 0.007,
+                    "BloomThreshold": 1.5,
+                    "Saturation": 0.94,
+                    "Temperature": 63.0
+                },
+                "Dawn": {
+                    "ExposureCompensation": -0.15,
+                    "SkyRadianceWeight": 0.073,
+                    "Temperature": 65.0
+                },
+                "Dusk": {
+                    "ExposureCompensation": -0.15,
+                    "SkyRadianceWeight": 0.073,
+                    "Temperature": 65.0
+                },
+                "Night": {
+                    "ExposureCompensation": -0.1,
+                    "GIStrength": 0.864,
+                    "SkyRadianceWeight": 0.045,
+                    "Temperature": 62.0,
+                    "BloomThreshold": 1.0
+                }
+            }
+        },
+        "Snow": {
+            "forms": {
+                "0x4D7FB~Skyrim.esm": null,
+                "0x8476~NAT-ENB.esp": "0x9BC~Helios_NAT III.esp",
+                "0xD64D4~NAT-ENB.esp": "0x99F~Helios_NAT III.esp",
+                "0x6B387~NAT-ENB.esp": "0x9BE~Helios_NAT III.esp",
+                "0xD64D5~NAT-ENB.esp": "0x9B0~Helios_NAT III.esp",
+                "0xD64D3~NAT-ENB.esp": "0x99E~Helios_NAT III.esp"
+            },
+            "exterior": {
+                "base": {
+                    "ExposureCompensation": 0.18,
+                    "SkyWeight": 0.35,
+                    "HighlightSuppression": 0.28,
+                    "GIStrength": 0.98,
+                    "GISaturation": 0.86,
+                    "SkyRadianceWeight": 0.14,
+                    "Sunlight": 0.96,
+                    "FogDistance": 0.97,
+                    "BloomMix": 0.004,
+                    "BloomThreshold": 2.0,
+                    "Saturation": 0.98,
+                    "Temperature": 65.0
+                },
+                "Dawn": {
+                    "ExposureCompensation": 0.13,
+                    "SkyRadianceWeight": 0.108,
+                    "Temperature": 67.0
+                },
+                "Dusk": {
+                    "ExposureCompensation": 0.13,
+                    "SkyRadianceWeight": 0.108,
+                    "Temperature": 67.0
+                },
+                "Night": {
+                    "ExposureCompensation": 0.08,
+                    "GIStrength": 0.941,
+                    "SkyRadianceWeight": 0.075,
+                    "Temperature": 64.0,
+                    "BloomThreshold": 1.0
+                }
+            },
+            "window": {
+                "base": {
+                    "ExposureCompensation": 0.06,
+                    "GIStrength": 1.062,
+                    "GISaturation": 0.942
+                },
+                "Night": {
+                    "ExposureCompensation": 0.0,
+                    "GIStrength": 1.05,
+                    "GISaturation": 0.95
+                }
+            }
+        },
+        "Blizzard": {
+            "forms": {
+                "0xC8221~Skyrim.esm": null,
+                "0xD64D6~NAT-ENB.esp": "0x9E3~Helios_NAT III.esp"
+            },
+            "exterior": {
+                "base": {
+                    "ExposureCompensation": 0.12,
+                    "SkyWeight": 0.3,
+                    "HighlightSuppression": 0.26,
+                    "GIStrength": 0.94,
+                    "GISaturation": 0.8,
+                    "SkyRadianceWeight": 0.12,
+                    "Sunlight": 0.88,
+                    "FogDistance": 0.91,
+                    "BloomMix": 0.005,
+                    "BloomThreshold": 2.0,
+                    "Saturation": 0.95,
+                    "Temperature": 64.0
+                },
+                "Dawn": {
+                    "ExposureCompensation": 0.08,
+                    "SkyRadianceWeight": 0.09,
+                    "Temperature": 66.0
+                },
+                "Dusk": {
+                    "ExposureCompensation": 0.08,
+                    "SkyRadianceWeight": 0.09,
+                    "Temperature": 66.0
+                },
+                "Night": {
+                    "ExposureCompensation": 0.04,
+                    "GIStrength": 0.902,
+                    "SkyRadianceWeight": 0.06,
+                    "Temperature": 63.0,
+                    "BloomThreshold": 1.0
+                }
+            },
+            "window": {
+                "base": {
+                    "ExposureCompensation": 0.04,
+                    "GIStrength": 1.046,
+                    "GISaturation": 0.93
+                },
+                "Night": {
+                    "ExposureCompensation": 0.0,
+                    "GIStrength": 1.05,
+                    "GISaturation": 0.95
+                }
+            }
+        }
+    }
+}

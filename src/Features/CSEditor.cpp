@@ -50,7 +50,7 @@ bool CSEditor::HasWidgetJsonFiles()
 	if (s_checkedWidgetJsonFiles)
 		return s_hasWidgetJsonFiles;
 
-	const auto communityShaderPath = Util::PathHelpers::GetCommunityShaderPath();
+	const auto communityShaderPath = Util::PathHelpers::GetUserSettingsRoot();
 	for (const auto folderName : Widget::kSaveFolderNames) {
 		const auto widgetSettingsPath = communityShaderPath / std::filesystem::path(folderName);
 		std::error_code ec;

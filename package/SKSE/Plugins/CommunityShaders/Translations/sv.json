@@ -225,7 +225,6 @@
     "cs_editor.debug.weather": "Väder",
     "cs_editor.debug.weather_data_loaded": "Väderdata inläst",
     "cs_editor.debug.weather_entries": "Väderposter",
-    "cs_editor.debug.weather_is_not_blended_while_in_an_inter": "Väder blandas inte i interiörer.",
     "cs_editor.debug.weights_used_by_the_last_resolve": "Vikter som användes vid senaste beräkningen",
     "cs_editor.debug.yes": "ja",
     "cs_editor.delete": "Ta bort",

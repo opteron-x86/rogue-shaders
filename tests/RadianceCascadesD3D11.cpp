@@ -1,0 +1,1271 @@
+// Standalone D3D11 regression test. Run from the assembled Shaders directory.
+// cl /std:c++20 /EHsc RadianceCascadesD3D11.cpp d3d11.lib d3dcompiler.lib dxguid.lib
+#define NOMINMAX
+#include <DirectXPackedVector.h>
+#include <d3d11.h>
+#include <d3d11shader.h>
+#include <d3dcompiler.h>
+#include <wrl/client.h>
+
+#include "../src/Features/RadianceCascadesProxyGrid.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <initializer_list>
+#include <limits>
+#include <random>
+#include <string>
+#include <vector>
+
+using DirectX::PackedVector::XMConvertFloatToHalf;
+using DirectX::PackedVector::XMConvertHalfToFloat;
+using Microsoft::WRL::ComPtr;
+
+namespace
+{
+	void Check(bool ok, const char* what)
+	{
+		if (!ok) {
+			std::fprintf(stderr, "Failed %s\n", what);
+			std::exit(1);
+		}
+	}
+
+	void Require(HRESULT hr)
+	{
+		if (FAILED(hr)) {
+			std::fprintf(stderr, "D3D error 0x%08lx\n", static_cast<unsigned long>(hr));
+			std::exit(1);
+		}
+	}
+
+	struct Includes : ID3DInclude
+	{
+		HRESULT STDMETHODCALLTYPE Open(D3D_INCLUDE_TYPE, LPCSTR name, LPCVOID, LPCVOID* bytes, UINT* size) noexcept override
+		{
+			std::ifstream f(name, std::ios::binary | std::ios::ate);
+			if (!f)
+				return E_FAIL;
+			*size = static_cast<UINT>(f.tellg());
+			auto data = new char[*size];
+			f.seekg(0).read(data, *size);
+			*bytes = data;
+			return S_OK;
+		}
+
+		HRESULT STDMETHODCALLTYPE Close(LPCVOID bytes) noexcept override
+		{
+			delete[] static_cast<const char*>(bytes);
+			return S_OK;
+		}
+	};
+
+	struct Parameters
+	{
+		float matrix[16]{};
+		float texture[4]{};
+		float frame[4]{};
+		unsigned hiz[4]{};
+		unsigned level = 0, count = 4, spacing = 8, baseAngular = 4;
+		unsigned w = 1, h = 1, farW = 1, farH = 1;
+		unsigned angular = 4, nextAngular = 8, nearCount = 2, steps = 6;
+		float atlas[4]{};
+		float length = 48, thickness = 36, bias = 2.5f, fadeStart = 35000;
+		float fadeEnd = 50000, strength = 1, saturation = 1, ao = 1;
+		float specular = 0.65f, sky = 0.15f, skylight = 0.85f, proxy = 1;
+		float blend = 0.9f, sigma = 20, normalPower = 8, interior = 0.35f;
+		unsigned glossy = 0, skylighting = 0, physical = 0, cubemaps = 0;
+		unsigned useProxy = 0, primitives = 0, reset = 0, backend = 0;
+		float terrain[4]{};
+		float heights[2]{}, fadeScale = 1.f / 15000;
+		unsigned bilateral = 1;
+		float bounce = 0, maxFrames = 10;
+		unsigned writeHistory = 0, grid = 0;
+
+		void Size(unsigned width, unsigned height)
+		{
+			texture[0] = frame[0] = static_cast<float>(width);
+			texture[1] = frame[1] = static_cast<float>(height);
+			texture[2] = frame[2] = 1.f / width;
+			texture[3] = frame[3] = 1.f / height;
+			const auto stride = spacing << level;
+			w = (width + stride - 1) / stride;
+			h = (height + stride - 1) / stride;
+			farW = (w + 1) / 2;
+			farH = (h + 1) / 2;
+			angular = baseAngular << level;
+			nextAngular = angular * 2;
+		}
+	};
+	static_assert(sizeof(Parameters) == 320);
+
+	using Half4 = std::array<unsigned short, 4>;
+	using Vec4 = std::array<float, 4>;
+	using Vec2 = std::array<float, 2>;
+	using Shader = ComPtr<ID3D11ComputeShader>;
+	constexpr auto rgba = DXGI_FORMAT_R16G16B16A16_FLOAT;
+
+	Half4 Half(float r, float g, float b, float a)
+	{
+		return { XMConvertFloatToHalf(r), XMConvertFloatToHalf(g), XMConvertFloatToHalf(b), XMConvertFloatToHalf(a) };
+	}
+
+	struct Image
+	{
+		ComPtr<ID3D11Texture2D> texture;
+		ComPtr<ID3D11ShaderResourceView> srv;
+		ComPtr<ID3D11UnorderedAccessView> uav;
+	};
+
+	struct Proxy
+	{
+		struct Data
+		{
+			float x, y, z, w;
+		};
+		Data centerRadius, albedoEmissive;
+	};
+
+	struct Test
+	{
+		ComPtr<ID3D11Device> device;
+		ComPtr<ID3D11DeviceContext> context;
+		ComPtr<ID3D11Buffer> parameters;
+		Parameters cb;
+
+		template <class T>
+		ComPtr<ID3D11Buffer> Constants(unsigned slot, const T& value)
+		{
+			ComPtr<ID3D11Buffer> buffer;
+			D3D11_BUFFER_DESC desc{};
+			desc.ByteWidth = sizeof(T);
+			desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+			D3D11_SUBRESOURCE_DATA data{ &value };
+			Require(device->CreateBuffer(&desc, &data, &buffer));
+			context->CSSetConstantBuffers(slot, 1, buffer.GetAddressOf());
+			return buffer;
+		}
+
+		Test()
+		{
+			auto hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context);
+			if (FAILED(hr))
+				Require(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context));
+			parameters = Constants(1, cb);
+			D3D11_SAMPLER_DESC desc{};
+			desc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+			desc.AddressU = desc.AddressV = desc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+			desc.MaxLOD = D3D11_FLOAT32_MAX;
+			ComPtr<ID3D11SamplerState> sampler;
+			Require(device->CreateSamplerState(&desc, &sampler));
+			context->CSSetSamplers(1, 1, sampler.GetAddressOf());
+			std::array<Vec4, 256> shared{};
+			shared[33] = { 10000, 10, 9990, 100000 };
+			Constants(5, shared);
+			std::array<Vec4, 45> frame{};
+			for (unsigned i = 0; i < 4; ++i) {
+				frame[28 + i][i] = 1;
+				frame[32 + i][i] = 1;
+			}
+			frame[19][3] = 100;
+			Constants(12, frame);
+		}
+
+		Shader Compile(const wchar_t* name, std::initializer_list<const char*> options = {})
+		{
+			std::vector<D3D_SHADER_MACRO> macros{
+				{ "COMPUTESHADER", "1" }, { "WINPC", "1" }, { "DX11", "1" }, { "ENABLE_LL", "1" }, { "ENABLE_ACESCG", "1" }
+			};
+			bool diffuse = false;
+			for (auto def : options) {
+				macros.push_back({ def, "1" });
+				diffuse |= !std::strcmp(def, "RCGI_DIFFUSE_ONLY");
+			}
+			macros.push_back({});
+			const std::wstring path = std::wstring(L"RadianceCascadesGI/") + name + L".cs.hlsl";
+			Includes includes;
+			ComPtr<ID3DBlob> code, errors;
+			auto hr = D3DCompileFromFile(path.c_str(), macros.data(), &includes, "main", "cs_5_0",
+				D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors);
+			if (errors)
+				std::fprintf(stderr, "%s\n", static_cast<const char*>(errors->GetBufferPointer()));
+			Require(hr);
+			ComPtr<ID3D11ShaderReflection> reflection;
+			Require(D3DReflect(code->GetBufferPointer(), code->GetBufferSize(), IID_ID3D11ShaderReflection, &reflection));
+			D3D11_SHADER_BUFFER_DESC constants{};
+			Require(reflection->GetConstantBufferByName("RadianceCascadesCB")->GetDesc(&constants));
+			Check(constants.Size == sizeof(Parameters), "b1 packing");
+			if (diffuse) {
+				D3D11_SHADER_DESC desc{};
+				Require(reflection->GetDesc(&desc));
+				for (UINT i = 0; i < desc.BoundResources; ++i) {
+					D3D11_SHADER_INPUT_BIND_DESC binding{};
+					Require(reflection->GetResourceBindingDesc(i, &binding));
+					Check(!std::strstr(binding.Name, "Specular"), "diffuse permutation has a specular binding");
+				}
+			}
+			Shader shader;
+			Require(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader));
+			return shader;
+		}
+
+		Image Texture(unsigned width, unsigned height, DXGI_FORMAT format, const void* data = nullptr, unsigned stride = 0)
+		{
+			Image image;
+			D3D11_TEXTURE2D_DESC desc{};
+			desc.Width = width;
+			desc.Height = height;
+			desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
+			desc.Format = format;
+			desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | (data ? 0 : D3D11_BIND_UNORDERED_ACCESS);
+			D3D11_SUBRESOURCE_DATA init{ data, stride * width };
+			Require(device->CreateTexture2D(&desc, data ? &init : nullptr, &image.texture));
+			Require(device->CreateShaderResourceView(image.texture.Get(), nullptr, &image.srv));
+			if (!data)
+				Require(device->CreateUnorderedAccessView(image.texture.Get(), nullptr, &image.uav));
+			return image;
+		}
+
+		template <class T>
+		Image Input(unsigned w, unsigned h, DXGI_FORMAT format, const std::vector<T>& data)
+		{
+			Check(data.size() == w * h, "input size");
+			return Texture(w, h, format, data.data(), sizeof(T));
+		}
+
+		template <class T>
+		std::vector<T> Read(const Image& image)
+		{
+			ComPtr<ID3D11Texture2D> staging;
+			D3D11_TEXTURE2D_DESC desc;
+			image.texture->GetDesc(&desc);
+			desc.BindFlags = 0;
+			desc.Usage = D3D11_USAGE_STAGING;
+			desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+			Require(device->CreateTexture2D(&desc, nullptr, &staging));
+			context->CopyResource(staging.Get(), image.texture.Get());
+			D3D11_MAPPED_SUBRESOURCE mapping;
+			Require(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapping));
+			std::vector<T> output(desc.Width * desc.Height);
+			Check(mapping.RowPitch >= desc.Width * sizeof(T), "readback pitch");
+			for (unsigned y = 0; y < desc.Height; ++y)
+				std::memcpy(output.data() + desc.Width * y, static_cast<const char*>(mapping.pData) + mapping.RowPitch * y, desc.Width * sizeof(T));
+			context->Unmap(staging.Get(), 0);
+			return output;
+		}
+
+		void Run(const Shader& shader, unsigned w, unsigned h, std::initializer_list<const Image*> inputs, std::initializer_list<const Image*> outputs, unsigned group = 8)
+		{
+			std::array<ID3D11ShaderResourceView*, 12> srvs{};
+			std::array<ID3D11UnorderedAccessView*, 6> uavs{};
+			unsigned index = 0;
+			for (const auto* image : inputs)
+				srvs.at(index++) = image ? image->srv.Get() : nullptr;
+			index = 0;
+			for (const auto* image : outputs)
+				uavs.at(index++) = image ? image->uav.Get() : nullptr;
+			context->UpdateSubresource(parameters.Get(), 0, nullptr, &cb, 0, 0);
+			context->CSSetShaderResources(0, 12, srvs.data());
+			context->CSSetUnorderedAccessViews(0, 6, uavs.data(), nullptr);
+			context->CSSetShader(shader.Get(), nullptr, 0);
+			context->Dispatch((w + group - 1) / group, (h + group - 1) / group, 1);
+			srvs.fill(nullptr);
+			uavs.fill(nullptr);
+			context->CSSetShaderResources(0, 12, srvs.data());
+			context->CSSetUnorderedAccessViews(0, 6, uavs.data(), nullptr);
+		}
+
+		void Merge()
+		{
+			auto direct = Compile(L"MergeCascade");
+			auto reduced = Compile(L"MergeCascade", { "RCGI_REDUCED_INPUT" });
+			auto empty = Compile(L"MergeCascade", { "RCGI_REDUCED_INPUT", "RCGI_EMPTY_INTERVAL" });
+			auto emptyReverse = Compile(L"MergeCascade", { "RCGI_REDUCED_INPUT", "RCGI_EMPTY_INTERVAL", "REVERSE_Z" });
+			auto reduce = Compile(L"ReduceCascade");
+			std::mt19937 rng(41);
+			auto random = [&]() { return (rng() & 65535u) / 65535.f; };
+			unsigned pixels = 0, identical = 0;
+			float maxRGB = 0, maxT = 0;
+			double sumSq = 0;
+			for (unsigned level = 0; level < 5; ++level) {
+				for (unsigned mode = 0; mode < 5; ++mode) {
+					cb = {};
+					cb.count = 6;
+					cb.level = level;
+					cb.spacing = mode == 0 ? 4 : (mode == 1 ? 7 : 8);
+					const unsigned width = mode == 3 ? 1 : 213;
+					const unsigned height = mode == 3 ? 1 : 119;
+					cb.Size(width, height);
+					const unsigned w = cb.w * cb.angular, h = cb.h * cb.angular;
+					const unsigned rw = cb.farW * cb.angular, rh = cb.farH * cb.angular;
+					std::vector<Half4> nearData(w * h), farData(4 * rw * rh);
+					std::vector<float> z(cb.w * cb.h), farZ(cb.farW * cb.farH);
+					for (auto& v : nearData)
+						v = mode >= 3 ? Half(0, 0, 0, 1) : Half(random(), random(), random(), random() < 0.2f ? 0 : random());
+					for (auto& v : farData)
+						v = Half(8 * random(), random(), 3 * random(), random());
+					for (auto& v : z)
+						v = random() < 0.10f ? 1.f : (random() < 0.5f ? 0.95f : 0.9f);
+					for (auto& v : farZ)
+						v = mode == 2 || random() < 0.1f ? 1.f : (random() < 0.5f ? 0.95f : 0.9f);
+					auto nearAtlas = Input(w, h, rgba, nearData);
+					auto farAtlas = Input(2 * rw, 2 * rh, rgba, farData);
+					auto nearDepth = Input(cb.w, cb.h, DXGI_FORMAT_R32_FLOAT, z);
+					auto farDepth = Input(cb.farW, cb.farH, DXGI_FORMAT_R32_FLOAT, farZ);
+					auto output = Texture(w, h, rgba);
+					auto aux = Texture(rw, rh, rgba);
+					Run(direct, w, h, { &nearAtlas, &farAtlas, &nearDepth, &farDepth }, { &output });
+					auto expected = Read<Half4>(output);
+					Run(reduce, rw, rh, { &farAtlas }, { &aux });
+					Run(reduced, w, h, { &nearAtlas, &aux, &nearDepth, &farDepth }, { &output });
+					auto actual = Read<Half4>(output);
+					for (unsigned p = 0; p < w * h; ++p) {
+						++pixels;
+						identical += expected[p] == actual[p];
+						for (unsigned j = 0; j < 4; ++j) {
+							float oldValue = XMConvertHalfToFloat(expected[p][j]);
+							float value = XMConvertHalfToFloat(actual[p][j]);
+							float error = std::abs(value - oldValue);
+							Check(std::isfinite(value) && value >= 0 && (j != 3 || value <= 1), "merged range");
+							Check(error <= 0.002f * std::max(0.001f, oldValue) + 1e-6f, "merge diverged");
+							if (j == 3)
+								maxT = std::max(maxT, error);
+							else
+								maxRGB = std::max(maxRGB, error);
+							sumSq += error * error;
+						}
+						if (mode == 2 || nearData[p][3] == 0)
+							Check(expected[p] == actual[p], "occlusion/sky fallback changed");
+					}
+					if (mode >= 3) {
+						for (unsigned reverse = 0; reverse < 2; ++reverse) {
+							std::vector<float> screen(width * height, 0.25f);
+							unsigned stride = cb.spacing << level;
+							for (unsigned y = 0; y < cb.h; ++y)
+								for (unsigned x = 0; x < cb.w; ++x) {
+									const auto px = std::min(x * stride + stride / 2, width - 1);
+									const auto py = std::min(y * stride + stride / 2, height - 1);
+									auto d = z[y * cb.w + x];
+									screen[py * width + px] = reverse ? 1.f - d : d;
+								}
+							auto depth = Input(width, height, DXGI_FORMAT_R32_FLOAT, screen);
+							auto probe = Texture(cb.w, cb.h, DXGI_FORMAT_R32_FLOAT);
+							auto fused = Texture(w, h, rgba);
+							Run(reverse ? emptyReverse : empty, w, h, { nullptr, &aux, &depth, &farDepth }, { &fused, &probe });
+							Check(Read<Half4>(fused) == actual, "transparent interval merge");
+							Check(Read<float>(probe) == z, "transparent interval probe depth");
+						}
+					}
+				}
+			}
+			std::printf("Merge %u pixels (%u identical), RMS %.7g, max radiance %.7g, max transmittance %.7g\n", pixels, identical, std::sqrt(sumSq / (4 * pixels)), maxRGB, maxT);
+		}
+
+		template <class T>
+		Image Solid(unsigned w, unsigned h, DXGI_FORMAT format, T value)
+		{
+			return Input(w, h, format, std::vector<T>(w * h, value));
+		}
+
+		void Temporal()
+		{
+			constexpr unsigned w = 17, h = 9, pixels = w * h;
+			constexpr unsigned center = (h / 2) * w + w / 2;
+			constexpr auto normalFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
+			constexpr unsigned flat = 0xff008080u, wall = 0xff008000u;
+			cb = {};
+			cb.Size(w, h);
+			auto shader = Compile(L"BilateralFilter", { "RCGI_DIFFUSE_ONLY" });
+			auto depth = Solid(w, h, DXGI_FORMAT_R32_FLOAT, 0.9f);
+			auto normals = Solid(w, h, normalFormat, flat);
+			auto motion = Solid(w, h, DXGI_FORMAT_R32G32_FLOAT, Vec2{});
+			auto ao = Solid<unsigned char>(w, h, DXGI_FORMAT_R8_UNORM, 64);
+			auto source = Solid(w, h, rgba, Half(1, 0, 0, 0));
+			auto chroma = Solid(w, h, DXGI_FORMAT_R16G16_FLOAT, 0u);
+			auto previous = Solid(w, h, rgba, Half(1.10f, 0, 0, 0));
+			auto outAo = Texture(w, h, DXGI_FORMAT_R8_UNORM);
+			auto outY = Texture(w, h, rgba);
+			auto outCoCg = Texture(w, h, DXGI_FORMAT_R16G16_FLOAT);
+			auto state = Texture(w, h, DXGI_FORMAT_R32_UINT);
+			auto next = Texture(w, h, DXGI_FORMAT_R32_UINT);
+			auto filter = [&](const Image& z, const Image& n, const Image& mv, const Image& prev, const Image& oldState, const Image& newState) {
+				Run(shader, w, h, { &z, &n, &ao, &source, &chroma, nullptr, &mv, &ao, &prev, &chroma, nullptr, &oldState },
+					{ &outAo, &outY, &outCoCg, nullptr, &newState });
+			};
+			auto frames = [](unsigned state) { return (state >> 26) / 2.f; };
+			cb.reset = 1;
+			filter(depth, normals, motion, previous, next, state);
+			Check(Read<Half4>(outY)[center][0] == XMConvertFloatToHalf(1), "reset ignored");
+			Check(frames(Read<unsigned>(state)[center]) == 1, "initial history length");
+			cb.reset = 0;
+			for (unsigned i = 0; i < 14; ++i) {
+				filter(depth, normals, motion, previous, state, next);
+				std::swap(state, next);
+				Check(frames(Read<unsigned>(state)[center]) == std::min(10u, i + 2), "history convergence");
+			}
+			float stable = XMConvertHalfToFloat(Read<Half4>(outY)[center][0]);
+			Check(std::abs(stable - 1.09f) < 0.002f, "stable history weight");
+			auto old = Read<unsigned>(state);
+			auto oldLight = std::vector<Half4>(pixels, Half(1.10f, 0, 0, 0));
+			auto n = std::vector<unsigned>(pixels, flat);
+			auto z = std::vector<float>(pixels, 0.9f);
+			auto mv = std::vector<Vec2>(pixels);
+			// Each probe has a different reason to reject the old surface or its lighting.
+			n[center - 6] = wall;
+			old[center - 5] = 0;
+			old[center - 4] = (old[center - 4] & 0xffff0000u) | XMConvertFloatToHalf(260);
+			oldLight[center - 3] = Half(6, 0, 0, 0);
+			oldLight[center - 2] = Half(0.05f, 0, 0, 0);
+			mv[center - 1] = { 2, 0 };
+			mv[center] = { std::numeric_limits<float>::quiet_NaN(), 0 };
+			z[center + 3] = 1;
+			z[center + 4] = 0;
+			auto newNormals = Input(w, h, normalFormat, n);
+			filter(Input(w, h, DXGI_FORMAT_R32_FLOAT, z), newNormals, Input(w, h, DXGI_FORMAT_R32G32_FLOAT, mv),
+				Input(w, h, rgba, oldLight), Input(w, h, DXGI_FORMAT_R32_UINT, old), next);
+			auto result = Read<Half4>(outY);
+			auto lengths = Read<unsigned>(next);
+			for (unsigned i = center - 6; i <= center; ++i) {
+				if (frames(lengths[i]) != 1)
+					std::fprintf(stderr, "Rejected sample %u accumulated %.2f frames\n", i, frames(lengths[i]));
+				Check(frames(lengths[i]) == 1 && result[i][0] == XMConvertFloatToHalf(1), "stale history reused");
+			}
+			for (unsigned i : { center + 3, center + 4 })
+				Check(!lengths[i] && !result[i][0], "sky or first-person history retained");
+			Check(frames(lengths[center + 6]) == 10, "unrelated surface lost history");
+			std::printf("Temporal %.4f stable. Passed motion, depth, normal, light change, sky and first-person tests\n", stable);
+		}
+
+		Shader CompileSource(const char* source)
+		{
+			Includes includes;
+			ComPtr<ID3DBlob> code, errors;
+			const D3D_SHADER_MACRO defs[] = { { "COMPUTESHADER", "1" }, { "ENABLE_LL", "1" }, { "ENABLE_ACESCG", "1" }, {} };
+			auto hr = D3DCompile(source, std::strlen(source), "TestHarness", defs, &includes, "main", "cs_5_0",
+				D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors);
+			if (errors)
+				std::fprintf(stderr, "%s\n", static_cast<const char*>(errors->GetBufferPointer()));
+			Require(hr);
+			Shader shader;
+			Require(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader));
+			return shader;
+		}
+
+		// Use the production SH decoder so the check includes the final material-facing response.
+		Shader Decode()
+		{
+			const char* source = R"(
+#include "RadianceCascadesGI/Common.hlsli"
+Texture2D<float4> luma : register(t0);
+Texture2D<float2> chroma : register(t1);
+Texture2D<unorm float3> normals : register(t2);
+RWTexture2D<float4> output : register(u0);
+[numthreads(8,8,1)] void main(uint2 p:SV_DispatchThreadID) {
+	if (any(p>=uint2(FrameDim))) return;
+	float3 n=mul((float3x3)FrameBuffer::CameraViewInverse,GBuffer::DecodeNormal(normals[p].xy));
+	float y=luma[p].x>1e-6 ? SphericalHarmonics::SHHallucinateZH3Irradiance(luma[p],n) : 0;
+	output[p]=float4(Color::YCoCgToRGB(float3(y,chroma[p])),y);
+})";
+			return CompileSource(source);
+		}
+
+		void Resolve()
+		{
+			auto diffuse = Compile(L"ResolveGI", { "RCGI_DIFFUSE_ONLY" });
+			auto glossy = Compile(L"ResolveGI");
+			auto decoder = Decode();
+			constexpr unsigned w = 65, h = 65;
+			cb = {};
+			cb.Size(w, h);
+			cb.writeHistory = 1;
+			cb.atlas[2] = 1.f / (cb.w * cb.angular);
+			cb.atlas[3] = 1.f / (cb.h * cb.angular);
+			std::vector<unsigned> normals;
+			for (unsigned y = 0; y < h; ++y)
+				for (unsigned x = 0; x < w; ++x)
+					normals.push_back(0xffe00000u | ((255 * y / (h - 1)) << 8) | 255 * x / (w - 1));
+			auto n = Input(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, normals);
+			auto depth = Solid(w, h, DXGI_FORMAT_R32_FLOAT, 0.9f);
+			auto probe = Solid(cb.w, cb.h, DXGI_FORMAT_R32_FLOAT, 0.9f);
+			auto output = Texture(w, h, DXGI_FORMAT_R32G32B32A32_FLOAT);
+			auto ao = Texture(w, h, DXGI_FORMAT_R8_UNORM);
+			auto sh = Texture(w, h, rgba);
+			auto co = Texture(w, h, DXGI_FORMAT_R16G16_FLOAT);
+			auto spec = Texture(w, h, rgba);
+			auto state = Texture(w, h, DXGI_FORMAT_R32_UINT);
+			float worst = 0;
+			for (const auto color : { Vec4{ 1, 1, 1, 1 }, Vec4{ 1, 0.5f, 0.125f, 0.5f }, Vec4{ 0, 0, 0, 0 } }) {
+				auto atlas = Solid(cb.w * 4, cb.h * 4, rgba, Half(color[0], color[1], color[2], color[3]));
+				cb.glossy = 0;
+				Run(diffuse, w, h, { &atlas, &probe, &depth, &n }, { &ao, &sh, &co, nullptr, &state });
+				auto y = Read<Half4>(sh);
+				auto c = Read<unsigned>(co);
+				auto a = Read<unsigned char>(ao);
+				auto packed = Read<unsigned>(state);
+				Run(decoder, w, h, { &sh, &co, &n }, { &output });
+				auto rgb = Read<Vec4>(output);
+				float low = 100, high = 0;
+				for (unsigned p = 0; p < w * h; ++p) {
+					for (unsigned j = 0; j < 3; ++j) {
+						Check(std::isfinite(rgb[p][j]), "nonfinite diffuse output");
+						worst = std::max(worst, std::abs(rgb[p][j] - color[j]));
+					}
+					low = std::min(low, rgb[p][3]);
+					high = std::max(high, rgb[p][3]);
+					Check(std::abs(a[p] / 255.f - (1 - color[3])) < 0.005f, "ambient occlusion response");
+					Check((packed[p] >> 26) == 2, "direct resolve history");
+				}
+				cb.glossy = 1;
+				Run(glossy, w, h, { &atlas, &probe, &depth, &n }, { &ao, &sh, &co, &spec, &state });
+				auto yg = Read<Half4>(sh);
+				auto cg = Read<unsigned>(co);
+				auto ag = Read<unsigned char>(ao);
+				float glossyDiff = 0;
+				auto compare = [&](unsigned short x, unsigned short y) {
+					glossyDiff = std::max(glossyDiff, std::abs(XMConvertHalfToFloat(x) - XMConvertHalfToFloat(y)));
+				};
+				for (unsigned p = 0; p < w * h; ++p) {
+					for (unsigned k = 0; k < 4; ++k)
+						compare(y[p][k], yg[p][k]);
+					compare(c[p] & 65535u, cg[p] & 65535u);
+					compare(c[p] >> 16u, cg[p] >> 16u);
+					Check(std::abs(int(a[p]) - int(ag[p])) <= 1, "glossy changed AO");
+				}
+				std::printf("Max diffuse change with glossy %.8g\n", glossyDiff);
+				Check(glossyDiff <= 0.0006f, "glossy changed diffuse result");
+				std::printf("Uniform RGB %.3g %.3g %.3g across %u normals. Reconstructed Y %.6f to %.6f\n",
+					color[0], color[1], color[2], w * h, low, high);
+			}
+			std::printf("Worst uniform RGB error %.7g\n", worst);
+			Check(worst < 0.002f, "orientation-dependent diffuse response");
+
+			// A saturated lamp seen in one angular bin must not make unrelated channels glow.
+			cb.glossy = 0;
+			float leak = 0, peak = 0;
+			for (unsigned dir = 0; dir < 16; ++dir) {
+				std::vector<Half4> samples(cb.w * cb.h * 16, Half(0, 0, 0, 1));
+				for (unsigned y = 0; y < cb.h; ++y)
+					for (unsigned x = 0; x < cb.w; ++x)
+						samples[(dir / 4 * cb.h + y) * cb.w * 4 + dir % 4 * cb.w + x] = Half(4, 0, 0, 1);
+				auto atlas = Input(cb.w * 4, cb.h * 4, rgba, samples);
+				Run(diffuse, w, h, { &atlas, &probe, &depth, &n }, { &ao, &sh, &co, nullptr, &state });
+				Run(decoder, w, h, { &sh, &co, &n }, { &output });
+				float thisPeak = 0;
+				for (const auto& p : Read<Vec4>(output)) {
+					for (float component : p)
+						Check(std::isfinite(component), "nonfinite single-direction lighting");
+					thisPeak = std::max(thisPeak, p[0]);
+					leak = std::max({ leak, std::abs(p[1]), std::abs(p[2]) });
+				}
+				Check(thisPeak > 0.5f && thisPeak < 2.f, "single direction missing or unstable");
+				peak = std::max(peak, thisPeak);
+			}
+			std::printf("Single red direction peak %.7g, worst green or blue error %.7g\n", peak, leak);
+			Check(leak < 0.002f, "single-direction hue shift");
+		}
+
+		template <class T>
+		Image Structured(const std::vector<T>& input)
+		{
+			Image result;
+			D3D11_BUFFER_DESC desc{};
+			desc.ByteWidth = static_cast<unsigned>(input.size() * sizeof(T));
+			desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+			desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+			desc.StructureByteStride = sizeof(T);
+			D3D11_SUBRESOURCE_DATA initial{ input.data() };
+			ComPtr<ID3D11Buffer> buffer;
+			Require(device->CreateBuffer(&desc, &initial, &buffer));
+			D3D11_SHADER_RESOURCE_VIEW_DESC view{};
+			view.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+			view.Buffer.NumElements = static_cast<unsigned>(input.size());
+			Require(device->CreateShaderResourceView(buffer.Get(), &view, &result.srv));
+			return result;
+		}
+
+		void Proxies()
+		{
+			auto shader = CompileSource(R"(
+#define main TraceEntry
+#include "RadianceCascadesGI/TraceCascade.cs.hlsl"
+#undef main
+[numthreads(8,8,1)] void main(uint2 p:SV_DispatchThreadID) {
+	if (p.x>=4 || p.y>=4) return;
+	const float x[4]={-512,800,4300,-9500};
+	const float last[4]={1024,6300,21000,70000};
+	rc_half3 light;
+	rc_half trans;
+	TraceWorldFieldInterval(float3(x[p.x],-512,500),float3(0,0,-1),0,last[p.y],8,0.5,light,trans);
+	OutCascadeAtlas[p]=float4(light,trans);
+})");
+			std::vector<Proxy> proxies(80, { { 45000, 47000, 100, 100 }, { 0, 1, 0, 0 } });
+			proxies.push_back({ { -512, -512, 50, 64 }, { 1, 0, 0, 1 } });
+			proxies.push_back({ { 800, -512, 420, 32 }, { 1, 0, 0, 1 } });
+			proxies.push_back({ { 4300, -512, 400, 32 }, { 0, 0, 1, 1 } });
+			RCGI::ProxyGrid grid;
+			grid.Build(std::span<const Proxy>(proxies), -128, 192);
+			auto indices = Structured(grid.words);
+			auto bounds = Structured(proxies);
+			cb = {};
+			cb.grid = cb.useProxy = 1;
+			cb.primitives = static_cast<unsigned>(proxies.size());
+			cb.terrain[0] = cb.terrain[1] = -2048;
+			cb.terrain[2] = cb.terrain[3] = 1.f / 4096;
+			cb.heights[1] = 1000;
+			std::array<Vec4, 256> shared{};
+			shared[25] = { 0, 0, 1, 0 };
+			shared[26] = { 1, 1, 1, 0 };
+			Constants(5, shared);
+			auto terrain = Solid(1, 1, DXGI_FORMAT_R32_FLOAT, 0.3f);
+			auto albedo = Solid(1, 1, rgba, Half(0, 1, 0, 1));
+			ID3D11ShaderResourceView* resources[] = { terrain.srv.Get(), albedo.srv.Get(), bounds.srv.Get() };
+			context->CSSetShaderResources(25, 3, resources);
+			auto output = Texture(4, 4, DXGI_FORMAT_R32G32B32A32_FLOAT);
+			Run(shader, 4, 4, { nullptr, nullptr, nullptr, nullptr, &indices }, { &output });
+			auto values = Read<Vec4>(output);
+			for (unsigned i = 0; i < 16; i += 4) {
+				Check(values[i][1] > 0 && values[i][0] == 0 && values[i][3] == 0, "terrain in front of proxy");
+				Check(values[i + 1][0] > 0 && values[i + 1][1] == 0 && values[i + 1][3] == 0, "proxy in front of terrain");
+				Check(values[i + 2][2] > 0 && values[i + 2][3] == 0, "proxy outside terrain atlas");
+				Check(values[i + 3][3] == 1, "proxy false positive");
+			}
+			shared[35][3] = 1;
+			Constants(5, shared);
+			Run(shader, 4, 4, { nullptr, nullptr, nullptr, nullptr, &indices }, { &output });
+			for (auto v : Read<Vec4>(output))
+				Check(v == Vec4{ 0, 0, 0, 1 }, "indoor proxy leakage");
+			std::puts("Proxy grid and terrain ordering passed at three scales, fallback distance and indoors");
+		}
+
+		void Prepare()
+		{
+			auto shader = Compile(L"PrepareRadiance");
+			constexpr unsigned w = 65, h = 35, mw = (w + 1) / 2, mh = (h + 1) / 2;
+			cb = {};
+			cb.Size(w, h);
+			cb.backend = 1;
+			std::array<Vec4, 256> shared{};
+			shared[33] = { 10000, 10, 9990, 100000 };
+			shared[42] = { 1, 1, 1, 1 };
+			Constants(5, shared);
+
+			auto scene = Solid(w, h, rgba, Half(0.25f, 0.5f, 0.125f, 1));
+			auto depth = Solid(w, h, DXGI_FORMAT_R32_FLOAT, 0.9f);
+			auto il = Solid(w, h, rgba, Half(0.5f, 0, 0, 0));
+			auto chroma = Solid(w, h, DXGI_FORMAT_R16G16_FLOAT, 0u);
+			auto motion = Solid(w, h, DXGI_FORMAT_R32G32_FLOAT, Vec2{});
+			auto normals = Solid(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, 0xff008080u);
+			auto albedo = Solid(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, 0xff808080u);
+			auto copy = Texture(w, h, DXGI_FORMAT_R32_FLOAT);
+			std::array<Image, 5> mips;
+			for (unsigned i = 0; i < 5; ++i)
+				mips[i] = Texture(mw >> i, mh >> i, DXGI_FORMAT_R11G11B10_FLOAT);
+
+			auto pass = [&](const Image& color, const Image& z, const Image* old) {
+				Run(shader, mw, mh, { &color, &z, &il, &chroma, old, &motion, &normals, &albedo },
+					{ &mips[0], &mips[1], &mips[2], &mips[3], &mips[4], cb.backend ? &copy : nullptr }, 16);
+				return Read<unsigned>(mips[0]);
+			};
+			auto single = pass(scene, depth, nullptr);
+			Check(single[0] != 0 && std::ranges::all_of(single, [&](unsigned v) { return v == single.front(); }), "half-resolution edge coverage");
+			Check(Read<float>(copy) == std::vector<float>(w * h, 0.9f), "native depth export");
+			for (auto& mip : mips)
+				for (auto value : Read<unsigned>(mip))
+					Check(value == single[0], "radiance pyramid energy");
+			cb.backend = 0;
+			shared[42] = { 4, 0.25f, 1, 1 };
+			Constants(5, shared);
+			auto exposed = Solid(w, h, rgba, Half(1, 2, 0.5f, 1));
+			Check(pass(exposed, depth, nullptr) == single, "pre-exposure changed radiance");
+			auto sky = Solid(w, h, DXGI_FORMAT_R32_FLOAT, 1.f);
+			Check(pass(exposed, sky, nullptr) == std::vector<unsigned>(mw * mh, 0), "sky emitted screen-space bounce");
+			cb.bounce = 0.5f;
+			const unsigned valid = (20u << 26) | XMConvertFloatToHalf(50.f);
+			auto state = Solid(w, h, DXGI_FORMAT_R32_UINT, valid);
+			auto bounce = pass(exposed, depth, &state);
+			Check(bounce[0] > single[0], "second bounce missing");
+			auto wrong = Solid(w, h, DXGI_FORMAT_R32_UINT, valid | (31u << 16) | (16u << 21));
+			Check(pass(exposed, depth, &wrong) == single, "second bounce crossed a corner");
+			auto disoccluded = Solid(w, h, DXGI_FORMAT_R32_UINT, (20u << 26) | XMConvertFloatToHalf(200.f));
+			Check(pass(exposed, depth, &disoccluded) == single, "second bounce crossed a depth edge");
+			std::puts("Odd-size radiance mips, depth export, pre-exposure, sky rejection and optional feedback passed");
+		}
+
+		void Terminal()
+		{
+			// The Lumina preset loads Skylighting and Dynamic Cubemaps with Physical Sky off.
+			auto shader = Compile(L"TraceCascade", { "SKYLIGHTING", "DYNAMIC_CUBEMAPS" });
+			constexpr unsigned w = 70, h = 65;
+			cb = {};
+			cb.level = 3;
+			cb.Size(w, h);
+			std::array<Vec4, 256> shared{};
+			shared[33] = { 10000, 10, 9990, 100000 };
+			shared[38][0] = shared[39][0] = shared[40][0] = 3.5449077f;
+			std::array<Vec4, 512> features;
+			features.fill(Vec4{ 1, 1, 1, 1 });
+			Constants(6, features);
+			std::vector<float> pixels(w * h, 0.9f);
+			pixels[32 * w + w - 1] = 1;
+			pixels[(h - 1) * w + 32] = 0;
+			auto depth = Input(w, h, DXGI_FORMAT_R32_FLOAT, pixels);
+			auto normals = Solid(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, 0xff008080u);
+			auto atlas = Texture(cb.w * cb.angular, cb.h * cb.angular, rgba);
+			auto probes = Texture(cb.w, cb.h, DXGI_FORMAT_R32_FLOAT);
+			for (int mode = 0; mode < 3; ++mode) {
+				shared[35][3] = float(mode == 1);
+				shared[36][2] = float(mode == 2);
+				Constants(5, shared);
+				for (float strength : { 0.f, 0.5f, 1.f }) {
+					cb.strength = strength;
+					Run(shader, cb.w * cb.angular, cb.h * cb.angular, { &depth, &normals }, { &atlas, &probes });
+					auto lighting = Read<Half4>(atlas);
+					Check(Read<float>(probes) == std::vector<float>({ 0.9f, 1, 0, 0.9f }), "terminal probe depth");
+					float brightest = 0;
+					for (unsigned y = 0; y < cb.h * cb.angular; ++y)
+						for (unsigned x = 0; x < cb.w * cb.angular; ++x) {
+							const auto& p = lighting[y * cb.w * cb.angular + x];
+							Check(p[3] == XMConvertFloatToHalf(1), "environment changed transmittance");
+							if ((x % 2) != (y % 2))
+								Check(p[0] == 0 && p[1] == 0 && p[2] == 0, "sky or hands emitted light");
+							brightest = std::max(brightest, XMConvertHalfToFloat(p[0]));
+						}
+					const auto target = strength * (mode ? cb.interior : cb.sky);
+					if (std::abs(brightest - target) >= 0.001f)
+						std::fprintf(stderr, "mode %d strength %g terminal %g, expected %g\n", mode, strength, brightest, target);
+					Check(std::abs(brightest - target) < 0.001f, "terminal GI strength");
+				}
+			}
+			std::puts("Terminal strength, transmittance and sky masking passed outdoors, indoors and with hidden sky");
+			// Sweep the Clear -> Thunderstorm sky weights. Changing the sky must leave
+			// every interior texel alone, even if the engine still has a previous weather.
+			cb.interior = 0.26f;
+			for (int mode = 0; mode < 3; ++mode) {
+				shared[35][3] = float(mode == 1);
+				shared[36][2] = float(mode == 2);
+				Constants(5, shared);
+				std::vector<Half4> room;
+				float previous = 1;
+				for (unsigned i = 0; i <= 10; ++i) {
+					cb.strength = mode ? 1.05f : 1.f - i * 0.01f;
+					cb.sky = 0.15f - i * 0.005f;
+					Run(shader, cb.w * cb.angular, cb.h * cb.angular, { &depth, &normals }, { &atlas, &probes });
+					const auto light = Read<Half4>(atlas);
+					float peak = 0;
+					for (const auto& p : light)
+						peak = std::max(peak, XMConvertHalfToFloat(p[0]));
+					if (mode) {
+						if (!i)
+							room = light;
+						Check(light == room, "exterior sky leaked into an interior");
+					} else {
+						Check(peak < previous, "clear-to-storm lighting reversal");
+						previous = peak;
+					}
+					Check(std::abs(peak - cb.strength * (mode ? cb.interior : cb.sky)) < 0.001f, "weather radiance");
+				}
+			}
+			std::puts("Clear-to-storm radiance passed, with identical sealed and hidden-sky texels at every weight");
+		}
+
+		void ScreenExit()
+		{
+			// The eight rows sample different phases of the same ray. Jitter should
+			// affect visible hits but never move the boundary of world-space tracing.
+			const char* source = R"(
+#define main TraceEntry
+#include "RadianceCascadesGI/TraceCascade.cs.hlsl"
+#undef main
+[numthreads(8,8,1)] void main(uint2 p:SV_DispatchThreadID) {
+	const float3 dirs[8] = {float3(1,0,0), float3(0,1,0), float3(.8,0,-.6), float3(0,0,-1),
+	                      float3(0,0,1), float3(1,0,0), float3(0,0,-1), float3(-1,0,0)};
+	const float end[8] = {105,200,130,150,150,150,150,97};
+	float3 pos = float3(p.x==5 ? 140 : 0, 0, p.x==6 ? 5 : 100);
+	rc_half3 light;
+	rc_half trans;
+	float exitT;
+	TraceNearFieldInterval(pos,dirs[p.x],5,end[p.x],0,6,(p.y+.5)/8.,light,trans,exitT);
+	OutCascadeAtlas[p]=float4(exitT,trans,light.r,light.g);
+})";
+			cb = {};
+			cb.Size(32, 32);
+			cb.useProxy = 1;
+			std::array<Vec4, 256> shared{};
+			shared[33] = { 10000, 10, 9990, 100000 };
+			Constants(5, shared);
+			std::array<Vec4, 45> frame{};
+			for (unsigned i = 0; i < 4; ++i)
+				frame[i][i] = 1;
+			frame[4][0] = frame[5][1] = frame[7][2] = 1;
+			auto output = Texture(8, 8, DXGI_FORMAT_R32G32B32A32_FLOAT);
+			auto normals = Solid(32, 32, DXGI_FORMAT_R8G8B8A8_UNORM, 0xff008080u);
+			auto light = Solid(16, 16, rgba, Half(0.75f, 0.25f, 0, 1));
+			const float expected[8] = { 100, 100, 100 / 1.4f, 89.5f, -1, 5, 5, -1 };
+			for (bool reverse : { false, true }) {
+				auto shader = CompileSource(((reverse ? std::string("#define REVERSE_Z 1\n") : std::string{}) + source).c_str());
+				frame[6][2] = (reverse ? -10.f : 10000.f) / 9990;
+				frame[6][3] = (reverse ? 100000.f : -100000.f) / 9990;
+				Constants(12, frame);
+				auto depth = Solid(32, 32, DXGI_FORMAT_R32_FLOAT, reverse ? 0.f : 1.f);
+				Run(shader, 8, 8, { &depth }, { &output });
+				auto pixels = Read<Vec4>(output);
+				for (unsigned i = 0; i < 64; ++i) {
+					const float error = std::abs(pixels[i][0] - expected[i % 8]);
+					if (!(error < 0.001f))
+						std::fprintf(stderr, "Ray %u phase %u exit %f, expected %f\n", i % 8, i / 8, pixels[i][0], expected[i % 8]);
+					Check(error < 0.001f && pixels[i][1] == 1.f, "world trace continuation");
+				}
+				// Put an opaque surface one unit beyond the ray origin.
+				const auto z = 10000.f / 9990.f - 100000.f / (9990 * 101);
+				auto plane = Solid(32, 32, DXGI_FORMAT_R32_FLOAT, reverse ? 1 - z : z);
+				for (float strength : { 0.f, 0.5f, 1.f }) {
+					cb.strength = strength;
+					Run(shader, 8, 8, { &plane, &normals, nullptr, &light }, { &output });
+					pixels = Read<Vec4>(output);
+					for (unsigned i = 4; i < 64; i += 8) {
+						const auto& hit = pixels[i];
+						Check(hit[0] == -1 && hit[1] < 0.001f, "on-screen occluder missed");
+						Check(std::abs(hit[2] - 0.75f * strength) < 0.001f && std::abs(hit[3] - 0.25f * strength) < 0.001f,
+							"near hit radiance or strength");
+					}
+				}
+			}
+			std::puts("Screen edge, near plane and opaque hits passed for eight jitter phases with both depth conventions");
+		}
+
+		void MovingHistory()
+		{
+			// Move the same plane across the viewport with alternating estimates, then
+			// uncover a different surface. The 3x3 current neighborhood has zero variance.
+			constexpr unsigned w = 800, h = 8, center = (h / 2) * w + w / 2;
+			cb = {};
+			cb.Size(w, h);
+			cb.blend = 0.85f;
+			cb.maxFrames = 1.f / (1.f - cb.blend);
+			const auto shader = Compile(L"BilateralFilter", { "RCGI_DIFFUSE_ONLY" });
+			const auto depth = Solid(w, h, DXGI_FORMAT_R32_FLOAT, 0.9f);
+			const auto normals = Solid(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, 0xff008080u);
+			const auto aoLo = Solid<unsigned char>(w, h, DXGI_FORMAT_R8_UNORM, 52);
+			const auto aoHi = Solid<unsigned char>(w, h, DXGI_FORMAT_R8_UNORM, 82);
+			const auto yLo = Solid(w, h, rgba, Half(0.90f, 0, 0, 0));
+			const auto yHi = Solid(w, h, rgba, Half(1.10f, 0, 0, 0));
+			const auto chroma = Solid(w, h, DXGI_FORMAT_R16G16_FLOAT, 0u);
+			Image history[2], ao[2], y[2], co[2];
+			for (unsigned i = 0; i < 2; ++i) {
+				history[i] = Texture(w, h, DXGI_FORMAT_R32_UINT);
+				y[i] = Texture(w, h, rgba);
+				co[i] = Texture(w, h, DXGI_FORMAT_R16G16_FLOAT);
+				ao[i] = Texture(w, h, DXGI_FORMAT_R8_UNORM);
+			}
+			for (float speed : { 0.f, 2.f, 4.f, 8.5f, -14.f }) {
+				auto motion = Solid(w, h, DXGI_FORMAT_R32G32_FLOAT, Vec2{ speed / w, 0 });
+				std::array<Vec4, 45> frame{};
+				for (unsigned i = 0; i < 4; ++i)
+					frame[28 + i][i] = frame[32 + i][i] = 1;
+				frame[16][0] = frame[17][1] = frame[19][3] = 100;
+				frame[16][3] = 200 * speed / w;
+				Constants(12, frame);
+				float maxY = 0, minY = 2, maxAo = 0, minAo = 1;
+				for (unsigned i = 0; i < 26; ++i) {
+					unsigned curr = i & 1, prev = curr ^ 1;
+					cb.reset = i == 0;
+					Run(shader, w, h, { &depth, &normals, curr ? &aoHi : &aoLo, curr ? &yHi : &yLo, &chroma, nullptr, &motion, &ao[prev], &y[prev], &co[prev], nullptr, &history[prev] },
+						{ &ao[curr], &y[curr], &co[curr], nullptr, &history[curr] });
+					if (i >= 20) {
+						const float l = XMConvertHalfToFloat(Read<Half4>(y[curr])[center][0]);
+						const float a = Read<unsigned char>(ao[curr])[center] / 255.f;
+						maxY = std::max(maxY, l);
+						minY = std::min(minY, l);
+						maxAo = std::max(maxAo, a);
+						minAo = std::min(minAo, a);
+					}
+				}
+				std::printf("Pan %5.1f px. Y swing %.5f, AO swing %.5f\n", speed, maxY - minY, maxAo - minAo);
+				Check(maxY - minY < 0.04f && maxAo - minAo < 0.023f, "panning lost valid lighting history");
+				Check(minY > 0.96f && maxY < 1.04f && minAo > 0.24f && maxAo < 0.29f, "panning changed mean illumination");
+
+				// The last generated state is in slot 1. Force a disocclusion and an
+				// independent object moving across the camera, keeping normals identical.
+				auto reveal = [&](const Image& velocity, const Image& oldAo, const Image& oldLight) {
+					Constants(12, frame);
+					Run(shader, w, h, { &depth, &normals, &aoLo, &yLo, &chroma, nullptr, &velocity, &oldAo, &oldLight, &co[1], nullptr, &history[1] },
+						{ &ao[0], &y[0], &co[0], nullptr, &history[0] });
+					Check(Read<unsigned char>(ao[0])[center] == 52, "old shadow left a trail");
+					const float luma = XMConvertHalfToFloat(Read<Half4>(y[0])[center][0]);
+					Check(std::abs(luma - 0.9f) < 0.001f, "old light left a trail");
+				};
+				frame[19][3] = 106;
+				reveal(motion, aoHi, yHi);
+				Check((Read<unsigned>(history[0])[center] >> 26) == 2, "new plane retained history");
+				frame[19][3] = 100;
+				reveal(Solid(w, h, DXGI_FORMAT_R32G32_FLOAT, Vec2{ (speed + 6) / w, 0 }), aoHi, yHi);
+				if (std::abs(speed) >= 4)
+					reveal(Solid(w, h, DXGI_FORMAT_R32G32_FLOAT, Vec2{}), aoHi, yHi);
+				reveal(motion, Solid<unsigned char>(w, h, DXGI_FORMAT_R8_UNORM, 228), yLo);
+			}
+			std::puts("Revealed surfaces, independent object motion and large occlusion changes passed");
+		}
+
+		void DoorPan(bool exterior)
+		{
+			// Fixed wall, two raised jambs and constant indirect illumination. Shift
+			// the projection across the probe lattice. Compare the same wall pixels
+			// after undoing each shift, including when the camera reverses.
+			constexpr unsigned w = 224, h = 96;
+			const auto trace = Compile(L"TraceCascade");
+			const auto reduce = Compile(L"ReduceCascade");
+			const auto merge = Compile(L"MergeCascade", { "RCGI_REDUCED_INPUT" });
+			const auto empty = Compile(L"MergeCascade", { "RCGI_REDUCED_INPUT", "RCGI_EMPTY_INTERVAL" });
+			const auto resolve = Compile(L"ResolveGI", { "RCGI_DIFFUSE_ONLY" });
+			const auto filter = Compile(L"BilateralFilter", { "RCGI_DIFFUSE_ONLY" });
+			const auto decode = Decode();
+			std::array<Vec4, 256> shared{};
+			shared[33] = { 10000, 10, 9990, 100000 };
+			shared[35][3] = exterior ? 0 : 1;
+			shared[25] = { 0, 0, 1, 0 };
+			shared[26] = { 1, 1, 1, 0 };
+			shared[42] = { 1, 1, 1, 1 };
+			shared[38][0] = shared[39][0] = shared[40][0] = 3.5449077f;
+			Constants(5, shared);
+			std::array<Vec4, 512> features;
+			features.fill(Vec4{ 1, 1, 1, 1 });
+			Constants(6, features);
+			const auto normals = Solid(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, 0xff008080u);
+			const auto radiance = Solid(w / 2, h / 2, rgba, Half(0.2f, 0.15f, 0.1f, 1));
+			Image history[2], ao[3], sh[3], co[3];
+			for (unsigned i = 0; i < 3; ++i) {
+				ao[i] = Texture(w, h, DXGI_FORMAT_R8_UNORM);
+				sh[i] = Texture(w, h, rgba);
+				co[i] = Texture(w, h, DXGI_FORMAT_R16G16_FLOAT);
+				if (i < 2)
+					history[i] = Texture(w, h, DXGI_FORMAT_R32_UINT);
+			}
+			const auto decoded = Texture(w, h, DXGI_FORMAT_R32G32B32A32_FLOAT);
+			constexpr float a = 10000.f / 9990, b = -100000.f / 9990;
+			constexpr float fx = 2.f, fy = fx * w / h;
+			// The exterior adds terrain and two world-space occluders behind the camera.
+			const std::vector<Proxy> proxies{ { { 100, 300, 125, 140 }, { .6f, .2f, .2f, 0 } }, { { -300, 245, 40, 220 }, { .25f, .5f, .1f, 0 } } };
+			RCGI::ProxyGrid grid;
+			grid.Build(std::span<const Proxy>(proxies), 0, 0);
+			const auto bounds = Structured(proxies);
+			const auto indices = Structured(grid.words);
+			const auto terrain = Solid(1, 1, DXGI_FORMAT_R32_FLOAT, 0.5f);
+			const auto albedo = Solid(1, 1, rgba, Half(.18f, .12f, .09f, 1));
+			ID3D11ShaderResourceView* world[] = { terrain.srv.Get(), albedo.srv.Get(), bounds.srv.Get() };
+			context->CSSetShaderResources(25, 3, world);
+			for (unsigned spacing : { 7u, 8u, 4u }) {
+				cb = {};
+				cb.spacing = spacing;
+				cb.steps = spacing == 4 ? 10 : spacing == 7 ? 4 :
+				                                              6;
+				cb.blend = spacing == 4 ? 0.9f : 0.85f;
+				cb.maxFrames = 1.f / (1.f - cb.blend);
+				cb.sigma = 12;
+				cb.normalPower = 16;
+				cb.ao = spacing == 4 ? 1.0f : 0.24f;
+				cb.useProxy = cb.grid = exterior;
+				cb.primitives = static_cast<unsigned>(proxies.size());
+				cb.terrain[0] = cb.terrain[1] = -4096;
+				cb.terrain[2] = cb.terrain[3] = 1.f / 8192;
+				cb.heights[0] = -300;
+				cb.heights[1] = 100;
+				cb.saturation = 0.9f;
+				if (spacing == 4 && !exterior) {
+					cb.interior = 0.26f;
+					cb.strength = 1.05f;
+					cb.saturation = 0.95f;
+				}
+				unsigned aw = 0, ah = 0;
+				for (unsigned c = 0; c < cb.count; ++c) {
+					cb.level = c;
+					cb.Size(w, h);
+					aw = std::max(aw, cb.w * cb.angular);
+					ah = std::max(ah, cb.h * cb.angular);
+				}
+				cb.atlas[0] = float(aw);
+				cb.atlas[1] = float(ah);
+				cb.atlas[2] = 1.f / aw;
+				cb.atlas[3] = 1.f / ah;
+				cb.level = 0;
+				cb.Size(w, h);
+				const auto interval = Texture(aw, ah, rgba);
+				const auto merged = Texture(aw, ah, rgba);
+				const auto reduced = Texture(aw / 2, ah / 2, rgba);
+				const Image probes[2] = { Texture(cb.w, cb.h, DXGI_FORMAT_R32_FLOAT), Texture(cb.w, cb.h, DXGI_FORMAT_R32_FLOAT) };
+				for (int speed : { 0, 3, 8 }) {
+					int previousShift = 0;
+					std::vector<Vec2> prior;
+					double diffA = 0, diffY = 0, totalA = 0, totalY = 0;
+					unsigned samples = 0;
+					for (unsigned i = 0; i < 36; ++i) {
+						const int shift = speed * (std::abs(int(i % 16) - 8) - 4);
+						std::array<Vec4, 45> frame{};
+						for (unsigned k = 0; k < 4; ++k) frame[k][k] = frame[28 + k][k] = 1;
+						auto projection = [&](int row, int offset) {
+							frame[row] = { fx, 0, 2.f * offset / w, 0 };
+							frame[row + 1][1] = fy;
+							frame[row + 2] = { 0, 0, a, b };
+							frame[row + 3][2] = 1;
+						};
+						projection(4, shift);
+						projection(12, shift);
+						projection(16, previousShift);
+						frame[32] = { 1 / fx, 0, 0, -2.f * shift / (w * fx) };
+						frame[33][1] = 1 / fy;
+						frame[34][3] = 1;
+						frame[35] = { 0, 0, 1 / b, -a / b };
+						if (exterior) {
+							// Rotate the exterior view to look along -Y with +Z up.
+							frame[1] = { 0, 0, 1, 0 };
+							frame[2] = { 0, -1, 0, 0 };
+							frame[29] = { 0, 0, -1, 0 };
+							frame[30] = { 0, 1, 0, 0 };
+							for (unsigned k = 12; k < 20; ++k) {
+								const float y = frame[k][1];
+								frame[k][1] = -frame[k][2];
+								frame[k][2] = y;
+							}
+							std::swap(frame[33], frame[34]);
+							for (float& v : frame[33]) v = -v;
+						}
+						Constants(12, frame);
+						auto motion = Solid(w, h, DXGI_FORMAT_R32G32_FLOAT, Vec2{ float(previousShift - shift) / w, 0 });
+						previousShift = shift;
+						std::vector<float> z(w * h);
+						for (unsigned p = 0; p < z.size(); ++p) {
+							int x = int(p % w) - int(w / 2) - shift;
+							const float depth = (x >= -38 && x < -19) ? 214.f : (x >= 8 && x < 20) ? 225.f :
+							                                                                         240.f;
+							z[p] = a + b / depth;
+						}
+						auto depth = Input(w, h, DXGI_FORMAT_R32_FLOAT, z);
+						cb.hiz[3] = i;
+						cb.reset = i == 0;
+						for (int c = 3; c >= 0; --c) {
+							cb.level = c;
+							cb.Size(w, h);
+							const auto width = cb.w * cb.angular, height = cb.h * cb.angular;
+							const auto* current = &probes[c & 1];
+							const auto* farProbes = &probes[1 - (c & 1)];
+							const bool skip = !exterior && c == 2;
+							if (!skip)
+								Run(trace, width, height, { &depth, &normals, nullptr, &radiance, exterior ? &indices : nullptr }, { c == 3 ? &merged : &interval, current });
+							if (c == 3)
+								continue;
+							Run(reduce, cb.farW * cb.angular, cb.farH * cb.angular, { &merged }, { &reduced });
+							if (skip)
+								Run(empty, width, height, { nullptr, &reduced, &depth, farProbes }, { &merged, current });
+							else
+								Run(merge, width, height, { &interval, &reduced, current, farProbes }, { &merged });
+						}
+						Run(resolve, w, h, { &merged, &probes[0], &depth, &normals }, { &ao[2], &sh[2], &co[2] });
+						unsigned curr = i & 1, prev = curr ^ 1;
+						Run(filter, w, h, { &depth, &normals, &ao[2], &sh[2], &co[2], nullptr, &motion, &ao[prev], &sh[prev], &co[prev], nullptr, &history[prev] },
+							{ &ao[curr], &sh[curr], &co[curr], nullptr, &history[curr] });
+						if (i < 7)
+							continue;
+						Run(decode, w, h, { &sh[curr], &co[curr], &normals }, { &decoded });
+						auto light = Read<Vec4>(decoded);
+						auto shadow = Read<unsigned char>(ao[curr]);
+						std::vector<Vec2> current;
+						for (int y = 24; y < 72; y += 2)
+							for (int x = -54; x < 48; ++x) {
+								const int p = y * w + w / 2 + x + shift;
+								const Vec2 sample = { shadow[p] / 255.f, light[p][3] };
+								Check(std::isfinite(sample[1]), "non-finite pan lighting");
+								if (!prior.empty()) {
+									auto old = prior[current.size()];
+									diffA += std::abs(old[0] - sample[0]);
+									diffY += std::abs(old[1] - sample[1]);
+									totalA += sample[0];
+									totalY += sample[1];
+									++samples;
+								}
+								current.push_back(sample);
+							}
+						prior = std::move(current);
+					}
+					std::printf("%s pan %u px, %u steps, speed %d. Mean AO %.6f Y %.6f, delta AO %.6f Y %.6f\n", exterior ? "Exterior" : "Door", spacing, cb.steps, speed, totalA / samples, totalY / samples, diffA / samples, diffY / samples);
+					if (spacing == 4) {
+						const double expectedAO = exterior ? 0.72 : 0.12;
+						const double expectedY = exterior ? 0.106 : 0.24;
+						Check(std::abs(totalA / samples - expectedAO) < 0.025 && std::abs(totalY / samples - expectedY) < 0.02, "lighting contrast lost at 4 px");
+						Check(diffA / samples < (exterior ? 0.003 : 0.011) && diffY / samples < 0.003, "unstable pan at 4 px");
+					} else if (exterior) {
+						Check(totalA / samples > 0.23 && totalA / samples < 0.29 && totalY / samples > 0.08 && totalY / samples < 0.13, "exterior contrast lost");
+						Check(diffA / samples < 0.003 && diffY / samples < 0.002, "unstable exterior pan");
+					} else {
+						Check(totalA / samples > 0.017 && totalA / samples < 0.049 && totalY / samples > 0.28 && totalY / samples < 0.34, "door contrast lost");
+						Check(diffA / samples < 0.0045 && diffY / samples < 0.0075, "unstable door pan");
+					}
+				}
+			}
+		}
+
+		void Interpolation()
+		{
+			std::array<Vec4, 45> frame{};
+			for (unsigned k = 0; k < 4; ++k) frame[28 + k][k] = frame[32 + k][k] = 1;
+			Constants(12, frame);
+			const auto regular = Compile(L"ResolveGI", { "RCGI_DIFFUSE_ONLY" });
+			const auto reference = Compile(L"ResolveGI", { "RCGI_DIFFUSE_ONLY", "RCGI_REFERENCE_RESOLVE" });
+			const auto glossy = Compile(L"ResolveGI");
+			const auto glossyRef = Compile(L"ResolveGI", { "RCGI_REFERENCE_RESOLVE" });
+			const auto decode = Decode();
+			constexpr unsigned w = 131, h = 91;
+			std::mt19937 rng(42);
+			auto random = [&]() { return (rng() & 65535u) / 65535.f; };
+			const auto shadow = Texture(w, h, DXGI_FORMAT_R8_UNORM);
+			const auto light = Texture(w, h, rgba);
+			const auto chroma = Texture(w, h, DXGI_FORMAT_R16G16_FLOAT);
+			const auto extra = Texture(w, h, rgba);
+			const auto output = Texture(w, h, DXGI_FORMAT_R32G32B32A32_FLOAT);
+			float worst = 0, worstSpec = 0;
+			int aoWorst = 0;
+			unsigned pixels = 0;
+			double ss = 0;
+			for (unsigned spacing : { 4u, 7u, 8u, 16u }) {
+				cb = {};
+				cb.spacing = spacing;
+				cb.Size(w, h);
+				const auto aw = cb.w * 4 + 13, ah = cb.h * 4 + 15;
+				cb.atlas[2] = 1.f / aw;
+				cb.atlas[3] = 1.f / ah;
+				std::vector<Half4> samples(aw * ah, Half(64, 64, 64, 1));
+				for (unsigned y = 0; y < cb.h * 4; ++y)
+					for (unsigned x = 0; x < cb.w * 4; ++x)
+						samples[y * aw + x] = Half(4 * random(), random(), 2 * random(), random());
+				std::vector<unsigned> normals(w * h);
+				for (auto& n : normals) n = 0xff000000u | (rng() & 0xffffffu);
+				const auto n = Input(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, normals);
+				const auto atlas = Input(aw, ah, rgba, samples);
+				for (int mode = 0; mode < 3; ++mode) {
+					auto depth = Solid(w, h, DXGI_FORMAT_R32_FLOAT, 0.95f);
+					std::vector<float> z(cb.w * cb.h, 0.95f);
+					for (auto& d : z) {
+						if (mode == 1)
+							d = 0.935f + 0.03f * random();
+						if (mode == 2)
+							d = random() < 0.42f ? 1.f : 0.90f + 0.09f * random();
+					}
+					const auto probes = Input(cb.w, cb.h, DXGI_FORMAT_R32_FLOAT, z);
+					for (unsigned spec : { 0u, 1u }) {
+						cb.glossy = spec;
+						auto run = [&](const Shader& shader) {
+							Run(shader, w, h, { &atlas, &probes, &depth, &n }, { &shadow, &light, &chroma, spec ? &extra : nullptr });
+							Run(decode, w, h, { &light, &chroma, &n }, { &output });
+						};
+						run(spec ? glossyRef : reference);
+						const auto ref = Read<Vec4>(output);
+						const auto ao = Read<unsigned char>(shadow);
+						const auto s = spec ? Read<Half4>(extra) : std::vector<Half4>{};
+						run(spec ? glossy : regular);
+						const auto actual = Read<Vec4>(output);
+						const auto av = Read<unsigned char>(shadow);
+						const auto sv = spec ? Read<Half4>(extra) : std::vector<Half4>{};
+						for (unsigned j = 0; j < w * h; ++j) {
+							aoWorst = std::max(aoWorst, std::abs(int(ao[j]) - int(av[j])));
+							for (unsigned c = 0; c < 4; ++c) {
+								const auto e = std::abs(ref[j][c] - actual[j][c]);
+								Check(std::isfinite(e), "nonfinite probe interpolation");
+								ss += e * e;
+								worst = std::max(worst, e);
+								if (spec)
+									worstSpec = std::max(worstSpec, std::abs(XMConvertHalfToFloat(s[j][c]) - XMConvertHalfToFloat(sv[j][c])));
+							}
+						}
+						pixels += w * h;
+					}
+				}
+			}
+			std::printf("Interpolation %u pixels. RMS %.8f, max diffuse %.7f glossy %.7f AO %d/255\n", pixels, std::sqrt(ss / (4 * pixels)), worst, worstSpec, aoWorst);
+			// Hardware bilinear interpolation may quantize fractional coordinates to 8 bits.
+			Check(std::sqrt(ss / (4 * pixels)) < 0.003 && worst < 0.03f && worstSpec < 0.03f && aoWorst <= 2, "probe interpolation error");
+		}
+
+		void FilterTiles()
+		{
+			// The active viewport ends in partial groups. Leave out-of-view pixels bright
+			// to catch reads outside the viewport even when they stay inside the allocation.
+			constexpr unsigned w = 64, h = 40;
+			constexpr unsigned pixels = w * h;
+			std::mt19937 rng(6);
+			std::vector<float> depth(pixels);
+			std::vector<unsigned> normals(pixels);
+			std::vector<unsigned char> ao(pixels);
+			std::vector<Half4> y(pixels), spec(pixels);
+			std::vector<std::array<unsigned short, 2>> co(pixels);
+			for (unsigned i = 0; i < pixels; ++i) {
+				const bool padding = i % w >= 59 || i / w >= 35;
+				depth[i] = i % 23 == 0 ? 1.f : (i % 49 == 0 ? 0.f : 0.934f + 0.0001f * (rng() % 100));
+				normals[i] = 0xff000000u | (rng() & 0xffffffu);
+				ao[i] = static_cast<unsigned char>(rng() & 255);
+				y[i] = Half(padding ? 42.f : 0.1f + (rng() % 500) * 0.001f, 0.15f, 0.1f, 0);
+				spec[i] = Half(padding ? 12.f : 0.01f * (rng() % 100), 0.5f, 0.25f, 0.5f);
+				co[i] = { XMConvertFloatToHalf(.0001f * (rng() % 500)), XMConvertFloatToHalf(-.0001f * (rng() % 500)) };
+			}
+			auto z = Input(w, h, DXGI_FORMAT_R32_FLOAT, depth);
+			auto n = Input(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, normals);
+			auto a = Input(w, h, DXGI_FORMAT_R8_UNORM, ao);
+			auto s = Input(w, h, rgba, spec);
+			auto l = Input(w, h, rgba, y);
+			auto c = Input(w, h, DXGI_FORMAT_R16G16_FLOAT, co);
+			auto outA = Texture(w, h, DXGI_FORMAT_R8_UNORM);
+			auto outL = Texture(w, h, rgba);
+			auto outC = Texture(w, h, DXGI_FORMAT_R16G16_FLOAT);
+			auto outS = Texture(w, h, rgba);
+			auto outH = Texture(w, h, DXGI_FORMAT_R32_UINT);
+			for (bool glossy : { false, true }) {
+				auto tiled = glossy ? Compile(L"BilateralFilter") : Compile(L"BilateralFilter", { "RCGI_DIFFUSE_ONLY" });
+				auto direct = glossy ? Compile(L"BilateralFilter", { "RCGI_REFERENCE_FILTER" }) : Compile(L"BilateralFilter", { "RCGI_DIFFUSE_ONLY", "RCGI_REFERENCE_FILTER" });
+				for (bool tiny : { false, true }) {
+					const unsigned width = tiny ? 1 : 59, height = tiny ? 1 : 35;
+					cb = {};
+					cb.Size(width, height);
+					cb.reset = 1;
+					cb.glossy = glossy;
+					auto run = [&](const Shader& shader) {
+						Run(shader, width, height, { &z, &n, &a, &l, &c, glossy ? &s : nullptr }, { &outA, &outL, &outC, glossy ? &outS : nullptr, &outH });
+					};
+					run(direct);
+					const auto shadow = Read<unsigned char>(outA);
+					const auto light = Read<Half4>(outL);
+					const auto chroma = Read<unsigned>(outC);
+					const auto surface = Read<unsigned>(outH);
+					const auto glossyLight = glossy ? Read<Half4>(outS) : std::vector<Half4>{};
+					run(tiled);
+					const auto filtered = Read<Half4>(outL);
+					Check(shadow == Read<unsigned char>(outA) && chroma == Read<unsigned>(outC) && surface == Read<unsigned>(outH), "different tile AO, chroma or depth");
+					Check(light == filtered && (!glossy || glossyLight == Read<Half4>(outS)), "different tile lighting");
+					for (unsigned row = 0; row < height; ++row)
+						for (unsigned col = 0; col < width; ++col)
+							Check(XMConvertHalfToFloat(filtered[row * w + col][0]) < 1, "filter read viewport padding");
+				}
+			}
+			std::puts("Tile comparison passed in diffuse and glossy modes, 59x35 and 1x1 viewports");
+		}
+	};
+}
+
+int main()
+{
+	Test test;
+	test.Merge();
+	test.Temporal();
+	test.Resolve();
+	test.Proxies();
+	test.Prepare();
+	test.Terminal();
+	test.ScreenExit();
+	test.Interpolation();
+	test.MovingHistory();
+	test.FilterTiles();
+	test.DoorPan(false);
+	test.DoorPan(true);
+	return 0;
+}

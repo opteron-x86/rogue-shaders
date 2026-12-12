@@ -270,16 +270,22 @@ std::optional<SceneSettingsManager::ResolvedSettingMap> SceneSettingsManager::Bu
 	const auto locationTargets = ResolveLocationTargetChain(type, formKey);
 	// The target being edited is not necessarily where the player stands, so its own chain decides
 	// which layers sit underneath it. An unresolved chain falls back to the general TOD/weather one.
-	const bool interior = GetLocationChainInteriorState(locationTargets).value_or(false);
+	const auto& scene = WeatherContext::Get();
+	const bool liveWindow = scene.interior && GetEditingWeatherId() &&
+	                        IsCurrentSceneContext({ .type = SceneContextType::Location, .locationType = type, .locationFormKey = std::string(formKey) });
+	const bool interior = GetLocationChainInteriorState(locationTargets).value_or(liveWindow);
 	// The resolvers read the shared snapshot, which the live resolve must get back untouched.
 	const SKSE::stl::scope_exit restoreSnapshot([this, liveSnapshot = blendSnapshot]() noexcept { blendSnapshot = liveSnapshot; });
-	RefreshBlendSnapshot(interior);
+	RefreshBlendSnapshot();
 	if (interior) {
 		ResolveInteriorSettings(lowerLayers);
+		if (liveWindow)
+			ResolveWeatherSettings(lowerLayers, {});
 	} else {
 		const auto& timeOfDayValues = BuildTimeOfDayValueGroups();
 		ResolveTimeOfDaySettings(lowerLayers, timeOfDayValues);
-		ResolveWeatherSettings(lowerLayers, timeOfDayValues);
+		if (!scene.interior)
+			ResolveWeatherSettings(lowerLayers, timeOfDayValues);
 	}
 
 	bool targetFound = false;
