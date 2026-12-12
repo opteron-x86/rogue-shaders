@@ -51,6 +51,10 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	NativeEmitterBudget,
 	NativeWindowIntensity,
 	NativeFireIntensity,
+	EnableNativeFixtureShadows,
+	NativeDaylightBlend,
+	NativeRoomFill,
+	NativeCandleIntensity,
 	HideInteriorGlows,
 	HideInteriorLowMist,
 	HideInteriorBeams)
@@ -171,12 +175,20 @@ void LightLimitFix::DrawLTCSettings()
 
 		ImGui::Checkbox(T(TKEY("native_emitters"), "Rogue Native Lighting"), &settings.EnableNativeEmitters);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("native_emitters_tooltip"), "Use the native catalog for daylight through windows, candlelight and firelight. Placed game lights keep their shadows and gameplay effects. This replaces the standard area light catalog."));
+			ImGui::Text("%s", T(TKEY("native_emitters_tooltip"), "Light windows and fires from their meshes. Match selected placed lights to the sky and nearby candles. This replaces the standard area light catalog."));
 		}
 		if (settings.EnableNativeEmitters) {
 			ImGui::SliderInt(T(TKEY("native_budget"), "Native Light Budget"), &settings.NativeEmitterBudget, 1, NativePolicy::MaxLights, "%d", ImGuiSliderFlags_AlwaysClamp);
 			ImGui::SliderFloat(T(TKEY("native_windows"), "Window Light"), &settings.NativeWindowIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 			ImGui::SliderFloat(T(TKEY("native_fire"), "Fire and Candlelight"), &settings.NativeFireIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+			ImGui::SliderFloat(T(TKEY("native_candles"), "Interior Candlelight"), &settings.NativeCandleIntensity, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+			Util::AddTooltip(T(TKEY("native_candles_tip"), "Scale light from interior candle meshes. Reduce the brightness and reach of matching game bulbs. Torches and hearths keep their own settings."));
+			ImGui::SliderFloat(T(TKEY("native_daylight_blend"), "Match Placed Daylight to Sky"), &settings.NativeDaylightBlend, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+			Util::AddTooltip(T(TKEY("native_daylight_blend_tip"), "Fade constant skylights with time and weather. Limit excess light around windows that already follow the sky. At zero, keep the original placed daylight."));
+			ImGui::SliderFloat(T(TKEY("native_room_fill"), "Artificial Room Fill"), &settings.NativeRoomFill, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+			Util::AddTooltip(T(TKEY("native_room_fill_tip"), "Scale selected fill lights in Dragonsreach and the Blue Palace. At zero, only these extra pools of light disappear."));
+			ImGui::Checkbox(T(TKEY("native_fixture_shadows"), "Brazier Shadows"), &settings.EnableNativeFixtureShadows);
+			Util::AddTooltip(T(TKEY("native_fixture_shadows_tip"), "Give the six stair braziers in Dragonsreach local shadows when slots are available. Requires Local Shadows."));
 			ImGui::Checkbox(T(TKEY("hide_interior_glows"), "Hide Interior Glow Orbs"), &settings.HideInteriorGlows);
 			Util::AddTooltip(T(TKEY("hide_interior_glows_tip"), "Hide the white discs placed over candles and lamps. The flame, light and bloom stay visible."));
 			ImGui::Checkbox(T(TKEY("hide_interior_low_mist"), "Hide Low Interior Mist"), &settings.HideInteriorLowMist);
@@ -224,6 +236,9 @@ void LightLimitFix::DrawDebugSection()
 		ImGui::Text("%s", std::vformat(T(TKEY("native_stats"), "{} fixtures with room bounds, {} duplicates merged, {} near placed lights"),
 							  std::make_format_args(nativeRoomCount, nativeMergedCount, nativeBulbCount))
 							  .c_str());
+		const size_t managedCount = placedLightRoles.size();
+		const auto shadowCount = std::ranges::count_if(fixtureLights, [](const auto& f) { return f.inUse; });
+		ImGui::Text("%s", std::vformat(T(TKEY("native_room_lights"), "{} placed lights recognized, {} braziers casting shadows"), std::make_format_args(managedCount, shadowCount)).c_str());
 		const size_t paneCount = nativePanes.size();
 		ImGui::Text("%s", std::vformat(T(TKEY("native_panes"), "{} emissive glass surfaces linked to daylight"), std::make_format_args(paneCount)).c_str());
 	}
@@ -604,8 +619,10 @@ void LightLimitFix::Prepass()
 	ZoneScoped;
 	TracyD3D11Zone(globals::state->tracyCtx, "LightLimitFix Prepass");
 	state->BeginPerfEvent("LightLimitFix Prepass");
+	PrepareRoomLighting();
 	UpdateLights();
 	UpdateAreaLights();
+	UpdateFixtureLights();
 
 	ID3D11ShaderResourceView* views[3]{};
 	views[0] = lights->srv.get();
@@ -738,7 +755,7 @@ float LightLimitFix::BSLight_GetLuminance::thunk(RE::BSLight* bsLight, RE::NiPoi
 
 	const auto runtimeData = LLFCommon::RuntimeLightDataExt::Get(niLight);
 
-	if (refLight == niLight || runtimeData->flags.any(LightFlags::Disabled))
+	if (refLight == niLight || runtimeData->flags.any(LightFlags::Disabled, LightFlags::NativeFixture))
 		return 0.0f;
 
 	if (!bsLight->pointLight || runtimeData->flags.none(LightFlags::InverseSquare))
@@ -820,6 +837,8 @@ void LightLimitFix::UpdateLights()
 			if (auto niLight = bsLight->light.get()) {
 				if (IsValidLight(bsLight)) {
 					auto light = ProcessLight(bsLight, niLight);
+					if (managedInterior && light.lightFlags.none(LightFlags::InverseSquare))
+						ApplyRoomLighting(niLight, LLFCommon::RuntimeLightDataExt::Get(niLight)->lighFormId, light);
 
 					light.lightFlags.reset(LightFlags::Shadow, LightFlags::ShadowCaster, LightFlags::LocalShadow);
 					// A shadow light's lodDimmer is zeroed past the shadow distance, which would drop demoted lights; use the light LOD fade instead.
@@ -870,6 +889,8 @@ void LightLimitFix::UpdateLights()
 					SetLightPosition(light, niLight->world.translate);
 
 					if ((light.color.x + light.color.y + light.color.z) * light.fade > 1e-4 && light.radius > 1e-4) {
+						if (light.lightFlags.any(LightFlags::NativeFixture) && !BindFixtureLight(bsLight, light))
+							return;
 						lightsData.push_back(light);
 					}
 				}
@@ -1204,6 +1225,22 @@ namespace
 		return true;
 	}
 
+	bool ReadPlacedRule(const json& a_item, RoomLighting::Rule& a_rule)
+	{
+		if (!a_item.is_object())
+			return false;
+		for (const auto* key : { "cell", "base", "role" })
+			if (!a_item.contains(key) || !a_item[key].is_string())
+				return false;
+		a_rule.cell = LLFArea::CanonicalKey(a_item["cell"].get_ref<const std::string&>());
+		a_rule.base = LLFArea::CanonicalKey(a_item["base"].get_ref<const std::string&>());
+		const auto& role = a_item["role"].get_ref<const std::string&>();
+		a_rule.source = RoomLighting::ParseSource(role);
+		return !a_rule.cell.empty() && !a_rule.base.empty() &&
+		       (a_rule.source != RoomLighting::Source::Unmanaged || role == "preserve") &&
+		       ReadFormList(a_item, "match_refs", a_rule.refs) && !a_rule.refs.empty();
+	}
+
 	bool ReadNativeRule(const json& a_item, LightLimitFix::AreaLightRule& a_rule)
 	{
 		if (a_rule.id.empty() || !ReadFormList(a_item, "match_refs", a_rule.matchRefs) ||
@@ -1231,6 +1268,7 @@ void LightLimitFix::AreaLightCatalogStore::Load()
 {
 	rules.clear();
 	nativeRules.clear();
+	placedRules.clear();
 	nativeOverrides.clear();
 
 	const std::array<std::filesystem::path, 2> searchDirs = {
@@ -1263,14 +1301,28 @@ void LightLimitFix::AreaLightCatalogStore::Load()
 				json doc = json::parse(file);
 				const bool native = doc.is_object() && doc.value("native", false);
 				auto& ids = native ? seenNativeIds : seenIds;
+				if (native && doc.contains("placed_lights")) {
+					const auto& placed = doc["placed_lights"];
+					if (placed.is_array()) {
+						for (size_t i = 0; i < placed.size(); ++i) {
+							RoomLighting::Rule rule;
+							if (ReadPlacedRule(placed[i], rule))
+								placedRules.push_back(std::move(rule));
+							else
+								logger::warn("[LLF] Invalid placed_lights[{}] in {}", i, path.string());
+						}
+					} else {
+						logger::warn("[LLF] Expected placed_lights array in {}", path.string());
+					}
+				}
 				if (native && doc.contains("overrides") && doc["overrides"].is_object()) {
 					for (const auto& [key, value] : doc["overrides"].items()) {
 						if (!LLFArea::ReadOverride(nativeOverrides, key, value))
 							logger::warn("[LLF] Invalid override '{}' in {}", key, path.string());
 					}
-					if (!doc.contains("emitters"))
-						continue;
 				}
+				if (native && !doc.contains("emitters") && (doc.contains("placed_lights") || doc.contains("overrides")))
+					continue;
 				const json* emitters = nullptr;
 				if (doc.is_object() && doc.contains("emitters") && doc["emitters"].is_array())
 					emitters = &doc["emitters"];
@@ -1371,7 +1423,7 @@ void LightLimitFix::AreaLightCatalogStore::Load()
 		}
 	}
 
-	logger::info("[LLF] AreaLights catalog ready with {} standard rules, {} native rules and {} native overrides", rules.size(), nativeRules.size(), nativeOverrides.size());
+	logger::info("[LLF] AreaLights catalog ready with {} standard rules, {} native rules, {} placed light groups and {} native overrides", rules.size(), nativeRules.size(), placedRules.size(), nativeOverrides.size());
 }
 
 void LightLimitFix::ReloadAreaLightCatalog()
@@ -2196,6 +2248,9 @@ void LightLimitFix::ScheduleLocalShadowCasters()
 			newcomers.push_back(i);
 			continue;
 		}
+		if (!moved && fixtureScene && LLFCommon::RuntimeLightDataExt::Get(caster.niLight)->flags.any(LightFlags::NativeFixture) &&
+			RoomLighting::ReuseDepth(globals::state->timer - caster.lastRenderedTime, frame - caster.lastRenderedFrame, caster.dynamic, caster.actorSpeed))
+			continue;
 		if (moved) {
 			caster.score = LOCAL_SHADOW_MOVED_SCORE + importance;
 		} else if (caster.dynamic) {
@@ -2628,6 +2683,7 @@ void LightLimitFix::CopyLocalShadowMaps()
 		else
 			caster->shadowReadyFrame = frame;
 		caster->lastRenderedFrame = frame;
+		caster->lastRenderedTime = globals::state->timer;
 		caster->renderedPosition = caster->position;
 		caster->renderedRotation = caster->rotation;
 		caster->rejectStreak = 0;

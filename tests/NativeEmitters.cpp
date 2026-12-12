@@ -1,5 +1,6 @@
 // Standalone host test. Pass the shipped native.json and optionally any other native catalog paths.
 #include "Features/LightLimitFix/NativePolicy.h"
+#include "Features/LightLimitFix/RoomLighting.h"
 #include "Utils/NativeDaylight.h"
 
 #include <nlohmann/json.hpp>
@@ -16,6 +17,53 @@
 namespace
 {
 	using namespace NativePolicy;
+
+	void TestRoomLighting()
+	{
+		using namespace RoomLighting;
+		static_assert(ParseSource("daylight") == Source::Daylight);
+		static_assert(ParseSource("window") == Source::Window);
+		static_assert(ParseSource("fill") == Source::Fill);
+		static_assert(ParseSource("unlit") == Source::Unlit);
+		static_assert(ParseSource("sky_fill") == Source::SkyFill);
+		static_assert(ParseSource("candle") == Source::Candle);
+		static_assert(ParseSource("candlelight") == Source::Unmanaged);
+		static_assert(ParseSource("") == Source::Unmanaged);
+		static_assert(NearbySource(0x0103611F) == Source::Unmanaged);
+		static_assert(NearbySource(0x3611F) == Source::Candle);
+		static_assert(NearbySource(0x1D4EC) == Source::Unmanaged);  // Torch
+		static_assert(NearbySource(0xB9522) == Source::Window);
+		static_assert(ShadowBudget(0) == 0 && ShadowBudget(4) == 0 && ShadowBudget(8) == 4);
+		static_assert(ShadowBudget(16) == 6 && ShadowBudget(64) == 6);
+		static_assert(!ReuseDepth(0.f, 0, false, 0.f));
+		static_assert(ReuseDepth(0.025f, 3, true, 0.f));
+		static_assert(!ReuseDepth(0.04f, 4, true, 0.f));
+		static_assert(ReuseDepth(0.04f, 4, false, 0.f));
+		static_assert(!ReuseDepth(0.11f, 5, false, 0.f));
+		static_assert(!ReuseDepth(0.01f, 1, true, 0.001f));
+		static_assert(!ReuseDepth(0.f, 6, true, 0.f));
+		static_assert(!ReuseDepth(0.f, 15, false, 0.f));
+		static_assert(StairSlot(Dragonsreach, 0x010DCBAA, 0xCD823) == NoFixture);
+		static_assert(StairSlot(Dragonsreach, 0xDCBAA, 0x8278C) == NoFixture);
+		static_assert(StairSlot(0x16A04, 0xDCBAA, 0xCD823) == NoFixture);
+		for (size_t i = 0; i < StairFires.size(); ++i)
+			assert(StairSlot(Dragonsreach, StairFires[i], 0xCD823) == i);
+		assert(WindowScale(0.f, 0.f, 1.f) == 1.f);
+		assert(WindowScale(0.02f, 0.07f, 1.f) == 1.f);
+		assert(WindowScale(1.f, 0.07f, 1.f) == 0.07f);
+		assert(WindowScale(2.f, 0.07f, 0.f) == 1.f);
+		assert(WindowScale(2.f, 0.5f, 0.5f) == 0.625f);
+		assert(Flicker(2.f, 1.f, 0.f) == 1.f);
+		assert(CandleReach(100.f, 0.35f) == 100.f);
+		assert(CandleReach(347.f, 1.f) == 347.f);
+		assert(CandleReach(347.f, 0.35f) < 210.f);
+		for (int i = 0; i <= 100; ++i) {
+			const float x = static_cast<float>(i) * 0.01f;
+			assert(WindowScale(x, 0.5f, 1.f) <= 1.f && WindowScale(x, 0.5f, 1.f) >= 0.f);
+			assert(Flicker(x, 1.f, 0.1f) <= 1.1f && Flicker(x, 1.f, 0.1f) >= 0.9f);
+			assert(CandleReach(347.f, x) >= 136.f && CandleReach(347.f, x) <= 347.f);
+		}
+	}
 
 	void TestPanels()
 	{
@@ -197,6 +245,7 @@ int main(int argc, char** argv)
 {
 	assert(argc >= 2);
 	TestPanels();
+	TestRoomLighting();
 	TestWindowGlass();
 	TestBulbCoverage();
 	TestAdmission();

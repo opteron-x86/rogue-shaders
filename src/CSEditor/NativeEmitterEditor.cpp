@@ -43,6 +43,8 @@ namespace NativeEmitterEditor
 				return T(TKEY("merged"), "Duplicate");
 			if (light.bulbTransmission <= 0.f)
 				return T(TKEY("covered"), "Game light");
+			if (light.shadowed)
+				return T(TKEY("shadowed"), "Shadowed");
 			if (light.active)
 				return T(TKEY("active"), "Active");
 			return T(TKEY("standby"), "Standby");

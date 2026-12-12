@@ -15,7 +15,7 @@
         "ImageBasedLighting": 12,
         "InteriorSun": 2,
         "LODBlending": 7,
-        "LightLimitFix": 20,
+        "LightLimitFix": 24,
         "LinearLighting": 24,
         "PerformanceOverlay": 11,
         "PhysicalSky": 163,

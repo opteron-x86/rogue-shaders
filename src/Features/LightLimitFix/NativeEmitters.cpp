@@ -2,6 +2,7 @@
 #include "InteriorEffects.h"
 #include "NativeOverrideFile.h"
 
+#include "CSEditor/SceneManager/SceneSettingsManager.h"
 #include "Features/Effects11.h"
 #include "Features/LinearLighting.h"
 #include "State.h"
@@ -184,6 +185,21 @@ void LightLimitFix::PrepareNativeCatalog(RE::FormID a_cellID, bool a_interior)
 	resolve(areaLightCatalog.nativeOverrides);
 	resolve(nativeUserOverrides);
 
+	nativePlacedRules.clear();
+	if (a_interior && a_cellID) {
+		for (const auto& rule : areaLightCatalog.placedRules) {
+			if (ResolveKey(rule.cell) != a_cellID)
+				continue;
+			const auto base = ResolveKey(rule.base);
+			if (!base)
+				continue;
+			for (const auto& key : rule.refs) {
+				if (const auto id = ResolveKey(key))
+					nativePlacedRules.try_emplace(id, PlacedLightRole{ base, rule.source });
+			}
+		}
+	}
+
 	areaLightBaseCache.clear();
 	nativeAnchors.clear();
 	nativeModelRules.clear();
@@ -228,6 +244,16 @@ namespace
 		using LLFInteriorEffects::PathEquals;
 		return PathEquals(name, "skyrim.esm") || PathEquals(name, "update.esm") || PathEquals(name, "dawnguard.esm") ||
 		       PathEquals(name, "hearthfires.esm") || PathEquals(name, "dragonborn.esm");
+	}
+
+	bool IsStockLightingCell(const RE::TESObjectCELL& a_cell)
+	{
+		if (IsOfficial(a_cell))
+			return true;
+		// Fishing touches the Winking Skeever and Proudspire Manor. Let
+		// original lights in these cells qualify, never a Fishing light.
+		const auto* winner = a_cell.GetFile();
+		return winner && LLFInteriorEffects::PathEquals(winner->GetFilename(), "ccbgssse001-fish.esm");
 	}
 
 	bool IsStockSunlight(const RE::TESForm* a_region)
@@ -421,22 +447,86 @@ namespace
 		return true;
 	}
 
+	bool IsLoadedBowl(uint8_t a_slot, RE::TESObjectREFR& a_fire)
+	{
+		auto* bowl = RE::TESForm::LookupByID<RE::TESObjectREFR>(RoomLighting::StairBowls[a_slot]);
+		if (!bowl || bowl->GetParentCell() != a_fire.GetParentCell() || bowl->IsDisabled() || bowl->IsDeleted())
+			return false;
+		const auto* base = bowl->GetBaseObject();
+		const auto* root = bowl->Get3D();
+		if (!base || base->GetFormID() != 0x8278C || !root || root->GetFlags().any(RE::NiAVObject::Flag::kHidden) ||
+			!IsOfficial(*bowl) || !IsOfficial(*base))
+			return false;
+		const auto delta = a_fire.GetPosition() - bowl->GetPosition();
+		return delta.x * delta.x + delta.y * delta.y < 16.f * 16.f && delta.z > 4.f && delta.z < 48.f;
+	}
+
 	struct GameBulb
 	{
 		RE::NiPoint3 center;
 		float radius;
 		uint32_t room;
+		RE::FormID refID;
+		RE::FormID baseID;
+		RoomLighting::Source source;
+		bool needsFixture;
 	};
 
 	// Prefer placed lights to the frustum-dependent active light list. A camera turn must not
 	// change how much the mesh emitter contributes merely because the bulb went off screen.
-	void GatherBulb(std::vector<GameBulb>& a_bulbs, std::span<const RoomBox> a_rooms, RE::TESObjectREFR& a_ref, const RE::TESObjectLIGH& a_light)
+	void GatherBulb(const LightLimitFix& a_llf, std::vector<GameBulb>& a_bulbs, std::span<const RoomBox> a_rooms, RE::TESObjectREFR& a_ref, const RE::TESObjectLIGH& a_light, bool a_stockRoom)
 	{
 		if (!a_light.data.radius || a_light.fade <= 0.0f || a_light.CanBeCarried() ||
 			a_light.data.flags.any(RE::TES_LIGHT_FLAGS::kNegative, RE::TES_LIGHT_FLAGS::kOffByDefault))
 			return;
 		const auto pos = a_ref.GetPosition();
-		a_bulbs.push_back({ pos, static_cast<float>(a_light.data.radius), FindRoom(a_rooms, nullptr, pos).id });
+		auto& bulb = a_bulbs.emplace_back(GameBulb{ pos, static_cast<float>(a_light.data.radius), FindRoom(a_rooms, nullptr, pos).id,
+			a_ref.GetFormID(), a_light.GetFormID(), RoomLighting::Source::Unmanaged, false });
+		if (a_ref.IsDynamicForm() || a_ref.extraList.HasType(RE::ExtraDataType::kEnableStateParent))
+			return;
+		if (const auto rule = a_llf.nativePlacedRules.find(bulb.refID); rule != a_llf.nativePlacedRules.end()) {
+			// A changed base or a later overhaul invalidates the match. Allow
+			// new plugin-owned lights only when explicitly named by the catalog.
+			if (rule->second.base != bulb.baseID)
+				return;
+			const auto original = [](const RE::TESForm& form) { return form.GetFile() && form.GetFile() == form.GetFile(0); };
+			if (IsOfficial(a_ref) ? a_stockRoom && IsOfficial(a_light) : original(a_ref) && (IsOfficial(a_light) || original(a_light)))
+				bulb.source = rule->second.source;
+			return;
+		}
+		if (!a_stockRoom || !IsOfficial(a_ref) || !IsOfficial(a_light))
+			return;
+		const auto nearby = RoomLighting::NearbySource(bulb.baseID);
+		if (nearby == RoomLighting::Source::Unmanaged)
+			return;
+		const auto* external = a_ref.extraList.GetByType<RE::ExtraEmittanceSource>();
+		if (external && (nearby != RoomLighting::Source::Window || !IsStockSunlight(external->source)))
+			return;
+		bulb.source = nearby;
+		bulb.needsFixture = true;
+	}
+
+	void MatchPlacedLights(LightLimitFix& a_llf, std::span<const GameBulb> a_bulbs)
+	{
+		a_llf.placedLightRoles.clear();
+		for (const auto& bulb : a_bulbs) {
+			if (bulb.source == RoomLighting::Source::Unmanaged)
+				continue;
+			if (bulb.needsFixture) {
+				const bool window = bulb.source == RoomLighting::Source::Window;
+				const float reach = window ? 256.f : 152.f;
+				const bool matched = std::ranges::any_of(a_llf.nativeEmitters, [&](const auto& e) {
+					if (e.merged || e.strength <= 0.f || e.window != window || (bulb.room && e.room.id && bulb.room != e.room.id))
+						return false;
+					if (!window && a_llf.areaLightCatalog.nativeRules[e.ruleIndex].group != "candle")
+						return false;
+					return bulb.center.GetSquaredDistance(e.center) < reach * reach;
+				});
+				if (!matched)
+					continue;
+			}
+			a_llf.placedLightRoles.emplace(bulb.refID, LightLimitFix::PlacedLightRole{ bulb.baseID, bulb.source });
+		}
 	}
 
 	void FilterFixtures(LightLimitFix& a_llf, std::span<const GameBulb> a_bulbs)
@@ -594,6 +684,11 @@ void LightLimitFix::ScanNativeEmitters(RE::TES& a_tes, RE::PlayerCharacter& a_pl
 	const auto& rules = areaLightCatalog.nativeRules;
 	const auto rooms = a_interior ? GetRooms(nativeScanStats) : std::vector<RoomBox>{};
 	const bool unmarked = a_interior && !nativeScanStats.roomNodes;
+	const auto* manager = SceneSettingsManager::GetSingleton();
+	const auto roomID = a_interior && cell && manager && !manager->GetRoomProfileName(cell->GetFormID()).empty() &&
+	                            IsStockLightingCell(*cell) ?
+	                        cell->GetFormID() :
+	                        0u;
 	std::vector<StaticPanel> panels;
 	std::vector<GameBulb> bulbs;
 	const auto matchModel = [&](RE::TESBoundObject& base) -> int32_t {
@@ -628,7 +723,7 @@ void LightLimitFix::ScanNativeEmitters(RE::TES& a_tes, RE::PlayerCharacter& a_pl
 		const auto type = base->GetFormType();
 		if (type == RE::FormType::Light) {
 			if (const auto* light = base->As<RE::TESObjectLIGH>())
-				GatherBulb(bulbs, rooms, *ref, *light);
+				GatherBulb(*this, bulbs, rooms, *ref, *light, roomID != 0);
 			return next;
 		}
 		if (type != RE::FormType::Static && type != RE::FormType::MovableStatic && type != RE::FormType::Activator &&
@@ -649,6 +744,11 @@ void LightLimitFix::ScanNativeEmitters(RE::TES& a_tes, RE::PlayerCharacter& a_pl
 		e.refID = refID;
 		e.ruleIndex = static_cast<uint32_t>(index);
 		e.ruleId = rule.id;
+		if (roomID) {
+			const auto slot = RoomLighting::StairSlot(roomID, refID, base->GetFormID());
+			if (slot != RoomLighting::NoFixture && IsOfficial(*ref) && IsOfficial(*base) && IsLoadedBowl(slot, *ref))
+				e.fixtureSlot = slot;
+		}
 		e.window = rule.timeMode == AreaLightTimeMode::InteriorWindow || rule.group == "window";
 		if (auto it = nativeResolvedOverrides.find(refID); it != nativeResolvedOverrides.end()) {
 			e.strength = it->second.strength;
@@ -681,6 +781,7 @@ void LightLimitFix::ScanNativeEmitters(RE::TES& a_tes, RE::PlayerCharacter& a_pl
 		return next;
 	});
 	FilterFixtures(*this, bulbs);
+	MatchPlacedLights(*this, bulbs);
 	// Reject overfull scans as a whole so the engine's reference visitation order cannot
 	// decide which walls block light. No extra scene traversal or collision queries.
 	nativeScanStats.panels = static_cast<uint32_t>(panels.size());
@@ -719,6 +820,7 @@ void LightLimitFix::UpdateNativeAreaLights(bool a_interior, float a_scanDistance
 	nativePaneDelta = modulatePanes ? WindowDelta(daylight.r, daylight.g, daylight.b) : float4{};
 	nativeWeatherDelta = modulatePanes ? WindowDelta(daylight.transmissionR, daylight.transmissionG, daylight.transmissionB) : float4{};
 	const float fireScale = SanitizeFloat(settings.NativeFireIntensity, 0.0f, 3.0f, 1.0f);
+	const float candleScale = a_interior ? SanitizeFloat(settings.NativeCandleIntensity, 0.0f, 1.0f, 1.0f) : 1.0f;
 	const int budget = std::clamp(settings.NativeEmitterBudget, 1, NativePolicy::MaxLights);
 	const auto& rules = areaLightCatalog.nativeRules;
 	static std::vector<NativePolicy::Candidate> candidates;
@@ -727,9 +829,10 @@ void LightLimitFix::UpdateNativeAreaLights(bool a_interior, float a_scanDistance
 	for (uint32_t i = 0; i < nativeEmitters.size(); ++i) {
 		auto& e = nativeEmitters[i];
 		const float fade = e.fade;
-		e.active = false;
+		e.shadowed = e.fixtureSlot != RoomLighting::NoFixture && fixtureLights[e.fixtureSlot].inUse;
+		e.active = e.shadowed;
 		e.fade = 0.0f;
-		if (e.merged || e.strength <= 0.0f || e.bulbTransmission <= 0.0f)
+		if (e.shadowed || e.merged || e.strength <= 0.0f || e.bulbTransmission <= 0.0f)
 			continue;
 		const auto& light = e.fixture;
 		const float distanceSq = e.center.GetSquaredDistance(eyePositionCached);
@@ -739,7 +842,9 @@ void LightLimitFix::UpdateNativeAreaLights(bool a_interior, float a_scanDistance
 		const auto& rule = rules[e.ruleIndex];
 		const bool daylightWindow = useDaylight && light.timeMode == AreaLightTimeMode::InteriorWindow;
 		const float time = daylightWindow ? 1.0f : LLFArea::ComputeAreaLightTimeFactor(light.timeMode, hour, a_interior);
-		const float scale = e.window ? windowScale : (rule.group == "fire" || rule.group == "candle" ? fireScale : 1.0f);
+		float scale = e.window ? windowScale : 1.0f;
+		if (rule.group == "fire" || rule.group == "candle")
+			scale = rule.group == "candle" ? fireScale * candleScale : fireScale;
 		const float total = light.intensity * scale * time * e.strength * e.bulbTransmission * NativePolicy::ScanFade(distanceSq, a_scanDistance);
 		const float energy = daylightWindow ? total * std::max({ daylight.r, daylight.g, daylight.b }) : total;
 		if (!(energy > 1e-4f) || !std::isfinite(energy))
@@ -777,12 +882,7 @@ void LightLimitFix::UpdateNativeAreaLights(bool a_interior, float a_scanDistance
 		light.color = { rgb[0], rgb[1], rgb[2] };
 		if (globals::features::effects11.enableEffect)
 			globals::features::effects11.OverridePointLightColor(light.color);
-		float flicker = 1.0f;
-		if (light.flicker > 0.0f) {
-			const float wave = 0.6f * std::sin(timer * 6.3f + light.flickerPhase) +
-			                   0.4f * std::sin(timer * 14.1f + light.flickerPhase * 2.13f);
-			flicker += light.flicker * wave;
-		}
+		const float flicker = RoomLighting::Flicker(timer, light.flickerPhase, light.flicker);
 		const float intensity = c.intensity * flicker * c.fade;
 		light.intensity = intensity * a_globalIntensity;
 		trackedAreaLights.push_back(light);

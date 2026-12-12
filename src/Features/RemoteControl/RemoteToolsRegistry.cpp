@@ -900,6 +900,8 @@ namespace
 					{ "retained", window.retained },
 					{ "valid", window.valid },
 					{ "fixtures", fixtures.size() },
+					{ "placedLightMatches", lights.placedLightRoles.size() },
+					{ "fixtureShadows", std::ranges::count_if(fixtures, [](const auto& e) { return e.shadowed; }) },
 					{ "active", std::ranges::count_if(fixtures, [](const auto& e) { return e.active; }) },
 					{ "windows", std::ranges::count_if(fixtures, [](const auto& e) { return e.window; }) },
 					{ "bounded", lights.nativeRoomCount },

@@ -1,5 +1,180 @@
 {
   "native": true,
+  "placed_lights": [
+    {
+      "cell": "0x165A3~Skyrim.esm",
+      "base": "0x7BA11~Skyrim.esm",
+      "role": "daylight",
+      "match_refs": [
+        "0xDCB9B~Skyrim.esm",
+        "0xDCB9F~Skyrim.esm",
+        "0xDCBB3~Skyrim.esm"
+      ]
+    },
+    {
+      "cell": "0x165A3~Skyrim.esm",
+      "base": "0xB9522~Skyrim.esm",
+      "role": "window",
+      "match_refs": [
+        "0xDCB9D~Skyrim.esm",
+        "0xDCB9E~Skyrim.esm",
+        "0xDCBA0~Skyrim.esm",
+        "0xDCBA1~Skyrim.esm",
+        "0xDCBB2~Skyrim.esm",
+        "0xE27C6~Skyrim.esm"
+      ]
+    },
+    {
+      "cell": "0x165A3~Skyrim.esm",
+      "base": "0x74ED6~Skyrim.esm",
+      "role": "fill",
+      "match_refs": [
+        "0x879E1~Skyrim.esm",
+        "0x879E8~Skyrim.esm",
+        "0xDCB9C~Skyrim.esm",
+        "0xDCD29~Skyrim.esm"
+      ]
+    },
+    {
+      "cell": "0x165A3~Skyrim.esm",
+      "base": "0x6ED46~Skyrim.esm",
+      "role": "sky_fill",
+      "match_refs": [
+        "0xDCD28~Skyrim.esm"
+      ]
+    },
+    {
+      "cell": "0x165A3~Skyrim.esm",
+      "base": "0xB9BE7~Skyrim.esm",
+      "role": "unlit",
+      "match_refs": [
+        "0xDCDCE~Skyrim.esm"
+      ]
+    },
+    {
+      "cell": "0x165A3~Skyrim.esm",
+      "base": "0xB9BE7~Skyrim.esm",
+      "role": "candle",
+      "match_refs": [
+        "0xDCBF0~Skyrim.esm",
+        "0xDCC04~Skyrim.esm",
+        "0xDCD25~Skyrim.esm",
+        "0xDCD45~Skyrim.esm",
+        "0xE27EA~Skyrim.esm",
+        "0xE2820~Skyrim.esm",
+        "0xE2821~Skyrim.esm",
+        "0xE2825~Skyrim.esm",
+        "0xE282A~Skyrim.esm",
+        "0xE2886~Skyrim.esm"
+      ]
+    },
+    {
+      "cell": "0x16A04~Skyrim.esm",
+      "base": "0x57A43~Skyrim.esm",
+      "role": "window",
+      "match_refs": [
+        "0x162E3~Skyrim.esm",
+        "0xA6C86~Skyrim.esm",
+        "0xA6C88~Skyrim.esm"
+      ]
+    },
+    {
+      "cell": "0x16A04~Skyrim.esm",
+      "base": "0xC65CA~Skyrim.esm",
+      "role": "window",
+      "match_refs": [
+        "0x162E2~Skyrim.esm"
+      ]
+    },
+    {
+      "cell": "0x16A04~Skyrim.esm",
+      "base": "0xA56AE~Skyrim.esm",
+      "role": "window",
+      "match_refs": [
+        "0x16236~Skyrim.esm"
+      ]
+    },
+    {
+      "cell": "0x16A04~Skyrim.esm",
+      "base": "0xCE016~Skyrim.esm",
+      "role": "sky_fill",
+      "match_refs": [
+        "0x16041~Skyrim.esm",
+        "0x16075~Skyrim.esm",
+        "0x16076~Skyrim.esm",
+        "0x16077~Skyrim.esm",
+        "0x16078~Skyrim.esm",
+        "0x1612F~Skyrim.esm",
+        "0x16130~Skyrim.esm",
+        "0x16131~Skyrim.esm",
+        "0x16139~Skyrim.esm",
+        "0x1613A~Skyrim.esm",
+        "0x1613B~Skyrim.esm",
+        "0x1613C~Skyrim.esm",
+        "0x1613D~Skyrim.esm",
+        "0x16161~Skyrim.esm",
+        "0x16177~Skyrim.esm",
+        "0x16186~Skyrim.esm",
+        "0x161C4~Skyrim.esm",
+        "0x161F9~Skyrim.esm",
+        "0x16268~Skyrim.esm"
+      ]
+    },
+    {
+      "cell": "0x16A04~Skyrim.esm",
+      "base": "0x576E5~Skyrim.esm",
+      "role": "sky_fill",
+      "match_refs": [
+        "0x6CD1B~Skyrim.esm"
+      ]
+    },
+    {
+      "cell": "0x16A04~Skyrim.esm",
+      "base": "0x3611F~Skyrim.esm",
+      "role": "candle",
+      "match_refs": [
+        "0x1612D~Skyrim.esm",
+        "0x161FA~Skyrim.esm",
+        "0x16208~Skyrim.esm",
+        "0x1620A~Skyrim.esm",
+        "0x1621E~Skyrim.esm",
+        "0x16278~Skyrim.esm",
+        "0x1627F~Skyrim.esm",
+        "0x1628E~Skyrim.esm",
+        "0x162B9~Skyrim.esm",
+        "0x162DA~Skyrim.esm",
+        "0x162DE~Skyrim.esm",
+        "0x162E7~Skyrim.esm",
+        "0x162E8~Skyrim.esm",
+        "0x3634C~Skyrim.esm",
+        "0x36355~Skyrim.esm",
+        "0xA6D35~Skyrim.esm",
+        "0xA6DB3~Skyrim.esm",
+        "0x10FC9F~Skyrim.esm",
+        "0x10FCA1~Skyrim.esm"
+      ]
+    },
+    {
+      "cell": "0x16789~Skyrim.esm",
+      "base": "0x10F52E~Skyrim.esm",
+      "role": "daylight",
+      "match_refs": [
+        "0xCBA85~Skyrim.esm",
+        "0xCBA86~Skyrim.esm"
+      ]
+    },
+    {
+      "cell": "0x16789~Skyrim.esm",
+      "base": "0xCB92C~Skyrim.esm",
+      "role": "candle",
+      "match_refs": [
+        "0xCBA83~Skyrim.esm",
+        "0xCBA84~Skyrim.esm",
+        "0xCBA87~Skyrim.esm",
+        "0xCBA8C~Skyrim.esm"
+      ]
+    }
+  ],
   "emitters": [
     {
       "id": "window_mare_guest",

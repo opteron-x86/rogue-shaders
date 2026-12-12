@@ -2,6 +2,7 @@
 
 #include "Buffer.h"
 #include "LightLimitFix/NativePolicy.h"
+#include "LightLimitFix/RoomLighting.h"
 #include "OverlayFeature.h"
 
 struct LightLimitFix : OverlayFeature
@@ -67,6 +68,7 @@ struct LightLimitFix : OverlayFeature
 	{
 		std::vector<AreaLightRule> rules;
 		std::vector<AreaLightRule> nativeRules;
+		std::vector<RoomLighting::Rule> placedRules;
 		NativeOverrides nativeOverrides;
 
 		/** @brief Loads JSON area light emitter definitions from Data/SKSE/Plugins/CommunityShaders/AreaLights and fallback Data/AreaLights. */
@@ -106,6 +108,8 @@ struct LightLimitFix : OverlayFeature
 		bool window = false;
 		bool active = false;
 		bool pane = false;
+		uint8_t fixtureSlot = RoomLighting::NoFixture;
+		bool shadowed = false;
 		float strength = 1.0f;
 		RE::NiPoint3 offset{};
 		RE::NiPoint3 center{};
@@ -237,6 +241,7 @@ public:
 		Disabled = (1 << 9),
 		InverseSquare = (1 << 10),
 		Linear = (1 << 11),
+		NativeFixture = (1 << 12),  // RS-owned render light. Exclude from gameplay luminance.
 	};
 
 	struct PositionOpt
@@ -346,6 +351,7 @@ public:
 		uint32_t lastEvaluatedFrame = 0;
 		uint32_t lastEligibleFrame = 0;
 		uint32_t lastRenderedFrame = 0;
+		float lastRenderedTime = 0.f;
 		uint32_t lastOnScreenFrame = 0;
 		/** @brief First render into the current slice, which starts the light's fade-in. */
 		uint32_t shadowReadyFrame = 0;
@@ -478,6 +484,33 @@ public:
 	ankerl::unordered_dense::map<RE::FormID, uint32_t> nativeAnchors;
 	std::vector<uint32_t> nativeModelRules;
 	std::vector<NativeEmitter> nativeEmitters;
+	bool FixtureShadowsEnabled() const;
+	bool BindFixtureLight(RE::BSLight* a_light, LightData& a_data);
+	void UpdateFixtureLights();
+	void ClearFixtureLights();
+	struct FixtureLight
+	{
+		RE::NiPointer<RE::BSLight> light;
+		uint32_t lastAttempt = 0;
+		float intensity = 0.0f;
+		float flicker = 0.0f;
+		float phase = 0.0f;
+		bool inUse = false;
+	};
+	std::array<FixtureLight, RoomLighting::StairFires.size()> fixtureLights{};
+	RE::ShadowSceneNode* fixtureScene = nullptr;  // Identity only. Never dereference after a change.
+	RE::FormID managedInterior = 0;
+	struct PlacedLightRole
+	{
+		RE::FormID base;
+		RoomLighting::Source source;
+	};
+	ankerl::unordered_dense::map<RE::FormID, PlacedLightRole> nativePlacedRules;  // Catalog entries for this cell.
+	ankerl::unordered_dense::map<RE::FormID, PlacedLightRole> placedLightRoles;   // Validated lights in the current scan.
+	float3 roomDaylight{ 1.f, 1.f, 1.f };
+	float roomDaylightBlend = 1.f;
+	void PrepareRoomLighting();
+	void ApplyRoomLighting(RE::NiLight* a_niLight, RE::FormID a_base, LightData& a_light) const;
 	ankerl::unordered_dense::map<uintptr_t, NativePane> nativePanes;
 	float4 nativePaneDelta{};
 	float4 nativeWeatherDelta{};
@@ -571,6 +604,8 @@ public:
 
 	/** @brief Installs shader setup geometry hooks and the inverse-square light creation and luminance hooks. */
 	virtual void PostPostLoad() override;
+	/** @brief Retire temporary lights even if prepass is suspended. */
+	void Reset() override;
 	/** @brief Invalidate old scene identities on the render thread, including a same-cell save load. */
 	void GameReset() override { areaLightResetPending.store(true, std::memory_order_release); }
 	/** @brief Unlocks the vanilla magic light limit on data load. */
@@ -742,6 +777,10 @@ public:
 		int NativeEmitterBudget = 12;
 		float NativeWindowIntensity = 1.0f;
 		float NativeFireIntensity = 1.0f;
+		bool EnableNativeFixtureShadows = false;
+		float NativeDaylightBlend = 0.0f;
+		float NativeRoomFill = 1.0f;
+		float NativeCandleIntensity = 1.0f;
 		bool HideInteriorGlows = false;
 		bool HideInteriorLowMist = false;
 		bool HideInteriorBeams = false;

@@ -7,7 +7,7 @@
 #include <span>
 #include <string_view>
 
-// Admission is independent of engine shadow scheduling. A native emitter never consumes a shadow slice.
+// Area admission is independent of shadow scheduling. A shadowed fixture leaves the area budget.
 namespace NativePolicy
 {
 	inline constexpr int MaxLights = 32;
