@@ -5,6 +5,7 @@
 #include "LightLimitFix/AreaLightCommon.h"
 #include "LightLimitFix/Common.h"
 #include "LightLimitFix/EffectLightPass.h"
+#include "LightLimitFix/InteriorEffects.h"
 #include "LightLimitFix/LTCLut.h"
 #include "LightLimitFix/LightAttach.h"
 #include "LinearLighting.h"
@@ -49,7 +50,10 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	EnableNativeEmitters,
 	NativeEmitterBudget,
 	NativeWindowIntensity,
-	NativeFireIntensity)
+	NativeFireIntensity,
+	HideInteriorGlows,
+	HideInteriorLowMist,
+	HideInteriorBeams)
 
 static constexpr uint CLUSTER_MAX_LIGHTS = 128;
 
@@ -173,6 +177,12 @@ void LightLimitFix::DrawLTCSettings()
 			ImGui::SliderInt(T(TKEY("native_budget"), "Native Light Budget"), &settings.NativeEmitterBudget, 1, NativePolicy::MaxLights, "%d", ImGuiSliderFlags_AlwaysClamp);
 			ImGui::SliderFloat(T(TKEY("native_windows"), "Window Light"), &settings.NativeWindowIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 			ImGui::SliderFloat(T(TKEY("native_fire"), "Fire and Candlelight"), &settings.NativeFireIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+			ImGui::Checkbox(T(TKEY("hide_interior_glows"), "Hide Interior Glow Orbs"), &settings.HideInteriorGlows);
+			Util::AddTooltip(T(TKEY("hide_interior_glows_tip"), "Hide the white discs placed over candles and lamps. The flame, light and bloom stay visible."));
+			ImGui::Checkbox(T(TKEY("hide_interior_low_mist"), "Hide Low Interior Mist"), &settings.HideInteriorLowMist);
+			Util::AddTooltip(T(TKEY("hide_interior_low_mist_tip"), "Remove flat mist sheets near the floor. Keep distance fog, smoke, water spray and swirls."));
+			ImGui::Checkbox(T(TKEY("hide_interior_beams"), "Hide Painted Light Beams"), &settings.HideInteriorBeams);
+			Util::AddTooltip(T(TKEY("hide_interior_beams_tip"), "Hide the original slow fog beams near windows. Daylight and volumetric lighting still respond to the scene."));
 			NativeEmitterEditor::Draw(*this);
 		}
 	}
@@ -1481,6 +1491,7 @@ void LightLimitFix::ScanActiveCellAreaLights()
 void LightLimitFix::UpdateAreaLights()
 {
 	activeAreaLightCount = 0;
+	interiorEffectsMask = 0;
 
 	if (!areaLights || !areaLightCB)
 		return;
@@ -1532,6 +1543,8 @@ void LightLimitFix::UpdateAreaLights()
 	}
 
 	if (nativeMode) {
+		if (tes->interiorCell)
+			interiorEffectsMask = LLFInteriorEffects::Mask(settings.HideInteriorGlows, settings.HideInteriorLowMist, settings.HideInteriorBeams);
 		UpdateNativeAreaLights(tes->interiorCell != nullptr, maxScanDist, globalIntensity);
 		return;
 	}
@@ -1878,7 +1891,12 @@ void LightLimitFix::Hooks::BSBatchRenderer_RenderPassImmediately<N>::thunk(RE::B
 	if (LLFEffectPass::IsLitParticle(a_technique) && SkipDetachedParticlePass(a_pass, a_technique))
 		return;
 
-	if (globals::features::lightLimitFix.CheckParticleLights(a_pass, a_technique)) {
+	auto& lights = globals::features::lightLimitFix;
+	if (lights.CheckParticleLights(a_pass, a_technique)) {
+		// Particle lights have already been queued. Omit only the decorative draw.
+		if (lights.interiorEffectsMask && a_pass && a_pass->shader &&
+			a_pass->shader->shaderType.get() == RE::BSShader::Type::Effect && lights.HideInteriorEffect(*a_pass))
+			return;
 		if (globals::features::sparseVolumetrics.loaded &&
 			globals::features::sparseVolumetrics.ShouldSuppressEffectPass(a_pass))
 			return;

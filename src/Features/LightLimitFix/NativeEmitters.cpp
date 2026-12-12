@@ -1,4 +1,5 @@
 #include "AreaLightCommon.h"
+#include "InteriorEffects.h"
 #include "NativeOverrideFile.h"
 
 #include "Features/Effects11.h"
@@ -223,9 +224,10 @@ namespace
 		const auto* file = a_form.GetFile();
 		if (!file)
 			return false;
-		const auto name = NormalizeLower(file->GetFilename());
-		return name == "skyrim.esm" || name == "update.esm" || name == "dawnguard.esm" ||
-		       name == "hearthfires.esm" || name == "dragonborn.esm";
+		const auto name = file->GetFilename();
+		using LLFInteriorEffects::PathEquals;
+		return PathEquals(name, "skyrim.esm") || PathEquals(name, "update.esm") || PathEquals(name, "dawnguard.esm") ||
+		       PathEquals(name, "hearthfires.esm") || PathEquals(name, "dragonborn.esm");
 	}
 
 	bool IsStockSunlight(const RE::TESForm* a_region)
@@ -478,6 +480,33 @@ namespace
 			}
 		}
 	}
+}
+
+bool LightLimitFix::HideInteriorEffect(const RE::BSRenderPass& a_pass) const
+{
+	if (!a_pass.geometry || !a_pass.shaderProperty || a_pass.shaderProperty->GetRTTI() != globals::rtti::BSEffectShaderPropertyRTTI.get())
+		return false;
+	auto* property = static_cast<RE::BSEffectShaderProperty*>(a_pass.shaderProperty);
+	auto* material = static_cast<RE::BSEffectShaderMaterial*>(property->GetMaterial());
+	if (!material || material->sourceTexturePath.empty())
+		return false;
+	const auto layer = LLFInteriorEffects::TextureLayer(material->sourceTexturePath);
+	if (!(interiorEffectsMask & layer))
+		return false;
+
+	// Check the current owner on each matching draw. Neither the scene pointer
+	// nor the reference survives a room rebuild or save load.
+	const auto* tes = RE::TES::GetSingleton();
+	auto* ref = a_pass.geometry->GetUserData();
+	if (!tes || !tes->interiorCell || !ref || ref->GetParentCell() != tes->interiorCell)
+		return false;
+	auto* base = ref->GetBaseObject();
+	const auto type = layer == LLFInteriorEffects::Glow ? RE::FormType::Static : RE::FormType::MovableStatic;
+	if (!base || base->GetFormType() != type || ref->IsDynamicForm())
+		return false;
+	const auto* model = base->As<RE::TESModel>();
+	const auto* path = model ? model->GetModel() : nullptr;
+	return path && LLFInteriorEffects::IsStockEffect(layer, base->GetFormID(), path) && IsOfficial(*base) && IsOfficial(*ref);
 }
 
 bool LightLimitFix::TagNativePanes(RE::TESObjectREFR& a_ref, RE::NiAVObject& a_root)

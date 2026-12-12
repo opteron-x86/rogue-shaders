@@ -1,9 +1,42 @@
 // Standalone C++20 test of the light list consumed by a queued effect pass.
 #include "Features/LightLimitFix/EffectLightPass.h"
+#include "Features/LightLimitFix/InteriorEffects.h"
 
 #include <array>
 #include <cassert>
 #include <iostream>
+
+namespace
+{
+	using namespace LLFInteriorEffects;
+	static_assert(Mask(false, false, false) == 0);
+	static_assert(Mask(true, true, false) == (Glow | LowMist));
+	static_assert(Mask(false, false, true) == Beam);
+	static_assert(TextureLayer(R"(Textures\Effects\GlowSoft01.DDS)") == Glow);
+	static_assert(TextureLayer("textures/effects/cloudtilelight.dds") == LowMist);
+	static_assert(TextureLayer("textures/effects/cloudtest.dds") == Beam);
+	static_assert(TextureLayer("textures/effects/smokeparticles01.dds") == None);
+	static_assert(TextureLayer("textures/effects/fxfireanim04loop.dds") == None);
+	static_assert(TextureLayer("textures/mod/glowsoft01.dds") == None);
+
+	constexpr auto roundGlow = R"(Effects\Ambient\FXGlowFillRndLitBrt.nif)";
+	static_assert(IsStockEffect(Glow, 0x2EB11, roundGlow));
+	static_assert(IsStockEffect(Glow, 0x75DD8, "effects/ambient/fxglowflatrndxdim.nif"));
+	static_assert(IsStockEffect(LowMist, 0x7776F, "effects/ambient/fxmistlow01long.nif"));
+	static_assert(IsStockEffect(LowMist, 0x16442, "effects/ambient/fxmistlow02adjust.nif"));
+	static_assert(IsStockEffect(LowMist, 0xAAEDA, "effects/ambient/fxmistlow01long_inverted.nif"));
+	static_assert(IsStockEffect(Beam, 0xA6C3B, "effects/ambient/fxambbeamslowfog00.nif"));
+	static_assert(IsStockEffect(Beam, 0xA6C4E, "effects/ambient/fxambbeamslowfogbig_dim04.nif"));
+	static_assert(IsStockEffect(Beam, 0xAA8F6, "effects/ambient/fxambbeamslowfogbrt01.nif"));
+	static_assert(!IsStockEffect(Glow, 0x12EB11, roundGlow));
+	static_assert(!IsStockEffect(Glow, 0x0102EB11, roundGlow));
+	static_assert(!IsStockEffect(Glow, 0x2EB11, "effects/mod/fxglowfillrndlitbrt.nif"));
+	static_assert(!IsStockEffect(LowMist, 0x2EB11, roundGlow));
+	static_assert(!IsStockEffect(LowMist, 0x7776F, "effects/ambient/fxmistlow01longwet.nif"));
+	static_assert(!IsStockEffect(Beam, 0xA6C3B, "effects/ambient/fxambbeamslowfog01.nif"));
+	static_assert(!IsStockEffect(Beam, 0xA6C4F, "effects/ambient/fxambbeamslowfogbig_dim05.nif"));
+	static_assert(!IsStockEffect(Beam, 0, ""));
+}
 
 namespace
 {
