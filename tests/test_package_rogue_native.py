@@ -22,7 +22,8 @@ class NativePackageTests(unittest.TestCase):
         self.root = Path(work.name)
         self.plugin = self.root / "CommunityShaders.dll"
         markers = (b"Community Shaders", b"SKSEPlugin_Load", b"SKSEPlugin_Version", b"Rogue Native",
-                   b"NativeWindowIntensity", b"EnableInteriorCache")
+                   b"NativeWindowIntensity", b"EnableInteriorCache", b"Rogue Native - Darker Interiors",
+                   b"HideInteriorGlows", b"HideInteriorLowMist", b"HideInteriorBeams")
         self.plugin.write_bytes(fsr._build_synthetic_x64_dll(signed=False) + b"\0".join(markers))
 
     def sdk(self):
@@ -43,6 +44,7 @@ class NativePackageTests(unittest.TestCase):
             self.assertNotIn(f"Shaders/Features/{feature}.ini", files)
         for prefix, source in (
             (release.PACK, release.ROOT / "package" / release.PACK),
+            (release.PACK + " - Darker Interiors", release.ROOT / "package" / (release.PACK + " - Darker Interiors")),
             (f"{release.PLUGIN}/AreaLights", release.ROOT / "features/Light Limit Fix/AreaLights"),
         ):
             actual = {n for n in files if n.startswith(prefix + "/")}
@@ -95,12 +97,14 @@ class NativePackageTests(unittest.TestCase):
     def test_required_files_and_contents(self):
         files = release.inventory(self.plugin, None)
         for name in ("Shaders/Features/SceneManager.ini", f"{release.PACK}/Baseline/VolumetricLighting.json",
+                     f"{release.PACK} - Darker Interiors/Baseline/LightLimitFix.json",
                      f"{release.PLUGIN}/AreaLights/rogue-rooms.json", f"{release.FFX}/license.md"):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "Missing"):
                 release.validate_files({k: v for k, v in files.items() if k != name})
         invalid = self.root / "invalid.json"
         for name, value in (
             (f"{release.PACK}/Rogue Native.json", {"requiredFeatures": [], "backends": None}),
+            (f"{release.PACK} - Darker Interiors/Weather/Families.json", {"families": {}}),
             (f"{release.PACK}/Weather/Families.json", {"families": {}}),
             (f"{release.PACK}/Locations/Rooms.json", {"profiles": []}),
             (f"{release.PACK}/InteriorOnly/Rogue Native_LinearLighting.json", {"_feature": "Other"}),
@@ -132,6 +136,7 @@ class NativePackageTests(unittest.TestCase):
     def test_reject_invalid_and_development_plugins(self):
         valid = self.plugin.read_bytes()
         for image in (b"not a DLL", fsr._build_synthetic_x64_dll(), valid.replace(b"Rogue Native", b"legacy"),
+                      valid.replace(b"HideInteriorLowMist", b"legacy"), valid.replace(b"Darker Interiors", b"legacy"),
                       valid + b"\\home\\author\\deps\\CommonLibSSE-NG\\include\\RE\\A.h\0",
                       valid + b"C:\\Users\\Author\\project\\bin\\CommunityShaders.pdb\0",
                       valid + b"Ws2_32.DLL",

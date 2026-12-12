@@ -8,29 +8,33 @@ endif()
 
 set(root "${CMAKE_CURRENT_LIST_DIR}/..")
 set(plugin "SKSE/Plugins/CommunityShaders")
-set(preset "${plugin}/Presets/Rogue Native")
 set(catalogs "features/Light Limit Fix/AreaLights")
 
-file(GLOB_RECURSE expected RELATIVE "${root}/package" "${root}/package/${preset}/*")
 file(GLOB_RECURSE lights RELATIVE "${root}/${catalogs}" "${root}/${catalogs}/*")
 list(TRANSFORM lights PREPEND "${plugin}/AreaLights/")
-list(APPEND expected ${lights})
+set(expected ${lights})
 # A missing source directory must not turn into an empty, passing comparison.
 set(required_files
-    "${preset}/Rogue Native.json"
-    "${preset}/Weather/Families.json"
-    "${preset}/Locations/Rooms.json"
     "${plugin}/AreaLights/defaults.json"
     "${plugin}/AreaLights/native.json"
     "${plugin}/AreaLights/rogue-rooms.json"
 )
-foreach(feature IN ITEMS CloudShadows ExponentialHeightFog ImageBasedLighting LightLimitFix LinearLighting
-    PhysicalSky PostProcessing ProceduralSun RadianceCascadesGI ScreenSpaceGI SkySync Skylighting
-    Upscaling VolumetricLighting WetnessEffects)
-    list(APPEND required_files "${preset}/Baseline/${feature}.json")
-endforeach()
-foreach(feature IN ITEMS LinearLighting PostProcessing RadianceCascadesGI)
-    list(APPEND required_files "${preset}/InteriorOnly/Rogue Native_${feature}.json")
+set(native_paths "AreaLights/" "${plugin}/AreaLights/")
+foreach(title IN ITEMS "Rogue Native" "Rogue Native - Darker Interiors")
+    set(preset "${plugin}/Presets/${title}")
+    list(APPEND native_paths "${preset}/")
+    file(GLOB_RECURSE pack_files RELATIVE "${root}/package" "${root}/package/${preset}/*")
+    list(APPEND expected ${pack_files})
+    list(APPEND required_files "${preset}/${title}.json" "${preset}/cover.png"
+        "${preset}/Weather/Families.json" "${preset}/Locations/Rooms.json")
+    foreach(feature IN ITEMS CloudShadows ExponentialHeightFog ImageBasedLighting LightLimitFix LinearLighting
+        PhysicalSky PostProcessing ProceduralSun RadianceCascadesGI ScreenSpaceGI SkySync Skylighting
+        Upscaling VolumetricLighting WetnessEffects)
+        list(APPEND required_files "${preset}/Baseline/${feature}.json")
+    endforeach()
+    foreach(feature IN ITEMS LinearLighting PostProcessing RadianceCascadesGI)
+        list(APPEND required_files "${preset}/InteriorOnly/${title}_${feature}.json")
+    endforeach()
 endforeach()
 foreach(required IN LISTS required_files)
     if(NOT required IN_LIST expected)
@@ -51,7 +55,8 @@ list(FILTER entries EXCLUDE REGEX "/$")
 # Fold only for selecting the archive subtree. Compare the original spellings
 # so a second, differently cased member fails on case-insensitive installations.
 set(native_entries)
-string(TOLOWER "^(AreaLights/|${preset}/|${plugin}/AreaLights/)" native_paths)
+list(JOIN native_paths "|" alternatives)
+string(TOLOWER "^(${alternatives})" native_paths)
 foreach(entry IN LISTS entries)
     string(TOLOWER "${entry}" folded)
     if(folded MATCHES "${native_paths}")

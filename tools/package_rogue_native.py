@@ -26,14 +26,17 @@ else:
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = "SKSE/Plugins/CommunityShaders"
-PACK = f"{PLUGIN}/Presets/Rogue Native"
+PACK_NAMES = ("Rogue Native", "Rogue Native - Darker Interiors")
+PACKS = {f"{PLUGIN}/Presets/{name}": name for name in PACK_NAMES}
+PACK = f"{PLUGIN}/Presets/{PACK_NAMES[0]}"
 FFX = "Shaders/Upscaling/FidelityFX"
 SDK_FILES = (*fsr.REQUIRED_DLLS, fsr.OPTIONAL_FRAMEGEN_DLL)
 BUNDLED_FFX = (fsr.REQUIRED_DLLS[0], fsr.OPTIONAL_FRAMEGEN_DLL)
 STREAMLINE = ("nvngx_dlss.dll", "sl.common.dll", "sl.dlss.dll", "sl.interposer.dll", "sl.pcl.dll", "sl.reflex.dll")
 VENDOR_DLLS = {f"{FFX}/{n}" for n in BUNDLED_FFX} | {f"Shaders/Upscaling/Streamline/{n}" for n in STREAMLINE}
 RUNTIME = {p.casefold(): p for p in ("Interface", "Shaders", "SKSE", "meshes", "ParticleLights", "Textures")}
-PRESETS = {"default physical sky", "default post processing", "modern filmic", "pi-cho filmic", "rogue native"}
+PRESETS = {"default physical sky", "default post processing", "modern filmic", "pi-cho filmic",
+           *(name.casefold() for name in PACK_NAMES)}
 DOCS = ("rogue-native.md", "native-lighting.md", "native-rcgi.md", "native-post-processing.md",
         "texture-streaming-compatibility.md")
 NOTICES = {
@@ -65,7 +68,9 @@ def verify_plugin(dll: Path) -> None:
 def verify_plugin_payload(image: bytes, name: str) -> None:
     fsr.verify_x64_pe_dll(image, name, require_signature=False)
     if not all(marker in image for marker in (b"Community Shaders", b"SKSEPlugin_Load", b"SKSEPlugin_Version",
-                                              b"Rogue Native", b"NativeWindowIntensity", b"EnableInteriorCache")):
+                                              b"NativeWindowIntensity", b"EnableInteriorCache", b"HideInteriorGlows",
+                                              b"HideInteriorLowMist", b"HideInteriorBeams",
+                                              *(n.encode("ascii") for n in PACK_NAMES))):
         raise ValueError("Expected a Community Shaders SKSE plugin with Rogue Native support")
     if b"LoopbackServer: listening" in image or b"ws2_32.dll" in image.lower():
         raise ValueError("Build a release DLL with the loopback server disabled")
@@ -179,20 +184,33 @@ def validate_files(files: Files) -> None:
     required += [f"Interface/CommunityShaders/Icons/glyphs/{n}" for n in (
         "fa-solid-900.ttf", "game-icons.ttf", "tabler-icons.ttf",
         "Font-Awesome-LICENSE.txt", "Game-Icons-LICENSE.txt", "Tabler-Icons-LICENSE.txt")]
-    required += [f"{PACK}/{n}" for n in ("Rogue Native.json", "Locations/Rooms.json", "Weather/Families.json")]
     required += [f"{PLUGIN}/AreaLights/{n}.json" for n in ("defaults", "native", "rogue-rooms")]
     baselines = (*NATIVE_FEATURES, "ScreenSpaceGI", "Upscaling", "ExponentialHeightFog", "ImageBasedLighting",
                  "PhysicalSky", "ProceduralSun")
-    required += [f"{PACK}/Baseline/{n}.json" for n in baselines if n != "SceneManager"]
-    required += [f"{PACK}/InteriorOnly/Rogue Native_{n}.json" for n in ("LinearLighting", "PostProcessing", "RadianceCascadesGI")]
+    for pack, title in PACKS.items():
+        required += [f"{pack}/{n}" for n in (f"{title}.json", "Locations/Rooms.json", "Weather/Families.json", "cover.png")]
+        required += [f"{pack}/Baseline/{n}.json" for n in baselines if n != "SceneManager"]
+        required += [f"{pack}/InteriorOnly/{title}_{n}.json" for n in ("LinearLighting", "PostProcessing", "RadianceCascadesGI")]
     for name in required:
         if name not in files:
             raise ValueError(f"Missing native asset {name}")
-    manifest = read_object(files[f"{PACK}/Rogue Native.json"])
+    for pack, title in PACKS.items():
+        validate_pack(files, pack, title)
+    for name, path in files.items():
+        if name.startswith(f"{PLUGIN}/AreaLights/"):
+            catalog = read_object(path)
+            rules = catalog.get("emitters")
+            if (not isinstance(rules, list) or not rules or not all(isinstance(r, dict) and r.get("id") for r in rules)
+                    or (not name.endswith("/defaults.json") and catalog.get("native") is not True)):
+                raise ValueError(f"Invalid emitter catalog {name}")
+
+
+def validate_pack(files: Files, pack: str, title: str) -> None:
+    manifest = read_object(files[f"{pack}/{title}.json"])
     features = manifest.get("requiredFeatures")
     boot = manifest.get("disableAtBoot")
     backends = manifest.get("backends")
-    if (not isinstance(features, list) or not all(isinstance(f, str) for f in features)
+    if (manifest.get("name") != title or not isinstance(features, list) or not all(isinstance(f, str) for f in features)
             or not set(NATIVE_FEATURES).issubset(features) or len(set(features)) != len(features)
             or not isinstance(boot, dict) or boot.get("Effects11") is not True
             or not isinstance(backends, dict) or backends.get("effects11") is not False or manifest.get("requiredPlugins")):
@@ -201,19 +219,13 @@ def validate_files(files: Files) -> None:
         if boot.get(feature) is not False or f"Shaders/Features/{feature}.ini" not in files:
             raise ValueError(f"Missing or disabled required feature {feature}")
     for name, path in files.items():
-        if name.startswith(f"{PACK}/") and name.endswith(".json"):
+        if name.startswith(f"{pack}/") and name.endswith(".json"):
             data = read_object(path)
-            if "/InteriorOnly/" in name and name != f"{PACK}/InteriorOnly/Rogue Native_{data.get('_feature')}.json":
+            if "/InteriorOnly/" in name and name != f"{pack}/InteriorOnly/{title}_{data.get('_feature')}.json":
                 raise ValueError(f"Incorrect interior feature key in {name}")
             for suffix, key in (("Locations/Rooms.json", "profiles"), ("Weather/Families.json", "families")):
                 if name.endswith(suffix) and (not isinstance(data.get(key), dict) or not data[key]):
                     raise ValueError(f"No {key} in {name}")
-        elif name.startswith(f"{PLUGIN}/AreaLights/"):
-            catalog = read_object(path)
-            rules = catalog.get("emitters")
-            if (not isinstance(rules, list) or not rules or not all(isinstance(r, dict) and r.get("id") for r in rules)
-                    or (not name.endswith("/defaults.json") and catalog.get("native") is not True)):
-                raise ValueError(f"Invalid emitter catalog {name}")
 
 
 def install_guide(source: Path) -> bytes:
