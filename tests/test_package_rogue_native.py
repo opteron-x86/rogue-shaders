@@ -23,7 +23,8 @@ class NativePackageTests(unittest.TestCase):
         self.plugin = self.root / "CommunityShaders.dll"
         markers = (b"Community Shaders", b"SKSEPlugin_Load", b"SKSEPlugin_Version", b"Rogue Native",
                    b"NativeWindowIntensity", b"EnableInteriorCache", b"Rogue Native - D", b"Darker Interiors",
-                   b"HideInteriorGlows", b"HideInteriorLowMist", b"HideInteriorBeams")
+                   b"HideInteriorGlows", b"HideInteriorLowMist", b"HideInteriorBeams",
+                   b"EnableNativeFixtureShadows", b"NativeDaylightBlend", b"NativeCandleIntensity", b"NativeRoomFill")
         self.plugin.write_bytes(fsr._build_synthetic_x64_dll(signed=False) + b"\0".join(markers))
 
     def sdk(self):
@@ -59,6 +60,16 @@ class NativePackageTests(unittest.TestCase):
             self.assertEqual(files[f"{release.PLUGIN}/Licenses/{notice}"], release.ROOT / source)
         self.assertNotIn(f"{release.FFX}/{fsr.MANIFEST_NAME}", files)
         self.assertNotIn(f"{release.FFX}/{fsr.REQUIRED_DLLS[1]}", files)
+
+    def test_placed_light_rules_are_specific(self):
+        rule = {"base": "0xB9BE7~Skyrim.esm", "cell": "0x165A3~Skyrim.esm", "role": "candle",
+                "match_refs": ["0xDCD45~Skyrim.esm"]}
+        release.validate_placed_lights([rule])
+        for groups in (None, [], [None], [rule, rule], [dict(rule, role="all")],
+                       [dict(rule, match_refs=[])], [dict(rule, match_refs=["*"])],
+                       [dict(rule, base=None)], [dict(rule, cell="0x165A3~Unknown.esp")]):
+            with self.subTest(groups=groups), self.assertRaises(ValueError):
+                release.validate_placed_lights(groups)
 
     def test_installed_guide_links_resolve(self):
         files = release.inventory(self.plugin, None)
@@ -142,6 +153,8 @@ class NativePackageTests(unittest.TestCase):
         valid = self.plugin.read_bytes()
         for image in (b"not a DLL", fsr._build_synthetic_x64_dll(), valid.replace(b"Rogue Native", b"legacy"),
                       valid.replace(b"HideInteriorLowMist", b"legacy"), valid.replace(b"HideInteriorBeams", b"legacy"),
+                      valid.replace(b"NativeRoomFill", b"legacy"), valid.replace(b"NativeCandleIntensity", b"legacy"),
+                      valid.replace(b"EnableNativeFixtureShadows", b"legacy"), valid.replace(b"NativeDaylightBlend", b"legacy"),
                       valid + b"\\home\\author\\deps\\CommonLibSSE-NG\\include\\RE\\A.h\0",
                       valid + b"C:\\Users\\Author\\project\\bin\\CommunityShaders.pdb\0",
                       valid + b"Ws2_32.DLL",

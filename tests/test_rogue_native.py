@@ -56,6 +56,23 @@ class RogueNativeTests(unittest.TestCase):
             self.assertLessEqual(entry["minimum"], value, raw)
             self.assertGreaterEqual(entry["maximum"], value, raw)
 
+    def test_reviewed_placed_lights(self):
+        path = ROOT / "features/Light Limit Fix/AreaLights/rogue-rooms.json"
+        groups = json.loads(path.read_text(encoding="utf-8"))["placed_lights"]
+        by_ref = {ref: (g["cell"], g["base"], g["role"]) for g in groups for ref in g["match_refs"]}
+        self.assertEqual(len(by_ref), sum(len(g["match_refs"]) for g in groups))
+        for cell, count in (("165A3", 25), ("16A04", 44), ("16789", 6)):
+            self.assertEqual(sum(c == f"0x{cell}~Skyrim.esm" for c, _, _ in by_ref.values()), count)
+        for ref, room, base, source in (
+            ("DCB9F", "165A3", "7BA11", "daylight"), ("DCBB3", "165A3", "7BA11", "daylight"),
+            ("DCB9B", "165A3", "7BA11", "daylight"), ("DCDCE", "165A3", "B9BE7", "unlit"),
+            ("DCD45", "165A3", "B9BE7", "candle"), ("1620A", "16A04", "3611F", "candle"),
+            ("16139", "16A04", "CE016", "sky_fill"), ("CBA83", "16789", "CB92C", "candle"),
+            ("CBA85", "16789", "10F52E", "daylight"),
+        ):
+            self.assertEqual(by_ref[f"0x{ref}~Skyrim.esm"], (f"0x{room}~Skyrim.esm", f"0x{base}~Skyrim.esm", source))
+        self.assertNotIn("0xCBA82~Skyrim.esm", by_ref)  # Hearth uses the same base as the horn stand.
+
     def test_weather_uses_allowed_controls(self):
         data = read("Weather/Families.json")
         self.assertEqual(data["requires"], ["Skyrim.esm"])
@@ -117,6 +134,10 @@ class RogueNativeTests(unittest.TestCase):
                 original, alternate = (read(root / folder / name) for root in (PACK, DARK))
                 if name == "LightLimitFix.json":
                     self.assertTrue(original["HideInteriorGlows"] and original["HideInteriorLowMist"])
+                    self.assertTrue(original["EnableNativeFixtureShadows"])
+                    self.assertEqual(original["NativeDaylightBlend"], 1.0)
+                    for key in ("NativeCandleIntensity", "NativeRoomFill"):
+                        self.assertTrue(0 < alternate.pop(key) < original.pop(key) <= 1, key)
                     self.assertFalse(original.pop("HideInteriorBeams"))
                     self.assertTrue(alternate.pop("HideInteriorBeams"))
                 self.assertEqual(original, alternate, name)

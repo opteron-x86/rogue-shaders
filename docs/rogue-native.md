@@ -25,6 +25,8 @@ Open **End → Presets** and apply one of the two packs. Each contains the same 
 
 Both packs hide the original white glow discs and low mist sheets in interiors. To bring a layer back, open **Lighting → Light Limit Fix → Hybrid LTC Area Lights → Rogue Native Lighting** and clear its **Hide** checkbox. See [placed interior effects](native-lighting.md#placed-interior-effects) for coverage. A saved personal setting can override either preset.
 
+Both packs also match selected daylight sources to the sky, reduce artificial fill and shorten the reach of candlelight. Darker Interiors uses less fill and more localized candles. Try the entrance of Dragonsreach at midnight, then at noon. Up to six stair braziers can cast local shadows. See [interior lights at night](native-lighting.md#interior-lights-at-night) for the settings and limits.
+
 ## How the look changes
 
 - **Outside** — 61 original weather records are grouped into 11 families. The exterior settings blend through time and weather changes. Sun, ambient color, cloud shadows, sky radiance, fog and camera controls work together. Skyrim still chooses the next weather, precipitation and storms. An unrecognized weather has no authored family treatment.

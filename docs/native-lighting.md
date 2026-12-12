@@ -8,7 +8,7 @@ Choose **Rogue Native** to light supported fixtures directly from the game. The 
 
 The [fixture catalog](../features/Light%20Limit%20Fix/AreaLights/native.json) targets lit meshes. For example, an imperial brazier bowl is just a bowl. The placed fire effect inside it produces light. Cold embers, empty lanterns, unlit sconces, disabled references and invisible roots are excluded. The selection uses the model paths and measured flame or candle attachment locations from the original game. The [window catalog](../features/Light%20Limit%20Fix/AreaLights/rogue-rooms.json) uses the placement and dimensions of glass within each supported wall or roof.
 
-Game bulbs continue to affect actors, stealth and shadows. Native emitters supply additional visual lighting through deferred shading. They never create game references, replace a bulb, or claim a shadow map. A nearby active placed bulb reduces the supplemental fixture's contribution to zero at its center. This test uses placed references so that turning the camera away from an engine light does not brighten its fixture.
+Skyrim keeps its light references and stealth calculations. RS adjusts selected lights as it prepares the rendering data and adds area lights for supported meshes. A nearby placed bulb reduces the supplemental fixture's contribution to zero at its center. Using placed references keeps the match stable when a bulb leaves the camera view. Area lights use no shadow slots. The six stair braziers in Dragonsreach can also use temporary shadow lights.
 
 A receiver in a neighboring room is clipped against the emitter's oriented room bounds. Looking through a doorway still reveals the lit surface beyond. In interiors without usable bounds, window reach is capped at 384 units and other fixtures at 256.
 
@@ -17,6 +17,27 @@ When an interior has no room markers, each light can cast a soft shadow behind *
 This approximation cannot account for every wall, actor or prop. It uses the loaded reference transform and the original mesh bounds. Door and window openings, stairs and railings are excluded. The base and placement records must come from the official masters. Replacements that retain the same model name and records but change the shape can still cast the original panel shadow. With more than 256 matching panels in a scan, the renderer skips panel shadows for that scan. Authored room bounds continue to take precedence.
 
 When the visible set exceeds the budget, apparent size, distance, intensity and author priority determine which lights contribute. An active fixture has a 20% score advantage. Up to a third of the budget stays available for other visible rooms, and the busiest room can take unused slots. A displaced light fades out before its replacement fades in. Flame flicker does not influence selection.
+
+## Interior lights at night
+
+Open **Lighting → Light Limit Fix → Hybrid LTC Area Lights → Rogue Native Lighting**. Both native presets use the same exterior settings.
+
+| Control | Rogue Native | Darker Interiors | What to check |
+| --- | ---: | ---: | --- |
+| Match Placed Daylight to Sky | 1.00 | 1.00 | In Dragonsreach, compare the carpet by the doors at noon and midnight. |
+| Artificial Room Fill | 0.48 | 0.25 | Look at the empty desk outside the kitchen and the walls between windows in the Blue Palace. |
+| Interior Candlelight | 0.55 | 0.35 | In the Blue Palace upstairs hall, watch the pool on the wall shrink around the candles. |
+| Brazier Shadows | On | On | From the top of the Dragonsreach stairs, look for the shadows of the iron baskets on the steps. |
+
+**Match Placed Daylight to Sky** gives constant overhead lights the color and intensity of the current sky. A window that already responds to weather gets an upper limit. Light below the limit keeps its original color and intensity. Zero restores the original placed daylight. **Artificial Room Fill** controls separate bounce lights. The unlit desk beside the kitchen uses the square of this setting.
+
+**Interior Candlelight** scales light from candle meshes. For matching placed candle lights, RS squares the setting for intensity and shortens their reach toward 136 game units. A smaller light keeps its radius. The setting leaves hearths, torches and the visible flames alone. Room profiles can also adjust **Fire and Candlelight**.
+
+The [room catalog](../features/Light%20Limit%20Fix/AreaLights/rogue-rooms.json) identifies 25 placed lights in Dragonsreach, 44 in the Blue Palace and six in Candlehearth Hall. For other placements in mapped rooms, RS requires an eligible original light and a matching fixture within 152 units for candles or 256 for windows. Known room boundaries must agree. Author-controlled emittance, disabled, carried, conditional and inverse-square lights are excluded from this general adjustment. A mod that replaces a room, reference or light record can prevent a match.
+
+**Brazier Shadows** requires local shadows and the matching lit fires and bowls. RS reserves four cache slots for other lights and uses up to six more for the braziers. When a fixture has a shadow map, that light takes over from its area light. Without a map the mesh stays eligible for the normal area budget. Flicker changes intensity while the shadow projection stays fixed. RS discards the temporary lights when you leave or disable the feature. No new references are written to a save.
+
+Check **Light Limit Fix → Debug** for recognized lights and braziers currently casting shadows. Counts depend on the camera, loaded geometry and available cache slots. To compare the original placed lights, set the daylight control to zero, fill and candlelight to one, and clear **Brazier Shadows**. You can keep the other native lighting and post-processing settings.
 
 ## Placed interior effects
 
@@ -75,6 +96,38 @@ Place JSON under `Data/SKSE/Plugins/CommunityShaders/AreaLights`. The fallback d
 - Dimensions and local offsets use game units, rotated and scaled with the mesh. A tube uses `axis_u` for its length and a separate `tube_radius`. For disks and quads, supply two perpendicular axes.
 - Choose `fire`, `candle`, `window` or another name for `group`. Matching groups can merge when their centers are closer than the larger `merge_radius`. Exact reference rules win, followed by priority, then the lowest reference ID. Separate known rooms never merge.
 - Use **Light Limit Fix → Debug → Reload Area Light Catalog** to refresh rule files. The debug section counts candidates, nearby bulbs, room bounds, duplicate matches and linked pane shapes.
+
+### Adjusting an existing light
+
+Use `placed_lights` to tune a light that already exists in an interior. Keep the standard catalogs installed. This example names a hypothetical overhead light in a modded hall.
+
+```json
+{
+  "native": true,
+  "placed_lights": [
+    {
+      "cell": "0x801~MyHall.esp",
+      "base": "0x7BA11~Skyrim.esm",
+      "role": "daylight",
+      "match_refs": ["0x814~MyHall.esp"]
+    }
+  ]
+}
+```
+
+Use the cell, light form (`LIGH`) and one or more exact placements (`REFR`). Each key uses its originating plugin and local ID. The first matching reference in the cell takes precedence. RS checks the base again before rendering. An empty list never matches every instance. The built-in rules cover original lights in mapped stock rooms. Mod authors can target lights added by their own plugins. RS skips a mod placement if a later plugin overrides it.
+
+| Role | Result |
+| --- | --- |
+| `daylight` | A constant light follows outdoor light color and intensity. |
+| `window` | Cap excessive brightness while preserving dimmer authored light. |
+| `sky_fill` | Apply the window cap and Artificial Room Fill. |
+| `fill` | Scale artificial bounce by Artificial Room Fill. |
+| `unlit` | Square the fill multiplier where no visible source exists. |
+| `candle` | Reduce intensity and reach with Interior Candlelight. |
+| `preserve` | Leave the placed light unchanged and skip nearby fixture matching. |
+
+Use `preserve` for individual exceptions. For example, Candlehearth's hearth and the horn stand at the bar share a light form. Only the stand should follow the candle setting. Reload the area light catalog after editing.
 
 ## Per-reference adjustments
 

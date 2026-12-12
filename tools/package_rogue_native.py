@@ -71,7 +71,9 @@ def verify_plugin_payload(image: bytes, name: str) -> None:
     # longer preset name across constants. Validate both IDs in validate_pack.
     if not all(marker in image for marker in (b"Community Shaders", b"SKSEPlugin_Load", b"SKSEPlugin_Version",
                                               b"NativeWindowIntensity", b"EnableInteriorCache", b"HideInteriorGlows",
-                                              b"HideInteriorLowMist", b"HideInteriorBeams", b"Rogue Native")):
+                                              b"HideInteriorLowMist", b"HideInteriorBeams", b"Rogue Native",
+                                              b"EnableNativeFixtureShadows", b"NativeDaylightBlend",
+                                              b"NativeCandleIntensity", b"NativeRoomFill")):
         raise ValueError("Expected a Community Shaders SKSE plugin with Rogue Native support")
     if b"LoopbackServer: listening" in image or b"ws2_32.dll" in image.lower():
         raise ValueError("Build a release DLL with the loopback server disabled")
@@ -204,6 +206,29 @@ def validate_files(files: Files) -> None:
             if (not isinstance(rules, list) or not rules or not all(isinstance(r, dict) and r.get("id") for r in rules)
                     or (not name.endswith("/defaults.json") and catalog.get("native") is not True)):
                 raise ValueError(f"Invalid emitter catalog {name}")
+            if name.endswith("/rogue-rooms.json"):
+                validate_placed_lights(catalog.get("placed_lights"))
+
+
+def validate_placed_lights(groups: object) -> None:
+    """The standalone room catalog targets stock records only."""
+    if not isinstance(groups, list) or not groups:
+        raise ValueError("Missing placed light groups")
+    seen = set()
+    roles = ("daylight", "window", "sky_fill", "fill", "unlit", "candle", "preserve")
+    for group in groups:
+        if not isinstance(group, dict) or group.get("role") not in roles:
+            raise ValueError("Unknown placed light role")
+        refs = group.get("match_refs")
+        if not isinstance(refs, list) or not refs:
+            raise ValueError("Missing placed light references")
+        for key in (group.get("cell"), group.get("base"), *refs):
+            if not isinstance(key, str) or not re.fullmatch(r"0x[1-9A-F][0-9A-F]{0,5}~Skyrim\.esm", key):
+                raise ValueError(f"Invalid stock light key {key!r}")
+        for ref in refs:
+            if ref in seen:
+                raise ValueError(f"Duplicate placed light {ref}")
+            seen.add(ref)
 
 
 def validate_pack(files: Files, pack: str, title: str) -> None:
