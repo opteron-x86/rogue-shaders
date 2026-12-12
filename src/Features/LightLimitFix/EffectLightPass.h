@@ -10,11 +10,11 @@ namespace LLFEffectPass
 	inline constexpr std::uint32_t Membrane = 1u << 15;
 	inline constexpr std::uint32_t Lighting = 1u << 16;
 
-	/** @brief Decode the incoming batch technique before SetupGeometry sets the current descriptor. */
-	constexpr bool IsLitParticle(std::uint32_t a_technique)
+	/** @brief Lit geometry and particles share the same point light upload. */
+	constexpr bool UsesEffectLights(std::uint32_t a_technique)
 	{
 		const auto descriptor = a_technique - EffectStart;
-		return descriptor < (1u << 27) && (descriptor & (Particles | Membrane | Lighting)) == (Particles | Lighting);
+		return descriptor < (1u << 27) && (descriptor & (Membrane | Lighting)) == Lighting;
 	}
 
 	/** @brief Effect.hlsl packs one directional light and four point lights. Match EffectGeometryUpload's slot bounds. */

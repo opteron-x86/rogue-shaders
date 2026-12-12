@@ -625,7 +625,7 @@ void LightLimitFix::Prepass()
 
 bool LightLimitFix::IsValidLight(RE::BSLight* a_light)
 {
-	return a_light && !a_light->light->GetFlags().any(RE::NiAVObject::Flag::kHidden);
+	return a_light && a_light->light && !a_light->light->GetFlags().any(RE::NiAVObject::Flag::kHidden);
 }
 
 bool LightLimitFix::IsGlobalLight(RE::BSLight* a_light)
@@ -1865,12 +1865,11 @@ namespace
 	static_assert(LLFEffectPass::Membrane == static_cast<uint32_t>(EffectFlags::Membrane));
 	static_assert(LLFEffectPass::Lighting == static_cast<uint32_t>(EffectFlags::Lighting));
 
-	// A queued particle pass can outlive a scene light during cell changes. The game's
+	// A queued effect pass can outlive a scene light during cell changes. The game's
 	// BSEffectShader reads NiLight::fade before our upload hook. Drop only this draw.
-	[[msvc::noinline]] bool SkipDetachedParticlePass(const RE::BSRenderPass* a_pass, uint32_t a_technique)
+	[[msvc::noinline]] bool SkipDetachedEffectPass(const RE::BSRenderPass* a_pass, uint32_t a_technique)
 	{
-		if (!a_pass || !a_pass->shader || a_pass->shader->shaderType.get() != RE::BSShader::Type::Effect ||
-			!a_pass->shaderProperty || !a_pass->shaderProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kEffectLighting))
+		if (!a_pass || !a_pass->shader || a_pass->shader->shaderType.get() != RE::BSShader::Type::Effect)
 			return false;
 		const int slot = LLFEffectPass::DetachedLightSlot(a_pass->sceneLights, a_pass->numLights);
 		if (slot < 0)
@@ -1879,7 +1878,7 @@ namespace
 		static std::atomic_uint32_t skipped{ 0 };
 		const auto total = skipped.fetch_add(1, std::memory_order_relaxed) + 1;
 		if (std::has_single_bit(total))
-			logger::warn("[LLF] Skipped lit particle pass with detached NiLight (technique 0x{:08X}, slot {}, light count {}, total {})",
+			logger::warn("[LLF] Skipped lit effect pass with detached NiLight (technique 0x{:08X}, slot {}, light count {}, total {})",
 				a_technique, slot, a_pass->numLights, total);
 		return true;
 	}
@@ -1888,7 +1887,7 @@ namespace
 template <int N>
 void LightLimitFix::Hooks::BSBatchRenderer_RenderPassImmediately<N>::thunk(RE::BSRenderPass* a_pass, uint32_t a_technique, bool a_alphaTest, uint32_t a_renderFlags)
 {
-	if (LLFEffectPass::IsLitParticle(a_technique) && SkipDetachedParticlePass(a_pass, a_technique))
+	if (LLFEffectPass::UsesEffectLights(a_technique) && SkipDetachedEffectPass(a_pass, a_technique))
 		return;
 
 	auto& lights = globals::features::lightLimitFix;

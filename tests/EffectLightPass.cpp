@@ -44,14 +44,20 @@ namespace
 
 	// The Riverwood mill mist pass from the transition crash.
 	constexpr auto mist = 0x400510F3u;
-	static_assert(IsLitParticle(mist));
-	static_assert(IsLitParticle(EffectStart + Lighting + Particles));
-	static_assert(!IsLitParticle(mist - Lighting));
-	static_assert(!IsLitParticle(mist - Particles));
-	static_assert(!IsLitParticle(mist + Membrane));
-	static_assert(!IsLitParticle(mist - EffectStart));  // Utility.
-	static_assert(!IsLitParticle(mist + 0x08000001u));  // Lighting shader.
-	static_assert(!IsLitParticle(0));
+	// SmallCookingPot "jet04" is a lit triangle mesh in Candlehearth Hall.
+	constexpr auto jet = 0x401D017Fu;
+	static_assert(((jet - EffectStart) & Particles) == 0u);
+	static_assert(UsesEffectLights(jet));
+	static_assert(UsesEffectLights(mist));
+	static_assert(UsesEffectLights(EffectStart + Lighting + Particles));
+	static_assert(!UsesEffectLights(mist - Lighting));
+	static_assert(UsesEffectLights(mist - Particles));
+	static_assert(!UsesEffectLights(mist + Membrane));
+	static_assert(!UsesEffectLights(jet + Membrane));
+	static_assert(!UsesEffectLights(jet - Lighting));
+	static_assert(!UsesEffectLights(mist - EffectStart));  // Utility.
+	static_assert(!UsesEffectLights(mist + 0x08000001u));  // Lighting shader.
+	static_assert(!UsesEffectLights(0));
 
 	struct Light
 	{
@@ -93,5 +99,5 @@ int main()
 			assert(before == lights);
 		}
 	}
-	std::cout << "Lit particle technique and 186624 scene-light layouts passed\n";
+	std::cout << "Lit mesh and particle techniques and 186624 scene-light layouts passed\n";
 }
