@@ -61,6 +61,23 @@ class NativePackageTests(unittest.TestCase):
         self.assertNotIn(f"{release.FFX}/{fsr.MANIFEST_NAME}", files)
         self.assertNotIn(f"{release.FFX}/{fsr.REQUIRED_DLLS[1]}", files)
 
+    def test_opt_in_hearths(self):
+        with self.assertRaisesRegex(ValueError, "hearth replacement"):
+            release.inventory(self.plugin, None, include_hearths=True)
+        with self.plugin.open("ab") as stream:
+            stream.write(b"\0ReplaceHearths\0")
+        self.assertNotIn("Shaders/Features/SparseVolumetrics.ini", release.inventory(self.plugin, None))
+        files = release.inventory(self.plugin, None, include_hearths=True)
+        self.assertNotIn("Shaders/Features/Effects11.ini", files)
+        for pack in release.PACKS:
+            config = release.read_object(files[f"{pack}/Baseline/SparseVolumetrics.json"])
+            self.assertTrue(config["Enabled"] and config["ReplaceHearths"] and config["HearthSmoke"])
+            self.assertFalse(config["EnableDynamicSpells"])
+            self.assertEqual(config["SpriteReplacementMode"], 0)
+        del files["Shaders/SparseVolumetrics/SmokeBoundsCS.hlsl"]
+        with self.assertRaisesRegex(ValueError, "SmokeBoundsCS"):
+            release.validate_files(files)
+
     def test_placed_light_rules_are_specific(self):
         rule = {"base": "0xB9BE7~Skyrim.esm", "cell": "0x165A3~Skyrim.esm", "role": "candle",
                 "match_refs": ["0xDCD45~Skyrim.esm"]}

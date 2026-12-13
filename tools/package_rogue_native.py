@@ -183,6 +183,13 @@ def validate_files(files: Files) -> None:
         "Shaders/Upscaling/Streamline/reflex.license.txt",
     ]
     required += sorted(VENDOR_DLLS)
+    if "Shaders/Features/SparseVolumetrics.ini" in files:
+        required += [f"Shaders/SparseVolumetrics/{name}" for name in (
+            "HearthCS.hlsl", "SmokeBoundsCS.hlsl", "FluidRaymarchCS.hlsl",
+            "FluidCompositeCS.hlsl", "FluidAdvectCombustCS.hlsl", "FluidProjectCS.hlsl",
+            "FluidInjectCS.hlsl", "Common.hlsli")]
+        required.append(f"{PLUGIN}/VolumetricEmitters/defaults.json")
+        required += [f"{pack}/Baseline/SparseVolumetrics.json" for pack in PACKS]
     if f"{FFX}/{fsr.MANIFEST_NAME}" in files:
         required += [f"{FFX}/{n}" for n in SDK_FILES]
     required += [f"Shaders/SnowCover/default/main{s}.dds" for s in ("", "_n", "_rmaos")]
@@ -270,7 +277,7 @@ def install_guide(source: Path) -> bytes:
     return text.encode("utf-8")
 
 
-def inventory(dll: Path, sdk: Path | None) -> Files:
+def inventory(dll: Path, sdk: Path | None, *, include_hearths: bool = False) -> Files:
     verify_plugin(dll)
     files: Files = {}
 
@@ -309,7 +316,16 @@ def inventory(dll: Path, sdk: Path | None) -> Files:
             continue
         if feature.is_symlink():
             raise ValueError(f"Linked feature {feature}")
-        if not _classify_feature_release_gate(feature)[0]:
+        if feature.name == "Sparse Volumetrics" and include_hearths:
+            # One explicit preview option. Keep the default alpha exclusions
+            # and the user's own presets intact.
+            if b"ReplaceHearths" not in dll.read_bytes():
+                raise ValueError("This plugin does not support hearth replacement")
+            runtime(feature)
+            add(feature / "Emitters/defaults.json", f"{PLUGIN}/VolumetricEmitters/defaults.json")
+            for pack in PACKS:
+                add(feature / "Presets/Hearths.json", f"{pack}/Baseline/SparseVolumetrics.json")
+        elif not _classify_feature_release_gate(feature)[0]:
             runtime(feature)
     tree(ROOT / "features/Light Limit Fix/AreaLights", f"{PLUGIN}/AreaLights/")
     for name in ("COPYING.txt", "EXCEPTIONS.md"):
@@ -371,9 +387,11 @@ def main() -> None:
     parser.add_argument("--dll", required=True, type=Path, help="Release CommunityShaders.dll")
     parser.add_argument("--fidelityfx", type=Path, help="Verified FidelityFX directory including SDK manifest")
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--include-hearths", action="store_true",
+                        help="Include the Sparse Volumetrics preview with local wood fires in the three Rogue presets")
     args = parser.parse_args()
     try:
-        package(inventory(args.dll, args.fidelityfx), args.output)
+        package(inventory(args.dll, args.fidelityfx, include_hearths=args.include_hearths), args.output)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 

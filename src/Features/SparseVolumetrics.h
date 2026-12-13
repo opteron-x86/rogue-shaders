@@ -3,6 +3,7 @@
 #include "Buffer.h"
 #include "Feature.h"
 #include "SparseVolumetrics/EmitterCatalog.h"
+#include "SparseVolumetrics/HearthRenderer.h"
 #include "SparseVolumetrics/SparseFluidGrid.h"
 
 #include <atomic>
@@ -44,6 +45,8 @@ public:
 	struct Settings
 	{
 		bool Enabled = false;
+		bool ReplaceHearths = false;
+		bool HearthSmoke = true;
 		bool PreferDX12AsyncCompute = true;
 		uint32_t BrickBudget = 256u;  ///< 128..512 active 16^3 bricks (quantized to multiples of 64)
 		float VoxelSize = 10.0f;      ///< Game units per voxel (~14.3 cm at 10.0)
@@ -112,13 +115,13 @@ public:
 	/**
 	 * @brief Hook for opt-in vanilla smoke, mist, and fire sprite suppression in BSBatchRenderer_RenderPassImmediately.
 	 *
-	 * Modeled on LightLimitFix::CheckParticleLights: returns false unless loaded, enabled, SpriteReplacementMode > 0,
-	 * the effect pass matches a safe smoke/mist/fire texture, and it sits inside an active volumetric emitter.
+	 * Hearth mode observes known fire draws and skips only those with a replacement this frame.
+	 * The general simulation retains the catalog's opt-in proximity filter.
 	 *
 	 * @param a_pass Skyrim render pass about to draw.
 	 * @return True if the vanilla sprite pass should be skipped.
 	 */
-	bool ShouldSuppressEffectPass(RE::BSRenderPass* a_pass) const;
+	bool ShouldSuppressEffectPass(RE::BSRenderPass* a_pass);
 
 	/** @brief Reloads VolumetricEmitters/*.json catalogs immediately at runtime. */
 	void ReloadEmitterCatalog();
@@ -142,6 +145,10 @@ private:
 
 	VolumetricEmitterCatalog emitterCatalog;
 	SparseFluidGrid fluidGrid;
+	HearthRenderer hearths;
+	bool wasHearthMode = false;
+	float plumeIdleTime = 0.f;
+	uint32_t hearthSpace = 0;
 
 	std::unique_ptr<ConstantBuffer> compositeCB;
 	winrt::com_ptr<ID3D11ComputeShader> compositeCS;

@@ -897,6 +897,7 @@ void SparseFluidGrid::CompileDX11Shaders()
 	jacobiCS = nullptr;
 	projectCS = nullptr;
 	raymarchCS = nullptr;
+	smokeBoundsCS = nullptr;
 	copyDepthCS = nullptr;
 	telemetry.dx11CompileError.clear();
 
@@ -923,6 +924,13 @@ void SparseFluidGrid::CompileDX11Shaders()
 	compile(L"Data\\Shaders\\SparseVolumetrics\\FluidProjectCS.hlsl", { { "PROJECT_PASS", "2" } }, "SparseVolumetrics::FluidProjectCS", projectCS);
 	compile(L"Data\\Shaders\\SparseVolumetrics\\FluidRaymarchCS.hlsl", {}, "SparseVolumetrics::FluidRaymarchCS", raymarchCS);
 	compile(L"Data\\Shaders\\SparseVolumetrics\\FluidRaymarchCS.hlsl", { { "COPY_DEPTH_ONLY", "1" } }, "SparseVolumetrics::FluidCopyHalfDepthCS", copyDepthCS);
+
+	// Optional acceleration. A missing shader leaves the full DDA intact.
+	if (auto* raw = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(
+			L"Data\\Shaders\\SparseVolumetrics\\SmokeBoundsCS.hlsl", {}, "cs_5_0"))) {
+		smokeBoundsCS.attach(raw);
+		Util::SetResourceName(smokeBoundsCS.get(), "SparseVolumetrics::SmokeBoundsCS");
+	}
 
 	if (failedCount > 1u) {
 		telemetry.dx11CompileError = std::format("{} (+{} more)", firstError, failedCount - 1u);
@@ -961,6 +969,9 @@ void SparseFluidGrid::ReleaseGPUResources()
 	for (auto& t : texPressure)
 		t.reset();
 	bufActiveBricks.reset();
+	bufSmokeBounds.reset();
+	telemetry.brickCapacity = 0;
+	telemetry.halfWidth = telemetry.halfHeight = 0;
 	texHalfVolumetric.reset();
 	texHalfDepth.reset();
 	texPreview.reset();
@@ -1090,6 +1101,18 @@ bool SparseFluidGrid::EnsureDX11PoolResources(uint32_t a_brickCapacity)
 		srvDesc.Buffer.FirstElement = 0u;
 		srvDesc.Buffer.NumElements = a_brickCapacity;
 		bufActiveBricks->CreateSRV(srvDesc);
+
+		bDesc.Usage = D3D11_USAGE_DEFAULT;
+		bDesc.CPUAccessFlags = 0;
+		bDesc.BindFlags |= D3D11_BIND_UNORDERED_ACCESS;
+		bDesc.StructureByteStride = sizeof(uint32_t);
+		bDesc.ByteWidth = sizeof(uint32_t) * a_brickCapacity;
+		bufSmokeBounds = std::make_unique<Buffer>(bDesc, nullptr, "SparseVolumetrics::SmokeBounds");
+		bufSmokeBounds->CreateSRV(srvDesc);
+		D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
+		uavDesc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+		uavDesc.Buffer.NumElements = a_brickCapacity;
+		bufSmokeBounds->CreateUAV(uavDesc);
 
 		const bool hadMatchingCpuPool = (poolCapacity == a_brickCapacity && brickSlots.size() == a_brickCapacity);
 		poolCapacity = a_brickCapacity;
@@ -1700,22 +1723,45 @@ bool SparseFluidGrid::ExecuteDX11StepAndRaymarch(
 	// 3. Downsample scene depth to half-res R32_FLOAT for bilateral composite & raymarch
 	CopyHalfResDepthDX11(context, a_inputs.depthSRV, texHalfDepth->uav.get(), a_rayCB);
 
+	// The GPU reduces a shell of 18³ densities to a conservative box per
+	// active 16³ brick. The solver retains its full room for advection.
+	const bool bounded = a_simParams.hearthSmoke && smokeBoundsCS && bufSmokeBounds;
+	if (bounded) {
+		globals::profiler->BeginPass("SparseVolumetrics::SmokeBounds");
+		resetBindings();
+		cbRaymarch->Update(a_rayCB);
+		ID3D11Buffer* cb = cbRaymarch->CB();
+		context->CSSetConstantBuffers(0, 1, &cb);
+		ID3D11ShaderResourceView* inputs[] = { texState[stateReadIdx]->srv.get(), texIndirection->srv.get(), bufActiveBricks->srv.get() };
+		auto* outputs = bufSmokeBounds->uav.get();
+		context->CSSetShaderResources(0, 3, inputs);
+		context->CSSetUnorderedAccessViews(0, 1, &outputs, nullptr);
+		context->CSSetShader(smokeBoundsCS.get(), nullptr, 0u);
+		context->Dispatch(activeCount, 1, 1);
+		resetBindings();
+		globals::profiler->EndPass();
+	}
+
 	// 4. Half-res sparse brick-skipping volumetric raymarch + coarse directional self-shadowing
 	{
 		globals::profiler->BeginPass("SparseVolumetrics::RaymarchDX11");
 
-		cbRaymarch->Update(a_rayCB);
+		FluidRaymarchCB ray = a_rayCB;
+		if (bounded)
+			ray.dynResAndFlags.w = 2.f;
+		cbRaymarch->Update(ray);
 		ID3D11Buffer* rayCbPtr = cbRaymarch->CB();
 		context->CSSetConstantBuffers(0u, 1u, &rayCbPtr);
 
 		resetBindings();
-		ID3D11ShaderResourceView* srvs[3] = {
+		ID3D11ShaderResourceView* srvs[4] = {
 			texState[stateReadIdx]->srv.get(),
 			texIndirection->srv.get(),
-			texHalfDepth->srv.get()
+			texHalfDepth->srv.get(),
+			bounded ? bufSmokeBounds->srv.get() : nullptr
 		};
 		ID3D11UnorderedAccessView* uav = texHalfVolumetric->uav.get();
-		context->CSSetShaderResources(0u, 3u, srvs);
+		context->CSSetShaderResources(0u, 4u, srvs);
 		context->CSSetUnorderedAccessViews(0u, 1u, &uav, nullptr);
 		context->CSSetShader(raymarchCS.get(), nullptr, 0u);
 		context->Dispatch((halfW + 7u) / 8u, (halfH + 7u) / 8u, 1u);
@@ -2000,6 +2046,20 @@ bool SparseFluidGrid::TryExecuteDX12AsyncStepAndRaymarch(
 	return true;
 }
 
+bool SparseFluidGrid::ContainsSmokeSource(const float3& a_world) const
+{
+	if (!hasGridOrigin || !poolCapacity || !activeVolOutputSRV)
+		return false;
+	const double brick = static_cast<double>(lastVoxelSize) * kBrickSize;
+	const double x = std::floor(a_world.x / brick) - originBrickX;
+	const double y = std::floor(a_world.y / brick) - originBrickY;
+	const double z = std::floor(a_world.z / brick) - originBrickZ;
+	if (!(x >= 0 && x < kVirtualBricksX && y >= 0 && y < kVirtualBricksY && z >= 0 && z < kVirtualBricksZ))
+		return false;
+	const auto index = indirectionCPU[IndirectionIndex(static_cast<uint32_t>(x), static_cast<uint32_t>(y), static_cast<uint32_t>(z))];
+	return index < brickSlots.size() && !brickSlots[index].needsClear && !forceResetAllBricks;
+}
+
 bool SparseFluidGrid::StepAndRaymarch(
 	const SimParams& a_simParams,
 	const RenderFrameInputs& a_inputs,
@@ -2214,11 +2274,13 @@ bool SparseFluidGrid::StepAndRaymarch(
 		0.65f,                             // sub-voxel march step multiplier
 		std::max(voxelSize * 2.2f, 18.0f)  // soft depth intersection fade distance
 	};
+	// Anchor sub-voxel eddies to world space through camera-grid shifts.
+	// The simulation clock stops while paused, independent of frame rate.
 	rayCB.dynResAndFlags = {
-		static_cast<float>(a_inputs.fullWidth),
-		static_cast<float>(a_inputs.fullHeight),
-		a_inputs.inInterior ? 1.0f : 0.0f,
-		1.0f
+		static_cast<float>(gridOriginX),
+		static_cast<float>(gridOriginY),
+		static_cast<float>(gridOriginZ - 38.0 * simCB.voxelAndTime.w),
+		a_simParams.hearthSmoke ? 1.f : 0.f
 	};
 
 	if (wantDX12 && TryExecuteDX12AsyncStepAndRaymarch(a_simParams, a_inputs, simCB, rayCB)) {

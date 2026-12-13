@@ -34,6 +34,12 @@ Both packs also match selected daylight sources to the sky, reduce artificial fi
 - **GI** — the preset starts at four cascades, two near-field cascades, 4 px spacing, ten steps and AO power 1.0. It uses the DX11 trace path, Skylighting and the Dynamic LOD world proxy where available. An interior cache reuses recent indirect light. Glossy GI, vanilla SSAO and frame generation start off.
 - **Camera** — histogram exposure, edge protection, bloom highlight rolloff, and color grading run in RS. Keep another tonemapper or automatic exposure pass out of the chain.
 
+## Optional wood fires
+
+The preview archive includes **Sparse Volumetrics**. Under Lighting, keep **Replace hearth and brazier flames** on to use world-space fire on recognized wood fires. **Simulate smoke from those fires** adds buoyant smoke. Switch that off to keep the original smoke and save GPU time. Switch off Sparse Volumetrics entirely to go back to the game's flames. Light Limit Fix has a separate **Hide Embers XD Fire Discs** switch.
+
+The three Rogue presets use the same fire settings when built with `--include-hearths`. Light Limit Fix must be loaded. The preview supports the flat-screen DX11 path. It checks the loaded reference, model and effect shapes before replacing a draw. The first visible frame, unsupported meshes and fires outside the budget keep their original effects. Empty coal beds, held torches, candles and spells are outside this mode. The smoke grid has no map of interior ceilings.
+
 ## Tune a scene
 
 Open **Light Limit Fix → Inspect native lights**. Select a marker and try **Source strength** or **World offset**. Zero strength mutes that supplemental emitter. **Save light edits** writes `NativeEmitters.json` to the current RS profile. To undo an edit, choose **Use catalog values** and save the light edits again. The source catalog and game records stay intact.

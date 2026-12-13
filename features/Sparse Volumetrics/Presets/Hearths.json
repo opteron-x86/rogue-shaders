@@ -1,0 +1,14 @@
+{
+    "Enabled": true,
+    "ReplaceHearths": true,
+    "HearthSmoke": true,
+    "PreferDX12AsyncCompute": false,
+    "EnableDynamicSpells": false,
+    "SpriteReplacementMode": 0,
+    "BrickBudget": 192,
+    "VoxelSize": 7.0,
+    "JacobiIterations": 4,
+    "FireIntensity": 1.35,
+    "SmokeDensity": 1.15,
+    "WindCoupling": 1.0
+}

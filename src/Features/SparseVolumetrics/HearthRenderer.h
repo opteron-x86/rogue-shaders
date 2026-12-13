@@ -1,0 +1,58 @@
+#pragma once
+
+#include "Buffer.h"
+#include "HearthSource.h"
+#include "SparseFluidGrid.h"
+
+#include <memory>
+#include <mutex>
+#include <vector>
+
+class HearthRenderer
+{
+public:
+	void Setup();
+	void Compile();
+	void Reset();
+	bool Observe(RE::BSRenderPass* a_pass);
+	void Draw(const SparseFluidGrid::RenderFrameInputs& a_frame, const SparseFluidGrid::SimParams& a_sim,
+		const SparseFluidGrid& a_wind, ID3D11UnorderedAccessView* a_main, float a_range);
+	void PublishSmoke(const SparseFluidGrid& a_grid);
+	[[nodiscard]] bool Ready() const { return shader && noise && sampler && constants; }
+	[[nodiscard]] auto& Plumes() const { return plumes; }
+	[[nodiscard]] size_t Count() const { return rendered.size(); }
+
+private:
+	struct Source
+	{
+		HearthSource::Key key;
+		float3 origin;
+		float radius;
+		float height;
+		uint32_t lastSeen;
+	};
+
+	struct alignas(16) HearthCB
+	{
+		float4x4 inverse;
+		float4 originRadius;
+		float4 dimensions;
+		float4 rect;
+		float4 viewport;
+		float4 wind;
+		float4 fieldUV;
+	};
+	static_assert(sizeof(HearthCB) == 160);
+
+	std::unique_ptr<ConstantBuffer> constants;
+	winrt::com_ptr<ID3D11ComputeShader> shader;
+	winrt::com_ptr<ID3D11ShaderResourceView> noise;
+	winrt::com_ptr<ID3D11SamplerState> sampler;
+	std::vector<VolumetricEmitterCatalog::ActiveEmitter> plumes;
+	std::mutex mutex;
+	std::vector<Source> observed;
+	std::vector<HearthSource::Key> rendered;
+	uint32_t publishedFrame = UINT32_MAX;
+	std::vector<HearthSource::Key> smoking;
+	double clock = 0;
+};

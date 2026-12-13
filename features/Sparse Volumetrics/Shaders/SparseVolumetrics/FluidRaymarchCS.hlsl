@@ -52,6 +52,7 @@ RWTexture2D<float> OutHalfDepth : register(u0);
 Texture3D<float4> StatePool : register(t0);
 Texture3D<uint> IndirectionTable : register(t1);
 Texture2D<float> HalfDepthTexture : register(t2);
+StructuredBuffer<uint> SmokeBounds : register(t3);
 
 RWTexture2D<float4> OutVolumetric : register(u0);
 
@@ -184,13 +185,41 @@ float EvaluateSelfShadow(float3 posGrid, float3 lightDir, float voxelSize, float
 
 		if (physId != kEmptyBrickId && tBrickEnd > tCurr + 0.05) {
 			float t = tCurr + jitter * stepWorld;
-			[loop] for (uint m = 0u; m < 40u && t < tBrickEnd; ++m)
+			float tStop = tBrickEnd;
+			if (DynResAndFlags.w > 1.5) {
+				uint packed = SmokeBounds[physId];
+				tStop = tCurr;
+				if (packed != 0u) {
+					float3 base = float3(brickCoord * kBrickSize);
+					float3 lower = float3((packed >> uint3(0, 5, 10)) & 31u);
+					float3 upper = float3((packed >> uint3(15, 20, 25)) & 31u);
+					float nearT, farT;
+					if (IntersectAABB(rayOrigin, invDir, (base + lower) * voxelSize, (base + upper) * voxelSize, nearT, farT)) {
+						// Keep the full march's sample lattice, including the
+						// interval that straddles the lower bound.
+						t += floor(max(nearT - t, 0.0) / stepWorld) * stepWorld;
+						tStop = min(tBrickEnd, farT);
+					}
+				}
+			}
+			[loop] for (uint m = 0u; m < 40u && t < tStop; ++m)
 			{
 				float ds = min(stepWorld, tBrickEnd - t);
 				float3 samplePos = rayOrigin + rayDir * (t + 0.5 * ds);
 				float4 st = SampleVirtualFloat4Trilinear(samplePos * invVoxelSize, GridBricksAndActive.xyz, AtlasBricksAndFrame.xyz, IndirectionTable, StatePool, SamplerLinearClamp);
 
 				float density = max(st.x, 0.0) * smokeScale;
+				// Sub-voxel breakup follows world space and simulation time.
+				// It only modulates density transported by the fluid solver.
+				if (DynResAndFlags.w > 0.5) {
+					density *= 1.4;
+					if (density > 0.001) {
+						float3 q = (samplePos + DynResAndFlags.xyz) * 0.24;
+						float3 a = ProceduralCurl3D(q * 0.76);
+						float3 b = ProceduralCurl3D(q * 2.11 + a * 1.75);
+						density *= saturate(0.23 + a.x * 1.6 + b.y * 1.1) * 2.8;
+					}
+				}
 				float temp = max(st.y, 0.0);
 				float tint = clamp(st.w, -1.0, 1.0);
 
@@ -210,12 +239,17 @@ float EvaluateSelfShadow(float3 posGrid, float3 lightDir, float voxelSize, float
 						float shadow = EvaluateSelfShadow(samplePos, lightDir, voxelSize, invVoxelSize, smokeScale, selfShadowStrength);
 
 						// Warm under-lighting of smoke plumes directly above burning fire voxels
-						float3 belowPos = samplePos - float3(0.0, 0.0, voxelSize * 2.2);
-						float belowTemp = SampleVirtualFloat4Trilinear(belowPos * invVoxelSize, GridBricksAndActive.xyz, AtlasBricksAndFrame.xyz, IndirectionTable, StatePool, SamplerLinearClamp).y;
-						float3 fireBounce = BlackbodyFireColor(max(temp, belowTemp * 0.85)) * (fireIntensity * 0.28);
-
-						float3 incoming = dirLightCol * (shadow * hgPhase) + ambientCol + fireBounce;
-						scatterLight = albedo * incoming * (density * 0.0185 * softFade);
+						float3 source = albedo * (dirLightCol * (shadow * hgPhase) + ambientCol);
+						if (DynResAndFlags.w > 0.5) {
+							// Reflected sky and warm scattering at the tip of
+							// a wood fire. Cool soot loses its orange tint.
+							source += float3(0.027, 0.029, 0.032) + float3(0.066, 0.023, 0.006) * saturate(temp * 14.0);
+						} else {
+							float3 belowPos = samplePos - float3(0.0, 0.0, voxelSize * 2.2);
+							float belowTemp = SampleVirtualFloat4Trilinear(belowPos * invVoxelSize, GridBricksAndActive.xyz, AtlasBricksAndFrame.xyz, IndirectionTable, StatePool, SamplerLinearClamp).y;
+							source += albedo * BlackbodyFireColor(max(temp, belowTemp * 0.85)) * (fireIntensity * 0.28);
+						}
+						scatterLight = source * (density * 0.0185 * softFade);
 					}
 
 					float3 totalSource = (scatterLight + emission) * preExposure;

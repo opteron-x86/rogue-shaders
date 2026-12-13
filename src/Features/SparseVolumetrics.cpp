@@ -22,6 +22,8 @@
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	SparseVolumetrics::Settings,
 	Enabled,
+	ReplaceHearths,
+	HearthSmoke,
 	PreferDX12AsyncCompute,
 	BrickBudget,
 	VoxelSize,
@@ -115,6 +117,7 @@ void SparseVolumetrics::SetupResources()
 	DX::ThrowIfFailed(device->CreateSamplerState(&sDesc, linearClampSampler.put()));
 	Util::SetResourceName(linearClampSampler.get(), "SparseVolumetrics::CompositeLinearSampler");
 
+	hearths.Setup();
 	fluidGrid.SetupResources();
 	CompileCompositeShader();
 	emitterCatalog.LoadCatalog();
@@ -142,25 +145,33 @@ void SparseVolumetrics::DataLoaded()
 
 void SparseVolumetrics::GameReset()
 {
+	hearths.Reset();
 	emitterCatalog.GameReset();
 	fluidGrid.ResetGrid();
 	hasPrevTimer = false;
 	lastRenderedFrame = UINT32_MAX;
+	plumeIdleTime = 0.f;
+	hearthSpace = 0;
 }
 
 void SparseVolumetrics::ClearShaderCache()
 {
+	hearths.Compile();
 	fluidGrid.ClearShaderCache();
 	CompileCompositeShader();
 }
 
 bool SparseVolumetrics::ShadersOK() const
 {
+	if (settings.ReplaceHearths)
+		return hearths.Ready();
 	return fluidGrid.ShadersOK() && compositeCS != nullptr;
 }
 
 std::string SparseVolumetrics::GetShaderCompileError() const
 {
+	if (settings.ReplaceHearths && !hearths.Ready())
+		return "HearthCS.hlsl";
 	const auto gridTelemetry = fluidGrid.GetTelemetry();
 	if (!gridTelemetry.dx11CompileError.empty() && !compositeCompileError.empty())
 		return gridTelemetry.dx11CompileError + " | " + compositeCompileError;
@@ -191,7 +202,12 @@ void SparseVolumetrics::RefreshWindBindingFromTreeWindIfUnset()
 		params.globalWind = windCB.GlobalWind;
 		fluidGrid.SetExternalWindField(treeWind.GetWindFieldSRV(), params);
 	} else {
-		fluidGrid.SetExternalWindField(nullptr, {});
+		WindFieldParams params{};
+		if (const auto* sky = globals::game::sky; settings.ReplaceHearths && sky && std::isfinite(sky->windAngle) && std::isfinite(sky->windSpeed)) {
+			const float speed = 9.25f * std::clamp(sky->windSpeed, 0.0f, 1.0f);
+			params.globalWind = { std::cos(sky->windAngle) * speed, std::sin(sky->windAngle) * speed, 0.f, 0.f };
+		}
+		fluidGrid.SetExternalWindField(nullptr, params);
 	}
 }
 
@@ -221,13 +237,18 @@ void SparseVolumetrics::InjectTestBonfire()
 void SparseVolumetrics::ResetFluidGrid()
 {
 	emitterCatalog.ClearTestBonfire();
+	hearths.Reset();
 	emitterCatalog.InvalidateTrackedReferences();
 	fluidGrid.ResetGrid();
 }
 
-bool SparseVolumetrics::ShouldSuppressEffectPass(RE::BSRenderPass* a_pass) const
+bool SparseVolumetrics::ShouldSuppressEffectPass(RE::BSRenderPass* a_pass)
 {
-	if (!loaded || !settings.Enabled || settings.SpriteReplacementMode == 0u || !ShadersOK())
+	if (!loaded || !settings.Enabled)
+		return false;
+	if (settings.ReplaceHearths)
+		return !REL::Module::IsVR() && hearths.Observe(a_pass);
+	if (settings.SpriteReplacementMode == 0u || !ShadersOK())
 		return false;
 
 	return emitterCatalog.ShouldSuppressEffectPass(a_pass, static_cast<SpriteReplacementMode>(settings.SpriteReplacementMode));
@@ -235,6 +256,13 @@ bool SparseVolumetrics::ShouldSuppressEffectPass(RE::BSRenderPass* a_pass) const
 
 void SparseVolumetrics::Render()
 {
+	const bool hearthMode = settings.Enabled && settings.ReplaceHearths;
+	if (wasHearthMode != hearthMode) {
+		ResetFluidGrid();
+		wasHearthMode = hearthMode;
+	}
+	if (hearthMode && REL::Module::IsVR())
+		return;
 	if (!loaded || !settings.Enabled) {
 		if (!settings.Enabled && fluidGrid.GetTelemetry().brickCapacity > 0u)
 			fluidGrid.ReleaseGPUResources();
@@ -255,6 +283,7 @@ void SparseVolumetrics::Render()
 		return;
 
 	if (globals::state->isLoadingMenuOpen) {
+		hearths.Reset();
 		emitterCatalog.InvalidateTrackedReferences();
 		return;
 	}
@@ -302,7 +331,8 @@ void SparseVolumetrics::Render()
 		globals::state->BeginPerfEvent("SparseVolumetrics");
 
 	// 1. Scan active Skyrim emitters, actors, torches, spells, and projectiles
-	emitterCatalog.UpdateFrame(anchorPos, paused ? 0.0f : dt, settings.EmitterScanRange, settings.EnableDynamicSpells, frame);
+	if (!hearthMode)
+		emitterCatalog.UpdateFrame(anchorPos, paused ? 0.0f : dt, settings.EmitterScanRange, settings.EnableDynamicSpells, frame);
 
 	// 2. Step sparse 3D combustion/fluid solver and raymarch half-res volumetrics
 	const SharedDataCB& sharedData = globals::state->GetSharedData();
@@ -339,11 +369,43 @@ void SparseVolumetrics::Render()
 	frameInputs.inInterior = (sharedData.InInterior != 0u);
 	frameInputs.paused = paused;
 
-	const bool hasVolumetricOutput = fluidGrid.StepAndRaymarch(
-		simParams,
-		frameInputs,
-		emitterCatalog.GetActiveEmitters(),
-		emitterCatalog.GetActiveColliders());
+	bool hasVolumetricOutput = false;
+	if (hearthMode) {
+		if (frameInputs.inInterior) {
+			// A closed room should not inherit the last exterior weather.
+			simParams.windCoupling = 0.0f;
+		}
+		auto* tes = RE::TES::GetSingleton();
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		auto* world = player ? player->GetWorldspace() : nullptr;
+		const uint32_t space = tes && tes->interiorCell ? tes->interiorCell->GetFormID() : (world ? world->GetFormID() : 0u);
+		if (hearthSpace != space) {
+			hearths.Reset();
+			fluidGrid.ResetGrid();
+			plumeIdleTime = 0.f;
+			hearthSpace = space;
+		}
+		hearths.Draw(frameInputs, simParams, fluidGrid, mainTarget.UAV, settings.EmitterScanRange);
+		const bool visible = !hearths.Plumes().empty();
+		plumeIdleTime = visible ? 0.f : (plumeIdleTime + (paused ? 0.f : dt));
+		// Briefly advect residual wisps above an off-screen source. Keep
+		// the atlas warm across camera turns, then give its memory back.
+		const bool tail = plumeIdleTime < 1.5f && fluidGrid.GetTelemetry().activeBrickCount > 0u;
+		if (settings.HearthSmoke && settings.SmokeDensity > 0.f && (visible || tail) && fluidGrid.ShadersOK() && compositeCS) {
+			// Keep detailed reaction fronts separate from the coarser grid.
+			simParams.fireIntensity = 0.f;
+			simParams.hearthSmoke = true;
+			hasVolumetricOutput = fluidGrid.StepAndRaymarch(simParams, frameInputs, hearths.Plumes(), {});
+		} else if (fluidGrid.GetTelemetry().brickCapacity > 0u) {
+			if (plumeIdleTime >= 12.f || !settings.HearthSmoke || settings.SmokeDensity <= 0.f)
+				fluidGrid.ReleaseGPUResources();
+			else if (fluidGrid.GetTelemetry().activeBrickCount > 0u)
+				fluidGrid.ResetGrid();
+		}
+	} else {
+		hasVolumetricOutput = fluidGrid.StepAndRaymarch(simParams, frameInputs,
+			emitterCatalog.GetActiveEmitters(), emitterCatalog.GetActiveColliders());
+	}
 
 	// 3. Depth-aware bilateral upsample and energy-conserving composite onto kMAIN
 	if (hasVolumetricOutput && fluidGrid.GetVolumetricOutputSRV() && fluidGrid.GetHalfDepthSRV()) {
@@ -403,6 +465,8 @@ void SparseVolumetrics::Render()
 		context->CSSetShader(nullptr, nullptr, 0u);
 
 		globals::profiler->EndPass();
+		if (hearthMode)
+			hearths.PublishSmoke(fluidGrid);
 	}
 
 	UpdateGpuTimingTelemetry();
@@ -449,7 +513,7 @@ void SparseVolumetrics::DrawSettings()
 
 		ImGui::TableNextColumn();
 		{
-			auto dynGuard = Util::DisableGuard(!settings.Enabled);
+			auto dynGuard = Util::DisableGuard(!settings.Enabled || settings.ReplaceHearths);
 			ImGui::Checkbox(T(TKEY("enable_dynamic_spells"), "Dynamic Spells & Torches"), &settings.EnableDynamicSpells);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
 				ImGui::Text("%s", T(TKEY("enable_dynamic_spells_tooltip"), "Tracks handheld torches, active fire and frost spells, dragon breath, shouts, and flying magic projectiles."));
@@ -459,6 +523,15 @@ void SparseVolumetrics::DrawSettings()
 		ImGui::EndTable();
 	}
 
+	{
+		auto guard = Util::DisableGuard(!settings.Enabled || REL::Module::IsVR());
+		ImGui::Checkbox(T(TKEY("replace_hearths"), "Replace hearth and brazier flames"), &settings.ReplaceHearths);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("replace_hearths_help"), "Uses wind-driven 3D flames on recognized wood fires. Leaves spells, torches and other effects alone. Requires Light Limit Fix."));
+		}
+		auto smokeGuard = Util::DisableGuard(!settings.ReplaceHearths);
+		ImGui::Checkbox(T(TKEY("hearth_smoke"), "Simulate smoke from those fires"), &settings.HearthSmoke);
+	}
 	// Live status telemetry
 	if (settings.Enabled) {
 		const char* backendLabel = gridTelemetry.dx12AsyncActive ?
@@ -471,7 +544,7 @@ void SparseVolumetrics::DrawSettings()
 			backendLabel,
 			gridTelemetry.activeBrickCount,
 			gridTelemetry.brickCapacity > 0u ? gridTelemetry.brickCapacity : settings.BrickBudget,
-			catStats.activeEmitterCount,
+			settings.ReplaceHearths ? static_cast<uint32_t>(hearths.Count()) : catStats.activeEmitterCount,
 			lastGpuMs);
 	}
 
@@ -520,7 +593,7 @@ void SparseVolumetrics::DrawSettings()
 	ImGui::SeparatorText(T(TKEY("emitters_and_sprites"), "Vanilla Sprite Replacement & Catalog"));
 
 	{
-		auto catGuard = Util::DisableGuard(!settings.Enabled);
+		auto catGuard = Util::DisableGuard(!settings.Enabled || settings.ReplaceHearths);
 
 		const std::array<const char*, 3> modeLabels = {
 			T(TKEY("sprite_mode_augment"), "Augment Vanilla (Default)"),

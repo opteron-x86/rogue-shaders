@@ -69,6 +69,7 @@ public:
 		float coolingRate = 1.85f;
 		uint32_t jacobiIterations = 6u;
 		bool preferDX12AsyncCompute = true;
+		bool hearthSmoke = false;
 	};
 
 	/** @brief Scene camera, depth, and lighting parameters for half-res volumetric raymarching. */
@@ -215,6 +216,9 @@ public:
 
 	/** @brief Returns the half-res volumetric raymarch output SRV (RGBA16F: rgb=radiance, a=transmittance). */
 	[[nodiscard]] ID3D11ShaderResourceView* GetVolumetricOutputSRV() const;
+	[[nodiscard]] bool ContainsSmokeSource(const float3& a_world) const;
+	[[nodiscard]] const WindFieldParams& GetWindParams() const { return externalWindParams; }
+	[[nodiscard]] ID3D11ShaderResourceView* GetWindSRV() const { return externalWindSRV; }
 
 	/** @brief Returns the half-res linear/native depth SRV paired with the volumetric raymarch output. */
 	[[nodiscard]] ID3D11ShaderResourceView* GetHalfDepthSRV() const;
@@ -318,6 +322,7 @@ private:
 
 	// DX11 dynamic structured buffers & DispatchIndirect args buffer
 	std::unique_ptr<Buffer> bufActiveBricks;
+	std::unique_ptr<Buffer> bufSmokeBounds;
 	std::unique_ptr<Buffer> bufEmitters;
 	std::unique_ptr<Buffer> bufColliders;
 	std::unique_ptr<Buffer> bufDispatchArgs;
@@ -341,6 +346,7 @@ private:
 	winrt::com_ptr<ID3D11ComputeShader> jacobiCS;
 	winrt::com_ptr<ID3D11ComputeShader> projectCS;
 	winrt::com_ptr<ID3D11ComputeShader> raymarchCS;
+	winrt::com_ptr<ID3D11ComputeShader> smokeBoundsCS;
 	winrt::com_ptr<ID3D11ComputeShader> copyDepthCS;
 
 	// Optional DX12 SM 6.6 Async Compute backend resources

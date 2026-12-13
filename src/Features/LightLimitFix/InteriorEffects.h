@@ -67,19 +67,14 @@ namespace LLFInteriorEffects
 		return None;
 	}
 
-	// Embers XD replaces a number of meshes in place and also adds MSTT
-	// records of its own. Match the originating plugin plus local ID. The
-	// renderer checks the live owner, billboard class and material first.
-	constexpr bool EmbersFireDisc(std::string_view plugin, uint32_t localID, std::string_view model,
-		std::string_view parent, std::string_view shape)
+	// Embers XD replaces stock meshes and adds MSTT records of its own.
+	// Match the originating plugin, local ID and model before testing
+	// individual draws. A texture or the winning ESP alone is ambiguous.
+	constexpr bool FireModel(std::string_view plugin, uint32_t localID, std::string_view model)
 	{
-		if (!PathEquals(shape, "glow01:0"))
-			return false;
 		if (PathEquals(plugin, "skyrim.esm")) {
 			if (localID == 0x35F49)
-				return PathEquals(parent, "mx_glow01") && PathEquals(model, "clutter/woodfires/campfire01burning.nif");
-			if (!PathEquals(parent, "glow01"))
-				return false;
+				return PathEquals(model, "clutter/woodfires/campfire01burning.nif");
 			switch (localID) {
 			case 0x33DA4:
 			case 0x106112:
@@ -101,10 +96,7 @@ namespace LLFInteriorEffects
 		if (!PathEquals(plugin, "embers xd.esp"))
 			return false;
 		if (localID == 0x135210)
-			return PathEquals(model, "effects/fxfirepit01.nif") &&
-			       (PathEquals(parent, "glow01") || PathEquals(parent, "glow02") || PathEquals(parent, "glow03"));
-		if (!PathEquals(parent, "glow01"))
-			return false;
+			return PathEquals(model, "effects/fxfirepit01.nif");
 		switch (localID) {
 		case 0x19F741:
 			return PathEquals(model, "effects/fxfirewithembers01_brazier.nif");
@@ -123,6 +115,18 @@ namespace LLFInteriorEffects
 		default:
 			return false;
 		}
+	}
+
+	constexpr bool EmbersFireDisc(std::string_view plugin, uint32_t localID, std::string_view model,
+		std::string_view parent, std::string_view shape)
+	{
+		if (!PathEquals(shape, "glow01:0") || !FireModel(plugin, localID, model))
+			return false;
+		if (localID == 0x35F49)
+			return PathEquals(parent, "mx_glow01");
+		if (localID == 0x135210)
+			return PathEquals(parent, "glow01") || PathEquals(parent, "glow02") || PathEquals(parent, "glow03");
+		return PathEquals(parent, "glow01");
 	}
 
 	// The soft disc on stock fires is one named shape inside the fire.
