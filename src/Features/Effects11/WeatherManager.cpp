@@ -152,7 +152,12 @@ void WeatherManager::LoadLocationWeather()
 	std::vector<char> buffer(bufferSize);
 	DWORD result = GetPrivateProfileSectionNamesA(buffer.data(), bufferSize, pathStr.c_str());
 
-	if (result == 0 || result == bufferSize - 2) {
+	if (result == 0) {
+		// Several presets ship a comments-only template for location overrides.
+		logger::info("[WeatherManager] No location weather sections found");
+		return;
+	}
+	if (result == bufferSize - 2) {
 		logger::error("[WeatherManager] Failed to read sections from _locationweather.ini");
 		return;
 	}

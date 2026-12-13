@@ -8,6 +8,7 @@
 #include "../ENBExtender.h"
 #include "../IniSerialization.h"
 #include "../Overlays/PresetOverlays.h"
+#include "../PresetFiles.h"
 #include "../PresetManager.h"
 #include "../TextureManager.h"
 #include "Features/Effects11/SettingsPatches.h"
@@ -283,6 +284,14 @@ bool Effect::Apply()
 		}
 		// The file exists but could not be read or compiled; errors holds the specific reason
 		logger::error("[EFFECTS11] Failed to load '{}': {}", GetFilePath().string(), errors.empty() ? "unknown error" : errors.back());
+		return false;
+	}
+
+	if (IsRequired() && std::ranges::none_of(techniques, [](const auto& entry) {
+			return std::ranges::any_of(entry.second, [](const auto& pass) { return pass.passCount > 0; });
+		})) {
+		errors.emplace_back("No executable technique in the main effect");
+		logger::error("[EFFECTS11] No executable technique in '{}'", GetFilePath().string());
 		return false;
 	}
 
@@ -613,7 +622,7 @@ ID3D11ShaderResourceView* Effect::LoadTextureFromFile(const std::string& filenam
 	if (cacheIt != customTextureCache.end())
 		return cacheIt->second.get();
 
-	std::filesystem::path filepath = PresetManager::GetSingleton().GetENBSeriesPath() / filename;
+	const auto filepath = PresetManager::GetSingleton().GetENBSeriesPath() / Effects11Util::TextureName(filename);
 
 	winrt::com_ptr<ID3D11ShaderResourceView> srv;
 
@@ -626,7 +635,10 @@ ID3D11ShaderResourceView* Effect::LoadTextureFromFile(const std::string& filenam
 		hr = DirectX::CreateShaderResourceView(device, image.GetImages(), image.GetImageCount(), image.GetMetadata(), srv.put());
 
 	if (FAILED(hr)) {
-		logger::error("[EFFECTS11] Failed to load texture file: {} (HRESULT: 0x{:08X})", filepath.string(), static_cast<uint32_t>(hr));
+		if (hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) || hr == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND))
+			logger::warn("[EFFECTS11] Preset texture missing: {}", filepath.string());
+		else
+			logger::error("[EFFECTS11] Failed to load texture file: {} (HRESULT: 0x{:08X})", filepath.string(), static_cast<uint32_t>(hr));
 		return nullptr;
 	}
 

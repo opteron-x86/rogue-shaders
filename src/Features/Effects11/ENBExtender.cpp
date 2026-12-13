@@ -1343,7 +1343,7 @@ namespace ENBExtender
 		auto* module = GetModuleHandleW(L"KiENBExtender");
 		auto compile = module ? reinterpret_cast<KiCompileFn>(GetProcAddress(module, "ENBExt_Compile")) : nullptr;
 		if (!compile) {
-			error = "Encrypted preset: requires KiLoader and ENB Extender (KiENBExtender.dll)";
+			error = "Encrypted preset requires KiLoader and ENB Extender 1.6 or newer for your Skyrim runtime (KiENBExtender.dll)";
 			return false;
 		}
 

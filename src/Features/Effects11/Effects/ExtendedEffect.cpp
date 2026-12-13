@@ -9,6 +9,7 @@
 #	include "../IniSerialization.h"
 #	include "../Overlays/PresetOverlays.h"
 #	include "../PresetManager.h"
+#	include "../ProfileReader.h"
 #	include "../SettingManager.h"
 #	include "../WeatherManager.h"
 #	include "Globals.h"
@@ -192,7 +193,7 @@ void ExtendedEffect::LoadWeatherData()
 		if (!std::filesystem::exists(filePath))
 			continue;
 
-		std::string filePathStr = filePath.string();
+		Effects11Util::Ini::ProfileReader reader(filePath.string());
 
 		WeatherValues values;
 		for (const auto& uiVar : uiVariables) {
@@ -211,16 +212,14 @@ void ExtendedEffect::LoadWeatherData()
 				int comps = GetComponentCount(uiVar.type);
 				for (int c = 0; c < comps; ++c) {
 					std::string compKey = iniKey + kComponentSuffixes[c];
-					char buffer[256];
-					DWORD result = GetPrivateProfileStringA(section.c_str(), compKey.c_str(), "", buffer, sizeof(buffer), filePathStr.c_str());
-					if (result > 0)
-						values[compKey] = buffer;
+					std::string value;
+					if (reader.Read(section, compKey, value))
+						values[compKey] = std::move(value);
 				}
 			} else {
-				char buffer[1024];
-				DWORD result = GetPrivateProfileStringA(section.c_str(), iniKey.c_str(), "", buffer, sizeof(buffer), filePathStr.c_str());
-				if (result > 0)
-					values[iniKey] = buffer;
+				std::string value;
+				if (reader.Read(section, iniKey, value, 1024))
+					values[iniKey] = std::move(value);
 			}
 		}
 
