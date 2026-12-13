@@ -57,18 +57,18 @@ namespace WaterEffects
 
 	float2 BedUV(float2 source, float3 transmitted, float surfaceZ, float thickness)
 	{
-		// One projected Snell ray to the depth of the undistorted bed.
-		// Limit long excursions and fade to the original texel at the
-		// viewport edge, where off-screen geometry cannot be recovered.
+		// Limit the travel of the ray before projection. Clamping each
+		// projected axis separately flattens ripples into horizontal bands
+		// when the bed drops away at a grazing angle.
 		float rayLength = min(thickness / max(-transmitted.z, 0.45), 256.0);
+		float reach = max(0.01, 0.083 * surfaceZ);
+		rayLength *= reach * rsqrt(reach * reach + rayLength * rayLength);
 		float4 delta = mul(FrameBuffer::CameraViewProj, float4(transmitted * rayLength, 0.0));
 		float2 shift = (delta.xy * float2(0.5, -0.5) + (0.5 - source) * delta.w) / max(surfaceZ + delta.w, 0.01);
-		// Independent, smooth limits per axis. The edge term caps the
-		// displacement at a quarter of the remaining distance to avoid
-		// stretching a row of riverbed texels across the bottom of the view.
+		// Fade at viewport borders where off-screen geometry is missing.
+		// Stay within a third of the distance to the nearest edge.
 		float2 edge = max(min(source, 1.0 - source), 1e-6);
-		float2 invLimitSq = 1.0 / (float2(0.018, 0.032) * float2(0.018, 0.032)) + 16.0 / (edge * edge);
-		return source + shift * rsqrt(1.0 + shift * shift * invLimitSq);
+		return source + shift * edge * rsqrt(edge * edge + 9.0 * shift * shift);
 	}
 
 	float3 ThroughWater(float3 bed, float3 body, float thickness, float rayCosine)
