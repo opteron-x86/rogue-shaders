@@ -40,6 +40,11 @@ namespace
 	static_assert(large.z == 22.f && large.height == 73.f);
 	static_assert(Size(R"(Meshes\_PGPatcher_Dups\2\Clutter\WoodFires\CampFire01LandBurning.nif)").kind == Kind::Campfire);
 	static_assert(Size("clutter/woodfires/campfire01burning.nif").Fits(3.f));
+	constexpr auto camp = "clutter/woodfires/campfire01burning.nif";
+	constexpr auto stack = Size(camp, "textures/effects/fxfireatlas02.dds");
+	static_assert(stack.height > Size(camp, mainAtlas).height);
+	static_assert(stack.z == Size(camp, "textures/effects/fxfirecolumnanimloop.dds").z);
+	static_assert(stack.Fits(1.f) && !stack.Fits(4.f));
 	static_assert(Size("clutter/woodfires/campfire01.nif").kind == Kind::Unknown);
 	static_assert(Size("effects/fxfirepit01.nif").kind == Kind::Pit);
 	static_assert(Size("clutter/giant/giantcampfire01burningnoland.nif").Fits(1.f));
@@ -61,6 +66,8 @@ namespace
 	static_assert(Classify("textures/effects/fxfireatlas04.dds", "L2_Flames01", "L2_Flames01:3", false) == Layer::Flame);
 	static_assert(Classify("textures/effects/fxfireatlas04.dds", "L2_Flames01", "L2_Flames01:4", false) == Layer::Other);
 	static_assert(Classify("textures/effects/glowslightflash.dds", "Glow01", "Glow01:0", false) == Layer::Halo);
+	static_assert(Classify("textures/effects/glowslightflash.dds", "Glow02", "Glow02:0", false) == Layer::Halo);
+	static_assert(Classify("textures/effects/glowslightflash.dds", "Glow02", "Glow02:1", false) == Layer::Other);
 	static_assert(Classify("textures/effects/woodfires01_g.dds", "Glow", "Glow:2", false) == Layer::Other);
 	constexpr auto hand = "textures/effects/fxfireatlas04.dds";
 	static_assert(AddOnName("AddOnNode49@#0", true));

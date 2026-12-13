@@ -43,8 +43,9 @@ private:
 		float4 viewport;
 		float4 wind;
 		float4 fieldUV;
+		float4 fireProfile;
 	};
-	static_assert(sizeof(HearthCB) == 160);
+	static_assert(sizeof(HearthCB) == 176);
 
 	std::unique_ptr<ConstantBuffer> constants;
 	AttachedFlames attached;

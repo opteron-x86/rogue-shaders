@@ -2,6 +2,18 @@ Texture3D<float4> Lattice : register(t1);
 Texture3D<float4> Velocity : register(t2);
 SamplerState LinearWrap : register(s0);
 
+// RS accumulates linear radiance. An Effects 11 preset expects the
+// encoded color of a fire sprite before applying its FIRE curve.
+float3 ApplyFireProfile(float3 radiance)
+{
+	[branch] if (FireProfile.y > 0.0) {
+		float3 light = max(radiance, 0.0);
+		float3 encoded = lerp(12.92 * light, 1.055 * pow(light, 1.0 / 2.4) - 0.055, step(0.0031308, light));
+		radiance = pow(max(encoded, 0.0), FireProfile.y) * FireProfile.x;
+	}
+	return radiance;
+}
+
 float4 Noise(float3 cell)
 {
 	return Lattice.SampleLevel(LinearWrap, (cell + 0.5) * (1.0 / 64.0), 0) * 2.0 - 1.0;

@@ -1,5 +1,6 @@
 #include "HearthRenderer.h"
 
+#include "Features/Effects11.h"
 #include "Globals.h"
 #include "Profiler.h"
 #include "State.h"
@@ -142,7 +143,7 @@ bool HearthRenderer::Observe(RE::BSRenderPass* a_pass, bool a_torches, bool a_ca
 	const auto* path = model ? model->GetModel() : nullptr;
 	if (!path)
 		return false;
-	auto size = HearthSource::Size(path);
+	auto size = HearthSource::Size(path, material->sourceTexturePath.c_str());
 	if (size.kind == Kind::Unknown || (lite && size.kind != Kind::Lite))
 		return false;
 	if (layer == Layer::Halo && (size.kind == Kind::Hearth || size.kind == Kind::Lite))
@@ -226,9 +227,17 @@ void HearthRenderer::Draw(const SparseFluidGrid::RenderFrameInputs& a_frame, con
 	if (!Ready() || !(a_sim.fireIntensity > 0.f))
 		return;
 	const float seconds = static_cast<float>(std::fmod(clock, 4096.0));
+	// Replacement draws bypass Effect.hlsl. Follow the preset's blended
+	// FIRE controls here, once per frame for both world and attached fire.
+	float4 fireProfile{};
+	if (auto& effects = globals::features::effects11; effects.IsActive()) {
+		const auto data = effects.GetCommonBufferData();
+		if (data.Enable && std::isfinite(data.FireIntensity) && std::isfinite(data.FireCurve))
+			fireProfile = { std::max(0.f, data.FireIntensity), std::clamp(data.FireCurve, .1f, 8.f), 0.f, 0.f };
+	}
 	{
 		std::scoped_lock lock(mutex);
-		attached.BeginFrame(a_frame, a_sim, a_wind, seconds);
+		attached.BeginFrame(a_frame, a_sim, a_wind, seconds, fireProfile);
 	}
 	if (count == 0)
 		return;
@@ -256,6 +265,7 @@ void HearthRenderer::Draw(const SparseFluidGrid::RenderFrameInputs& a_frame, con
 	const float2 dims{ static_cast<float>(a_frame.activeWidth), static_cast<float>(a_frame.activeHeight) };
 	HearthCB cb{};
 	cb.inverse = a_frame.cameraViewProjInverse;
+	cb.fireProfile = fireProfile;
 	cb.wind = { wind.globalWind.x, wind.globalWind.y, a_sim.windCoupling, wind.originAndStrength.w };
 	// Fire radiance is additive. Visit larger sources first so a crowded
 	// scene can keep the remaining game draws when the pixel budget runs out.

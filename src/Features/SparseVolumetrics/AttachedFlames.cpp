@@ -181,7 +181,7 @@ void AttachedFlames::Reset()
 }
 
 void AttachedFlames::BeginFrame(const SparseFluidGrid::RenderFrameInputs& a_frame,
-	const SparseFluidGrid::SimParams& a_sim, const SparseFluidGrid& a_wind, float a_seconds)
+	const SparseFluidGrid::SimParams& a_sim, const SparseFluidGrid& a_wind, float a_seconds, float4 a_fireProfile)
 {
 	completed.clear();
 	previousTorches.clear();
@@ -196,6 +196,7 @@ void AttachedFlames::BeginFrame(const SparseFluidGrid::RenderFrameInputs& a_fram
 	const auto& params = a_wind.GetWindParams();
 	batch.wind = { params.globalWind.x, params.globalWind.y, a_sim.windCoupling, params.originAndStrength.w };
 	batch.frame = { a_seconds, a_frame.preExposure * a_sim.fireIntensity, 0.f, 0.f };
+	batch.fireProfile = a_fireProfile;
 	fieldOrigin = { params.originAndStrength.x, params.originAndStrength.y, params.originAndStrength.z };
 	fieldScale = { params.invExtentAndEnabled.x, params.invExtentAndEnabled.y, params.invExtentAndEnabled.z };
 	auto* srv = a_sim.windCoupling > 0.f && params.invExtentAndEnabled.w > .5f ? a_wind.GetWindSRV() : nullptr;

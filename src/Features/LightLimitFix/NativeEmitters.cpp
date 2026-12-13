@@ -655,7 +655,9 @@ bool LightLimitFix::HideDecorativeEffect(const RE::BSRenderPass& a_pass) const
 			parent->name.empty() || geometry->name.empty() || geometry->GetType().get() == RE::BSGeometry::Type::kParticles)
 			return false;
 		auto* owner = a_pass.geometry->GetUserData();
-		if (!owner || owner->IsDynamicForm() || !owner->GetParentCell() ||
+		// A placed campfire can have a temporary reference. The stable base
+		// form, model and exact billboard below identify the effect.
+		if (!owner || !owner->GetParentCell() ||
 			(tes->interiorCell && owner->GetParentCell() != tes->interiorCell))
 			return false;
 		auto* source = owner->GetBaseObject();

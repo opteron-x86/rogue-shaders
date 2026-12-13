@@ -15,6 +15,7 @@ cbuffer AttachedCB : register(b0)
 	float4 Viewport;  // inverse size, min depth, depth range
 	float4 Wind;
 	float4 Frame;  // seconds, exposed intensity, candle, world depth
+	float4 FireProfile;
 	Source Sources[512];
 };
 
@@ -111,6 +112,6 @@ Pixel FlamePS(Interpolants input)
 	float4 clip = mul(CameraViewProj, float4(ray * t, 1.0));
 	Pixel output;
 	output.depth = Viewport.z + Viewport.w * saturate(clip.z / max(clip.w, 1e-6));
-	output.color = float4(clamp(radiance, 0.0, 128.0), 0.0);
+	output.color = float4(clamp(ApplyFireProfile(radiance), 0.0, 128.0), 0.0);
 	return output;
 }

@@ -33,6 +33,11 @@ namespace
 	static_assert((FireDisc & Mask(true, true, true)) == 0);
 	static_assert(TextureLayers("textures/embershd/mx_fireatlas02.dds") == None);
 	static_assert(TextureLayers("textures/embershd/mx_smoke02.dds") == None);
+	constexpr auto campfire = "clutter/woodfires/campfire01burning.nif";
+	static_assert(EmbersFireDisc("Skyrim.esm", 0x35F49, campfire, "mx_glow01", "Glow01:0"));
+	static_assert(!EmbersFireDisc("Skyrim.esm", 0x35F49, campfire, "Glow01", "Glow01:0"));
+	static_assert(!EmbersFireDisc("Skyrim.esm", 0x35F49, campfire, "mx_glow01", "mx_logs"));
+	static_assert(!EmbersFireDisc("Other.esp", 0x35F49, campfire, "mx_glow01", "Glow01:0"));
 	constexpr auto bowl = R"(Effects\FXFireWithEmbers01_Lite.NIF)";
 	static_assert(EmbersFireDisc("Skyrim.esm", 0xCD823, bowl, "Glow01", "Glow01:0"));
 	static_assert(!EmbersFireDisc("Unrelated.esp", 0xCD823, bowl, "Glow01", "Glow01:0"));

@@ -175,7 +175,7 @@ namespace HearthSource
 					   (PathEquals(parent, "orderedrenderingnode01") && PathEquals(name, "flames02")))) {
 			return Layer::Flame;
 		} else if (PathEquals(texture, "textures/effects/glowslightflash.dds")) {
-			if (IndexedShape(parent, name, "glow", '0') || IndexedShape(parent, name, "glow01", '0') ||
+			if (IndexedShape(parent, name, "glow", '0') || IndexedShape(parent, name, "glow01", '0') || IndexedShape(parent, name, "glow02", '0') ||
 				IndexedShape(parent, name, "hot_center", '0') || IndexedShape(parent, name, "hot_center01", '0') ||
 				(PathEquals(parent, "orderedrenderingnode") && PathEquals(name, "glow")))
 				return Layer::Halo;
@@ -233,7 +233,7 @@ namespace HearthSource
 	// Verify the exact mesh as well as the effect pass. Multiple vanilla
 	// and mod-added records reuse a single burning model with different
 	// ground materials. Never infer an active fire from the record name.
-	constexpr Dimensions Size(std::string_view path)
+	constexpr Dimensions Size(std::string_view path, std::string_view texture = {})
 	{
 		using AssetPath::PathEquals;
 		path = ModelPath(path);
@@ -253,8 +253,15 @@ namespace HearthSource
 			PathEquals(path, "effects/fxfirewithemberslogs03.nif") || PathEquals(path, "dlc02/effects/fxfirewithemberslogs01.nif"))
 			return { 23.f, 68.f, 5.f };
 		if (PathEquals(path, "clutter/woodfires/campfire01burning.nif") ||
-			PathEquals(path, "clutter/woodfires/campfire01landburning.nif") ||
-			PathEquals(path, "clutter/woodfires/fireplacewood01burning.nif"))
+			PathEquals(path, "clutter/woodfires/campfire01landburning.nif")) {
+			// The original crossed logs stand taller than the Embers bed at
+			// the same path. Both stock flame passes need identical bounds.
+			if (PathEquals(texture, "textures/effects/fxfireatlas02.dds") ||
+				PathEquals(texture, "textures/effects/fxfirecolumnanimloop.dds"))
+				return { 31.f, 86.f, 11.f, Kind::Campfire };
+			return { 24.f, 68.f, 7.f, Kind::Campfire };
+		}
+		if (PathEquals(path, "clutter/woodfires/fireplacewood01burning.nif"))
 			return { 24.f, 68.f, 7.f, Kind::Campfire };
 		if (PathEquals(path, "effects/fxfirepit01.nif"))
 			return { 23.f, 72.f, 0.f, Kind::Pit };

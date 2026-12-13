@@ -14,7 +14,7 @@ public:
 	void Compile();
 	void Reset();
 	void BeginFrame(const SparseFluidGrid::RenderFrameInputs& a_frame, const SparseFluidGrid::SimParams& a_sim,
-		const SparseFluidGrid& a_wind, float a_seconds);
+		const SparseFluidGrid& a_wind, float a_seconds, float4 a_fireProfile);
 	bool Replace(RE::BSGeometry& a_geometry, HearthSource::Attachment a_kind,
 		ID3D11ShaderResourceView* a_noise, ID3D11SamplerState* a_sampler);
 	[[nodiscard]] uint32_t Count() const { return count; }
@@ -35,9 +35,10 @@ private:
 		float4 viewport;
 		float4 wind;
 		float4 frame;
+		float4 fireProfile;
 		std::array<Source, kMaxSources> sources;
 	};
-	static_assert(sizeof(Batch) == 176 + 64 * kMaxSources);
+	static_assert(sizeof(Batch) == 192 + 64 * kMaxSources);
 	static_assert(sizeof(Batch) <= D3D11_REQ_CONSTANT_BUFFER_ELEMENT_COUNT * 16);
 
 	winrt::com_ptr<ID3D11VertexShader> vertex;

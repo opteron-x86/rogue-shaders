@@ -9,6 +9,7 @@ cbuffer HearthCB : register(b0)
 	float4 Viewport;      // inverse size, exposed intensity, projected height
 	float4 Wind;          // global velocity (m/s), drag, field scale
 	float4 WindUV;        // shared by all rays through this source
+	float4 FireProfile;   // Effects 11 intensity and curve, zero curve for native
 };
 
 Texture2D<float> Depth : register(t0);
@@ -29,6 +30,6 @@ RWTexture2D<float4> Main : register(u0);
 	float3 result = IntegrateFlame(ray, distance, PlumeDirection(Wind, WindUV), OriginRadius, Dimensions, Viewport.zw, front);
 	if (any(result > 0.00001)) {
 		float4 scene = Main[pixel];
-		Main[pixel] = float4(scene.rgb + min(result, 128.0), scene.a);
+		Main[pixel] = float4(scene.rgb + min(ApplyFireProfile(result), 128.0), scene.a);
 	}
 }
