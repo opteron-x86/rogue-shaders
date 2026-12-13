@@ -45,13 +45,15 @@ The original game often places a bright disc above a candlestick or a textured p
 
 | Switch | Hidden objects | What stays visible |
 | --- | --- | --- |
-| Hide Interior Glow Orbs | Round fill and flat glow discs | Flames, light on nearby surfaces and camera bloom |
+| Hide Interior Glow Orbs | Round fill, flat glow discs and halos on supported stock fires and candles | Flames, light on nearby surfaces and camera bloom |
 | Hide Low Interior Mist | Dry, flat floor mist sheets | Distance fog, drifting swirls, steam, smoke and water spray |
 | Hide Painted Light Beams | Slow fog beams placed at windows | Window light, shadowing and the volumetric lighting pass |
 
-The switches default to off outside the native presets. Both presets enable the first two. **Rogue Native - Darker Interiors** also enables the third. Toggling a switch affects subsequent draws. It leaves the reference, its light and the save intact.
+All three shipped presets enable the first two switches. **Rogue Native - Darker Interiors** also enables the third. Toggling a switch affects subsequent draws. It leaves the reference, its light and the save intact.
 
-The filter checks the current interior, an official reference and base record, the exact base ID, model path and effect texture. It skips objects from other plugins, dynamic objects and unknown owners. A loose replacement using the same original paths can still match. If a custom interior needs its own mist or glow removed, inspect that mod's records. Reducing bloom or turning off all fog will affect unrelated scenes.
+Standalone mist, beam and glow records require a matching interior, official reference and base, model path and effect texture. For an embedded fire halo, RS also checks the geometry name. [Preserve Placed Lighting](rogue-lux.md) lets the overhaul place a stock fire.
+
+The game draws the candle halo as a shared particle system with no single placing reference. In an interior, RS filters a particle draw only when its shape is `CandleGlow01` and its texture is `textures/effects/candleglow01.dds`. The wick draws separately. A replacement that reuses both identifiers will match, even in a modded room. Turn off **Hide Interior Glow Orbs** to restore the original draws.
 
 ## Daylight
 

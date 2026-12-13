@@ -24,7 +24,8 @@ class NativePackageTests(unittest.TestCase):
         markers = (b"Community Shaders", b"SKSEPlugin_Load", b"SKSEPlugin_Version", b"Rogue Native",
                    b"NativeWindowIntensity", b"EnableInteriorCache", b"Rogue Native - D", b"Darker Interiors",
                    b"HideInteriorGlows", b"HideInteriorLowMist", b"HideInteriorBeams",
-                   b"EnableNativeFixtureShadows", b"NativeDaylightBlend", b"NativeCandleIntensity", b"NativeRoomFill")
+                   b"EnableNativeFixtureShadows", b"NativeDaylightBlend", b"NativeCandleIntensity", b"NativeRoomFill",
+                   b"PreservePlacedLighting", b"IgnoreCSLightWindows", b"PlacedLightShadows", b"FocusCandlelight")
         self.plugin.write_bytes(fsr._build_synthetic_x64_dll(signed=False) + b"\0".join(markers))
 
     def sdk(self):
@@ -44,8 +45,7 @@ class NativePackageTests(unittest.TestCase):
         for feature in ("AdaptiveVRS", "RayTracedGI", "SparseVolumetrics", "NeuralTextureCompression"):
             self.assertNotIn(f"Shaders/Features/{feature}.ini", files)
         for prefix, source in (
-            (release.PACK, release.ROOT / "package" / release.PACK),
-            (release.PACK + " - Darker Interiors", release.ROOT / "package" / (release.PACK + " - Darker Interiors")),
+            *((prefix, release.ROOT / "package" / prefix) for prefix in release.PACKS),
             (f"{release.PLUGIN}/AreaLights", release.ROOT / "features/Light Limit Fix/AreaLights"),
         ):
             actual = {n for n in files if n.startswith(prefix + "/")}
@@ -114,12 +114,14 @@ class NativePackageTests(unittest.TestCase):
         files = release.inventory(self.plugin, None)
         for name in ("Shaders/Features/SceneManager.ini", f"{release.PACK}/Baseline/VolumetricLighting.json",
                      f"{release.PACK} - Darker Interiors/Baseline/LightLimitFix.json",
+                     f"{release.PLUGIN}/Presets/Rogue Lux/Baseline/LightLimitFix.json",
                      f"{release.PLUGIN}/AreaLights/rogue-rooms.json", f"{release.FFX}/license.md"):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "Missing"):
                 release.validate_files({k: v for k, v in files.items() if k != name})
         invalid = self.root / "invalid.json"
         for name, value in (
             (f"{release.PACK}/Rogue Native.json", {"requiredFeatures": [], "backends": None}),
+            (f"{release.PLUGIN}/Presets/Rogue Lux/Baseline/LightLimitFix.json", {"PreservePlacedLighting": False}),
             (f"{release.PACK} - Darker Interiors/Weather/Families.json", {"families": {}}),
             (f"{release.PACK}/Weather/Families.json", {"families": {}}),
             (f"{release.PACK}/Locations/Rooms.json", {"profiles": []}),

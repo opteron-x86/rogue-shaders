@@ -519,7 +519,7 @@ void UnifiedPresetCatalog::DiscoverUnifiedPacks()
 			if (const auto issue = DefaultPackIssue(packId, meta, packRoot); !issue.empty()) {
 				pack.valid = false;
 				pack.invalidReason = I18n::GetSingleton()->Format("menu.presets.native_missing_asset",
-					{ { "file", issue } }, "Rogue Native requires a working copy of {file}.");
+					{ { "file", issue } }, "This preset requires a working copy of {file}.");
 			}
 		}
 		pack.type = ReadPresetType(meta, packId);

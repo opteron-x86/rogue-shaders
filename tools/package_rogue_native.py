@@ -26,7 +26,8 @@ else:
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = "SKSE/Plugins/CommunityShaders"
-PACK_NAMES = ("Rogue Native", "Rogue Native - Darker Interiors")
+LUX_PACK = "Rogue Lux"
+PACK_NAMES = ("Rogue Native", "Rogue Native - Darker Interiors", LUX_PACK)
 PACKS = {f"{PLUGIN}/Presets/{name}": name for name in PACK_NAMES}
 PACK = f"{PLUGIN}/Presets/{PACK_NAMES[0]}"
 FFX = "Shaders/Upscaling/FidelityFX"
@@ -37,7 +38,7 @@ VENDOR_DLLS = {f"{FFX}/{n}" for n in BUNDLED_FFX} | {f"Shaders/Upscaling/Streaml
 RUNTIME = {p.casefold(): p for p in ("Interface", "Shaders", "SKSE", "meshes", "ParticleLights", "Textures")}
 PRESETS = {"default physical sky", "default post processing", "modern filmic", "pi-cho filmic",
            *(name.casefold() for name in PACK_NAMES)}
-DOCS = ("rogue-native.md", "native-lighting.md", "native-rcgi.md", "native-post-processing.md",
+DOCS = ("rogue-native.md", "rogue-lux.md", "native-lighting.md", "native-rcgi.md", "native-post-processing.md",
         "texture-streaming-compatibility.md")
 NOTICES = {
     "TRADEMARKS.md": "TRADEMARKS.md",
@@ -73,7 +74,8 @@ def verify_plugin_payload(image: bytes, name: str) -> None:
                                               b"NativeWindowIntensity", b"EnableInteriorCache", b"HideInteriorGlows",
                                               b"HideInteriorLowMist", b"HideInteriorBeams", b"Rogue Native",
                                               b"EnableNativeFixtureShadows", b"NativeDaylightBlend",
-                                              b"NativeCandleIntensity", b"NativeRoomFill")):
+                                              b"NativeCandleIntensity", b"NativeRoomFill", b"PreservePlacedLighting",
+                                              b"IgnoreCSLightWindows", b"PlacedLightShadows", b"FocusCandlelight")):
         raise ValueError("Expected a Community Shaders SKSE plugin with Rogue Native support")
     if b"LoopbackServer: listening" in image or b"ws2_32.dll" in image.lower():
         raise ValueError("Build a release DLL with the loopback server disabled")
@@ -239,8 +241,12 @@ def validate_pack(files: Files, pack: str, title: str) -> None:
     if (manifest.get("name") != title or not isinstance(features, list) or not all(isinstance(f, str) for f in features)
             or not set(NATIVE_FEATURES).issubset(features) or len(set(features)) != len(features)
             or not isinstance(boot, dict) or boot.get("Effects11") is not True
-            or not isinstance(backends, dict) or backends.get("effects11") is not False or manifest.get("requiredPlugins")):
-        raise ValueError("Invalid standalone Rogue Native manifest")
+            or not isinstance(backends, dict) or backends.get("effects11") is not False
+            or manifest.get("requiredPlugins", []) != (["Lux.esp"] if title == LUX_PACK else [])):
+        raise ValueError(f"Invalid preset manifest for {title}")
+    lighting = read_object(files[f"{pack}/Baseline/LightLimitFix.json"])
+    if lighting.get("PreservePlacedLighting", False) is not (title == LUX_PACK):
+        raise ValueError(f"Incorrect light ownership for {title}")
     for feature in features:
         if boot.get(feature) is not False or f"Shaders/Features/{feature}.ini" not in files:
             raise ValueError(f"Missing or disabled required feature {feature}")

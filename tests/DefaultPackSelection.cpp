@@ -67,6 +67,7 @@ namespace
 				if (id == kNativePack) {
 					fs::copy(source, native, fs::copy_options::recursive);
 					fs::copy(source.parent_path() / kDarkInteriors, packs / kDarkInteriors, fs::copy_options::recursive);
+					fs::copy(source.parent_path() / kLuxPack, packs / kLuxPack, fs::copy_options::recursive);
 				} else {
 					fs::create_directories(packs / id / "Baseline");
 					fs::copy_file(source / (std::string(id) + ".json"), packs / id / (std::string(id) + ".json"));
@@ -140,6 +141,12 @@ namespace
 		assert(fixture.Select() == kNativePack);
 		fs::rename(root / "hidden", dark / layer);
 		assert(!Choose(true, [](const std::string& id) { return id == kDarkInteriors; }));
+		static_assert(IsNativePack(kLuxPack));
+		const auto lux = packs / kLuxPack;
+		const auto luxManifest = Read(lux / "Rogue Lux.json").value();
+		assert(luxManifest.at("requiredPlugins") == nlohmann::json::array({ "Lux.esp" }));
+		assert(NativeAssetIssue(kLuxPack, luxManifest, lux, data, Read).empty());
+		assert(!Choose(true, [](const std::string& id) { return id == kLuxPack; }));
 
 		const auto removeAndRestore = [&](const fs::path& path) {
 			fs::rename(path, root / "hidden");

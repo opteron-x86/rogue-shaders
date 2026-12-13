@@ -20,7 +20,7 @@ set(required_files
     "${plugin}/AreaLights/rogue-rooms.json"
 )
 set(native_paths "AreaLights/" "${plugin}/AreaLights/")
-foreach(title IN ITEMS "Rogue Native" "Rogue Native - Darker Interiors")
+foreach(title IN ITEMS "Rogue Native" "Rogue Native - Darker Interiors" "Rogue Lux")
     set(preset "${plugin}/Presets/${title}")
     list(APPEND native_paths "${preset}/")
     file(GLOB_RECURSE pack_files RELATIVE "${root}/package" "${root}/package/${preset}/*")

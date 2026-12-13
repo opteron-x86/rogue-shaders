@@ -167,15 +167,19 @@ namespace
 		}
 	}
 
-	void TestRooms(const Json& data, bool darkInteriors)
+	void TestRooms(const Json& data, bool darkInteriors, bool lux)
 	{
 		size_t total = 0;
 		auto profiles = RoomProfiles::Compile(data, Resolve);
 		assert(profiles.size() == 17);
 		for (const auto& profile : profiles) {
 			// Dark rooms also control directional and volumetric light and the adaptation floor.
-			assert(!profile.cells.empty() && profile.count == (darkInteriors ? 16 : 13));
-			if (darkInteriors) {
+			const auto hasShadowCurve = profile.settings.at("PostProcessing").contains("Local Exposure");
+			assert(!profile.cells.empty() && profile.count == (lux ? (hasShadowCurve ? 15 : 14) : (darkInteriors ? 16 : 13)));
+			assert(lux || profile.newCellKeywords.empty());
+			if (lux)
+				assert(!profile.settings.contains("LightLimitFix"));
+			if (darkInteriors || lux) {
 				const auto& linear = profile.settings.at("LinearLighting");
 				assert(linear.contains("directionalLightMult") && linear.contains("volumetricLightMult"));
 				assert(profile.settings.at("PostProcessing").at("Histogram Auto Exposure").at("settings").at("AdaptationRange").contains("x"));
@@ -189,16 +193,46 @@ namespace
 				assert(std::ranges::find(profile.cells, 0x16A03u) != profile.cells.end());
 			if (profile.name == "Crypts")
 				assert(std::ranges::find(profile.cells, 0xDD216u) != profile.cells.end());
-			if (profile.name == "Nordic ruins")
+			if (!lux && profile.name == "Nordic ruins")
 				assert(profile.settings.at("LightLimitFix").at("NativeWindowIntensity") == 0);
 		}
 		assert(total == 515);
+		if (lux) {
+			auto budget = profiles;
+			const auto large = RoomProfiles::MatchNewCells(budget, [](auto visit) {
+				for (uint32_t i = 0; i < 5000; ++i)
+					visit(0x22000800u + i, [](const auto& k) { return k == "LocTypeInn"; });
+			});
+			assert(large.skipped > 0 && large.matched + large.skipped == 5000);
+			size_t entries = 0;
+			for (const auto& p : budget)
+				entries += p.cells.size() * p.count;
+			assert(entries <= RoomProfiles::MaxEntries);
+			const auto result = RoomProfiles::MatchNewCells(profiles, [](auto visit) {
+				const auto nordic = [](const auto& k) { return k == "LocTypeDungeon" || k == "LocSetNordicRuin"; };
+				visit(0x1605Eu, nordic);  // Explicit inn wins.
+				visit(0x30000800u, nordic);
+				visit(0x30000800u, nordic);                                                 // Duplicate registration.
+				visit(0x30000801u, [](const auto& k) { return k == "LocSetNordicRuin"; });  // No dungeon tag.
+				visit(0x30000802u, [](const auto& k) { return k == "LocTypeDungeon" || k == "LocSetNordicRuin" || k == "LocSetDwarvenRuin"; });
+			});
+			assert(result.matched == 1 && !result.skipped);
+			const auto nordic = std::ranges::find(profiles, "Nordic ruins", &RoomProfiles::Profile::name);
+			assert(nordic != profiles.end() && nordic->cells.back() == 0x30000800u);
+		} else {
+			RoomProfiles::MatchNewCells(profiles, [](auto) { assert(false && "Unexpected scan"); });
+		}
 		const auto missing = RoomProfiles::Compile(data, [](const auto&) { return 0u; });
 		assert(std::ranges::all_of(missing, [](const auto& p) { return p.cells.empty(); }));
 		Reject([&] { RoomProfiles::Compile(data, [](const auto&) { return 1u; }); });
 
 		const auto invalid = [&](const Json& doc) { Reject([&] { RoomProfiles::Compile(doc, Resolve); }); };
 		auto copy = data;
+		for (const auto& keys : { Json::array(), Json::array({ "LocTypeDungeon", "LocTypeDungeon" }), Json::array({ "" }), Json::array({ 1 }) }) {
+			copy.at("profiles").at("Inns")["newCellKeywords"] = keys;
+			invalid(copy);
+		}
+		copy = data;
 		copy.at("profiles").at("Inns")["cells"].push_back("0x1605E~Skyrim.esm");
 		invalid(copy);
 		copy = data;
@@ -229,6 +263,6 @@ int main(int argc, char** argv)
 	TestFogCurve();
 	TestLightColor();
 	TestWeather(Load(root / "Weather" / "Families.json"));
-	TestRooms(Load(root / "Locations" / "Rooms.json"), root.filename() == "Rogue Native - Darker Interiors");
+	TestRooms(Load(root / "Locations" / "Rooms.json"), root.filename() == "Rogue Native - Darker Interiors", root.filename() == "Rogue Lux");
 	std::cout << "Rogue Native daylight, weather and room checks passed\n";
 }

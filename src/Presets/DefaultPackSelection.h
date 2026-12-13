@@ -16,12 +16,13 @@ namespace DefaultPackSelection
 
 	inline constexpr std::string_view kNativePack = "Rogue Native";
 	inline constexpr std::string_view kDarkInteriors = "Rogue Native - Darker Interiors";
+	inline constexpr std::string_view kLuxPack = "Rogue Lux";
 	constexpr bool IsNativePack(std::string_view id)
 	{
-		return id == kNativePack || id == kDarkInteriors;
+		return id == kNativePack || id == kDarkInteriors || id == kLuxPack;
 	}
 
-	// The darker variant is a deliberate selection, never a first-run fallback.
+	// Darker interiors and the Lux integration are explicit choices only.
 	inline constexpr std::array<std::string_view, 4> kDefaultPackIds{
 		kNativePack, "Pi-Cho Filmic", "Default Physical Sky", "Default Post Processing"
 	};

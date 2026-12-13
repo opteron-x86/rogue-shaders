@@ -11,6 +11,7 @@ from test_scene_settings_policy import (
 
 PACK = ROOT / "package/SKSE/Plugins/CommunityShaders/Presets/Rogue Native"
 DARK = PACK.with_name("Rogue Native - Darker Interiors")
+LUX = PACK.with_name("Rogue Lux")
 
 
 def read(path):
@@ -74,16 +75,17 @@ class RogueNativeTests(unittest.TestCase):
         self.assertNotIn("0xCBA82~Skyrim.esm", by_ref)  # Hearth uses the same base as the horn stand.
 
     def test_weather_uses_allowed_controls(self):
-        data = read("Weather/Families.json")
-        self.assertEqual(data["requires"], ["Skyrim.esm"])
-        controls = data["controls"]
-        for name, family in data["families"].items():
-            with self.subTest(family=name):
-                self.assertEqual(set(controls), set(family["exterior"]["base"]))
-                self.assertTrue(all(peer is None for peer in family["forms"].values()))
-                for values in family["exterior"].values():
-                    for control, number in values.items():
-                        self.check_setting(controls[control], number, self.weathers)
+        for root in (PACK, LUX):
+            data = read(root / "Weather/Families.json")
+            self.assertEqual(data["requires"], ["Skyrim.esm"])
+            controls = data["controls"]
+            for name, family in data["families"].items():
+                with self.subTest(pack=root.name, family=name):
+                    self.assertEqual(set(controls), set(family["exterior"]["base"]))
+                    self.assertTrue(all(peer is None for peer in family["forms"].values()))
+                    for values in family["exterior"].values():
+                        for control, number in values.items():
+                            self.check_setting(controls[control], number, self.weathers)
 
     def test_low_sun_and_night_exposure_in_haze(self):
         families = read("Weather/Families.json")["families"]
@@ -108,7 +110,7 @@ class RogueNativeTests(unittest.TestCase):
             self.assertLess(mist, clear)
 
     def test_interiors_use_allowed_controls(self):
-        for root in (PACK, DARK):
+        for root in (PACK, DARK, LUX):
             for path in sorted((root / "InteriorOnly").glob("*.json")):
                 data = read(path)
                 self.assertEqual(path.stem, f"{root.name}_{data['_feature']}")
@@ -164,6 +166,47 @@ class RogueNativeTests(unittest.TestCase):
             s = darker[room]["settings"]
             self.assertLess(s["LinearLighting"]["ambientMult"], darker["Homes"]["settings"]["LinearLighting"]["ambientMult"])
             self.assertEqual(s["LightLimitFix"]["NativeWindowIntensity"], 0.0)
+
+    def test_lux_leaves_window_and_room_sources_to_the_plugin(self):
+        manifest = read(LUX / "Rogue Lux.json")
+        self.assertEqual(manifest["name"], LUX.name)
+        self.assertEqual(manifest["requiredPlugins"], ["Lux.esp"])
+        self.assertTrue(manifest["disableAtBoot"]["Effects11"])
+        self.assertFalse(manifest["backends"]["effects11"])
+        self.assertFalse(read(LUX / "Baseline/PostProcessing.json")["enable_effects11_post_pass"])
+        self.assertFalse(read(LUX / "Baseline/ScreenSpaceGI.json")["Enabled"])
+        gi = read(LUX / "Baseline/RadianceCascadesGI.json")
+        self.assertTrue(gi["Enabled"] and gi["EnableInteriorCache"])
+        self.assertEqual(gi["AOPower"], 1.0)
+        lights = read(LUX / "Baseline/LightLimitFix.json")
+        for flag in ("EnableNativeEmitters", "PreservePlacedLighting", "IgnoreCSLightWindows",
+                     "EnableLocalShadows", "EnableNativeFixtureShadows", "FocusCandlelight"):
+            self.assertTrue(lights[flag], flag)
+        self.assertFalse(lights["HideInteriorBeams"])
+        self.assertEqual(lights["NativeWindowIntensity"], 0.0)
+        self.assertEqual(lights["NativeDaylightBlend"], 0.0)
+        self.assertLessEqual(10 + lights["PlacedLightShadows"], lights["LocalShadowSlots"])
+        self.assertTrue(0 < lights["NativeCandleIntensity"] < 1.0)
+        rooms = read(LUX / "Locations/Rooms.json")["profiles"]
+        stock = read("Locations/Rooms.json")["profiles"]
+        self.assertEqual(rooms.keys(), stock.keys())
+        for name, room in rooms.items():
+            self.assertEqual(room["cells"], stock[name]["cells"])
+            self.assertNotIn("LightLimitFix", room["settings"])
+        self.assertEqual(rooms["Inns"]["newCellKeywords"], ["LocTypeInn"])
+        self.assertEqual(rooms["Dwarven ruins"]["newCellKeywords"], ["LocTypeDungeon", "LocSetDwarvenRuin"])
+        self.assertEqual(rooms["Mines"]["newCellKeywords"], ["LocTypeMine", "LocTypeClearable"])
+        keywords = [tuple(sorted(room["newCellKeywords"])) for room in rooms.values() if "newCellKeywords" in room]
+        self.assertEqual(len(keywords), len(set(keywords)))
+        self.assertTrue(all(key and all(tag.startswith("Loc") for tag in key) for key in keywords))
+        for name in ("Crypts", "Deep caverns", "Nordic ruins", "Mines"):
+            self.assertLess(rooms[name]["settings"]["LinearLighting"]["ambientMult"],
+                            rooms["Homes"]["settings"]["LinearLighting"]["ambientMult"])
+        for pack in (PACK, DARK):
+            for profile in read(pack / "Locations/Rooms.json")["profiles"].values():
+                self.assertNotIn("newCellKeywords", profile)
+            self.assertFalse(read(pack / "Baseline/LightLimitFix.json").get("PreservePlacedLighting"))
+            self.assertFalse(read(pack / (pack.name + ".json")).get("requiredPlugins"))
 
     def test_native_requirements_and_exclusive_gi(self):
         pack = read("Rogue Native.json")

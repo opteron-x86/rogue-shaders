@@ -16,7 +16,7 @@ For a quick tour, stand inside the Bannered Mare near the hearth, look up at the
 
 ## Choose an interior
 
-Open **End → Presets** and apply one of the two packs. Each contains the same exterior lighting, weather, GI and color settings. Switching between them replaces the interior settings. A new profile starts on **Rogue Native**.
+Open **End → Presets**. A new profile starts on **Rogue Native**. The two self-contained presets below share their exterior lighting, weather, GI and color settings. If you have installed Lux, choose [Rogue Lux](rogue-lux.md) for its own lighting and grading instead.
 
 | Preset | Indoors | A good place to compare |
 | --- | --- | --- |
