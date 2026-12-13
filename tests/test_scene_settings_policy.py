@@ -131,6 +131,15 @@ class SceneSettingsPolicyTests(unittest.TestCase):
                 self.assertTrue(any(is_prefix(prefix, address)
                                     for address in self.addresses))
 
+    def test_outdoor_atmosphere_adjustments_stay_global(self):
+        for key in ("atmosphericClarity", "distanceFog", "sunScattering",
+                    "fogColorSaturation", "weatherIntensity"):
+            path = ("LinearLighting", key)
+            with self.subTest(key=key):
+                self.assertIn(normalize_path(path), self.addresses)
+                self.assertIn(path, self.blacklist)
+                self.assertNotIn(path, self.time_paths)
+
     def test_location_whitelist_prefixes_resolve_and_restrict(self):
         for feature in self.location_features:
             normalized_feature = normalize_address_token(feature)
