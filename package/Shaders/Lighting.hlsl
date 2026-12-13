@@ -2910,6 +2910,13 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #		endif
 
+#		if defined(CS_SKIN) && defined(ENVMAP)
+	// FaceGen draws lashes and corneas together. A second wet layer adds
+	// rain streaks to the lashes and washes out the corneal reflection.
+	if (any(skinData.eyeFacePolishParams.xyz > 0.0f))
+		wetnessState = WetnessEffects::InitSurfaceWetnessState(worldNormal.xyz, 1.0f);
+#		endif
+
 	float3 wetnessNormal = wetnessState.normal;
 	waterRoughnessSpecular = wetnessState.roughness;
 #	endif

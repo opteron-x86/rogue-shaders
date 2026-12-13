@@ -60,6 +60,8 @@ In **Characters → Subsurface Scattering**, the Rogue presets select **Burley**
 
 In **Characters → Advanced Skin**, try **Enable Eye & Face Polish** at conversation distance. **Eyelid Shadow** softens the bright strip under the upper lid. Set it to zero to skip the extra depth reads. It targets recognized environment-mapped FaceGen eyes on flat screens. Custom eye shapes and textures may keep the original shading. If highlights are too strong, reduce **Eye Wetness & Reflection** or **Face Micro-Specular Crispness** before changing the overall exposure.
 
+With eye polish active on matched FaceGen eyes, the cornea keeps its reflection in rain. The general wetness pass skips that eye mesh so it cannot paint a bright line across the lashes. **Skin Wetness** still affects the face and hair.
+
 Keep a compatible set of head and body textures. Scattering can soften a shadow across a cheek, but a mismatch in the neck textures or normals can still leave a seam.
 
 ## Tune a scene
