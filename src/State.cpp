@@ -131,6 +131,12 @@ void State::UpdateSkyShaderPermutation(RE::BSRenderPass* a_pass)
 		return;
 
 	auto* skyProperty = static_cast<const RE::BSSkyShaderProperty*>(a_pass->shaderProperty);
+	if (skyProperty->uiSkyObjectType == RE::BSSkyShaderProperty::SkyObject::SO_ATMOSPHERE &&
+		(permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(ExtraShaderDescriptors::IsReflections))) {
+		// The first sky draw of a cubemap face can inherit the previous pass's
+		// cull state. Reapply the engine's winding for the inside of the dome.
+		globals::game::stateUpdateFlags->set(RE::BSGraphics::DIRTY_RASTER_CULL_MODE);
+	}
 	if (skyProperty->uiSkyObjectType == RE::BSSkyShaderProperty::SkyObject::SO_CLOUDS) {
 		// Bottled Shaders keeps cloud layer 28 out of the scattering
 		constexpr std::uint16_t kNoScatteringCloudLayer = 28;
