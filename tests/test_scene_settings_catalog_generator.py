@@ -1648,10 +1648,15 @@ class SceneSettingsCatalogGeneratorTests(unittest.TestCase):
         GENERATOR.validate_entries(self.entries, *CMAKE_CATALOG_FLOORS, FEATURE_FLOORS)
 
     def test_placed_lighting_controls_are_available_to_scene_profiles(self):
-        for key in ("PreservePlacedLighting", "PlacedLightShadows", "IgnoreCSLightWindows", "FocusCandlelight"):
+        for key in ("PreservePlacedLighting", "PlacedLightShadows", "IgnoreCSLightWindows", "FocusCandlelight", "HideEmbersGlow"):
             with self.subTest(key=key):
                 entry = self.entries_by_id[("LightLimitFix", "", key)]
                 self.assertIn(CONTROLLABLE_FLAG, entry["flags"])
+
+    def test_fire_switches_are_available_to_scene_profiles(self):
+        for key in ("ReplaceHearths", "ReplaceTorchFlames", "ReplaceCandleFlames", "HearthSmoke"):
+            with self.subTest(key=key):
+                self.assertIn(CONTROLLABLE_FLAG, self.entries_by_id[("SparseVolumetrics", "", key)]["flags"])
 
     def test_catalog_validation_rejects_a_feature_losing_part_of_its_bindings(self):
         # Lose one known scalar per feature. The totals and aggregate completeness still hold,
@@ -1659,6 +1664,7 @@ class SceneSettingsCatalogGeneratorTests(unittest.TestCase):
         for feature, path, key in (
             ("PostProcessing", "Histogram Auto Exposure/settings", "HighlightSuppression"),
             ("LightLimitFix", "", "NativeWindowIntensity"),
+            ("SparseVolumetrics", "", "ReplaceTorchFlames"),
             ("LinearLighting", "", "ambientSaturation"),
             ("RadianceCascadesGI", "", "InteriorCacheWeight"),
         ):
