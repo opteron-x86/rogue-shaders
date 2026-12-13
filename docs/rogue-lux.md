@@ -36,6 +36,10 @@ The 17 room profiles list 515 interior cells. Exterior and sky-lit cells are exc
 
 Outside, 11 families cover 61 original weather records and blend across six periods. Skyrim controls the weather. Extra weather records need their own mappings for the same treatment. Radiance Cascades GI starts on DX11 with four cascades, 4 px spacing, ten march steps and AO power 1.0. Avoid stacking a second GI or ambient occlusion effect.
 
+## Fire, water and portraits
+
+Rogue Lux shares the [water controls](rogue-native.md#water-surfaces) and [skin profiles](rogue-native.md#skin-and-eyes) with Rogue Native. The [optional fire preview](rogue-native.md#optional-wood-fires) also works with Lux, Lux Orbis and supported Embers XD wood fires. It preserves the authored lights and models. Keep your matching Lux patches for edited rooms. In JK’s Dragonsreach, check the large central fire from the side and the smaller bowls from the stairs.
+
 ## Choosing companion mods
 
 | Option | Recommendation for this preset |

@@ -40,6 +40,28 @@ The preview archive includes **Sparse Volumetrics**. Under Lighting, keep **Repl
 
 The three Rogue presets use the same fire settings when built with `--include-hearths`. Light Limit Fix must be loaded. The preview supports the flat-screen DX11 path. It checks the loaded reference, model and effect shapes before replacing a draw. The first visible frame, unsupported meshes and fires outside the budget keep their original effects. Empty coal beds, held torches, candles and spells are outside this mode. The smoke grid has no map of interior ceilings.
 
+The two fire switches are independent of **Brazier Shadows**. To compare the flames alone, keep the lighting and glow settings fixed. Try a stair bowl in Dragonsreach, then stand outside in wind. The base stays over the coals and the tips bend with the gusts. Enclosed rooms block the outdoor wind. Embers XD users can keep the logs, sparks, ash and original heat distortion. Do not add duplicate lights to make the new flames work.
+
+## Water surfaces
+
+In **Water → Water Effects**, the Rogue presets use three controls. Try the ford near Riverwood at midday and a low view over Lake Ilinalta before changing them.
+
+| Control | What to look for |
+|---|---|
+| **Depth-Based Water Color** | Bends the view of the bed at the surface. Underwater detail gives way to the water type’s color as the path gets longer. At the default **Water Clarity** of 4.1 m, about 37% of green light from the bed survives a 4.1 m path. Lower this distance for murkier water. |
+| **Current Detail** | Adds small ripples that follow an existing flow map. The larger waves, rain and nearby wakes retain their own motion. |
+| **River Foam** | Adds streaks to recognized rapids. Waterfalls, spray particles and unrelated effect meshes keep their existing appearance. |
+
+The optics require an outdoor water surface with depth and refraction. The shader uses what the camera can see, so it reduces the offset at screen edges and rejects foreground objects. It cannot reveal rocks hidden behind the bank. The settings leave water levels, collision and the ripple grid unchanged. No extra water plugin is required. Replacers can supply different colors, normals, meshes or flow maps, so compare them at the same hour before adjusting clarity.
+
+## Skin and eyes
+
+In **Characters → Subsurface Scattering**, the Rogue presets select **Burley** with **Millimeter Diffusion** and 16 samples. The filter spreads diffuse light across the skin, letting red travel farther than green and blue on the human profile. Projection and camera distance determine the screen radius. Highlights and surface detail remain separate. Turn **Millimeter Diffusion** off to compare the earlier Burley filter.
+
+In **Characters → Advanced Skin**, try **Enable Eye & Face Polish** at conversation distance. **Eyelid Shadow** softens the bright strip under the upper lid. Set it to zero to skip the extra depth reads. It targets recognized environment-mapped FaceGen eyes on flat screens. Custom eye shapes and textures may keep the original shading. If highlights are too strong, reduce **Eye Wetness & Reflection** or **Face Micro-Specular Crispness** before changing the overall exposure.
+
+Keep a compatible set of head and body textures. Scattering can soften a shadow across a cheek, but a mismatch in the neck textures or normals can still leave a seam.
+
 ## Tune a scene
 
 Open **Light Limit Fix → Inspect native lights**. Select a marker and try **Source strength** or **World offset**. Zero strength mutes that supplemental emitter. **Save light edits** writes `NativeEmitters.json` to the current RS profile. To undo an edit, choose **Use catalog values** and save the light edits again. The source catalog and game records stay intact.
