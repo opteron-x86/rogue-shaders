@@ -15,6 +15,64 @@ namespace HearthSource
 		Smoke
 	};
 
+	enum class Attachment
+	{
+		None,
+		Hand,
+		Sconce,
+		Torches,
+		Candles,
+		TorchHalo
+	};
+
+	constexpr bool AddOnName(std::string_view name, bool candle)
+	{
+		// Skyrim suffixes duplicated nodes in a multi-wick mesh with
+		// "@#0", "@#1" etc. Do not accept arbitrary partial matches.
+		constexpr std::size_t length = std::string_view("addonnode49").size();
+		if (!AssetPath::PathEquals(name.substr(0, length), candle ? "addonnode49" : "addonnode46"))
+			return false;
+		const auto suffix = name.substr(length);
+		return suffix.empty() || (suffix.starts_with("@#") && suffix.size() > 2 && suffix.size() <= 8 &&
+									 suffix.find_first_not_of("0123456789", 2) == std::string_view::npos);
+	}
+
+	// A fire atlas and an actor alone are not evidence of a torch.
+	// The caller must also verify the equipped light or the master
+	// particle system that owns these emitters.
+	constexpr Attachment Attached(std::string_view texture, std::string_view parent,
+		std::string_view shape, std::string_view palette, bool particles)
+	{
+		using AssetPath::PathEquals;
+		if (!particles) {
+			if (PathEquals(texture, "textures/effects/fxglowwhite01.dds") &&
+				PathEquals(parent, "glowmesh") && PathEquals(shape, "glowmesh:1"))
+				return Attachment::TorchHalo;
+			return Attachment::None;
+		}
+		if (PathEquals(texture, "textures/effects/fxfireatlas04.dds")) {
+			if (PathEquals(shape, "pfireballcore04")) {
+				if (PathEquals(parent, "billboardnode") && PathEquals(palette, "textures/effects/gradients/gradfireexplosion.dds"))
+					return Attachment::Hand;
+				if (PathEquals(parent, "pfireballcore04-emitter"))
+					return Attachment::Sconce;
+			}
+			if (PathEquals(shape, "pfireballcore05") && PathEquals(parent, "pfireballcore05-emitter") &&
+				PathEquals(palette, "textures/effects/gradients/gradflame01.dds"))
+				return Attachment::Torches;
+		}
+		if (PathEquals(texture, "textures/effects/glowsoft01.dds") && PathEquals(parent, "billboardnode") &&
+			PathEquals(shape, "pfireembercloud01"))
+			return Attachment::Hand;
+		if (PathEquals(texture, "textures/embershd/mx_torchfire01.dds") && PathEquals(parent, "torchfire") &&
+			PathEquals(shape, "torchfire01"))
+			return Attachment::Sconce;
+		if (PathEquals(texture, "textures/effects/candleflame01.dds") && PathEquals(parent, "candleflame01-emitter") &&
+			PathEquals(shape, "candleflame01"))
+			return Attachment::Candles;
+		return Attachment::None;
+	}
+
 	// PG generates numbered directories for otherwise unchanged meshes.
 	// Accept only its complete prefix, never an arbitrary matching suffix.
 	constexpr std::string_view ModelPath(std::string_view path)
@@ -167,7 +225,7 @@ namespace HearthSource
 			if (kind == Kind::Unknown || !(scale >= 0.25f))
 				return false;
 			if (kind == Kind::Giant || kind == Kind::Beacon)
-				return radius * scale <= 200.f && height * scale <= 720.f;
+				return radius * scale <= 330.f && height * scale <= 960.f;
 			return radius * scale <= 75.f && height * scale <= 219.f;
 		}
 	};
@@ -201,11 +259,11 @@ namespace HearthSource
 		if (PathEquals(path, "effects/fxfirepit01.nif"))
 			return { 23.f, 72.f, 0.f, Kind::Pit };
 		if (PathEquals(path, "clutter/giant/giantcampfire01burning.nif"))
-			return { 142.f, 460.f, 12.f, Kind::Giant };
+			return { 220.f, 650.f, 17.f, Kind::Giant };
 		if (PathEquals(path, "clutter/giant/giantcampfire01burningnoland.nif"))
-			return { 128.f, 400.f, 14.f, Kind::Giant };
+			return { 189.f, 546.f, 8.f, Kind::Giant };
 		if (PathEquals(path, "architecture/solitude/clutter/slighthousefire.nif"))
-			return { 151.f, 570.f, 60.f, Kind::Beacon };
+			return { 185.f, 670.f, 60.f, Kind::Beacon };
 		if (PathEquals(path, "clutter/blacksmith/blacksmithforge01/blacksmithforge01.nif"))
 			return { 34.f, 70.f, 18.f, Kind::Forge };
 		if (PathEquals(path, "dlc01/furniture/oven01.nif"))

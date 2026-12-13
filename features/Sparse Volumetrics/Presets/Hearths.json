@@ -1,6 +1,8 @@
 {
     "Enabled": true,
     "ReplaceHearths": true,
+    "ReplaceTorchFlames": true,
+    "ReplaceCandleFlames": true,
     "HearthSmoke": false,
     "PreferDX12AsyncCompute": false,
     "EnableDynamicSpells": false,

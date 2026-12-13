@@ -62,6 +62,27 @@ namespace
 	static_assert(Classify("textures/effects/fxfireatlas04.dds", "L2_Flames01", "L2_Flames01:4", false) == Layer::Other);
 	static_assert(Classify("textures/effects/glowslightflash.dds", "Glow01", "Glow01:0", false) == Layer::Halo);
 	static_assert(Classify("textures/effects/woodfires01_g.dds", "Glow", "Glow:2", false) == Layer::Other);
+	constexpr auto hand = "textures/effects/fxfireatlas04.dds";
+	static_assert(AddOnName("AddOnNode49@#0", true));
+	static_assert(AddOnName("AddOnNode49@#12", true));
+	static_assert(AddOnName("AddOnNode46", false));
+	static_assert(!AddOnName("AddOnNode46", true));
+	static_assert(!AddOnName("AddOnNode49@#", true));
+	static_assert(!AddOnName("AddOnNode490", true));
+	static_assert(!AddOnName("AddOnNode49@#a", true));
+	constexpr auto fire = R"(textures\effects\gradients\GradFireExplosion.dds)";
+	constexpr auto torch = R"(textures\effects\gradients\GradFlame01.dds)";
+	static_assert(Attached(hand, "BillBoardNode", "pFireballCore04", fire, true) == Attachment::Hand);
+	static_assert(Attached(hand, "BillBoardNode", "pFireballCore04", torch, true) == Attachment::None);
+	static_assert(Attached(hand, "BillBoardNode", "pFireballCore04", fire, false) == Attachment::None);
+	static_assert(Attached(hand, "Spell", "pFireballCore04", fire, true) == Attachment::None);
+	static_assert(Attached(hand, "pFireballCore05-Emitter", "pFireballCore05", torch, true) == Attachment::Torches);
+	static_assert(Attached(hand, "pFireballCore05-Emitter", "pFireballCore05", fire, true) == Attachment::None);
+	static_assert(Attached("textures/embershd/mx_torchfire01.dds", "TorchFire", "TorchFire01", "", true) == Attachment::Sconce);
+	static_assert(Attached("textures/effects/glowsoft01.dds", "BillBoardNode", "pFireEmberCloud01", "", true) == Attachment::Hand);
+	static_assert(Attached("textures/effects/glowsoft01.dds", "BillBoardNode", "Glow", "", true) == Attachment::None);
+	static_assert(Attached("textures/effects/candleflame01.dds", "CandleFlame01-Emitter", "CandleFlame01", "", true) == Attachment::Candles);
+	static_assert(Attached("textures/effects/candleflame01.dds", "CandleFlame01-Emitter", "CandleGlow01", "", true) == Attachment::None);
 	static_assert(small.Fits(3.27f));  // JK's Dragonsreach with Lux
 	static_assert(large.Fits(3.f));
 	static_assert(!large.Fits(3.27f));

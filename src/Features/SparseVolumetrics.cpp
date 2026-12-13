@@ -23,6 +23,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	SparseVolumetrics::Settings,
 	Enabled,
 	ReplaceHearths,
+	ReplaceTorchFlames,
+	ReplaceCandleFlames,
 	HearthSmoke,
 	PreferDX12AsyncCompute,
 	BrickBudget,
@@ -257,7 +259,7 @@ bool SparseVolumetrics::ShouldSuppressEffectPass(RE::BSRenderPass* a_pass)
 	if (!loaded || !settings.Enabled)
 		return false;
 	if (settings.ReplaceHearths)
-		return !REL::Module::IsVR() && hearths.Observe(a_pass);
+		return !REL::Module::IsVR() && hearths.Observe(a_pass, settings.ReplaceTorchFlames, settings.ReplaceCandleFlames);
 	if (settings.SpriteReplacementMode == 0u || !ShadersOK())
 		return false;
 
@@ -539,12 +541,17 @@ void SparseVolumetrics::DrawSettings()
 
 	{
 		auto guard = Util::DisableGuard(!settings.Enabled || REL::Module::IsVR());
-		ImGui::Checkbox(T(TKEY("replace_hearths"), "Replace hearth and brazier flames"), &settings.ReplaceHearths);
+		ImGui::Checkbox(T(TKEY("replace_hearths"), "Replace wood fires and braziers"), &settings.ReplaceHearths);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("replace_hearths_help"), "Uses wind-driven 3D flames on recognized wood fires. Leaves spells, torches and other effects alone. Requires Light Limit Fix."));
+			ImGui::Text("%s", T(TKEY("replace_hearths_help"), "Uses wind-driven flames on recognized hearths, braziers, campfires and forges. Requires Light Limit Fix. Spell effects stay unchanged."));
 		}
-		auto smokeGuard = Util::DisableGuard(!settings.ReplaceHearths);
-		ImGui::Checkbox(T(TKEY("hearth_smoke"), "Simulate smoke from those fires"), &settings.HearthSmoke);
+		auto flameGuard = Util::DisableGuard(!settings.ReplaceHearths);
+		ImGui::Checkbox(T(TKEY("replace_torch_flames"), "Replace carried and mounted torch flames"), &settings.ReplaceTorchFlames);
+		ImGui::Checkbox(T(TKEY("replace_candle_flames"), "Replace candle flames"), &settings.ReplaceCandleFlames);
+		ImGui::Checkbox(T(TKEY("hearth_smoke"), "Simulate hearth smoke (experimental)"), &settings.HearthSmoke);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("hearth_smoke_help"), "Off keeps the smoke supplied by the game or your installed meshes. Turning this on runs the sparse fluid simulation and costs more GPU time."));
+		}
 	}
 	// Live status telemetry
 	if (settings.Enabled) {

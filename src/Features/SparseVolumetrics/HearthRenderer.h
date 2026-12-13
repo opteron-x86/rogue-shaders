@@ -1,5 +1,6 @@
 #pragma once
 
+#include "AttachedFlames.h"
 #include "Buffer.h"
 #include "HearthSource.h"
 #include "SparseFluidGrid.h"
@@ -14,13 +15,13 @@ public:
 	void Setup();
 	void Compile();
 	void Reset();
-	bool Observe(RE::BSRenderPass* a_pass);
+	bool Observe(RE::BSRenderPass* a_pass, bool a_torches, bool a_candles);
 	void Draw(const SparseFluidGrid::RenderFrameInputs& a_frame, const SparseFluidGrid::SimParams& a_sim,
 		const SparseFluidGrid& a_wind, ID3D11UnorderedAccessView* a_main, float a_range);
 	void PublishSmoke(const SparseFluidGrid& a_grid);
 	[[nodiscard]] bool Ready() const { return shader && noise && sampler && constants; }
 	[[nodiscard]] auto& Plumes() const { return plumes; }
-	[[nodiscard]] size_t Count() const { return rendered.size(); }
+	[[nodiscard]] size_t Count() const { return rendered.size() + attached.Count(); }
 
 private:
 	struct Source
@@ -30,6 +31,7 @@ private:
 		float radius;
 		float height;
 		uint32_t lastSeen;
+		bool bonfire;
 	};
 
 	struct alignas(16) HearthCB
@@ -45,10 +47,12 @@ private:
 	static_assert(sizeof(HearthCB) == 160);
 
 	std::unique_ptr<ConstantBuffer> constants;
+	AttachedFlames attached;
 	winrt::com_ptr<ID3D11ComputeShader> shader;
 	winrt::com_ptr<ID3D11ShaderResourceView> noise;
 	winrt::com_ptr<ID3D11SamplerState> sampler;
 	std::vector<VolumetricEmitterCatalog::ActiveEmitter> plumes;
+	std::vector<HearthSource::Key> plumeKeys;
 	std::mutex mutex;
 	std::vector<Source> observed;
 	std::vector<HearthSource::Key> rendered;

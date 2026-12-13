@@ -46,6 +46,8 @@ public:
 	{
 		bool Enabled = false;
 		bool ReplaceHearths = false;
+		bool ReplaceTorchFlames = true;
+		bool ReplaceCandleFlames = true;
 		bool HearthSmoke = false;
 		bool PreferDX12AsyncCompute = true;
 		uint32_t BrickBudget = 256u;  ///< 128..512 active 16^3 bricks (quantized to multiples of 64)

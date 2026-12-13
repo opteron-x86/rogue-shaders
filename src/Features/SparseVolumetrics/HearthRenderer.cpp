@@ -60,11 +60,13 @@ void HearthRenderer::Setup()
 	Util::SetResourceName(texture.get(), "SparseVolumetrics::Lattice");
 	Util::SetResourceName(noise.get(), "SparseVolumetrics::LatticeSRV");
 	Util::SetResourceName(sampler.get(), "SparseVolumetrics::HearthSampler");
+	attached.Setup();
 	Compile();
 }
 
 void HearthRenderer::Compile()
 {
+	attached.Compile();
 	shader = nullptr;
 	if (auto* raw = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\SparseVolumetrics\\HearthCS.hlsl", {}, "cs_5_0"))) {
 		shader.attach(raw);
@@ -78,14 +80,16 @@ void HearthRenderer::Compile()
 void HearthRenderer::Reset()
 {
 	std::scoped_lock lock(mutex);
+	attached.Reset();
 	observed.clear();
 	rendered.clear();
 	plumes.clear();
+	plumeKeys.clear();
 	publishedFrame = UINT32_MAX;
 	smoking.clear();
 }
 
-bool HearthRenderer::Observe(RE::BSRenderPass* a_pass)
+bool HearthRenderer::Observe(RE::BSRenderPass* a_pass, bool a_torches, bool a_candles)
 {
 	using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
 	using Layer = HearthSource::Layer;
@@ -107,6 +111,17 @@ bool HearthRenderer::Observe(RE::BSRenderPass* a_pass)
 	if (property->lightData || !material || material->sourceTexturePath.empty())
 		return false;
 	const bool particle = a_pass->geometry->GetType().get() == RE::BSGeometry::Type::kParticles;
+	if (a_torches || a_candles) {
+		using Attachment = HearthSource::Attachment;
+		const auto type = HearthSource::Attached(material->sourceTexturePath.c_str(), parent->name.c_str(), a_pass->geometry->name.c_str(),
+			material->greyscaleTexturePath.empty() ? "" : material->greyscaleTexturePath.c_str(), particle);
+		if (type != Attachment::None) {
+			if (!(type == Attachment::Candles ? a_candles : a_torches))
+				return false;
+			std::scoped_lock lock(mutex);
+			return attached.Replace(*a_pass->geometry, type, noise.get(), sampler.get());
+		}
+	}
 	const bool lite = !particle && !material->greyscaleTexturePath.empty() &&
 	                  HearthSource::LiteFlame(material->sourceTexturePath.c_str(), parent->name.c_str(), a_pass->geometry->name.c_str(), material->greyscaleTexturePath.c_str());
 	const auto layer = lite ? Layer::Flame : HearthSource::Classify(material->sourceTexturePath.c_str(), parent->name.c_str(), a_pass->geometry->name.c_str(), particle);
@@ -165,7 +180,8 @@ bool HearthRenderer::Observe(RE::BSRenderPass* a_pass)
 	const uint32_t frame = globals::state->frameCount;
 	std::scoped_lock lock(mutex);
 	if (layer == Layer::Flame) {
-		const Source source{ key, { p.x, p.y, p.z + size.z * scale }, size.radius * scale, size.height * scale, frame };
+		const Source source{ key, { p.x, p.y, p.z + size.z * scale }, size.radius * scale, size.height * scale,
+			frame, size.kind == Kind::Giant || size.kind == Kind::Beacon };
 		const auto found = std::ranges::find(observed, key, &Source::key);
 		if (found != observed.end())
 			*found = source;
@@ -179,9 +195,9 @@ bool HearthRenderer::Observe(RE::BSRenderPass* a_pass)
 void HearthRenderer::PublishSmoke(const SparseFluidGrid& a_grid)
 {
 	std::scoped_lock lock(mutex);
-	for (size_t i = 0; i < std::min(plumes.size(), rendered.size()); ++i) {
+	for (size_t i = 0; i < std::min(plumes.size(), plumeKeys.size()); ++i) {
 		if (a_grid.ContainsSmokeSource(plumes[i].worldPos))
-			smoking.push_back(rendered[i]);
+			smoking.push_back(plumeKeys[i]);
 	}
 }
 
@@ -204,9 +220,17 @@ void HearthRenderer::Draw(const SparseFluidGrid::RenderFrameInputs& a_frame, con
 		}
 	}
 	plumes.clear();
+	plumeKeys.clear();
 	if (!a_frame.paused)
 		clock += static_cast<double>(a_frame.deltaTime);
-	if (count == 0 || !Ready() || a_sim.fireIntensity <= 0.f)
+	if (!Ready() || !(a_sim.fireIntensity > 0.f))
+		return;
+	const float seconds = static_cast<float>(std::fmod(clock, 4096.0));
+	{
+		std::scoped_lock lock(mutex);
+		attached.BeginFrame(a_frame, a_sim, a_wind, seconds);
+	}
+	if (count == 0)
 		return;
 
 	auto priority = [&](const Source& s) { return (s.origin - a_frame.eyePosWS).LengthSquared() / (s.radius * s.radius); };
@@ -262,7 +286,7 @@ void HearthRenderer::Draw(const SparseFluidGrid::RenderFrameInputs& a_frame, con
 		const float seed = static_cast<float>(Scatter(source.key.reference ^ (source.key.bed * 0x9E3779B9u)) & 0xffffu) / 65536.f;
 		const auto rel = pos - a_frame.eyePosWS;
 		cb.originRadius = { rel.x, rel.y, rel.z, radius };
-		cb.dimensions = { height, extent, static_cast<float>(std::fmod(clock, 4096.0)), seed };
+		cb.dimensions = { height, source.bonfire ? 1.f : 0.f, seconds, seed };
 		cb.rect = { float(rect.left), float(rect.top), float(rect.right), float(rect.bottom) };
 		const float size = height * dims.y / std::max(rel.Length(), 1.f);
 		cb.viewport = { 1.f / dims.x, 1.f / dims.y, a_frame.preExposure * a_sim.fireIntensity, size };
@@ -274,8 +298,10 @@ void HearthRenderer::Draw(const SparseFluidGrid::RenderFrameInputs& a_frame, con
 		context->Dispatch((rect.Width() + 7u) / 8u, (rect.Height() + 7u) / 8u, 1u);
 		complete[draws++] = source.key;
 
-		if (!a_sim.hearthSmoke)
+		// Bonfires use their own authored smoke, outside hearth-grid scale.
+		if (!a_sim.hearthSmoke || source.bonfire)
 			continue;
+		plumeKeys.push_back(source.key);
 		auto& smoke = plumes.emplace_back();
 		smoke.refID = source.key.reference;
 		smoke.worldPos = { pos.x, pos.y, pos.z + height * .46f };

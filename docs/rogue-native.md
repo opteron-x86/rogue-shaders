@@ -34,13 +34,16 @@ Both packs also match selected daylight sources to the sky, reduce artificial fi
 - **GI** — the preset starts at four cascades, two near-field cascades, 4 px spacing, ten steps and AO power 1.0. It uses the DX11 trace path, Skylighting and the Dynamic LOD world proxy where available. An interior cache reuses recent indirect light. Glossy GI, vanilla SSAO and frame generation start off.
 - **Camera** — histogram exposure, edge protection, bloom highlight rolloff, and color grading run in RS. Keep another tonemapper or automatic exposure pass out of the chain.
 
-## Optional wood fires
+## Optional flames
 
-The preview archive includes **Sparse Volumetrics**. Under Lighting, keep **Replace hearth and brazier flames** on to use world-space fire on recognized wood fires. The game or your installed meshes supply the smoke by default. **Simulate smoke from those fires** opts into an experimental fluid simulation that costs extra GPU time. Switch off Sparse Volumetrics entirely to go back to the game's flames. Light Limit Fix has a separate **Hide Embers XD Fire Discs** switch.
+In **Lighting → Sparse Volumetrics**, keep **Replace wood fires and braziers** on. All three Rogue presets use the same flame settings in the preview archive built with `--include-hearths`. Light Limit Fix must be loaded. The preview supports the flat-screen DX11 path.
 
-The three Rogue presets use the same fire settings when built with `--include-hearths`. Light Limit Fix must be loaded. The preview supports the flat-screen DX11 path. It checks the loaded reference, model and effect shapes before replacing a draw. The first visible frame, unsupported meshes and fires outside the budget keep their original effects. Empty coal beds, held torches, candles and spells are outside this mode. The smoke grid has no map of interior ceilings.
+- Recognized braziers, hearths, campfires, cooking fires, giant fires and forges get wind-driven flames. The first frame of a newly visible wood fire can show its original effect.
+- **Replace carried and mounted torch flames** follows the live torch in either camera view. It also covers dropped torches and supported wall mounts.
+- **Replace candle flames** gives standard candle wicks a small, separate flame with a blue base. Both attachment options work under the wood fire switch.
+- **Simulate hearth smoke (experimental)** starts off. The game or your installed meshes supply the smoke. The fluid simulation costs extra GPU time, can misread the wind and has no map of interior ceilings. Leave it off to skip its simulation and grid allocation.
 
-The two fire switches are independent of **Brazier Shadows**. To compare the flames alone, keep the lighting and glow settings fixed. Try a stair bowl in Dragonsreach, then stand outside in wind. The base stays over the coals and the tips bend with the gusts. Enclosed rooms block the outdoor wind. Embers XD users can keep the logs, sparks, ash and original heat distortion. Do not add duplicate lights to make the new flames work.
+Spells, cold coal beds, unfamiliar meshes and effects outside the draw budget keep their original appearance. Embers XD users can keep the logs, sparks, ash and heat distortion. To compare the flames, toggle **Sparse Volumetrics** off and on. Keep **Brazier Shadows** and **Hide Embers XD Fire Discs** fixed. Try a stair bowl in Dragonsreach, then stand outside in wind. The flame base stays over the coals and the tips bend with the gusts.
 
 ## Water surfaces
 
