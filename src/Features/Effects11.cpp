@@ -521,10 +521,14 @@ void Effects11::ToggleEnabled()
 	if (current == Mode::Effects11) {
 		if (!PostProcessingMode::Set(modeBeforeEffects11))
 			PostProcessingMode::Set(Mode::Vanilla);
+	} else if (PostProcessingMode::Set(Mode::Effects11)) {
+		modeBeforeEffects11 = current;
+	} else {
 		return;
 	}
-	if (PostProcessingMode::Set(Mode::Effects11))
-		modeBeforeEffects11 = current;
+	// Keyboard changes bypass ImGui's edit tracking.
+	globals::shaderCache->SetRecachePending(true);
+	globals::state->CheckCoreSettingsChanged();
 }
 
 void Effects11::SetUseEffect(bool enabled)
@@ -540,12 +544,21 @@ void Effects11::Load()
 
 void Effects11::SetupResources()
 {
-	// The active preset pack decides the preset; without one, or when it is gone, the default stays.
 	auto& presetManager = PresetManager::GetSingleton();
 	presetManager.DiscoverPresets();
-	if (const auto presetId = UnifiedPresetCatalog::GetSingleton().GetActiveEffects11PresetId(); !presetId.empty())
-		presetManager.SetActivePreset(presetId);
-	EffectManager::GetSingleton().Initialize();
+	// A missing explicit choice must not silently activate a different library preset.
+	const auto& requested = PostProcessingMode::RequestedPreset();
+	bool load = requested ? presetManager.SetActivePreset(*requested) :
+	                        !presetManager.IsLegacyActive() || presetManager.HasLegacyInstall();
+	if (!load && !requested) {
+		// Old hybrid installations can have a loose post-pass in the game
+		// root without a full preset or enbseries.ini.
+		const auto series = presetManager.GetENBSeriesPath();
+		std::error_code ec;
+		load = std::filesystem::is_regular_file(series / "enbeffectpostpass.fx", ec) ||
+		       std::filesystem::is_regular_file(series / PresetManager::kRequiredEffectFile, ec);
+	}
+	EffectManager::GetSingleton().Initialize(load);
 }
 
 void Effects11::PostSetupResources()
@@ -565,6 +578,8 @@ void Effects11::SyncPresetActive(bool a_reloadShaders)
 {
 	PostProcessingMode::ApplyPending();
 	const bool enabled = IsPresetEnabled();
+	if (!enabled && IsUseEffectEnabled() && EffectManager::GetSingleton().IsInitialized())
+		PostProcessingMode::RecoverFailedEffect();
 	if (enabled != presetActive) {
 		// UseEffect can also turn on from an ini reload or preset switch; Post Processing must still yield.
 		if (enabled)
@@ -573,9 +588,6 @@ void Effects11::SyncPresetActive(bool a_reloadShaders)
 			globals::shaderCache->Reload([this, enabled] { presetActive = enabled; });
 		else
 			presetActive = enabled;
-	} else if (!enabled && IsUseEffectEnabled() && EffectManager::GetSingleton().IsInitialized()) {
-		// UseEffect with no compiled preset has nothing to run, so fall back to the game's own post processing.
-		PostProcessingMode::Set(PostProcessingMode::Mode::Vanilla);
 	}
 	// CheckCommonData only clears this when a hook calls it, which may not happen outside the world.
 	if (!presetActive)

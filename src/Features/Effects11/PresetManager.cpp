@@ -34,7 +34,8 @@ bool PresetManager::UseDataFolder() const
 
 bool PresetManager::IsValidEnbSeriesLayout(const std::filesystem::path& iniPath, const std::filesystem::path& seriesDir)
 {
-	return std::filesystem::exists(iniPath) && std::filesystem::is_directory(seriesDir);
+	std::error_code ec;
+	return std::filesystem::is_regular_file(iniPath, ec) && std::filesystem::is_directory(seriesDir, ec);
 }
 
 bool PresetManager::HasLegacyInstall() const
@@ -63,15 +64,16 @@ bool PresetManager::ValidateLibraryPreset(const std::filesystem::path& presetRoo
 	const auto iniPath = presetRoot / kEnbSeriesIniName;
 	const auto seriesPath = presetRoot / kEnbSeriesDirName;
 
-	if (!std::filesystem::exists(iniPath)) {
+	std::error_code ec;
+	if (!std::filesystem::is_regular_file(iniPath, ec)) {
 		outReason = std::format("Missing {}", kEnbSeriesIniName);
 		return false;
 	}
-	if (!std::filesystem::is_directory(seriesPath)) {
+	if (!std::filesystem::is_directory(seriesPath, ec)) {
 		outReason = std::format("Missing {} folder", kEnbSeriesDirName);
 		return false;
 	}
-	if (!std::filesystem::exists(seriesPath / kRequiredEffectFile)) {
+	if (!std::filesystem::is_regular_file(seriesPath / kRequiredEffectFile, ec)) {
 		outReason = std::format("Missing required {}", kRequiredEffectFile);
 		return false;
 	}
@@ -226,19 +228,21 @@ void PresetManager::ReloadActive()
 
 bool PresetManager::SwitchPreset(const std::string& id, bool saveCurrent)
 {
+	switchError.clear();
 	if (!discovered)
 		DiscoverPresets();
-
-	if (id == activePresetId) {
-		if (const auto* current = FindPreset(activePresetId); current && current->valid)
-			return true;
-	}
 
 	const auto* target = FindPreset(id);
 	if (!target || !target->valid)
 		return false;
 
-	if (saveCurrent) {
+	auto& effects = EffectManager::GetSingleton();
+	if (id == activePresetId && effects.IsPresetLoaded())
+		return true;
+
+	const auto previous = activePresetId;
+	const bool restore = effects.IsPresetLoaded() || effects.enbEffectPostPass.IsCompiled();
+	if (saveCurrent && restore) {
 		// Switching reloads from disk, so a failed write would lose its edits
 		if (const auto* current = FindPreset(activePresetId); current && current->valid && !Overlays::Manager::GetSingleton().SavePreset()) {
 			logger::error("[Effects11] Preset switch stopped: the preset or an overlay could not be saved");
@@ -250,7 +254,25 @@ bool PresetManager::SwitchPreset(const std::string& id, bool saveCurrent)
 		return false;
 
 	ReloadActive();
-	return true;
+	if (effects.IsPresetLoaded())
+		return true;
+
+	// Loading the new FX unloads the old objects. Recompile the previous
+	// preset before the next frame, including a post-pass-only install.
+	logger::warn("[Effects11] Could not load preset '{}'", FormatPresetIdForLog(id));
+	const auto& errors = effects.enbEffect.GetErrors();
+	// Keep absolute paths and long compiler dumps in the log. Surface the
+	// first diagnostic or dependency hint beside the chooser.
+	std::string reason = errors.empty() ? kRequiredEffectFile : errors.front();
+	reason = reason.substr(0, reason.find_first_of("\r\n"));
+	if (const auto pos = reason.find(kRequiredEffectFile); pos != std::string::npos && reason.substr(0, pos).find_first_of("\\/") != std::string::npos)
+		reason.erase(0, pos);
+	if (reason.size() > 300)
+		reason = kRequiredEffectFile;
+	switchError = target->displayName + " — " + reason;
+	if (restore && previous != id && SetActivePreset(previous))
+		ReloadActive();
+	return false;
 }
 
 std::filesystem::path PresetManager::GetActivePresetRoot() const

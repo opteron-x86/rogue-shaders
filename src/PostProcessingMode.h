@@ -1,18 +1,13 @@
 #pragma once
 
+#include "PostProcessingSelection.h"
+
 #include <functional>
 #include <span>
 
 /** @brief Picks the one post-processing pipeline that drives the frame, keeping Post Processing and Effects 11 exclusive. */
 namespace PostProcessingMode
 {
-	enum class Mode
-	{
-		Vanilla,
-		PostProcessing,
-		Effects11
-	};
-
 	/** @brief Effects 11 when UseEffect is on with a loaded preset, else Post Processing unless bypassed, else the game's own. */
 	Mode Get();
 
@@ -35,6 +30,15 @@ namespace PostProcessingMode
 
 	/** @brief Applies a mode re-read after startup right away, since nothing else would without Effects 11 loaded. */
 	void ApplyReloaded();
+
+	/** @brief Preset to compile at startup. An empty id is a deliberate choice of the Legacy install. */
+	const std::optional<std::string>& RequestedPreset();
+
+	/** @brief Restore a working pipeline when an active FX preset fails to recompile. */
+	void RecoverFailedEffect();
+
+	/** @brief Switch only the FX payload, leaving the selected weather and lighting pack in place. */
+	void DrawEffects11Picker();
 
 	/** @brief True when Post Processing mode is active and also runs Effects 11's enbeffectpostpass.fx hybrid slot. */
 	bool IsHybridPostPassActive();

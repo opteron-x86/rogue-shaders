@@ -67,8 +67,12 @@ public:
 	std::filesystem::path GetLegacyENBSeriesIniPath() const;
 
 	/** @brief Hotswap: optionally saves the current preset, then reloads settings and weather and recompiles
-	 *         ENB FX for id. Does not clear the Community Shaders shader cache. */
+	 *         ENB FX for id. Does not clear the Community Shaders shader cache.
+	 *  @return False if the preset could not be selected or its main effect failed. */
 	bool SwitchPreset(const std::string& id, bool saveCurrent = true);
+
+	/** @brief Error from the last switch, including after restoring the previous preset. */
+	const std::string& GetSwitchError() const { return switchError; }
 
 	/** @brief Reloads settings and weather and recompiles ENB FX for the active preset. */
 	void ReloadActive();
@@ -113,6 +117,7 @@ private:
 	static void ScanLibraryDirectory(const std::filesystem::path& relativePath, bool unifiedPacks, std::vector<PresetInfo>& out);
 
 	std::vector<PresetInfo> presets;
+	std::string switchError;
 	std::string activePresetId = kLegacyPresetId;
 	bool discovered = false;
 };

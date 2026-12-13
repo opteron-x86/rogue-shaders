@@ -33,7 +33,7 @@ public:
 		};
 	}
 
-	/** @brief The active preset belongs to the active preset pack, so nothing goes in the user config. */
+	/** @brief FX parameters live in the preset. The profile stores the pipeline and preset id under General. */
 	virtual bool UsesMainSettings() const override { return false; }
 
 	struct alignas(16) PerFrame

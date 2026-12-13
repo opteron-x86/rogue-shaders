@@ -63,7 +63,8 @@ public:
 		bool a_useFloat16);
 
 	// Lifecycle
-	void Initialize();
+	/** @brief Initialize the renderer even when the user has not installed an FX preset. */
+	void Initialize(bool loadPreset);
 
 	void Apply();
 	void Load();

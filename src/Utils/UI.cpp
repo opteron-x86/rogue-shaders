@@ -3122,6 +3122,8 @@ namespace Util
 				return VK_NUMPAD9;
 			case DIK_DECIMAL:
 				return VK_DECIMAL;
+			case DIK_MULTIPLY:
+				return VK_MULTIPLY;
 			case DIK_NUMPADENTER:
 				return IM_VK_KEYPAD_ENTER;
 			case DIK_RMENU:

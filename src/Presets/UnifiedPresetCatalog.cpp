@@ -801,7 +801,7 @@ bool UnifiedPresetCatalog::ApplyPack(const std::string& id, bool saveEffects11Cu
 		activePackId = oldPack;
 		activePipeline = oldPipeline;
 		pipelineRevision = oldRevision;
-		if (effectsSelected && !oldEffectsPreset.empty()) {
+		if (effectsSelected) {
 			auto& manager = PresetManager::GetSingleton();
 			if (effectsLoaded)
 				manager.SwitchPreset(oldEffectsPreset, false);

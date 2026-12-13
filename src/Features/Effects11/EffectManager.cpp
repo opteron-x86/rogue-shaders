@@ -90,13 +90,17 @@ std::vector<std::string> EffectManager::GetAllErrors() const
 	return result;
 }
 
-void EffectManager::Initialize()
+void EffectManager::Initialize(bool loadPreset)
 {
 	TextureManager::GetSingleton().Initialize();
 	RegisterSettings();
-	SettingManager::GetSingleton().Load();
+	if (loadPreset)
+		SettingManager::GetSingleton().Load();
 	CreateCommonResources();
-	Apply();
+	if (loadPreset)
+		Apply();
+	else
+		logger::info("[Effects11] Ready for preset selection. No preset requested or available.");
 
 	// Verify all critical common resources are initialized correctly
 	struct ResourceCheck

@@ -56,6 +56,9 @@ public:
 	/** @brief Draws the status summary and "Open editor" launcher on the Effects 11 feature page. */
 	void DrawLauncher();
 
+	/** @brief A library switch must never discard edits or silently write a downloaded preset. */
+	bool HasUnsavedChanges() const;
+
 	/** @brief True if ESC should close the editor (no popup or text field consumed it). */
 	bool ShouldHandleEscapeKey();
 
@@ -147,6 +150,7 @@ private:
 	/** Preset file locations, cached because resolving them touches the disk. */
 	struct PresetPaths
 	{
+		std::string id;
 		/** The first piece of a preset layout that is absent, in lookup order. */
 		enum class Missing
 		{

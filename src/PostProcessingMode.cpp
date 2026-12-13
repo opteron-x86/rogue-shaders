@@ -1,7 +1,9 @@
 #include "PostProcessingMode.h"
 
 #include "Features/Effects11.h"
+#include "Features/Effects11/Editor/Effects11Editor.h"
 #include "Features/Effects11/EffectManager.h"
+#include "Features/Effects11/PresetManager.h"
 #include "Features/PostProcessing.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
@@ -19,15 +21,8 @@ namespace PostProcessingMode
 	namespace
 	{
 		constexpr int kModeCount = 3;
-		constexpr const char* kSettingKey = "Post Processing Mode";
-		/// The preset catalog's pipeline revision the saved mode was chosen against.
-		constexpr const char* kPackRevisionKey = "Post Processing Mode Pack Revision";
-		constexpr Mode kDefaultMode = Mode::Vanilla;
-
-		/** @brief Mode read from the user settings, held until Effects 11 can take it. */
-		std::optional<Mode> pendingMode;
-		/** @brief The pending mode is only a placeholder, so ApplyPending() picks the default from what is installed. */
-		bool detectPreset = false;
+		std::optional<Selection> pending;
+		std::optional<std::string> requestedPreset;
 		/** @brief A loaded choice whose pipeline could not run, saved in place of the fallback so it returns with its pipeline. */
 		std::optional<Mode> heldMode;
 		/** @brief Startup applied a mode, so the pipeline flags reflect a choice and later loads apply right away. */
@@ -43,14 +38,6 @@ namespace PostProcessingMode
 		bool CanUseEffects11()
 		{
 			return IsEffects11Ready() && EffectManager::GetSingleton().IsPresetLoaded();
-		}
-
-		/** @brief Effects 11 with a loaded preset, else Post Processing if installed, else Vanilla. */
-		Mode ResolveDefaultMode()
-		{
-			if (CanUseEffects11())
-				return Mode::Effects11;
-			return globals::features::postProcessing.loaded ? Mode::PostProcessing : Mode::Vanilla;
 		}
 
 		/** @brief Whether the mode's pipeline can run now; Vanilla always can. */
@@ -87,7 +74,9 @@ namespace PostProcessingMode
 	{
 		if (!IsAvailable(mode))
 			return false;
-		pendingMode.reset();
+		if (mode == Mode::Effects11)
+			requestedPreset = PresetManager::GetSingleton().GetActivePresetId();
+		pending.reset();
 		heldMode.reset();
 		resolved = true;
 		Apply(mode);
@@ -96,58 +85,62 @@ namespace PostProcessingMode
 
 	void Load(const json& a_general)
 	{
-		const auto saved = a_general.find(kSettingKey);
-		const auto savedMode = saved != a_general.end() && saved->is_string() ?
-		                           magic_enum::enum_cast<Mode>(saved->get<std::string>()) :
-		                           std::nullopt;
-		// Save() keeps the mode out of the code defaults, so a missing value means the user never saved one.
-		detectPreset = !savedMode;
-		pendingMode = savedMode.value_or(kDefaultMode);
-
-		// A pack applied after these settings were saved chose the pipeline since, so its choice stands, as it
-		// does when there is no saved choice.
 		const auto& catalog = UnifiedPresetCatalog::GetSingleton();
-		const auto revision = a_general.find(kPackRevisionKey);
-		const auto savedRevision = revision != a_general.end() && revision->is_number_unsigned() ? revision->get<uint32_t>() : 0u;
-		if (const auto packPipeline = catalog.GetActivePipeline(); packPipeline && (detectPreset || savedRevision != catalog.GetPipelineRevision())) {
-			pendingMode = *packPipeline;
-			detectPreset = false;
-		}
+		pending = Selection::Read(a_general, catalog.GetActivePipeline(), catalog.GetPipelineRevision(), catalog.GetActiveEffects11PresetId());
+		requestedPreset = pending->preset;
 		// Effects 11 is not initialized this early, so only the bypass can apply now.
-		globals::features::postProcessing.bypass = *pendingMode != Mode::PostProcessing;
+		globals::features::postProcessing.bypass = pending->mode != Mode::PostProcessing;
 	}
 
 	void Save(json& a_general)
 	{
-		// Nothing is known until startup applies a mode, which keeps it out of the code defaults; a default still
-		// awaiting preset detection stays unsaved so detection runs again on the next boot.
-		if (pendingMode ? detectPreset : !resolved)
+		// Keep choices out of the code defaults. Preserve a requested mode
+		// across saves even if a missing mod requires a temporary fallback.
+		if (pending ? !pending->mode : !resolved)
 			return;
-		a_general[kSettingKey] = magic_enum::enum_name(pendingMode.value_or(heldMode.value_or(Get())));
-		a_general[kPackRevisionKey] = UnifiedPresetCatalog::GetSingleton().GetPipelineRevision();
+		const Selection choice = pending ? *pending : Selection{ heldMode.value_or(Get()), requestedPreset };
+		choice.Write(a_general, UnifiedPresetCatalog::GetSingleton().GetPipelineRevision());
 	}
 
 	bool IsVanillaPending()
 	{
-		return pendingMode == Mode::Vanilla && !detectPreset;
+		return pending && pending->mode == Mode::Vanilla;
+	}
+
+	const std::optional<std::string>& RequestedPreset()
+	{
+		return requestedPreset;
+	}
+
+	void RecoverFailedEffect()
+	{
+		heldMode = Mode::Effects11;
+		Apply(globals::features::postProcessing.loaded ? Mode::PostProcessing : Mode::Vanilla);
 	}
 
 	void ApplyPending()
 	{
-		if (!pendingMode)
+		if (!pending)
 			return;
-		const Mode chosen = detectPreset ? ResolveDefaultMode() : *pendingMode;
-		const Mode mode = IsAvailable(chosen) ? chosen : ResolveDefaultMode();
-		heldMode = mode != chosen ? std::optional(chosen) : std::nullopt;
+		const auto& active = PresetManager::GetSingleton().GetActivePresetId();
+		const Mode mode = pending->Resolve(globals::features::postProcessing.loaded, CanUseEffects11(), active);
+		heldMode = mode != pending->mode ? pending->mode : std::nullopt;
+		if (mode == Mode::Effects11)
+			requestedPreset = active;
 		Apply(mode);
-		pendingMode.reset();
+		pending.reset();
 		resolved = true;
 	}
 
 	void ApplyReloaded()
 	{
-		if (resolved)
-			ApplyPending();
+		if (!resolved || !pending)
+			return;
+		auto& library = PresetManager::GetSingleton();
+		if (IsEffects11Ready() && requestedPreset && library.GetActivePresetId() != *requestedPreset &&
+			!Effects11Editor::GetSingleton().HasUnsavedChanges())
+			library.SwitchPreset(*requestedPreset, false);
+		ApplyPending();
 	}
 
 	bool IsHybridPostPassActive()
@@ -166,6 +159,103 @@ namespace PostProcessingMode
 		return effects11.IsHandedOff(E11Handoff::Feature::PostDoF) ||
 		       effects11.IsHandedOff(E11Handoff::Feature::PostBloom) ||
 		       effects11.IsHandedOff(E11Handoff::Feature::PostAdaptation);
+	}
+
+	void DrawEffects11Picker()
+	{
+		const auto& fx = globals::features::effects11;
+		if (heldMode == Mode::Effects11) {
+			if (!fx.installed)
+				Util::SettingHint(T("ui.post_processing_mode.fx_support", "Your saved preset needs a build with Effects 11 support. Install the matching feature files and restart Skyrim."), false);
+			else if (IsEffects11Ready())
+				Util::SettingHint(T("ui.post_processing_mode.fx_missing", "Your saved Effects 11 preset is unavailable. Restore it and restart, or choose another preset."), false);
+			if (requestedPreset)
+				ImGui::TextUnformatted(requestedPreset->empty() ? T("ui.post_processing_mode.legacy", "Legacy (game root / Data)") : requestedPreset->c_str());
+			if (Util::Button(T("ui.post_processing_mode.keep", "Keep current mode and forget missing preset"))) {
+				requestedPreset.reset();
+				Set(Get());
+				globals::state->CheckCoreSettingsChanged();
+			}
+		}
+		if (!fx.installed)
+			return;
+		if (!IsEffects11Ready()) {
+			if (globals::state->IsFeatureDisabled("Effects11")) {
+				if (Util::Button(T("ui.post_processing_mode.enable_fx", "Enable Effects 11 on next launch"))) {
+					globals::state->SetFeatureDisabled("Effects11", false);
+					globals::state->CheckCoreSettingsChanged();
+				}
+			} else {
+				Util::SettingHint(T("ui.post_processing_mode.restart_fx", "Save your settings and restart Skyrim to load Effects 11. If it still fails, check CommunityShaders.log."), false);
+			}
+			return;
+		}
+
+		auto& library = PresetManager::GetSingleton();
+		const auto& presets = library.GetPresets();
+		const auto& current = library.GetActivePresetId();
+		const bool compiled = CanUseEffects11();
+		const bool found = std::ranges::any_of(presets, [](const auto& preset) { return preset.valid || !preset.isLegacy; });
+		if (!found) {
+			if (ImGui::TreeNodeEx(T("ui.post_processing_mode.install", "Add an Effects 11 preset"))) {
+				Util::SettingHint(T("ui.post_processing_mode.layout",
+									  "Install enbseries.ini and the enbseries folder containing enbeffect.fx together in one preset folder. Leave out injector DLLs. Restart Skyrim after changing mods."),
+					false);
+				ImGui::TextWrapped("Data/SKSE/Plugins/CommunityShaders/Effects11/Presets/<Name>/");
+				if (Util::Button(T("ui.post_processing_mode.rescan", "Scan for presets")))
+					library.DiscoverPresets();
+				ImGui::TreePop();
+			}
+			return;
+		}
+
+		const auto* preview = T("ui.post_processing_mode.choose", "Choose a preset");
+		for (const auto& preset : presets)
+			if (compiled && preset.id == current)
+				preview = preset.displayName.c_str();
+		const bool dirty = Effects11Editor::GetSingleton().HasUnsavedChanges();
+		ImGui::BeginDisabled(dirty);
+		std::optional<std::string> selected;
+		if (ImGui::BeginCombo(T("ui.post_processing_mode.preset", "Effects 11 preset"), preview)) {
+			for (const auto& preset : presets) {
+				if (preset.isLegacy && !preset.valid)
+					continue;
+				ImGui::PushID(preset.id.c_str());
+				const bool active = compiled && preset.id == current;
+				if (ImGui::Selectable(preset.displayName.c_str(), active, preset.valid ? ImGuiSelectableFlags_None : ImGuiSelectableFlags_Disabled))
+					selected = preset.id;
+				if (active)
+					ImGui::SetItemDefaultFocus();
+				if (!preset.valid && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+					ImGui::SetTooltip("%s", preset.invalidReason.c_str());
+				ImGui::PopID();
+			}
+			ImGui::EndCombo();
+		}
+		ImGui::EndDisabled();
+		Util::AddTooltip(T("ui.post_processing_mode.preset_hint",
+			"Choose a preset to start Effects 11 with your current weather and lighting. Select Post Processing above to switch back. Save to remember the choice."));
+		if (dirty)
+			Util::SettingHint(T("ui.post_processing_mode.edits", "Save or revert your Effects 11 editor changes before switching presets."), false);
+		if (selected) {
+			const Mode before = Get();
+			if (library.SwitchPreset(*selected, false) && Set(Mode::Effects11)) {
+				if (before != Mode::Effects11)
+					globals::shaderCache->SetRecachePending(true);
+				globals::state->CheckCoreSettingsChanged();
+			} else if (IsAvailable(before)) {
+				// Reading enbseries.ini also reads UseEffect. Keep the pipeline
+				// flags in sync even when the compiler rejected the new preset.
+				Apply(before);
+			} else {
+				RecoverFailedEffect();
+			}
+		}
+		const auto& error = library.GetSwitchError();
+		if (!error.empty()) {
+			Util::SettingHint(T("ui.post_processing_mode.fx_failed", "Effects 11 could not load that preset. Check CommunityShaders.log for details."), false);
+			ImGui::TextWrapped("%s", error.c_str());
+		}
 	}
 
 	void DrawSelector(std::span<const SelectorAction> actions)

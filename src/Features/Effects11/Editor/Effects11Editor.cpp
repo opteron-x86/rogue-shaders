@@ -1498,6 +1498,13 @@ int Effects11Editor::CountHiddenPeriodParameters() const
 
 // Actions
 
+bool Effects11Editor::HasUnsavedChanges() const
+{
+	const auto* output = SettingManager::GetSingleton().GetSettingInfo("EnableFloat16Output", "GLOBAL");
+	return dirty || Overlays::Manager::GetSingleton().HasDirtyOverlays() ||
+	       (output && output->currentValue != output->lastSavedValue);
+}
+
 bool Effects11Editor::Save()
 {
 	if (!EffectManager::GetSingleton().IsPresetLoaded() && !EffectManager::GetSingleton().enbEffectPostPass.IsCompiled())
@@ -1512,6 +1519,7 @@ void Effects11Editor::RefreshPresetPaths()
 {
 	auto& presetManager = PresetManager::GetSingleton();
 	const auto iniPath = presetManager.GetENBSeriesIniPath();
+	presetPaths.id = presetManager.GetActivePresetId();
 	presetPaths.iniFull = iniPath.string();
 	presetPaths.iniDisplay = DisplayPath(iniPath);
 
@@ -1631,7 +1639,7 @@ void Effects11Editor::DrawLauncher()
 	else
 		Util::Text::Warning("%s", T(TKEY("no_preset_title"), "No preset loaded"));
 	ImGui::SameLine();
-	if (presetPaths.iniFull.empty())
+	if (presetPaths.iniFull.empty() || presetPaths.id != PresetManager::GetSingleton().GetActivePresetId())
 		RefreshPresetPaths();
 	Util::TextUnformattedDisabled(presetPaths.iniDisplay.c_str());
 	Util::AddTooltip(presetPaths.iniFull.c_str());
@@ -1646,14 +1654,13 @@ void Effects11Editor::DrawLauncher()
 
 	ImGui::Spacing();
 
-	// The shared selector drives UseEffect, which is saved to enbseries.ini with the rest of the preset
-	const bool wasEnabled = globals::features::effects11.IsPresetEnabled();
-	// The editor button sits on the selector's row
+	// Pipeline selection belongs to the RS profile. Only actual preset
+	// edits should prompt for a write to enbseries.ini.
 	PostProcessingMode::SelectorAction openEditor;
 	openEditor.label = T(TKEY("open_editor"), "Open Effects 11 Editor");
 	openEditor.onClick = [this] { Open(true); };
 	PostProcessingMode::DrawSelector(std::span(&openEditor, 1));
-	dirty |= globals::features::effects11.IsPresetEnabled() != wasEnabled;
+	PostProcessingMode::DrawEffects11Picker();
 	if (const auto* float16Setting = settingManager.GetSettingInfo("EnableFloat16Output", "GLOBAL"))
 		dirty |= float16Setting->currentValue != float16Setting->lastSavedValue;
 	if (dirty) {

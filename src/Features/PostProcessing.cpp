@@ -162,6 +162,8 @@ void PostProcessing::DrawSettings()
 		openEditor.onClick = [] { CSEditor::OpenEditorWindow(); };
 	}
 	PostProcessingMode::DrawSelector(pageActions);
+	if (!SceneWidgetInterceptor::IsArmed())
+		PostProcessingMode::DrawEffects11Picker();
 
 	ImGui::Spacing();
 
