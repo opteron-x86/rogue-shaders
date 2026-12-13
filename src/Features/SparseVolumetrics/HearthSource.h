@@ -88,6 +88,13 @@ namespace HearthSource
 		float radius;
 		float height;
 		float z;
+
+		// Keep the largest world-space footprint we budgeted for a 3x
+		// log pile. A smaller fire can be scaled further and still fit.
+		constexpr bool Fits(float scale) const
+		{
+			return scale >= 0.25f && radius * scale <= 75.f && height * scale <= 219.f;
+		}
 	};
 
 	constexpr Dimensions Size(uint32_t id)

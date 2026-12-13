@@ -134,14 +134,14 @@ bool HearthRenderer::Observe(RE::BSRenderPass* a_pass)
 		return false;
 	const auto& p = root->world.translate;
 	const float scale = root->world.scale;
-	if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) || !(scale >= 0.25f && scale <= 3.f))
+	const auto size = HearthSource::Size(id);
+	if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) || !size.Fits(scale))
 		return false;
 
 	const uint32_t frame = globals::state->frameCount;
 	const HearthSource::Key key{ ref->GetFormID(), base->GetFormID(), reinterpret_cast<uintptr_t>(root) };
 	std::scoped_lock lock(mutex);
 	if (layer == Layer::Flame) {
-		const auto size = HearthSource::Size(id);
 		const Source source{ key, { p.x, p.y, p.z + size.z * scale }, size.radius * scale, size.height * scale, frame };
 		const auto found = std::ranges::find(observed, key, &Source::key);
 		if (found != observed.end())
@@ -224,9 +224,11 @@ void HearthRenderer::Draw(const SparseFluidGrid::RenderFrameInputs& a_frame, con
 		const float3 pos = source.origin;
 		const float radius = source.radius;
 		const float height = source.height;
-		const float extent = radius * 1.50f + (a_sim.windCoupling > 0.f ? height * .66f : 0.f);
-		const float3 center{ pos.x, pos.y, pos.z + .60f * height };
-		const auto rect = Util::ProjectBoxToScreenRect(center, { extent, extent, height * .61f }, dims);
+		// HearthCS caps the tilted volume at 1.02 heights. Allow for
+		// shear plus curvature at the maximum wind slope of 0.53.
+		const float extent = radius * 1.16f + (a_sim.windCoupling > 0.f ? height * .57f : 0.f);
+		const float3 center{ pos.x, pos.y, pos.z + .51f * height };
+		const auto rect = Util::ProjectBoxToScreenRect(center, { extent, extent, height * .53f }, dims);
 		const auto pixels = uint64_t(rect.Width()) * rect.Height();
 		if (rect.Empty() || pixels > budget)
 			continue;
@@ -255,7 +257,12 @@ void HearthRenderer::Draw(const SparseFluidGrid::RenderFrameInputs& a_frame, con
 		smoke.height = height * .26f;
 		smoke.fuelRate = 0.f;
 		smoke.temperature = .34f;
-		smoke.smokeRate = .82f;
+		// A wider bed lengthens the optical path. A taller source also
+		// heats the plume for longer. Keep the small-brazier rate while
+		// tapering the density of scaled fireplaces.
+		const float widthScale = std::min(1.f, 24.f / radius);
+		const float heightScale = std::min(1.f, 70.f / height);
+		smoke.smokeRate = .82f * widthScale * std::sqrt(heightScale);
 		smoke.flickerPhase = seed * 37.f;
 		smoke.turbulence = .42f;
 		smoke.plumeHeightBricks = 2;

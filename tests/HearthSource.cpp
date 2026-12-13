@@ -5,6 +5,7 @@
 #include <bit>
 #include <cassert>
 #include <iostream>
+#include <limits>
 
 namespace
 {
@@ -32,6 +33,13 @@ namespace
 	static_assert(Key{ 10, 2, 1 } != Key{ 10, 2, 7 });
 	static_assert(Key{ 10, 2, 1 } != Key{ 12, 2, 1 });
 	static_assert(Key{ 10, 2, 1 } != Key{ 10, 3, 1 });
+	static_assert(Size(0x33DA9).Fits(3.27f));  // JK's Dragonsreach with Lux
+	static_assert(Size(0xE92FF).Fits(3.f));
+	static_assert(!Size(0xE92FF).Fits(3.27f));
+	static_assert(!Size(0x33DA9).Fits(0.24f));
+	static_assert(!Size(0x33DA9).Fits(5.f));
+	static_assert(!Size(0x33DA9).Fits(std::numeric_limits<float>::quiet_NaN()));
+	static_assert(!Size(0x33DA9).Fits(std::numeric_limits<float>::infinity()));
 }
 
 int main()
