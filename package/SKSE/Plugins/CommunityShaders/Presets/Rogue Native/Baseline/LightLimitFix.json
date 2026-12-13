@@ -17,6 +17,7 @@
     "LocalShadowSamples": 8,
     "LocalShadowSlots": 16,
     "HideInteriorGlows": true,
+    "HideEmbersGlow": true,
     "HideInteriorLowMist": true,
     "HideInteriorBeams": false
 }

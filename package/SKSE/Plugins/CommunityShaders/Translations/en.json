@@ -2007,6 +2007,8 @@
     "feature.light_limit_fix.enable_particle_lights": "Enable Particle Lights",
     "feature.light_limit_fix.focus_candlelight": "Candlelight Falloff",
     "feature.light_limit_fix.focus_candlelight_tip": "Concentrate light near candles and chandeliers. Keeps their original range and shadow placement. Skips lights already using inverse square falloff.",
+    "feature.light_limit_fix.hide_embers_glow": "Hide Embers XD Fire Discs",
+    "feature.light_limit_fix.hide_embers_glow_tip": "Hide camera-facing glow discs on supported Embers XD fires indoors and outdoors. Keep the flame, embers and shadow light.",
     "feature.light_limit_fix.hide_interior_beams": "Hide Painted Light Beams",
     "feature.light_limit_fix.hide_interior_beams_tip": "Hide painted fog shafts near windows. Keep drifting dust, daylight and volumetric lighting.",
     "feature.light_limit_fix.hide_interior_glows": "Hide Interior Glow Orbs",

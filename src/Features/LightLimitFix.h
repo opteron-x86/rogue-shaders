@@ -544,10 +544,10 @@ public:
 	float nativeSummaryDeadline = 0.0f;
 	uint32_t nativePaneDraws = 0;
 	uint32_t nativePaneApplications = 0;
-	uint8_t interiorEffectsMask = 0;
+	uint8_t decorativeEffectsMask = 0;
 
 	/** @brief Keep gameplay objects and other users of the same effect texture intact. */
-	[[nodiscard]] bool HideInteriorEffect(const RE::BSRenderPass& a_pass) const;
+	[[nodiscard]] bool HideDecorativeEffect(const RE::BSRenderPass& a_pass) const;
 
 	/** @brief Returns native editor rows, including muted and out-of-budget lights, until the next scan. */
 	[[nodiscard]] std::span<const NativeEmitter> GetNativeEmitters() const { return nativeEmitters; }
@@ -808,6 +808,7 @@ public:
 		float NativeRoomFill = 1.0f;
 		float NativeCandleIntensity = 1.0f;
 		bool HideInteriorGlows = false;
+		bool HideEmbersGlow = false;
 		bool HideInteriorLowMist = false;
 		bool HideInteriorBeams = false;
 	};

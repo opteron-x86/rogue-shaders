@@ -60,6 +60,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	NativeRoomFill,
 	NativeCandleIntensity,
 	HideInteriorGlows,
+	HideEmbersGlow,
 	HideInteriorLowMist,
 	HideInteriorBeams)
 
@@ -207,6 +208,8 @@ void LightLimitFix::DrawLTCSettings()
 			Util::AddTooltip(T(TKEY("native_fixture_shadows_tip"), "Give the six stair braziers in Dragonsreach local shadows when slots are available. Requires Local Shadows."));
 			ImGui::Checkbox(T(TKEY("hide_interior_glows"), "Hide Interior Glow Orbs"), &settings.HideInteriorGlows);
 			Util::AddTooltip(T(TKEY("hide_interior_glows_tip"), "Hide glow discs on supported candles, lamps and fires. Keep flames, smoke, lighting and bloom."));
+			ImGui::Checkbox(T(TKEY("hide_embers_glow"), "Hide Embers XD Fire Discs"), &settings.HideEmbersGlow);
+			Util::AddTooltip(T(TKEY("hide_embers_glow_tip"), "Hide camera-facing glow discs on supported Embers XD fires indoors and outdoors. Keep the flame, embers and shadow light."));
 			ImGui::Checkbox(T(TKEY("hide_interior_low_mist"), "Hide Low Interior Mist"), &settings.HideInteriorLowMist);
 			Util::AddTooltip(T(TKEY("hide_interior_low_mist_tip"), "Remove flat mist sheets near the floor. Keep distance fog, smoke, water spray and swirls."));
 			ImGui::Checkbox(T(TKEY("hide_interior_beams"), "Hide Painted Light Beams"), &settings.HideInteriorBeams);
@@ -1575,7 +1578,7 @@ void LightLimitFix::ScanActiveCellAreaLights()
 void LightLimitFix::UpdateAreaLights()
 {
 	activeAreaLightCount = 0;
-	interiorEffectsMask = 0;
+	decorativeEffectsMask = 0;
 
 	if (!areaLights || !areaLightCB)
 		return;
@@ -1629,7 +1632,9 @@ void LightLimitFix::UpdateAreaLights()
 
 	if (nativeMode) {
 		if (tes->interiorCell)
-			interiorEffectsMask = LLFInteriorEffects::Mask(settings.HideInteriorGlows, settings.HideInteriorLowMist, settings.HideInteriorBeams);
+			decorativeEffectsMask = LLFInteriorEffects::Mask(settings.HideInteriorGlows, settings.HideInteriorLowMist, settings.HideInteriorBeams);
+		if (settings.HideEmbersGlow)
+			decorativeEffectsMask |= LLFInteriorEffects::FireDisc;
 		UpdateNativeAreaLights(tes->interiorCell != nullptr, maxScanDist, globalIntensity);
 		return;
 	}
@@ -1991,8 +1996,8 @@ void LightLimitFix::Hooks::BSBatchRenderer_RenderPassImmediately<N>::thunk(RE::B
 	auto& lights = globals::features::lightLimitFix;
 	if (lights.CheckParticleLights(a_pass, a_technique)) {
 		// Particle lights have already been queued. Omit only the decorative draw.
-		if (lights.interiorEffectsMask && a_pass && a_pass->shader &&
-			a_pass->shader->shaderType.get() == RE::BSShader::Type::Effect && lights.HideInteriorEffect(*a_pass))
+		if (lights.decorativeEffectsMask && a_pass && a_pass->shader &&
+			a_pass->shader->shaderType.get() == RE::BSShader::Type::Effect && lights.HideDecorativeEffect(*a_pass))
 			return;
 		if (globals::features::sparseVolumetrics.loaded &&
 			globals::features::sparseVolumetrics.ShouldSuppressEffectPass(a_pass))

@@ -13,7 +13,8 @@ namespace LLFInteriorEffects
 		None = 0,
 		Glow = 1,
 		LowMist = 2,
-		Beam = 4
+		Beam = 4,
+		FireDisc = 8
 	};
 
 	constexpr uint8_t Mask(bool a_glow, bool a_mist, bool a_beam)
@@ -39,6 +40,7 @@ namespace LLFInteriorEffects
 	}
 
 	inline constexpr std::string_view CandleGlowTexture = "textures/effects/candleglow01.dds";
+	inline constexpr std::string_view EmbersGlowTexture = "textures/embershd/mx_lightglow05.dds";
 
 	constexpr bool CandleGlow(std::string_view texture, std::string_view shape)
 	{
@@ -47,6 +49,8 @@ namespace LLFInteriorEffects
 
 	constexpr uint8_t TextureLayers(std::string_view a_path)
 	{
+		if (PathEquals(a_path, EmbersGlowTexture))
+			return FireDisc;
 		if (PathEquals(a_path, "textures/effects/glowsoft01.dds") || PathEquals(a_path, "textures/effects/glowslightflash.dds") ||
 			PathEquals(a_path, CandleGlowTexture))
 			return Glow;
@@ -61,6 +65,64 @@ namespace LLFInteriorEffects
 		if (PathEquals(a_path, "textures/effects/cloudtest.dds") || PathEquals(a_path, "textures/effects/dimfog.dds"))
 			return Beam;
 		return None;
+	}
+
+	// Embers XD replaces a number of meshes in place and also adds MSTT
+	// records of its own. Match the originating plugin plus local ID. The
+	// renderer checks the live owner, billboard class and material first.
+	constexpr bool EmbersFireDisc(std::string_view plugin, uint32_t localID, std::string_view model,
+		std::string_view parent, std::string_view shape)
+	{
+		if (!PathEquals(shape, "glow01:0"))
+			return false;
+		if (PathEquals(plugin, "skyrim.esm")) {
+			if (localID == 0x35F49)
+				return PathEquals(parent, "mx_glow01") && PathEquals(model, "clutter/woodfires/campfire01burning.nif");
+			if (!PathEquals(parent, "glow01"))
+				return false;
+			switch (localID) {
+			case 0x33DA4:
+			case 0x106112:
+				return PathEquals(model, "effects/fxfirewithembers01.nif");
+			case 0xCD823:
+				return PathEquals(model, "effects/fxfirewithembers01_lite.nif");
+			case 0xCD824:
+				return PathEquals(model, "effects/fxfirewithembers01_cheap.nif");
+			case 0x33DA9:
+				return PathEquals(model, "effects/fxfirewithembers02.nif");
+			case 0x4318B:
+				return PathEquals(model, "effects/fxfirewithemberslogs01.nif");
+			case 0x35F4A:
+				return PathEquals(model, "clutter/woodfires/fireplacewood01burning.nif");
+			default:
+				return false;
+			}
+		}
+		if (!PathEquals(plugin, "embers xd.esp"))
+			return false;
+		if (localID == 0x135210)
+			return PathEquals(model, "effects/fxfirepit01.nif") &&
+			       (PathEquals(parent, "glow01") || PathEquals(parent, "glow02") || PathEquals(parent, "glow03"));
+		if (!PathEquals(parent, "glow01"))
+			return false;
+		switch (localID) {
+		case 0x19F741:
+			return PathEquals(model, "effects/fxfirewithembers01_brazier.nif");
+		case 0x17C026:
+			return PathEquals(model, "effects/fxfirewithembers02.nif");
+		case 0x6A956:
+			return PathEquals(model, "effects/fxfirewithembers04.nif");
+		case 0x19F73F:
+			return PathEquals(model, "effects/fxfirewithembers05.nif");
+		case 0x982A3:
+			return PathEquals(model, "effects/fxfirewithemberslogs02.nif");
+		case 0xC5BB1:
+			return PathEquals(model, "effects/fxfirewithemberslogs03.nif");
+		case 0xE92FF:
+			return PathEquals(model, "effects/fxfirewithemberslogs04.nif");
+		default:
+			return false;
+		}
 	}
 
 	// The soft disc on stock fires is one named shape inside the fire.

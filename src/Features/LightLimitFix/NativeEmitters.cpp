@@ -631,7 +631,7 @@ namespace
 	}
 }
 
-bool LightLimitFix::HideInteriorEffect(const RE::BSRenderPass& a_pass) const
+bool LightLimitFix::HideDecorativeEffect(const RE::BSRenderPass& a_pass) const
 {
 	if (!a_pass.geometry || !a_pass.shaderProperty || a_pass.shaderProperty->GetRTTI() != globals::rtti::BSEffectShaderPropertyRTTI.get())
 		return false;
@@ -639,18 +639,37 @@ bool LightLimitFix::HideInteriorEffect(const RE::BSRenderPass& a_pass) const
 	auto* material = static_cast<RE::BSEffectShaderMaterial*>(property->GetMaterial());
 	if (!material || material->sourceTexturePath.empty())
 		return false;
-	const auto layer = static_cast<uint8_t>(interiorEffectsMask & LLFInteriorEffects::TextureLayers(material->sourceTexturePath));
+	const auto layer = static_cast<uint8_t>(decorativeEffectsMask & LLFInteriorEffects::TextureLayers(material->sourceTexturePath));
 	if (!layer)
 		return false;
 
 	// Check the current owner on each matching draw. Neither the scene pointer
 	// nor the reference survives a room rebuild or save load.
 	const auto* tes = RE::TES::GetSingleton();
-	if (!tes || !tes->interiorCell)
+	if (!tes)
+		return false;
+	const auto* geometry = a_pass.geometry;
+	if (layer == LLFInteriorEffects::FireDisc) {
+		const auto* parent = geometry->parent;
+		if (!parent || parent->GetRTTI() != globals::rtti::NiBillboardNodeRTTI.get() ||
+			parent->name.empty() || geometry->name.empty() || geometry->GetType().get() == RE::BSGeometry::Type::kParticles)
+			return false;
+		auto* owner = a_pass.geometry->GetUserData();
+		if (!owner || owner->IsDynamicForm() || !owner->GetParentCell() ||
+			(tes->interiorCell && owner->GetParentCell() != tes->interiorCell))
+			return false;
+		auto* source = owner->GetBaseObject();
+		if (!source || source->GetFormType() != RE::FormType::MovableStatic || source->IsDynamicForm())
+			return false;
+		const auto* origin = source->GetFile(0);
+		const auto* model = source->As<RE::TESModel>();
+		const auto* path = model ? model->GetModel() : nullptr;
+		return origin && path && LLFInteriorEffects::EmbersFireDisc(origin->GetFilename(), source->GetLocalFormID(), path, parent->name.c_str(), geometry->name.c_str());
+	}
+	if (!tes->interiorCell)
 		return false;
 	// The stock candle add-on batches its glow separately from the wick.
 	// A shared particle system has no single placing reference.
-	const auto* geometry = a_pass.geometry;
 	if (layer == LLFInteriorEffects::Glow && geometry->GetType().get() == RE::BSGeometry::Type::kParticles)
 		return !geometry->name.empty() && LLFInteriorEffects::CandleGlow(material->sourceTexturePath, geometry->name.c_str());
 	auto* ref = a_pass.geometry->GetUserData();
