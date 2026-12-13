@@ -4,7 +4,7 @@ cbuffer HearthCB : register(b0)
 {
 	row_major float4x4 CameraViewProjInverse;
 	float4 OriginRadius;  // fire base relative to eye, fuel radius
-	float4 Dimensions;    // height, bonfire, seconds, per-source seed
+	float4 Dimensions;    // height, shape (0 logs, 1 beacon, 2 giant), seconds, per-source seed
 	float4 Rect;          // left, top, right, bottom
 	float4 Viewport;      // inverse size, exposed intensity, projected height
 	float4 Wind;          // global velocity (m/s), drag, field scale
@@ -27,7 +27,7 @@ RWTexture2D<float4> Main : register(u0);
 	float3 ray = normalize(position4.xyz) * (position4.w < 0.0 ? -1.0 : 1.0);
 
 	float front;
-	float3 result = IntegrateFlame(ray, distance, PlumeDirection(Wind, WindUV), OriginRadius, Dimensions, Viewport.zw, front);
+	float3 result = IntegrateFlame(ray, distance, PlumeDirection(Wind, WindUV), OriginRadius, Dimensions, Viewport.zw, 0.0, front);
 	if (any(result > 0.00001)) {
 		float4 scene = Main[pixel];
 		Main[pixel] = float4(scene.rgb + min(ApplyFireProfile(result), 128.0), scene.a);

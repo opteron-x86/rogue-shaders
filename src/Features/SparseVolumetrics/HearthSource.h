@@ -265,10 +265,16 @@ namespace HearthSource
 			return { 24.f, 68.f, 7.f, Kind::Campfire };
 		if (PathEquals(path, "effects/fxfirepit01.nif"))
 			return { 23.f, 72.f, 0.f, Kind::Pit };
-		if (PathEquals(path, "clutter/giant/giantcampfire01burning.nif"))
-			return { 220.f, 650.f, 17.f, Kind::Giant };
-		if (PathEquals(path, "clutter/giant/giantcampfire01burningnoland.nif"))
-			return { 189.f, 546.f, 8.f, Kind::Giant };
+		if (PathEquals(path, "clutter/giant/giantcampfire01burning.nif") ||
+			PathEquals(path, "clutter/giant/giantcampfire01burningnoland.nif")) {
+			// Both stock piles reach 385 units. The Embers no-land stack
+			// tops out at 299, with a much narrower base.
+			if (PathEquals(path, "clutter/giant/giantcampfire01burningnoland.nif") &&
+				(PathEquals(texture, "textures/embershd/mx_fireatlas02.dds") ||
+					PathEquals(texture, "textures/embershd/mx_fireatlas02sm.dds")))
+				return { 128.f, 365.f, 10.f, Kind::Giant };
+			return { 168.f, 464.f, 18.f, Kind::Giant };
+		}
 		if (PathEquals(path, "architecture/solitude/clutter/slighthousefire.nif"))
 			return { 185.f, 670.f, 60.f, Kind::Beacon };
 		if (PathEquals(path, "clutter/blacksmith/blacksmithforge01/blacksmithforge01.nif"))

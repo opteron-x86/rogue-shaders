@@ -8,7 +8,7 @@ Rogue Native is the self-contained lighting and weather preset in Rogue Shaders.
 2. Install the zip as **one mod**. Its root corresponds to the game's Data folder. Enable its **TerrainHelper.esp**. Allow its CommunityShaders.dll, shaders, feature files and catalogs to win together. Mixing files from older CS or RS packages can break the preset.
 3. For the original look, use the official weather and lighting records. Disable any previous ENB injector and any second graphics suite. Lumina, Lux, NAT, Light Placer and Effects 11 are optional third-party choices outside this setup. Use a separate profile and a compatible save when changing gameplay plugins.
 4. Launch through SKSE. Let compilation finish. RS tries **Rogue Native** first when a profile has no settings or previous edits. Existing settings remain yours. Open the RS menu with **End**, then choose **Presets → Rogue Native → Apply Preset**. If RS reports overlap, **Use Preset Values** applies those settings. **Keep My Changes** can produce a different look.
-5. Save and restart if the menu indicates a feature or shadow hook requires it. Confirm **This pack is currently active** on the preset page. In **Lighting → Light Limit Fix**, check **Rogue Native Lighting**. If a feature or data file is reported missing, restore the complete package before testing.
+5. Save and restart if the menu indicates a feature or shadow hook requires it. Confirm **This pack is currently active** on the preset page. In **Lighting → Light Limit Fix**, check **Fixture Lighting**. If a feature or data file is reported missing, restore the complete package before testing.
 
 For a quick tour, stand inside the Bannered Mare near the hearth, look up at the loft, then walk to a window at noon and midnight. Check a sealed crypt or mine next. Outside, watch a low sun, clear midday and incoming storm from the same ridge. A snowstorm in daylight should keep its bright haze. At night you should still be able to distinguish a fire from reflected sky light.
 
@@ -23,7 +23,7 @@ Open **End → Presets**. A new profile starts on **Rogue Native**. The two self
 | **Rogue Native** | Brighter rooms with the original decorative window beams. | The Blue Palace throne room at noon. |
 | **Rogue Native - Darker Interiors** | Softer ambient light in homes and inns. Deeper shadows and less automatic brightening in crypts, mines, caves and ruins. Hides the painted window beams. | Face into Bilegulch Mine and light a torch. Look at the near timbers and the distant lamp. |
 
-Both packs hide the original white glow discs and low mist sheets in interiors. To bring a layer back, open **Lighting → Light Limit Fix → Hybrid LTC Area Lights → Rogue Native Lighting** and clear its **Hide** checkbox. See [placed interior effects](native-lighting.md#placed-interior-effects) for coverage. A saved personal setting can override either preset.
+Both packs hide the original white glow discs and low mist sheets in interiors. To bring a layer back, open **Lighting → Light Limit Fix → Hybrid LTC Area Lights → Fixture Lighting** and clear its **Hide** checkbox. See [placed interior effects](native-lighting.md#placed-interior-effects) for coverage. A saved personal setting can override either preset.
 
 Both packs also match selected daylight sources to the sky, reduce artificial fill and shorten the reach of candlelight. Darker Interiors uses less fill and more localized candles. Try the entrance of Dragonsreach at midnight, then at noon. Up to six stair braziers can cast local shadows. See [interior lights at night](native-lighting.md#interior-lights-at-night) for the settings and limits.
 
@@ -38,12 +38,28 @@ Both packs also match selected daylight sources to the sky, reduce artificial fi
 
 The preview with Effects 11 support still starts with RS Post Processing. [Install and select an Effects 11 preset](switch-post-processing.md) to change the post-processing pipeline while keeping the current lighting pack. Switch back with **Post Processing**. Both choices work without an ENB graphics injector.
 
+## Outdoor haze
+
+In Post Processing mode, open **Lighting → Linear Lighting → Atmosphere**.
+Choose **Clear Air** to see farther down streets while keeping mist on distant hills.
+**Reset Atmosphere** returns all five controls to 1. Save to keep your changes.
+The controls apply after outdoor weather and time of day blend, leaving interiors alone.
+Physical Sky and Exponential Height Fog use their own controls.
+
+| Control | Effect |
+| --- | --- |
+| Atmospheric Clarity | Raise it to thin haze in the foreground. |
+| Distance Fog | Lower it to push the fog farther away. |
+| Sun Scattering | Lower it to soften outdoor volumetric light rays. |
+| Fog Color Saturation | Lower it to reduce color casts in the fog. |
+| Weather Intensity | Raise it to keep more haze during rain, snow and mist. |
+
 ## Optional flames
 
 In **Lighting → Sparse Volumetrics**, keep **Replace wood fires and braziers** on. All three Rogue presets use the same flame settings in the preview archive built with `--include-hearths`. Light Limit Fix must be loaded. The preview supports the flat-screen DX11 path.
 
-- Recognized braziers, hearths, campfires, cooking fires, giant fires and forges get wind-driven flames. The first frame of a newly visible wood fire can show its original effect.
-- **Replace carried and mounted torch flames** follows the live torch in either camera view. It also covers dropped torches and supported wall mounts.
+- Recognized braziers, hearths, campfires, cooking fires, giant fires and forges get wind-driven flames. Giant fires follow the taper of the wood, including the shorter Embers XD pile. The first frame of a newly visible wood fire can show its original effect.
+- **Replace carried and mounted torch flames** follows the live torch in either camera view. The flame wraps around the cloth as the shaft tilts. It also covers dropped torches and supported wall mounts.
 - **Replace candle flames** gives standard candle wicks a small, separate flame with a blue base. Both attachment options work under the wood fire switch.
 - **Simulate hearth smoke (experimental)** starts off. The game or your installed meshes supply the smoke. The fluid simulation costs extra GPU time, can misread the wind and has no map of interior ceilings. Leave it off to skip its simulation and grid allocation.
 

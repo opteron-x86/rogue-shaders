@@ -94,6 +94,19 @@ namespace
 		};
 		assert(LightSaturation::Clamp(std::numeric_limits<float>::quiet_NaN()) == 1.f);
 		assert(LightSaturation::Clamp(1.1f) == 1.f && LightSaturation::Clamp(-.1f) == 0.f);
+		WeatherFog::Tint<Color> tint;
+		int sky{};
+		const Color unmodified{ 0.08f, 0.19f, 0.8f };
+		Color fog = unmodified;
+		for (int i = 0; i < 100; ++i) {
+			tint.Restore(&sky, fog);
+			assert(fog == unmodified);
+			tint.Apply(&sky, fog, 0.78f);
+			assert(fog == LightSaturation::Apply(unmodified, 0.78f, false));
+		}
+		fog.red = 0.2f;
+		tint.Restore(&sky, fog);
+		assert(fog.red == 0.2f);
 		for (bool aces : { false, true }) {
 			for (const auto rgb : { Color{ 9, 0, 0 }, Color{ 0, .1f, 0 }, Color{ 0, 0, 3 }, Color{ .08f, .19f, .8f } }) {
 				assert(LightSaturation::Apply(rgb, 1.f, aces) == rgb);
@@ -111,6 +124,32 @@ namespace
 
 	void TestFogCurve()
 	{
+		const WeatherFog::Exterior clear{ 1.06f, 1.72f, 0.0795f };
+		const WeatherFog::Exterior storm{ 0.81f, 1.1f, 0.05f };
+		for (auto scene : { clear, storm }) {
+			for (float weather : { 0.f, 0.5f, 1.f }) {
+				const auto same = WeatherFog::Resolve({}, scene, weather);
+				assert(same.distance == scene.distance && same.falloff == scene.falloff && same.rays == scene.rays);
+			}
+		}
+		const auto tuned = WeatherFog::Resolve(WeatherFog::ClearAir, clear, 0.f);
+		assert(std::abs(tuned.distance - 1.25f) < 0.005f && std::abs(tuned.falloff - 2.2f) < 0.005f);
+		assert(std::abs(tuned.rays - 0.055f) < 0.001f);
+		const auto mist = WeatherFog::Resolve(WeatherFog::ClearAir, storm, 0.f);
+		assert(mist.distance > storm.distance && mist.distance < 1.f);
+		auto controls = WeatherFog::ClearAir;
+		controls.weatherIntensity = 2.f;
+		assert(WeatherFog::Resolve(controls, clear, 0.f).distance == tuned.distance);
+		const auto rain = WeatherFog::Resolve(controls, clear, 1.f);
+		const auto blend = WeatherFog::Resolve(controls, clear, 0.5f);
+		assert(rain.distance < blend.distance && blend.distance < tuned.distance);
+		controls.clarity = std::numeric_limits<float>::quiet_NaN();
+		controls.distanceFog = 0.f;
+		controls.sunScattering = -1.f;
+		controls.Sanitize();
+		assert(controls.clarity == 1.f && controls.distanceFog == 0.67f && controls.sunScattering == 0.f);
+		const WeatherFog::Sample tinted{ 0x81A, 1.f, 1.f, 0, 0.78f };
+		assert(tinted.SaturationForWeather(0x81A) == 0.78f && tinted.SaturationForWeather(0x81B) == 1.f);
 		const WeatherFog::Sample sample{ 0x81A, 1.06f, 1.7f };
 		const WeatherFog::Sample inn{ 0, 1.09f, 1.6f, 0x1234 };
 		static_assert(sizeof(WeatherFog::Sample) == 16);

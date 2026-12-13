@@ -176,7 +176,7 @@ void LightLimitFix::DrawLTCSettings()
 			ImGui::Text("%s", T(TKEY("ltc_area_light_max_distance_tooltip"), "Maximum world distance around the player to gather polygonal and tube area light fixtures."));
 		}
 
-		ImGui::Checkbox(T(TKEY("native_emitters"), "Rogue Native Lighting"), &settings.EnableNativeEmitters);
+		ImGui::Checkbox(T(TKEY("native_emitters"), "Fixture Lighting"), &settings.EnableNativeEmitters);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", T(TKEY("native_emitters_tooltip"), "Light windows and fires from their meshes. Match selected placed lights to the sky and nearby candles. This replaces the standard area light catalog."));
 		}

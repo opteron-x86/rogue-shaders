@@ -37,18 +37,14 @@ struct SampleGas
 	float coreIntegral;
 };
 
-SampleGas Radiance(float3 p, float2 bend, float time, float seed, float radius, float height, bool bonfire)
+SampleGas Radiance(float3 p, float2 bend, float time, float seed, float radius, float height, float kind, float3 wickAxis)
 {
 	float h = p.z / height;
 	// Keep small tongues and cooler gaps between them even on a large bed.
 	float broad = smoothstep(30.0, 55.0, radius);
 	float frequency = 1.0 + broad * 0.72;
 	float2 q = (p.xy - h * h * height * bend) / radius;
-#ifdef TORCH_FLAME
-	// Feed a narrow bundle of cloth. Let the tongues separate only
-	// after rising above its rim, unlike the open gaps in a log bed.
-	q *= 1.0 + 0.94 * (1.0 - smoothstep(0.0, 0.35, h));
-#endif
+	float2 fuel = q;
 	float3 flow = float3(q * 1.45 * frequency, h * (4.1 + 2.0 * broad) - time * 4.9) + float3(seed, seed * 0.43, seed);
 	float4 roll = Noise(flow);
 	q += roll.xy * (0.075 + 0.47 * h);
@@ -59,33 +55,55 @@ SampleGas Radiance(float3 p, float2 bend, float time, float seed, float radius, 
 	q += small.xy * (0.075 + 0.073 * h);
 	float4 wrinkle = Noise(float3(q * 21.0, h * 37.0 - time * 40.0) + small.zwy * 0.55 + seed);
 
-	// Distinct gas streams rise through the gaps between pieces of fuel.
-	// They entrain one another as they climb, leaving air at the rim.
-	float spread = 1.02 - 0.46 * h;
 	q += wrinkle.xy * (0.015 + 0.045 * h);
-	float2 a = q - float2(0.52, 0.16) * spread;
-	float2 b = q - float2(-0.18, 0.54) * spread;
-	float2 c = q - float2(-0.57, -0.13) * spread;
-	float2 d = q - float2(0.08, -0.66) * spread;
-	float4 dist = float4(dot(a, a), dot(b, b), dot(c, c), dot(d, d));
-	float4 arm = float4(0.75, 0.52, 0.67, 0.48) + roll.zwxy * 0.45 + 0.095 * fold - dist * (12.5 + broad * 4.2);
-	float body = max(max(arm.x, arm.y), max(arm.z, arm.w));
-	float center = 0.91 - 16.0 * dot(q, q) + 0.30 * roll.x + 0.18 * fold.x;
-	float mix = max(center, body) - 1.30 * h + 0.24 * fold.z + 0.175 * small.z + 0.14 * wrinkle.x;
-	mix += broad * (0.34 * fold.w - 0.12);
-	float base = smoothstep(0.01, 0.18, h + 0.085 * fold.w + 0.045 * small.y);
-	[branch] if (bonfire) {
-		// The tips of a giant's logs meet above the fuel. Follow the
-		// leaning sides so the leading sheets remain outside the wood
-		// before the hot gases merge above the pile.
-		float r = length(q);
-		float shell = r - max(0.09, 0.81 - 1.11 * h);
-		float torn = 0.46 * roll.z + 0.45 * fold.w + 0.28 * small.z + 0.16 * wrinkle.x;
-		mix = max(mix, 0.79 - 1.05 * h - 21.0 * shell * shell + torn);
-		base = smoothstep(0.0, 0.1, h + 0.041 * fold.w + 0.027 * small.y);
-	}
+	float mix, base;
 #ifdef TORCH_FLAME
-	base *= smoothstep(0.0, 0.12, h);
+	// One connected flame around the cloth. The root follows the shaft,
+	// independent of wind, and the free plume rises away from the tip.
+	float3 cloth = p / radius - float3(0.0, 0.0, 0.75);
+	float along = clamp(dot(cloth, wickAxis), -0.46, 0.46);
+	float skin = length(cloth - wickAxis * along);
+	float mantle = (0.575 - skin) * 3.2 + 0.13 * fold.z + 0.11 * small.z + 0.06 * wrinkle.x;
+	float rise = smoothstep(0.19, 0.72, h);
+	float2 plume = lerp(fuel, q, 0.24 + 0.76 * rise);
+	float tips = 0.39 * roll.z + 0.34 * fold.w + 0.19 * small.z + 0.13 * wrinkle.x;
+	float tongue = 1.53 - 1.82 * h - 2.8 * length(plume) + (0.24 + rise) * tips;
+	// Suppress the vertical column below a tilted or horizontal wick.
+	mix = max(mantle, tongue - 2.0 * (1.0 - smoothstep(0.12, 0.29, h)));
+	base = smoothstep(0.0, 0.15, h + 0.023 * small.z);
+#else
+	[branch] if (kind > 1.5) {
+		// Broken sheets lick the sides of a stacked giant fire. Only
+		// isolated tips reach above the wood, at about 0.79 heights.
+		float2 pile = lerp(fuel, q, 0.38 + 0.48 * h);
+		float shell = length(pile) - max(0.08, 0.93 - 0.91 * h);
+		float gaps = 0.54 * roll.z + 0.56 * fold.w + 0.32 * small.z + 0.17 * wrinkle.x;
+		mix = 0.47 - 0.78 * h - 31.0 * shell * shell + gaps;
+		base = smoothstep(0.0, 0.16, h + 0.055 * fold.w + 0.035 * small.y);
+	} else {
+		// Distinct gas streams rise through the gaps between pieces of fuel.
+		// They entrain one another as they climb, leaving air at the rim.
+		float spread = 1.02 - 0.46 * h;
+		float2 a = q - float2(0.52, 0.16) * spread;
+		float2 b = q - float2(-0.18, 0.54) * spread;
+		float2 c = q - float2(-0.57, -0.13) * spread;
+		float2 d = q - float2(0.08, -0.66) * spread;
+		float4 dist = float4(dot(a, a), dot(b, b), dot(c, c), dot(d, d));
+		float4 arm = float4(0.75, 0.52, 0.67, 0.48) + roll.zwxy * 0.45 + 0.095 * fold - dist * (12.5 + broad * 4.2);
+		float body = max(max(arm.x, arm.y), max(arm.z, arm.w));
+		float center = 0.91 - 16.0 * dot(q, q) + 0.30 * roll.x + 0.18 * fold.x;
+		mix = max(center, body) - 1.30 * h + 0.24 * fold.z + 0.175 * small.z + 0.14 * wrinkle.x;
+		mix += broad * (0.34 * fold.w - 0.12);
+		base = smoothstep(0.01, 0.18, h + 0.085 * fold.w + 0.045 * small.y);
+		[branch] if (kind > 0.5) {
+			// The lighthouse beacon keeps its tall, continuous crown.
+			float r = length(q);
+			float shell = r - max(0.09, 0.81 - 1.11 * h);
+			float torn = 0.46 * roll.z + 0.45 * fold.w + 0.28 * small.z + 0.16 * wrinkle.x;
+			mix = max(mix, 0.79 - 1.05 * h - 21.0 * shell * shell + torn);
+			base = smoothstep(0.0, 0.1, h + 0.041 * fold.w + 0.027 * small.y);
+		}
+	}
 #endif
 	float heat = saturate(0.75 - 0.76 * h + 0.36 * roll.z + 0.19 * small.x);
 	float3 flame = float3(1.0, 0.091 + 0.54 * heat, 0.006 + 0.194 * heat * heat);
@@ -108,9 +126,13 @@ SampleGas Radiance(float3 p, float2 bend, float time, float seed, float radius, 
 // Both fixed fires and moving torches use the same world-space field,
 // sheet integral, time and radiometric scale. The caller supplies the
 // scene intersection and the current camera ray.
-float3 IntegrateFlame(float3 ray, float distance, float2 bend, float4 originRadius, float4 dimensions, float2 exposure, out float front)
+float3 IntegrateFlame(float3 ray, float distance, float2 bend, float4 originRadius, float4 dimensions, float2 exposure, float3 wickAxis, out float front)
 {
 	front = distance;
+	// The logs shelter the lower part of the giant fire. Use the same
+	// deflection for the intersection bounds and the field inside them.
+	if (dimensions.y > 1.5)
+		bend *= 0.52;
 	// Shear into a capped ellipsoid and solve the closest approach in
 	// unit-sphere space. Over the flame, h² differs from h - 1/8 by
 	// less than 0.16, so include the extra deflection in each radius.
@@ -145,12 +167,12 @@ float3 IntegrateFlame(float3 ray, float distance, float2 bend, float4 originRadi
 	float first = begin + (1.0 - frac((begin - axis) / ds)) * ds;
 	float last = begin;
 	float3 result = 0.0;
-	SampleGas prev = Radiance(ray * begin - originRadius.xyz, bend, time, seed, originRadius.w, dimensions.x, dimensions.y > 0.5);
+	SampleGas prev = Radiance(ray * begin - originRadius.xyz, bend, time, seed, originRadius.w, dimensions.x, dimensions.y, wickAxis);
 	[loop] for (uint i = 0; i < 42 && last < end; ++i)
 	{
 		float t = min(first + float(i) * ds, end);
 		float3 p = ray * t - originRadius.xyz;
-		SampleGas gas = Radiance(p, bend, time, seed, originRadius.w, dimensions.x, dimensions.y > 0.5);
+		SampleGas gas = Radiance(p, bend, time, seed, originRadius.w, dimensions.x, dimensions.y, wickAxis);
 		float diff = max(abs(gas.mixture - prev.mixture), 1e-6);
 		float sheet = abs(gas.edgeIntegral - prev.edgeIntegral) / diff;
 		float core = abs(gas.coreIntegral - prev.coreIntegral) / diff;

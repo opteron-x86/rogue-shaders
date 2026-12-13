@@ -182,7 +182,7 @@ bool HearthRenderer::Observe(RE::BSRenderPass* a_pass, bool a_torches, bool a_ca
 	std::scoped_lock lock(mutex);
 	if (layer == Layer::Flame) {
 		const Source source{ key, { p.x, p.y, p.z + size.z * scale }, size.radius * scale, size.height * scale,
-			frame, size.kind == Kind::Giant || size.kind == Kind::Beacon };
+			frame, size.kind };
 		const auto found = std::ranges::find(observed, key, &Source::key);
 		if (found != observed.end())
 			*found = source;
@@ -296,7 +296,9 @@ void HearthRenderer::Draw(const SparseFluidGrid::RenderFrameInputs& a_frame, con
 		const float seed = static_cast<float>(Scatter(source.key.reference ^ (source.key.bed * 0x9E3779B9u)) & 0xffffu) / 65536.f;
 		const auto rel = pos - a_frame.eyePosWS;
 		cb.originRadius = { rel.x, rel.y, rel.z, radius };
-		cb.dimensions = { height, source.bonfire ? 1.f : 0.f, seconds, seed };
+		const bool giant = source.kind == HearthSource::Kind::Giant;
+		const bool beacon = source.kind == HearthSource::Kind::Beacon;
+		cb.dimensions = { height, giant ? 2.f : (beacon ? 1.f : 0.f), seconds, seed };
 		cb.rect = { float(rect.left), float(rect.top), float(rect.right), float(rect.bottom) };
 		const float size = height * dims.y / std::max(rel.Length(), 1.f);
 		cb.viewport = { 1.f / dims.x, 1.f / dims.y, a_frame.preExposure * a_sim.fireIntensity, size };
@@ -309,7 +311,7 @@ void HearthRenderer::Draw(const SparseFluidGrid::RenderFrameInputs& a_frame, con
 		complete[draws++] = source.key;
 
 		// Bonfires use their own authored smoke, outside hearth-grid scale.
-		if (!a_sim.hearthSmoke || source.bonfire)
+		if (!a_sim.hearthSmoke || giant || beacon)
 			continue;
 		plumeKeys.push_back(source.key);
 		auto& smoke = plumes.emplace_back();

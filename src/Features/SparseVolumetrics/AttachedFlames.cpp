@@ -285,9 +285,17 @@ bool AttachedFlames::Replace(RE::BSGeometry& a_geometry, Attachment a_kind,
 		const float scale = node.world.scale;
 		if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) || !(scale >= .1f && scale <= 6.f))
 			return false;
-		const float3 base{ p.x, p.y, p.z - (candles ? .19f : .5f) * scale };
-		const float radius = (candles ? .59f : 7.f) * scale;
-		const float height = (candles ? 3.5f : 30.f) * scale;
+		// TorchFire sits halfway along the wrapped cloth, six units from
+		// either end. The handheld model's shaft follows its parent's +Y.
+		RE::NiPoint3 wick{ 0.f, 0.f, 1.f };
+		if (a_kind == Attachment::Hand && node.parent) {
+			wick = node.parent->world.rotate * RE::NiPoint3{ 0.f, 1.f, 0.f };
+			if (!std::isfinite(wick.x) || !std::isfinite(wick.y) || !std::isfinite(wick.z))
+				return false;
+		}
+		const float3 base{ p.x, p.y, p.z - (candles ? .19f : 6.f) * scale };
+		const float radius = (candles ? .59f : 8.f) * scale;
+		const float height = (candles ? 3.5f : 32.f) * scale;
 		const float extent = radius * (candles ? 1.65f : 1.16f) + (batch.wind.z > 0.f ? height * .57f : 0.f);
 		const auto rect = Util::ProjectBoxToScreenRect(base + float3{ 0.f, 0.f, height * .5f },
 			{ extent, extent, height * (candles ? .66f : .54f) }, viewport);
@@ -302,6 +310,7 @@ bool AttachedFlames::Replace(RE::BSGeometry& a_geometry, Attachment a_kind,
 		// Do not derive a carried torch's phase from its moving position.
 		const float phase = Phase(id, shared ? p : RE::NiPoint3{});
 		source.originRadius = { rel.x, rel.y, rel.z, radius };
+		source.wickAxis = { wick.x, wick.y, wick.z, 0.f };
 		source.shape = { height, height * viewport.y / std::max(1.f, rel.Length()), phase, 0.f };
 		source.rect = { float(rect.left), float(rect.top), float(rect.right), float(rect.bottom) };
 		source.fieldUV = { field.x * fieldScale.x, field.y * fieldScale.y, field.z * fieldScale.z, windField ? 1.f : 0.f };

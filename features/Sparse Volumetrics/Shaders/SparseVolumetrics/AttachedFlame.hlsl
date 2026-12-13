@@ -6,6 +6,7 @@ struct Source
 	float4 shape;  // height, coverage in pixels, phase, unused
 	float4 rect;
 	float4 fieldUV;
+	float4 wickAxis;
 };
 
 cbuffer AttachedCB : register(b0)
@@ -107,7 +108,7 @@ Pixel FlamePS(Interpolants input)
 		float4 shape = float4(source.shape.x, 0.0, Frame.x, source.shape.z);
 		// Test the leading luminous sheet, so a wick can obscure part
 		// of the flame without erasing the tongues around its sides.
-		radiance = IntegrateFlame(ray, scene, bend, source.originRadius, shape, float2(Frame.y, source.shape.y), t);
+		radiance = IntegrateFlame(ray, scene, bend, source.originRadius, shape, float2(Frame.y, source.shape.y), source.wickAxis.xyz, t);
 	}
 	float4 clip = mul(CameraViewProj, float4(ray * t, 1.0));
 	Pixel output;

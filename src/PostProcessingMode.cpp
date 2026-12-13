@@ -201,7 +201,7 @@ namespace PostProcessingMode
 				Util::SettingHint(T("ui.post_processing_mode.layout",
 									  "Install enbseries.ini and the enbseries folder containing enbeffect.fx together in one preset folder. Leave out injector DLLs. Restart Skyrim after changing mods."),
 					false);
-				ImGui::TextWrapped("Data/SKSE/Plugins/CommunityShaders/Effects11/Presets/<Name>/");
+				ImGui::TextWrapped("%s", T("ui.post_processing_mode.preset_path", "Data/SKSE/Plugins/CommunityShaders/Effects11/Presets/<Name>/"));
 				if (Util::Button(T("ui.post_processing_mode.rescan", "Scan for presets")))
 					library.DiscoverPresets();
 				ImGui::TreePop();

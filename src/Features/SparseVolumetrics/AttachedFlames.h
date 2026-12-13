@@ -27,6 +27,7 @@ private:
 		float4 shape;
 		float4 rect;
 		float4 fieldUV;
+		float4 wickAxis;
 	};
 	struct alignas(16) Batch
 	{
@@ -38,7 +39,7 @@ private:
 		float4 fireProfile;
 		std::array<Source, kMaxSources> sources;
 	};
-	static_assert(sizeof(Batch) == 192 + 64 * kMaxSources);
+	static_assert(sizeof(Batch) == 192 + 80 * kMaxSources);
 	static_assert(sizeof(Batch) <= D3D11_REQ_CONSTANT_BUFFER_ELEMENT_COUNT * 16);
 
 	winrt::com_ptr<ID3D11VertexShader> vertex;

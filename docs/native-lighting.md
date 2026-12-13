@@ -1,6 +1,6 @@
 # Rogue Native lighting
 
-Choose **Rogue Native** to light supported fixtures directly from the game. The preset enables **Lighting → Light Limit Fix → Rogue Native Lighting**, polygonal and tube area lights, and local shadows. It uses a 2,304-unit scan distance and a 12-light budget. Older presets leave the native switch off and keep their existing area-light catalog. If you select the preset mid-session and the local shadows panel requests a restart, save the preset selection and restart Skyrim once to install the shadow hooks.
+Choose **Rogue Native** to light supported fixtures directly from the game. The preset enables **Lighting → Light Limit Fix → Fixture Lighting**, polygonal and tube area lights, and local shadows. It uses a 2,304-unit scan distance and a 12-light budget. Older presets leave the native switch off and keep their existing area-light catalog. If you select the preset mid-session and the local shadows panel requests a restart, save the preset selection and restart Skyrim once to install the shadow hooks.
 
 **Window Light** scales the light cast into a room. **Fire and Candlelight** controls flames and candles separately from Dwemer lamps and daylight. Set a lower **Native Light Budget** to reduce the number of area lights evaluated per pixel. The budget runs from 1 to 32 and does not consume local shadow slots.
 
@@ -20,7 +20,7 @@ When the visible set exceeds the budget, apparent size, distance, intensity and 
 
 ## Interior lights at night
 
-Open **Lighting → Light Limit Fix → Hybrid LTC Area Lights → Rogue Native Lighting**. Both native presets use the same exterior settings.
+Open **Lighting → Light Limit Fix → Hybrid LTC Area Lights → Fixture Lighting**. Both native presets use the same exterior settings.
 
 | Control | Rogue Native | Darker Interiors | What to check |
 | --- | ---: | ---: | --- |
@@ -41,7 +41,7 @@ Check **Light Limit Fix → Debug** for recognized lights and braziers currently
 
 ## Placed interior effects
 
-The original game often places a bright disc above a candlestick or a textured plane across a hallway. These objects draw independently of the light. **Lighting → Light Limit Fix → Hybrid LTC Area Lights → Rogue Native Lighting** offers three switches while native area lighting is active.
+The original game often places a bright disc above a candlestick or a textured plane across a hallway. These objects draw independently of the light. **Lighting → Light Limit Fix → Hybrid LTC Area Lights → Fixture Lighting** offers three switches while native area lighting is active.
 
 | Switch | Hidden objects | What stays visible |
 | --- | --- | --- |

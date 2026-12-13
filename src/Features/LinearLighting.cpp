@@ -34,6 +34,11 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	directionalLightMult,
 	directionalSaturation,
 	ambientSaturation,
+	atmosphericClarity,
+	distanceFog,
+	sunScattering,
+	fogColorSaturation,
+	weatherIntensity,
 	weatherFogDistance,
 	weatherFogFalloff,
 	interiorFogDistance,
@@ -100,6 +105,11 @@ void LinearLighting::DrawSettings()
 			Util::EndPillTabItem();
 		}
 
+		if (Util::BeginPillTabItem(T(TKEY("tab_atmosphere"), "Atmosphere"))) {
+			DrawAtmosphere();
+			Util::EndPillTabItem();
+		}
+
 		if (Util::BeginPillTabItem(T(TKEY("tab_advanced"), "Advanced"))) {
 			ImGui::SeparatorText(T(TKEY("color_calibration"), "Color Calibration"));
 			ImGui::InputFloat(T(TKEY("diffuse_gamma"), "Diffuse Gamma"), &settings.diffuseGamma, 0.0f, 0.0f, "%.3f");
@@ -136,6 +146,30 @@ void LinearLighting::DrawSettings()
 	}
 }
 
+void LinearLighting::DrawAtmosphere()
+{
+	const auto& heightFog = globals::features::exponentialHeightFog;
+	const auto& sky = globals::features::physicalSky;
+	const bool customFog = (heightFog.loaded && heightFog.settings.enabled) || (sky.loaded && sky.cbData.enabled);
+	Util::SettingHint(T(TKEY("atmosphere_hint"), "Adjust outdoor haze across all times and weathers. A value of 1 keeps the preset's original look."), false);
+	const Util::LockedSection fogLock(customFog, T(TKEY("atmosphere_locked"), "Physical Sky or Exponential Height Fog controls the atmosphere."));
+	ImGui::SliderFloat(T(TKEY("atmospheric_clarity"), "Atmospheric Clarity"), &settings.atmosphericClarity, 0.5f, 1.75f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+	Util::AddTooltip(T(TKEY("clarity_help"), "Raise to clear haze from nearby streets and buildings while keeping distant fog."));
+	ImGui::SliderFloat(T(TKEY("distance_fog"), "Distance Fog"), &settings.distanceFog, 0.67f, 1.6f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+	Util::AddTooltip(T(TKEY("distance_fog_help"), "Lower to push the fog farther away. Raise to bring it closer."));
+	ImGui::SliderFloat(T(TKEY("sun_scattering"), "Sun Scattering"), &settings.sunScattering, 0.f, 2.f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+	Util::AddTooltip(T(TKEY("sun_scattering_help"), "Scales outdoor volumetric rays. Lower to reduce glare around sunlit haze."));
+	ImGui::SliderFloat(T(TKEY("fog_color_saturation"), "Fog Color Saturation"), &settings.fogColorSaturation, 0.f, 1.f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+	Util::AddTooltip(T(TKEY("fog_color_help"), "Lower to soften the color cast of near and distant fog without desaturating the scene."));
+	ImGui::SliderFloat(T(TKEY("weather_intensity"), "Weather Intensity"), &settings.weatherIntensity, 0.f, 2.f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+	Util::AddTooltip(T(TKEY("weather_intensity_help"), "Raise to thicken mist, rain and snow haze. Lower for clearer views in bad weather."));
+	if (Util::Button(T(TKEY("clear_air"), "Clear Air")))
+		settings.SetAtmosphere(WeatherFog::ClearAir);
+	ImGui::SameLine();
+	if (Util::Button(T(TKEY("reset_atmosphere"), "Reset Atmosphere")))
+		settings.SetAtmosphere({});
+}
+
 void LinearLighting::LoadSettings(json& o_json)
 {
 	settings = o_json;
@@ -147,6 +181,7 @@ void LinearLighting::LoadSettings(json& o_json)
 	}
 	settings.fireEffectCurve = std::clamp(settings.fireEffectCurve, FireEffectCurveMin, FireEffectCurveMax);
 	settings.weatherFogDistance = WeatherFog::DistanceScale(settings.weatherFogDistance);
+	settings.SetAtmosphere(settings.GetAtmosphere());
 	settings.weatherFogFalloff = WeatherFog::FalloffScale(settings.weatherFogFalloff);
 	settings.interiorFogDistance = WeatherFog::DistanceScale(settings.interiorFogDistance);
 	settings.interiorFogFalloff = WeatherFog::FalloffScale(settings.interiorFogFalloff);
@@ -277,15 +312,25 @@ LinearLighting::PerFrameData LinearLighting::GetCommonBufferData()
 	WeatherFog::Sample fog;
 	const auto& heightFog = globals::features::exponentialHeightFog;
 	const auto& sky = globals::features::physicalSky;
-	const bool exteriorFog = settings.weatherFogDistance != 1.0f || settings.weatherFogFalloff != 1.0f;
+	float rayStrength = settings.volumetricLightMult;
 	const bool interiorFog = settings.interiorFogDistance != 1.0f || settings.interiorFogFalloff != 1.0f;
-	if (loaded && (exteriorFog || interiorFog) && IsLinearLightingActive() &&
+	if (loaded && IsLinearLightingActive() &&
 		!data.isMainOrLoadingMenu && !globals::state->isMapMenuOpen &&
 		!(heightFog.loaded && heightFog.settings.enabled) && !(sky.loaded && sky.cbData.enabled)) {
 		const auto& scene = WeatherContext::Get();
-		if (exteriorFog && !scene.interior && !scene.interiorCell && scene.fullSky)
-			fog = { scene.weather.currentWeatherId, settings.weatherFogDistance, settings.weatherFogFalloff };
-		else if (interiorFog && scene.interior && scene.interiorCell && !scene.skyLitCell && !scene.fullSky)
+		if (!scene.interior && !scene.interiorCell && scene.fullSky && scene.weather.currentWeatherId) {
+			const auto precip = [](std::uint8_t flags) {
+				using Flag = RE::TESWeather::WeatherDataFlag;
+				return (flags & (static_cast<unsigned>(Flag::kRainy) | static_cast<unsigned>(Flag::kSnow))) ? 1.f : 0.f;
+			};
+			const float rainOrSnow = scene.weather.previousWeatherId ?
+			                             std::lerp(precip(scene.previousFlags), precip(scene.currentFlags), scene.weather.lerp) :
+			                             precip(scene.currentFlags);
+			const auto air = WeatherFog::Resolve(settings.GetAtmosphere(),
+				{ settings.weatherFogDistance, settings.weatherFogFalloff, rayStrength }, rainOrSnow);
+			fog = { scene.weather.currentWeatherId, air.distance, air.falloff, 0, settings.fogColorSaturation };
+			rayStrength = air.rays;
+		} else if (interiorFog && scene.interior && scene.interiorCell && !scene.skyLitCell && !scene.fullSky)
 			fog = { 0, settings.interiorFogDistance, settings.interiorFogFalloff, scene.cell };
 	}
 	weatherFog.store(fog, std::memory_order_relaxed);
@@ -311,7 +356,7 @@ LinearLighting::PerFrameData LinearLighting::GetCommonBufferData()
 	// Legacy light colors represent the response of a white Lambert surface.
 	data.directionalLightMult = (physicalSkyEnabled ? 1.0f : RE::NI_PI) * settings.directionalLightMult;
 	if (!data.isMainOrLoadingMenu && !globals::state->isMapMenuOpen) {
-		data.volumetricLightMult = bounded(settings.volumetricLightMult, 1.0f, 0.0f, 2.0f);
+		data.volumetricLightMult = bounded(rayStrength, 1.0f, 0.0f, 2.0f);
 		data.volumetricLightRolloff = bounded(settings.volumetricLightRolloff, 0.0f, 0.0f, 1.0f);
 	}
 	data.pointLightMult = RE::NI_PI * settings.pointLightMult;

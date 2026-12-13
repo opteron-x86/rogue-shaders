@@ -47,6 +47,11 @@ struct LinearLighting : Feature
 		float directionalLightMult = 1.0f;
 		float directionalSaturation = 1.0f;
 		float ambientSaturation = 1.0f;
+		float atmosphericClarity = 1.0f;
+		float distanceFog = 1.0f;
+		float sunScattering = 1.0f;
+		float fogColorSaturation = 1.0f;
+		float weatherIntensity = 1.0f;
 		float weatherFogDistance = 1.0f;
 		float weatherFogFalloff = 1.0f;
 		float interiorFogDistance = 1.0f;
@@ -71,6 +76,21 @@ struct LinearLighting : Feature
 		float lightSpriteEffectMult = 1.0f;
 		float fireEffectMult = 1.0f;
 		float fireEffectCurve = 1.0f;
+
+		WeatherFog::Atmosphere GetAtmosphere() const
+		{
+			return { atmosphericClarity, distanceFog, sunScattering, fogColorSaturation, weatherIntensity };
+		}
+
+		void SetAtmosphere(WeatherFog::Atmosphere air)
+		{
+			air.Sanitize();
+			atmosphericClarity = air.clarity;
+			distanceFog = air.distanceFog;
+			sunScattering = air.sunScattering;
+			fogColorSaturation = air.fogColorSaturation;
+			weatherIntensity = air.weatherIntensity;
+		}
 	} settings;
 
 	struct alignas(16) PerFrameData
@@ -117,7 +137,7 @@ struct LinearLighting : Feature
 	PerFrameData GetCommonBufferData();
 
 	bool IsLinearLightingActive() const;
-	/// Paired distance and falloff for one exterior weather or interior cell.
+	/// Distance, falloff and color for one exterior weather or interior cell.
 	WeatherFog::Sample GetWeatherFog() const;
 	LightSaturation GetLightSaturation() const { return lightSaturation.load(std::memory_order_relaxed); }
 	bool IsACEScgActive() const { return IsLinearLightingActive() && configuredACEScg; }
@@ -132,6 +152,7 @@ struct LinearLighting : Feature
 	void ClearSunlightColor(const RE::NiLight* light);
 
 private:
+	void DrawAtmosphere();
 	std::atomic<WeatherFog::Sample> weatherFog{};
 	std::atomic<LightSaturation> lightSaturation{};
 	void ApplyGameGamma();

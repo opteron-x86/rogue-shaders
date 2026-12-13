@@ -408,11 +408,16 @@ namespace WeatherExtensions
 				return;
 			static WeatherFog::Distances fog;
 			static WeatherFog::Falloff curve;
+			static WeatherFog::Tint<RE::NiColor> nearTint, farTint;
+			auto& nearColor = sky->skyColor[(uint)RE::TESWeather::ColorTypes::kFogNear];
+			auto& farColor = sky->skyColor[(uint)RE::TESWeather::ColorTypes::kFogFar];
+			nearTint.Restore(sky, nearColor);
+			farTint.Restore(sky, farColor);
 			fog.Restore(sky, sky->fogNear, sky->fogFar);
 			curve.Restore(sky, sky->fogPower);
 			func(sky, a_delta);
 			const auto settings = globals::features::linearLighting.GetWeatherFog();
-			if (settings.cell && sky->mode.get() != RE::Sky::Mode::kFull && Util::IsInterior() &&
+			if (settings.interior && sky->mode.get() != RE::Sky::Mode::kFull && Util::IsInterior() &&
 				!globals::state->IsFullScreenMenuOpen() && !globals::features::effects11.IsActive()) {
 				auto* player = RE::PlayerCharacter::GetSingleton();
 				auto* cell = player ? player->GetParentCell() : nullptr;
@@ -420,12 +425,15 @@ namespace WeatherExtensions
 					fog.Apply(sky, sky->fogNear, sky->fogFar, settings.scale);
 					curve.Apply(sky, sky->fogPower, settings.falloff);
 				}
-			} else if (settings.weather && sky->currentWeather && sky->mode.get() == RE::Sky::Mode::kFull) {
+			} else if (!settings.interior && settings.target && sky->currentWeather && sky->mode.get() == RE::Sky::Mode::kFull) {
 				const auto weather = sky->currentWeather->GetFormID();
 				const float scale = settings.ForWeather(weather);
 				const float falloff = settings.FalloffForWeather(weather);
-				if ((scale != 1.0f || falloff != 1.0f) && !globals::state->IsFullScreenMenuOpen() && !Util::IsInterior() &&
+				const float tint = settings.SaturationForWeather(weather);
+				if ((scale != 1.0f || falloff != 1.0f || tint != 1.0f) && !globals::state->IsFullScreenMenuOpen() && !Util::IsInterior() &&
 					!globals::features::effects11.IsActive()) {
+					nearTint.Apply(sky, nearColor, tint);
+					farTint.Apply(sky, farColor, tint);
 					fog.Apply(sky, sky->fogNear, sky->fogFar, scale);
 					curve.Apply(sky, sky->fogPower, falloff);
 				}

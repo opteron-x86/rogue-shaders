@@ -48,6 +48,14 @@ namespace
 	static_assert(Size("clutter/woodfires/campfire01.nif").kind == Kind::Unknown);
 	static_assert(Size("effects/fxfirepit01.nif").kind == Kind::Pit);
 	static_assert(Size("clutter/giant/giantcampfire01burningnoland.nif").Fits(1.f));
+	constexpr auto barePile = "clutter/giant/giantcampfire01burningnoland.nif";
+	constexpr auto stock = Size(barePile, "textures/effects/fxfirescrolltile02.dds");
+	constexpr auto embers = Size(barePile, mainAtlas);
+	static_assert(stock.kind == Kind::Giant && stock.radius == 168.f && stock.height == 464.f);
+	static_assert(embers.kind == Kind::Giant && embers.radius == 128.f && embers.height == 365.f);
+	static_assert(Size(barePile, "textures/effects/fxfireanim04loop.dds").height == stock.height);
+	static_assert(Size("clutter/giant/giantcampfire01burning.nif", mainAtlas).height == stock.height);
+	static_assert(Size("architecture/solitude/clutter/slighthousefire.nif").height == 670.f);
 	static_assert(!Size("clutter/giant/giantcampfire01burning.nif").Fits(2.f));
 	static_assert(!Size("fx/play/effects/fxfirewithembers02.nif").Fits(1.f));
 	static_assert(!Size("effects/fxfirewithembers02toggle.nif").Fits(1.f));

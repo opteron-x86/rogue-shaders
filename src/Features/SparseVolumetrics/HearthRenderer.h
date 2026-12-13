@@ -31,7 +31,7 @@ private:
 		float radius;
 		float height;
 		uint32_t lastSeen;
-		bool bonfire;
+		HearthSource::Kind kind;
 	};
 
 	struct alignas(16) HearthCB
