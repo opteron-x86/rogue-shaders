@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../../Utils/AssetPath.h"
+
 #include <cstdint>
 #include <iterator>
 #include <string_view>
@@ -22,22 +24,7 @@ namespace LLFInteriorEffects
 		return static_cast<uint8_t>((a_glow ? Glow : None) | (a_mist ? LowMist : None) | (a_beam ? Beam : None));
 	}
 
-	// Paths come from a BSFixedString or a TESModel. Avoid allocations in the draw hook.
-	constexpr bool PathEquals(std::string_view a_path, std::string_view a_lower)
-	{
-		if (a_path.size() != a_lower.size())
-			return false;
-		for (size_t i = 0; i < a_path.size(); ++i) {
-			char c = a_path[i];
-			if (c == '\\')
-				c = '/';
-			else if (c >= 'A' && c <= 'Z')
-				c = static_cast<char>(c - 'A' + 'a');
-			if (c != a_lower[i])
-				return false;
-		}
-		return true;
-	}
+	using AssetPath::PathEquals;
 
 	inline constexpr std::string_view CandleGlowTexture = "textures/effects/candleglow01.dds";
 	inline constexpr std::string_view EmbersGlowTexture = "textures/embershd/mx_lightglow05.dds";

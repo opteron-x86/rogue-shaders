@@ -661,9 +661,10 @@ float GetFlowmapMipLevel(float2 baseUV)
  * Mip LOD uses non-flowmapped TexCoord3 derivatives — flow-rotated UVs break hardware/manual
  * mip selection (stuck mip 0 shimmer, or excessive LOD + UV shrink that flattens normals).
  */
-float3 GetFlowmapNormal(PS_INPUT input, float2 uvShift, float multiplier, float offset, float2 dx, float2 dy)
+float3 GetFlowmapNormal(PS_INPUT input, float2 uvShift, float multiplier, float offset, float2 dx, float2 dy, out float4 flow)
 {
 	FlowmapData flowData = GetFlowmapDataUV(input, uvShift);
+	flow = flowData.color;
 	float2 uv = offset + (flowData.flowVector - float2(multiplier * ((0.001 * ReflectionColor.w) * flowData.color.w), 0));
 
 	// Match UV footprint: flowVector scales by this (see GetFlowmapDataTextureSpace)
@@ -721,6 +722,12 @@ FlowmapData GetFlowmapDataWorldSpace(FlowmapData textureSpaceData)
 
 #			if defined(WATER_EFFECTS)
 #				include "WaterEffects/WaterCaustics.hlsli"
+#				if !defined(UNDERWATER)
+#					include "WaterEffects/WaterOptics.hlsli"
+#					if defined(REFRACTIONS) && defined(DEPTH) && !defined(VERTEX_ALPHA_DEPTH)
+#						define WATER_OPTICS
+#					endif
+#				endif
 #				if !defined(VC)
 #					define WATER_PARALLAX
 #					include "WaterEffects/WaterParallax.hlsli"
@@ -790,10 +797,11 @@ WaterNormalData GetWaterNormal(PS_INPUT input, float distanceFactor, float norma
 	float2 flowNormalDy = ddy(baseUV);
 
 	// Sample flowmap normals with parallax applied
-	float3 flowmapNormal0 = GetFlowmapNormal(flowmapInput, uvShift, 9.92, 0, flowNormalDx, flowNormalDy);
-	float3 flowmapNormal1 = GetFlowmapNormal(flowmapInput, float2(0, uvShift.y), 10.64, 0.27, flowNormalDx, flowNormalDy);
-	float3 flowmapNormal2 = GetFlowmapNormal(flowmapInput, 0.0.xx, 8, 0, flowNormalDx, flowNormalDy);
-	float3 flowmapNormal3 = GetFlowmapNormal(flowmapInput, float2(uvShift.x, 0), 8.48, 0.62, flowNormalDx, flowNormalDy);
+	float4 flow0, flow1, flow2, flow3;
+	float3 flowmapNormal0 = GetFlowmapNormal(flowmapInput, uvShift, 9.92, 0, flowNormalDx, flowNormalDy, flow0);
+	float3 flowmapNormal1 = GetFlowmapNormal(flowmapInput, float2(0, uvShift.y), 10.64, 0.27, flowNormalDx, flowNormalDy, flow1);
+	float3 flowmapNormal2 = GetFlowmapNormal(flowmapInput, 0.0.xx, 8, 0, flowNormalDx, flowNormalDy, flow2);
+	float3 flowmapNormal3 = GetFlowmapNormal(flowmapInput, float2(uvShift.x, 0), 8.48, 0.62, flowNormalDx, flowNormalDy, flow3);
 
 	float2 flowmapNormalWeighted =
 		normalMul.y * (normalMul.x * flowmapNormal2.xy + (1 - normalMul.x) * flowmapNormal3.xy) +
@@ -805,7 +813,7 @@ WaterNormalData GetWaterNormal(PS_INPUT input, float distanceFactor, float norma
 				   max(0.4, normalsDepthFactor),
 			0);
 	flowmapNormal.z =
-		sqrt(1 - flowmapNormal.x * flowmapNormal.x - flowmapNormal.y * flowmapNormal.y);
+		sqrt(saturate(1.0 - dot(flowmapNormal.xy, flowmapNormal.xy)));
 	float2 baseNormalUv = input.TexCoord1.xy;
 #				if defined(WATER_PARALLAX)
 	// Use flowmap-derived parallax offset for base normals
@@ -856,6 +864,15 @@ WaterNormalData GetWaterNormal(PS_INPUT input, float distanceFactor, float norma
 #			else
 	float3 finalNormal =
 		normalize(float3(0, 0, 1) + normalsAmplitude.xxx * normals1);
+#			endif
+
+#			if defined(WATER_EFFECTS) && defined(FLOWMAP) && !defined(UNDERWATER) && !defined(DISABLE_FLOWMAP_NORMALS)
+	[branch] if (WaterEffects::OutdoorSurface(WaterEffects::SWE_FLAG_CURRENT_DETAIL))
+	{
+		float3 row0 = lerp(WaterEffects::Current(flow0), WaterEffects::Current(flow1), normalMul.x);
+		float3 row1 = lerp(WaterEffects::Current(flow3), WaterEffects::Current(flow2), normalMul.x);
+		finalNormal = WaterEffects::ApplyCurrent(finalNormal, lerp(row0, row1, normalMul.y), baseUV, flowNormalDx, flowNormalDy, length(input.WPosition.xyz));
+	}
 #			endif
 
 #			if defined(WADING_RT) || defined(WADING)
@@ -993,11 +1010,11 @@ static const float ShoreFadeDepth = 12.0;
 float GetScreenDepthWater(float2 screenPosition)
 {
 	float depth = DepthTex.Load(float3(screenPosition, 0)).x;
-#ifdef REVERSE_Z
+#			ifdef REVERSE_Z
 	return (CameraDataWater.w / (depth * CameraDataWater.z + CameraDataWater.y));
-#else
+#			else
 	return (CameraDataWater.w / (-depth * CameraDataWater.z + CameraDataWater.x));
-#endif
+#			endif
 }
 
 float3 GetLdotN(float3 normal)
@@ -1029,6 +1046,10 @@ float GetFresnelValue(float3 normal, float3 viewDirection)
 		return fresnel * SharedData::enbSettings.WaterReflectionAmount;
 	}
 
+#			if defined(WATER_OPTICS)
+	if (WaterEffects::OutdoorSurface(WaterEffects::SWE_FLAG_WATER_OPTICS))
+		return GetWaterFresnel(dot(-viewDirection, actualNormal));
+#			endif
 	if (UsePhysicalWaterReflections())
 		return GetWaterFresnel(dot(-viewDirection, actualNormal));
 
@@ -1054,6 +1075,16 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 	float2 refractionUvRaw = float2(refractionNormal.x, refractionNormal.w - refractionNormal.y) / refractionNormal.ww;
 	float2 screenPosition = FrameBuffer::DynamicResolutionParams1.xy * (FrameBuffer::DynamicResolutionParams2.xy * input.HPosition.xy);
 
+#				if defined(WATER_OPTICS)
+	const bool opticalSurface = WaterEffects::OutdoorSurface(WaterEffects::SWE_FLAG_WATER_OPTICS);
+	const float2 surfaceUV = FrameBuffer::DynamicResolutionParams2.xy * input.HPosition.xy * VPOSOffset.xy + VPOSOffset.zw;
+	const float straightDepth = depth;
+	float straightThickness = max(0.0, -input.WPosition.z * (straightDepth / max(viewPosition.z, 0.01) - 1.0));
+	if (opticalSurface) {
+		float3 transmitted = WaterEffects::TransmittedRay(viewDirection, normal);
+		refractionUvRaw = WaterEffects::BedUV(surfaceUV, transmitted, viewPosition.z, straightThickness);
+	}
+#				endif
 	float2 refractionScreenPosition = FrameBuffer::DynamicResolutionParams1.xy * (refractionUvRaw / VPOSOffset.xy);
 	float4 refractionWorldPosition = float4(input.WPosition.xyz * depth / viewPosition.z, 0);
 	float waterDepth = 0.0;
@@ -1106,6 +1137,21 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 	}
 #				endif
 
+#				if defined(WATER_OPTICS)
+	// A displaced tap can land on a rock, a foreground actor or the sky.
+	// Return to the original ray instead of dragging that color into the water.
+	if (opticalSurface && (!validBedDepth || waterDepth <= 0.0 || refractionPlaneMul < 0.0 || depth <= viewPosition.z)) {
+		refractionUvRaw = surfaceUV;
+		depth = straightDepth;
+		float originalDepth = DepthTex.Load(float3(screenPosition, 0)).x;
+		bool empty = originalDepth == FrameBuffer::FarPlaneDepth();
+#					if defined(HORIZON_FIX)
+		empty = empty || HorizonFix::IsEmptyDepth(originalDepth);
+#					endif
+		waterDepth = empty ? 16384.0 : straightThickness;
+		refractionWorldPosition.xyz = empty ? input.WPosition.xyz : input.WPosition.xyz * straightDepth / max(viewPosition.z, 0.01);
+	}
+#				endif
 	float2 refractionUV = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(refractionUvRaw);
 	float3 refractionColor = PreExposure::Decode(RefractionTex.Sample(RefractionSampler, refractionUV).xyz);
 
@@ -1369,13 +1415,17 @@ PS_OUTPUT main(PS_INPUT input)
 		if (dot(bedNormalWS, -viewDirection) < 0.0)
 			bedNormalWS = -bedNormalWS;
 
+		bool surfaceOptics = false;
+#						if defined(WATER_OPTICS)
+		surfaceOptics = WaterEffects::OutdoorSurface(WaterEffects::SWE_FLAG_WATER_OPTICS);
+#						endif
 		float3 causticRGB = WaterEffects::EvaluateSnellCaustics(
 			diffuseOutput.refractionWorldPosition,
 			bedNormalWS,
 			normal,
 			diffuseOutput.waterDepth,
 			SharedData::DirLightDirection.xyz,
-			LinearSampler);
+			LinearSampler, surfaceOptics);
 
 		float3 dirLightLin = ColorManagement::SceneToLinear(ShadowSampling::GetDirectionalLighting());
 		float dirLightLum = Color::RGBToLuminance(dirLightLin);
@@ -1470,6 +1520,16 @@ PS_OUTPUT main(PS_INPUT input)
 #					endif
 	}
 
+#					if defined(WATER_OPTICS)
+	const bool opticalSurface = WaterEffects::OutdoorSurface(WaterEffects::SWE_FLAG_WATER_OPTICS);
+	if (opticalSurface) {
+		float3 transmitted = WaterEffects::TransmittedRay(viewDirection, normal);
+		diffuseColor = WaterEffects::ThroughWater(diffuseOutput.refractionColor, diffuseOutput.refractionDiffuseColor, diffuseOutput.waterDepth, -transmitted.z);
+		surfaceMul = smoothstep(0.0, 6.0, diffuseOutput.waterDepth);
+		sunMul = surfaceMul;
+	}
+#					endif
+
 #					if defined(VC)
 	float specularFraction = lerp(1, fresnel * surfaceMul, distanceBlendFactor);
 	float3 finalColorPreFog = lerp(diffuseColor, specularColor, specularFraction) + sunColor * sunMul;
@@ -1536,7 +1596,15 @@ PS_OUTPUT main(PS_INPUT input)
 	float specularFraction = lerp(1, fresnel, distanceBlendFactor);
 	float waterOpacity = diffuseOutput.refractionMul;
 	float3 finalColorPreFog;
-	if (shoreFadedSurface) {
+#						if defined(WATER_OPTICS)
+	// ThroughWater already includes the bed. Apply atmospheric fog once,
+	// with the rest of the surface, instead of mixing the bed in again.
+	if (opticalSurface) {
+		waterOpacity = 1.0;
+		finalColorPreFog = lerp(diffuseColor, specularColor, specularFraction * surfaceMul) + sunColor * sunMul;
+	} else
+#						endif
+		if (shoreFadedSurface) {
 		// Reflection takes its share first; the rest splits between the water color and the see-through refraction.
 		// The sun is a reflection too, so it fades in with the surface instead of rimming see-through water.
 		// Divided by the opacity because the composite below lerps from the refraction by it; the floor keeps that

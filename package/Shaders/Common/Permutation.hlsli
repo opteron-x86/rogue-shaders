@@ -90,6 +90,7 @@ namespace Permutation
 		static const uint NoFoliageTint = (1 << 16);
 		static const uint SnowRooftop = (1 << 17);
 		static const uint SnowLODTree = (1 << 18);
+		static const uint RiverSheet = (1 << 19);
 	}
 
 	namespace ExtraFeatureFlags

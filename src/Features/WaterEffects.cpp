@@ -11,6 +11,7 @@
 #include "Utils/D3D.h"
 #include "Utils/DebugSection.h"
 #include "Utils/UI.h"
+#include "WaterEffects/Rapids.h"
 
 #define I18N_KEY_PREFIX "feature.water_effects."
 
@@ -25,7 +26,29 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	EnableCaustics,
 	CausticsIntensity,
 	CausticsDispersion,
-	CausticsMaxDepth)
+	CausticsMaxDepth,
+	EnableWaterOptics,
+	WaterClarity,
+	EnableCurrentDetail,
+	EnableRapidsFoam)
+
+bool WaterEffects::IsRiverSheet(const RE::BSRenderPass& a_pass) const
+{
+	if (!loaded || !settings.EnableRapidsFoam || !a_pass.geometry || !a_pass.shaderProperty)
+		return false;
+
+	auto* geometry = a_pass.geometry;
+	const auto* parent = geometry->parent;
+	if (!parent || parent->name.empty() || geometry->name.empty() ||
+		geometry->GetType().get() != RE::BSGeometry::Type::kTriShape ||
+		a_pass.shaderProperty->GetRTTI() != globals::rtti::BSEffectShaderPropertyRTTI.get())
+		return false;
+
+	auto* property = static_cast<RE::BSEffectShaderProperty*>(a_pass.shaderProperty);
+	const auto* material = static_cast<RE::BSEffectShaderMaterial*>(property->GetMaterial());
+	return material && !material->sourceTexturePath.empty() &&
+	       WaterEffectsSim::RiverSheet(parent->name.c_str(), geometry->name.c_str(), material->sourceTexturePath);
+}
 
 void WaterEffects::SanitizeSettings()
 {
@@ -43,6 +66,7 @@ void WaterEffects::SanitizeSettings()
 	settings.CausticsIntensity = clampFinite(settings.CausticsIntensity, defaults.CausticsIntensity, 0.0f, 3.0f);
 	settings.CausticsDispersion = clampFinite(settings.CausticsDispersion, defaults.CausticsDispersion, 0.0f, 3.0f);
 	settings.CausticsMaxDepth = clampFinite(settings.CausticsMaxDepth, defaults.CausticsMaxDepth, 128.0f, 2048.0f);
+	settings.WaterClarity = clampFinite(settings.WaterClarity, defaults.WaterClarity, 0.5f, 16.0f);
 }
 
 WaterEffectsSim::SimConfig WaterEffects::BuildSimConfig() const
@@ -58,6 +82,9 @@ WaterEffectsSim::SimConfig WaterEffects::BuildSimConfig() const
 	cfg.causticsIntensity = settings.CausticsIntensity;
 	cfg.causticsDispersion = settings.CausticsDispersion;
 	cfg.causticsMaxDepth = settings.CausticsMaxDepth;
+	cfg.enableWaterOptics = settings.EnableWaterOptics;
+	cfg.waterClarity = settings.WaterClarity;
+	cfg.enableCurrentDetail = settings.EnableCurrentDetail;
 	return cfg;
 }
 
@@ -136,6 +163,27 @@ void WaterEffects::GameLoaded()
 
 void WaterEffects::DrawSettings()
 {
+	ImGui::SeparatorText(T(TKEY("surface"), "Water Surface"));
+
+	ImGui::Checkbox(T(TKEY("optics"), "Depth-Based Water Color"), &settings.EnableWaterOptics);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextWrapped("%s", T(TKEY("optics_tip"), "Keep the riverbed visible near shore and absorb warm colors faster in deep water. Applies to refractive outdoor water viewed from above. ENB water controls take priority."));
+
+	{
+		Util::DisableGuard disable(!settings.EnableWaterOptics);
+		ImGui::SliderFloat(T(TKEY("clarity"), "Water Clarity"), &settings.WaterClarity, 0.5f, 16.0f, "%.1f m", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextWrapped("%s", T(TKEY("clarity_tip"), "Sets the distance through water at which roughly a third of the green light from the bed remains. Higher values reveal more of the bottom."));
+	}
+
+	ImGui::Checkbox(T(TKEY("current"), "Current Detail"), &settings.EnableCurrentDetail);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextWrapped("%s", T(TKEY("current_tip"), "Adds small waves that follow the local flow map. Does not increase the simulation grid size."));
+
+	ImGui::Checkbox(T(TKEY("rapids"), "River Foam"), &settings.EnableRapidsFoam);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextWrapped("%s", T(TKEY("rapids_tip"), "Breaks large white patches on river rapids into smaller, moving streaks. Leaves waterfalls and splash particles alone."));
+
 	ImGui::SeparatorText(T(TKEY("swe_section"), "Shallow Water Ripples (SWE)"));
 
 	ImGui::Checkbox(T(TKEY("swe_enable"), "Enable Local Water Ripples"), &settings.EnableSWE);

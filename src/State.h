@@ -446,6 +446,7 @@ public:
 		NoFoliageTint = 1 << 16,
 		SnowRooftop = 1 << 17,
 		SnowLODTree = 1 << 18,
+		RiverSheet = 1 << 19,
 	};
 
 	/** @brief Bitflags describing extra feature-specific properties related to terrain displacement and material models. */

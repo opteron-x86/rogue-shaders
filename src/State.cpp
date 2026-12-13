@@ -37,6 +37,7 @@
 #include "Features/Upscaling.h"
 #include "Features/ViewAtmosphere.h"
 #include "Features/VolumetricShadows.h"
+#include "Features/WaterEffects.h"
 #include "HiZPyramid.h"
 #include "I18n/I18n.h"
 #include "Menu.h"
@@ -162,10 +163,13 @@ void State::UpdateSkyShaderPermutation(RE::BSRenderPass* a_pass)
 void State::UpdateEffectShaderPermutation(RE::BSRenderPass* a_pass)
 {
 	constexpr auto isAurora = static_cast<uint32_t>(ExtraShaderDescriptors::IsAurora);
-	permutationData.ExtraShaderDescriptor &= ~isAurora;
+	constexpr auto riverSheet = static_cast<uint32_t>(ExtraShaderDescriptors::RiverSheet);
+	permutationData.ExtraShaderDescriptor &= ~(isAurora | riverSheet);
 
 	if (!a_pass || !a_pass->geometry)
 		return;
+	if (globals::features::waterEffects.IsRiverSheet(*a_pass))
+		permutationData.ExtraShaderDescriptor |= riverSheet;
 	if (!(currentVertexDescriptor & static_cast<uint32_t>(SIE::ShaderCache::EffectShaderFlags::SkyObject)))
 		return;
 

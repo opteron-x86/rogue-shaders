@@ -208,6 +208,17 @@ class RogueNativeTests(unittest.TestCase):
             self.assertFalse(read(pack / "Baseline/LightLimitFix.json").get("PreservePlacedLighting"))
             self.assertFalse(read(pack / (pack.name + ".json")).get("requiredPlugins"))
 
+    def test_surface_controls_keep_the_existing_ripple_budget(self):
+        for pack in (PACK, DARK, LUX):
+            self.assertIs(read(pack / (pack.name + ".json"))["disableAtBoot"]["WaterEffects"], False)
+            settings = read(pack / "Baseline/WaterEffects.json")
+            self.assertEqual(set(settings), {"EnableWaterOptics", "EnableCurrentDetail", "EnableRapidsFoam", "WaterClarity"})
+            for key, value in settings.items():
+                if key == "WaterClarity":
+                    self.assertTrue(0.5 <= value <= 16.0)
+                else:
+                    self.assertIs(value, True)
+
     def test_native_requirements_and_exclusive_gi(self):
         pack = read("Rogue Native.json")
         self.assertEqual(pack["backends"]["effects11"], False)

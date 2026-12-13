@@ -130,6 +130,7 @@ class NativePackageTests(unittest.TestCase):
     def test_required_files_and_contents(self):
         files = release.inventory(self.plugin, None)
         for name in ("Shaders/Features/SceneManager.ini", f"{release.PACK}/Baseline/VolumetricLighting.json",
+                     "Shaders/WaterEffects/WaterOptics.hlsli", f"{release.PACK}/Baseline/WaterEffects.json",
                      f"{release.PACK} - Darker Interiors/Baseline/LightLimitFix.json",
                      f"{release.PLUGIN}/Presets/Rogue Lux/Baseline/LightLimitFix.json",
                      f"{release.PLUGIN}/AreaLights/rogue-rooms.json", f"{release.FFX}/license.md"):

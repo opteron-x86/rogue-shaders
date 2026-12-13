@@ -197,7 +197,9 @@ def validate_files(files: Files) -> None:
         "fa-solid-900.ttf", "game-icons.ttf", "tabler-icons.ttf",
         "Font-Awesome-LICENSE.txt", "Game-Icons-LICENSE.txt", "Tabler-Icons-LICENSE.txt")]
     required += [f"{PLUGIN}/AreaLights/{n}.json" for n in ("defaults", "native", "rogue-rooms")]
-    baselines = (*NATIVE_FEATURES, "ScreenSpaceGI", "Upscaling", "ExponentialHeightFog", "ImageBasedLighting",
+    required += ["Shaders/Water.hlsl", "Shaders/Effect.hlsl", "Shaders/Features/WaterEffects.ini",
+                 "Shaders/WaterEffects/WaterOptics.hlsli", "Shaders/WaterEffects/WaterCaustics.hlsli"]
+    baselines = (*NATIVE_FEATURES, "WaterEffects", "ScreenSpaceGI", "Upscaling", "ExponentialHeightFog", "ImageBasedLighting",
                  "PhysicalSky", "ProceduralSun")
     for pack, title in PACKS.items():
         required += [f"{pack}/{n}" for n in (f"{title}.json", "Locations/Rooms.json", "Weather/Families.json", "cover.png")]

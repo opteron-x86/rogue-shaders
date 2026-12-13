@@ -26,6 +26,10 @@ public:
 		float CausticsIntensity = 1.0f;
 		float CausticsDispersion = 1.0f;
 		float CausticsMaxDepth = 512.0f;
+		bool EnableWaterOptics = false;
+		float WaterClarity = 5.0f;
+		bool EnableCurrentDetail = false;
+		bool EnableRapidsFoam = false;
 	};
 
 	Settings settings{};
@@ -51,6 +55,9 @@ public:
 	};
 
 	bool HasShaderDefine(RE::BSShader::Type shaderType) override;
+
+	/** @brief Marks only matching river foam geometry for the effect shader. */
+	bool IsRiverSheet(const RE::BSRenderPass& a_pass) const;
 
 	/** @brief Loads the water caustics DDS texture and allocates SWE compute resources. */
 	virtual void SetupResources() override;

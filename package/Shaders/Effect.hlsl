@@ -837,6 +837,20 @@ PS_OUTPUT main(PS_INPUT input)
 		baseColor.xyz = baseColorScale * ColorManagement::TextureToWorking(TexGrayscaleSampler.Sample(SampGrayscaleSampler, grayscaleToColorUv).xyz);
 	}
 
+#	if defined(WATER_EFFECTS) && !defined(PARTICLES) && !defined(BLOOD) && !defined(MEMBRANE) && !defined(PROJECTED_UV)
+	// Keep the authored position, flow and depth fade of individual rapids.
+	// A second scale of the moving sheet breaks broad patches into streaks.
+	[branch] if ((Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::RiverSheet) &&
+				 !SharedData::InInterior && !SharedData::enbSettings.EnableWater)
+	{
+		float2 uv = input.TexCoord0.xy * float2(3.0, 2.0) + float2(0.37, 0.62);
+		uv += float2(0.008, -0.015) * SharedData::Timer;
+		float fine = TexBaseSampler.SampleBias(SampBaseSampler, uv, 0.35).w;
+		float crest = smoothstep(0.24, 0.62, lerp(baseTexColor.w, fine, 0.65));
+		alpha *= lerp(0.30, 1.0, crest);
+	}
+#	endif
+
 #	if defined(EFFECTS11) && defined(IS_VOLUMETRIC_FOG)
 	[branch] if (isEnbVolumetricFog)
 	{

@@ -31,6 +31,7 @@
         "WetnessEffects": false,
         "Skylighting": false,
         "VolumetricLighting": false,
+        "WaterEffects": false,
         "Effects11": true,
         "RayTracedGI": true,
         "PhysicalSky": true,

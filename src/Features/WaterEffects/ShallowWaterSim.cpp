@@ -764,11 +764,15 @@ namespace WaterEffectsSim
 			flags |= SWEFlags::kCameraUnderwater;
 		if (inInterior)
 			flags |= SWEFlags::kInInterior;
+		if (a_config.enableWaterOptics)
+			flags |= SWEFlags::kWaterOptics;
+		if (a_config.enableCurrentDetail)
+			flags |= SWEFlags::kCurrentDetail;
 		gpuParams.flags = flags;
 		gpuParams.windSpeed = windMag;
 		gpuParams.windDirXY = windDir;
 		gpuParams.rainIntensity = rainIntensity;
-		gpuParams.pad0 = 0.0f;
+		gpuParams.waterClarity = a_config.waterClarity;
 
 		D3D11_MAPPED_SUBRESOURCE mapped{};
 		if (SUCCEEDED(context->Map(paramsBuffer->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {

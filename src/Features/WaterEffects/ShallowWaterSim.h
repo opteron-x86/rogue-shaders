@@ -25,6 +25,9 @@ namespace WaterEffectsSim
 		float causticsIntensity = 1.0f;
 		float causticsDispersion = 1.0f;
 		float causticsMaxDepth = 512.0f;
+		bool enableWaterOptics = false;
+		float waterClarity = 5.0f;
+		bool enableCurrentDetail = false;
 	};
 
 	/** @brief Live runtime telemetry exposed in WaterEffects::DrawDebugSection(). */
@@ -78,7 +81,7 @@ namespace WaterEffectsSim
 
 		float2 windDirXY = { 1.0f, 0.0f };
 		float rainIntensity = 0.0f;
-		float pad0 = 0.0f;
+		float waterClarity = 5.0f;
 	};
 	STATIC_ASSERT_ALIGNAS_16(SWEParamsGPU);
 	static_assert(sizeof(SWEParamsGPU) == 64);
@@ -90,6 +93,8 @@ namespace WaterEffectsSim
 		static constexpr uint32_t kCausticsEnabled = 1u << 1;
 		static constexpr uint32_t kCameraUnderwater = 1u << 2;
 		static constexpr uint32_t kInInterior = 1u << 3;
+		static constexpr uint32_t kWaterOptics = 1u << 4;
+		static constexpr uint32_t kCurrentDetail = 1u << 5;
 	}
 
 	/** @brief Bit flags stored in SWEImpulse::flags. Mirrors SWEStepCS.hlsl. */

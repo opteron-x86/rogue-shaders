@@ -27,13 +27,15 @@ namespace WaterEffects
 
 		float2 windDirXY;
 		float rainIntensity;
-		float pad0;
+		float waterClarity;
 	};
 
 	static const uint SWE_FLAG_ENABLED = 1u << 0;
 	static const uint SWE_FLAG_CAUSTICS_ENABLED = 1u << 1;
 	static const uint SWE_FLAG_CAMERA_UNDERWATER = 1u << 2;
 	static const uint SWE_FLAG_IN_INTERIOR = 1u << 3;
+	static const uint SWE_FLAG_WATER_OPTICS = 1u << 4;
+	static const uint SWE_FLAG_CURRENT_DETAIL = 1u << 5;
 }
 
 Texture2D<float4> WaterSWENormals : register(t58);
@@ -125,13 +127,13 @@ namespace WaterEffects
 	 * @brief Smooth animated Voronoi ridge caustic pattern evaluated at a Snell-refracted surface position.
 	 * Returns sharp luminous caustic web filaments in [0, ~2.5] with zero tiling seams.
 	 */
-	float EvaluateVoronoiCausticOctave(float2 uv, float phase)
+	float3 EvaluateVoronoiCausticOctave(float2 uv, float phase, float2 offsetR, float2 offsetB)
 	{
 		float2 n = floor(uv);
 		float2 f = frac(uv);
 
-		float minDist1 = 8.0;
-		float minDist2 = 8.0;
+		float3 minDist1 = 8.0;
+		float3 minDist2 = 8.0;
 
 		[unroll] for (int j = -1; j <= 1; ++j)
 		{
@@ -141,20 +143,22 @@ namespace WaterEffects
 				float2 h = CausticHash22(n + g);
 				float2 o = 0.5 + 0.42 * sin(phase + 6.2831853 * h);
 				float2 r = g + o - f;
-				float d = dot(r, r);
-				if (d < minDist1) {
-					minDist2 = minDist1;
-					minDist1 = d;
-				} else if (d < minDist2) {
-					minDist2 = d;
-				}
+				// The three transmitted rays are close enough to use one
+				// animated lattice. Only the distances vary per channel.
+				float3 d = float3(dot(r - offsetR, r - offsetR), dot(r, r), dot(r - offsetB, r - offsetB));
+				minDist2 = min(minDist2, max(d, minDist1));
+				minDist1 = min(minDist1, d);
 			}
 		}
 
-		// Ridge distance between nearest and second-nearest Voronoi cells forms crisp caustic cusps.
-		float edge = sqrt(minDist2) - sqrt(minDist1);
-		float ridge = saturate(1.0 - edge * 2.35);
+		float3 edge = sqrt(minDist2) - sqrt(minDist1);
+		float3 ridge = saturate(1.0 - edge * 2.35);
 		return ridge * ridge * (0.4 + 1.6 * ridge);
+	}
+
+	float EvaluateVoronoiCausticOctave(float2 uv, float phase)
+	{
+		return EvaluateVoronoiCausticOctave(uv, phase, 0.0.xx, 0.0.xx).g;
 	}
 
 	/**
@@ -205,6 +209,7 @@ namespace WaterEffects
 	 * @param waterDepth        Vertical depth below the water surface in Skyrim game units.
 	 * @param lightDir          Normalized direction toward the directional sun/moon light.
 	 * @param linearSamp        Linear sampler for SWE normal lookup.
+	 * @param surfaceOptics     Use measured RGB indices and a shared caustic lattice for the outdoor surface.
 	 * @return Additive RGB caustic irradiance multiplier (linear space, >= 0).
 	 */
 	float3 EvaluateSnellCaustics(
@@ -213,7 +218,8 @@ namespace WaterEffects
 		float3 waterNormalWS,
 		float waterDepth,
 		float3 lightDir,
-		SamplerState linearSamp)
+		SamplerState linearSamp,
+		bool surfaceOptics = false)
 	{
 		SWEParams p = WaterSWEParams[0];
 		if ((p.flags & SWE_FLAG_CAUSTICS_ENABLED) == 0u || p.causticsIntensity <= 1e-4)
@@ -250,9 +256,11 @@ namespace WaterEffects
 
 		// Air-to-water refractive indices with subtle RGB chromatic dispersion.
 		float disp = saturate(p.causticsDispersion * 0.3333) * 3.0;
-		const float etaG = 1.0 / 1.333;
-		const float etaR = etaG * (1.0 + 0.013 * disp);
-		const float etaB = etaG * (1.0 - 0.015 * disp);
+		// Relative refractive indices of water at 20 C for 650, 550 and
+		// 450 nm, from Daimon & Masumura (2007). Zero dispersion is achromatic.
+		const float etaG = surfaceOptics ? 1.0 / 1.33468 : 1.0 / 1.333;
+		const float etaR = surfaceOptics ? lerp(etaG, 1.0 / 1.33167, disp) : etaG * (1.0 + 0.013 * disp);
+		const float etaB = surfaceOptics ? lerp(etaG, 1.0 / 1.33961, disp) : etaG * (1.0 - 0.015 * disp);
 
 		float3 N = normalize(float3(waterNormalWS.xy, max(waterNormalWS.z, 0.25)));
 		float3 incident = -L;
@@ -280,7 +288,7 @@ namespace WaterEffects
 		float2 surfB = bedAbsXY - refrB.xy * (clampedDepth / max(-refrB.z, 0.28));
 
 		// Subtle refractive normal deflection amplifies chromatic caustic separation in rippling water.
-		float dispDeflect = clampedDepth * 0.14 * disp;
+		float dispDeflect = surfaceOptics ? 0.0 : clampedDepth * 0.14 * disp;
 		surfR += N.xy * (dispDeflect * 0.65);
 		surfB -= N.xy * (dispDeflect * 0.85);
 
@@ -293,20 +301,34 @@ namespace WaterEffects
 		const float freqLo = 0.0072;
 		float hiOctaveWeight = 1.0 - saturate(waterDepth / 260.0);
 
-		float cR = EvaluateVoronoiCausticOctave((surfR - windScroll) * freqHi, phaseHi) * hiOctaveWeight +
-		           EvaluateVoronoiCausticOctave((surfR + windScroll * 0.5) * freqLo, phaseLo) * (1.0 - 0.35 * hiOctaveWeight);
-		float cG = EvaluateVoronoiCausticOctave((surfG - windScroll) * freqHi, phaseHi) * hiOctaveWeight +
-		           EvaluateVoronoiCausticOctave((surfG + windScroll * 0.5) * freqLo, phaseLo) * (1.0 - 0.35 * hiOctaveWeight);
-		float cB = EvaluateVoronoiCausticOctave((surfB - windScroll) * freqHi, phaseHi) * hiOctaveWeight +
-		           EvaluateVoronoiCausticOctave((surfB + windScroll * 0.5) * freqLo, phaseLo) * (1.0 - 0.35 * hiOctaveWeight);
+		float3 causticPattern;
+		[branch] if (surfaceOptics)
+		{
+			float2 offsetR = surfR - surfG;
+			float2 offsetB = surfB - surfG;
+			float3 hi = EvaluateVoronoiCausticOctave((surfG - windScroll) * freqHi, phaseHi, offsetR * freqHi, offsetB * freqHi);
+			float3 lo = EvaluateVoronoiCausticOctave((surfG + windScroll * 0.5) * freqLo, phaseLo, offsetR * freqLo, offsetB * freqLo);
+			// The broad wake focus is common to all wavelengths.
+			float focus = EvaluateSWECausticJacobian(surfG, waterDepth, etaG, p, linearSamp);
+			causticPattern = (hi * hiOctaveWeight + lo * (1.0 - 0.35 * hiOctaveWeight)) * focus + max(focus - 1.0, 0.0) * 0.75;
+		}
+		else
+		{
+			float cR = EvaluateVoronoiCausticOctave((surfR - windScroll) * freqHi, phaseHi) * hiOctaveWeight +
+			           EvaluateVoronoiCausticOctave((surfR + windScroll * 0.5) * freqLo, phaseLo) * (1.0 - 0.35 * hiOctaveWeight);
+			float cG = EvaluateVoronoiCausticOctave((surfG - windScroll) * freqHi, phaseHi) * hiOctaveWeight +
+			           EvaluateVoronoiCausticOctave((surfG + windScroll * 0.5) * freqLo, phaseLo) * (1.0 - 0.35 * hiOctaveWeight);
+			float cB = EvaluateVoronoiCausticOctave((surfB - windScroll) * freqHi, phaseHi) * hiOctaveWeight +
+			           EvaluateVoronoiCausticOctave((surfB + windScroll * 0.5) * freqLo, phaseLo) * (1.0 - 0.35 * hiOctaveWeight);
 
-		// Modulate by real-time SWE Jacobian ray-convergence for live ripple-focused caustics!
-		float sweJacR = EvaluateSWECausticJacobian(surfR, waterDepth, etaR, p, linearSamp);
-		float sweJacG = EvaluateSWECausticJacobian(surfG, waterDepth, etaG, p, linearSamp);
-		float sweJacB = EvaluateSWECausticJacobian(surfB, waterDepth, etaB, p, linearSamp);
+			// Modulate by real-time SWE Jacobian ray-convergence for live ripple-focused caustics!
+			float sweJacR = EvaluateSWECausticJacobian(surfR, waterDepth, etaR, p, linearSamp);
+			float sweJacG = EvaluateSWECausticJacobian(surfG, waterDepth, etaG, p, linearSamp);
+			float sweJacB = EvaluateSWECausticJacobian(surfB, waterDepth, etaB, p, linearSamp);
 
-		float3 sweBoost = max(float3(sweJacR, sweJacG, sweJacB) - 1.0, 0.0);
-		float3 causticPattern = float3(cR, cG, cB) * float3(sweJacR, sweJacG, sweJacB) + sweBoost * 0.75;
+			float3 sweBoost = max(float3(sweJacR, sweJacG, sweJacB) - 1.0, 0.0);
+			causticPattern = float3(cR, cG, cB) * float3(sweJacR, sweJacG, sweJacB) + sweBoost * 0.75;
+		}
 
 		// Beer-Lambert spectral absorption in liquid water (red attenuates fastest, blue deepest).
 		float3 beerLambert = exp(-waterDepth * float3(0.0042, 0.0017, 0.0010));
