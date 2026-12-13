@@ -825,6 +825,8 @@ namespace
 	{
 		json out = json::object();
 		out["frame_count"] = EnqueuedFrame();
+		auto* ui = RE::UI::GetSingleton();
+		out["loading"] = ui && ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME);
 
 		// Observe completed CPU samples only. Asking for a snapshot must not
 		// poll a staging buffer or cause an exposure update on a menu frame.
@@ -1059,7 +1061,10 @@ namespace
 			const std::string cellId = a_args["cell"].get<std::string>();
 			if (!IsSafeEditorIdToken(cellId))
 				return json{ { "error", "invalid cell editorId (alphanumeric and '_' only)" }, { "cell", cellId } };
-			RE::Console::ExecuteCommand(std::format("coc {}", cellId).c_str());
+			// A console callback invoked outside the console can tear down the
+			// previous cell while Skyrim is still rendering its shadow passes.
+			if (!player->CenterOnCell(cellId.c_str()))
+				return json{ { "error", "Could not center on cell" }, { "cell", cellId } };
 			report["cellCommand"] = cellId;
 			mutated = true;
 		}
@@ -1109,7 +1114,7 @@ namespace
 		return report;
 	}
 
-	json ApplyCameraOnMainThread(const json& a_args)
+	json ApplyCameraOnMainThread(const json& a_args, bool a_moveCamera = true)
 	{
 		auto* camera = RE::PlayerCamera::GetSingleton();
 		if (!camera)
@@ -1125,8 +1130,9 @@ namespace
 				const bool freezeTime = a_args.value("freezeTime", false);
 				RE::Console::ExecuteCommand(wantFree && freezeTime ? "tfc 1" : "tfc");
 				report["toggledFreeCamera"] = wantFree;
-				mutated = true;
 			}
+			// Setting the requested mode is idempotent.
+			mutated = true;
 		}
 
 		if (a_args.contains("fov")) {
@@ -1145,7 +1151,7 @@ namespace
 		                    (a_args.contains("yaw") && a_args["yaw"].is_number()) ||
 		                    (a_args.contains("pitchDeg") && a_args["pitchDeg"].is_number()) ||
 		                    (a_args.contains("yawDeg") && a_args["yawDeg"].is_number());
-		if (pos || hasRot) {
+		if (a_moveCamera && (pos || hasRot)) {
 			if (!camera->IsInFreeCameraMode() || !camera->currentState) {
 				return json{ { "error", "camera position/rotation requires free camera mode (pass freeCamera: true first)" } };
 			}
@@ -1240,7 +1246,10 @@ namespace
 					}
 				}
 				if (a_args.contains("freeCamera") || a_args.contains("fov") || a_args.value("cameraTarget", false)) {
-					result["camera"] = ApplyCameraOnMainThread(a_args);
+					// A player teleport with a field of view has already applied
+					// the position. Only move the free camera when requested.
+					const bool moveCamera = a_args.value("cameraTarget", false) || a_args.value("freeCamera", false);
+					result["camera"] = ApplyCameraOnMainThread(a_args, moveCamera);
 					anyApplied = true;
 				}
 				if (!anyApplied)
@@ -1452,6 +1461,8 @@ namespace
 			return "R32_TYPELESS";
 		case DXGI_FORMAT_D32_FLOAT:
 			return "D32_FLOAT";
+		case DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS:
+			return "R32_FLOAT_X8X24_TYPELESS";
 		case DXGI_FORMAT_R24G8_TYPELESS:
 			return "R24G8_TYPELESS";
 		case DXGI_FORMAT_R24_UNORM_X8_TYPELESS:
@@ -1479,6 +1490,7 @@ namespace
 		case DXGI_FORMAT_R16G16B16A16_FLOAT:
 		case DXGI_FORMAT_R16G16B16A16_UNORM:
 		case DXGI_FORMAT_R32G32_FLOAT:
+		case DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS:
 			return 8;
 		case DXGI_FORMAT_R11G11B10_FLOAT:
 		case DXGI_FORMAT_R10G10B10A2_UNORM:
@@ -1511,6 +1523,10 @@ namespace
 
 	DXGI_FORMAT MakeTypedFormat(DXGI_FORMAT a_raw, DXGI_FORMAT a_view)
 	{
+		// The float depth value occupies the first four bytes of each
+		// eight-byte depth/stencil texel. Preserve this stride during readback.
+		if (a_raw == DXGI_FORMAT_D32_FLOAT_S8X24_UINT || a_raw == DXGI_FORMAT_R32G8X24_TYPELESS)
+			return DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
 		if (a_view != DXGI_FORMAT_UNKNOWN && a_view != DXGI_FORMAT_R24G8_TYPELESS && a_view != DXGI_FORMAT_R32_TYPELESS)
 			return a_view;
 		switch (a_raw) {
@@ -1608,6 +1624,7 @@ namespace
 		case DXGI_FORMAT_R32_FLOAT:
 		case DXGI_FORMAT_R32_TYPELESS:
 		case DXGI_FORMAT_D32_FLOAT:
+		case DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS:
 			{
 				float d = 0.0f;
 				std::memcpy(&d, a_ptr, sizeof(d));
@@ -1746,6 +1763,7 @@ namespace
 			a_buf.effectiveFormat == DXGI_FORMAT_R24G8_TYPELESS ||
 			a_buf.effectiveFormat == DXGI_FORMAT_D24_UNORM_S8_UINT ||
 			a_buf.effectiveFormat == DXGI_FORMAT_R32_TYPELESS ||
+			a_buf.effectiveFormat == DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS ||
 			a_buf.effectiveFormat == DXGI_FORMAT_D32_FLOAT;
 
 		DirectX::ScratchImage img;
@@ -2235,10 +2253,11 @@ namespace
 			.name = "rogue.scene",
 			.description =
 				"Inspect and control Skyrim scene state on the game thread for deterministic lookdev and benchmarks. Action-dispatched. "
-				"get (default): returns {time:{gameHour,timeScale,day,month,year,daysPassed}, weather:{current,last,override,transitionPct,currentGameHour,mode}, location:{interior,cell,worldspace}, player:{position,angle,angleDeg}, camera:{position,forward,freeCamera,fov,stateId}, frame_count}. When available, nativeLighting reports room and fixture coverage and meter reports completed luminance, frame numbers and menu state. "
+				"get (default): returns {time:{gameHour,timeScale,day,month,year,daysPassed}, weather:{current,last,override,transitionPct,currentGameHour,mode}, location:{interior,cell,worldspace}, player:{position,angle,angleDeg}, camera:{position,forward,freeCamera,fov,stateId}, loading, frame_count}. When available, nativeLighting reports room and fixture coverage and meter reports completed luminance, frame numbers and menu state. "
 				"set_time: params gameHour (0-24) and/or timeScale (>=0; 0 pauses time). "
 				"set_weather: params weather (EditorID e.g. SkyrimClear or hex FormID e.g. 0x00081A), optional override (bool, default true), or release (bool). "
-				"teleport: params position ([x,y,z] or x/y/z), optional angle ([rx,ry,rz] rad) / angleDeg ([dx,dy,dz]) / yawDeg / pitchDeg, optional cell (EditorID for coc). "
+				"teleport: params position ([x,y,z] or x/y/z), optional angle ([rx,ry,rz] rad) / angleDeg ([dx,dy,dz]) / yawDeg / pitchDeg, optional cell (EditorID). "
+				"For a cell change, request the cell first. Wait for get to report the destination and loading=false before placing the camera. "
 				"camera: params freeCamera (bool), freezeTime (bool), fov (20-140), position ([x,y,z] in free cam), yaw/pitch (rad) or yawDeg/pitchDeg. freeRotation reports [pitch, yaw] (rad). "
 				"set: composite action applying any subset of time, weather, teleport, and camera in one main-thread call.",
 			.inputSchema = json::parse(R"({"type":"object","properties":{"action":{"type":"string","enum":["get","set_time","set_weather","teleport","camera","set"]},"gameHour":{"type":"number"},"timeScale":{"type":"number"},"weather":{"type":"string"},"override":{"type":"boolean"},"release":{"type":"boolean"},"cell":{"type":"string"},"position":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},"angle":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"angleDeg":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"yaw":{"type":"number"},"pitch":{"type":"number"},"yawDeg":{"type":"number"},"pitchDeg":{"type":"number"},"freeCamera":{"type":"boolean"},"freezeTime":{"type":"boolean"},"cameraTarget":{"type":"boolean"},"fov":{"type":"number"}}})"),

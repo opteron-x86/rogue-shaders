@@ -1425,8 +1425,57 @@ def cmd_profile(client: RogueClient, args: argparse.Namespace) -> int:
     return 0
 
 
+def _load_capture_cell(client: RogueClient, cell: str, timeout: float = 30.0) -> dict[str, Any]:
+    """Load once and wait for the requested room to persist across two rendered frames."""
+    travel = client.call_tool("rogue.scene", {"action": "teleport", "cell": cell})
+    if not isinstance(travel, dict) or travel.get("error") or not travel.get("applied"):
+        raise RogueClientError(f"Cannot load {cell!r} for capture. Response was {travel!r}")
+
+    deadline = time.monotonic() + timeout
+    first_frame = None
+    while time.monotonic() < deadline:
+        time.sleep(0.1)
+        scene = client.call_tool("rogue.scene", {"action": "get"})
+        if not isinstance(scene, dict) or scene.get("error"):
+            raise RogueClientError(f"Cannot check arrival in {cell!r}. Response was {scene!r}")
+        location = scene.get("location")
+        room = location.get("cell") if isinstance(location, dict) else None
+        current = room.get("editorId") if isinstance(room, dict) else None
+        frame = scene.get("frame_count")
+        if (not isinstance(current, str) or current.casefold() != cell.casefold()
+                or scene.get("loading") or not isinstance(frame, int)):
+            first_frame = None
+        elif first_frame is None:
+            first_frame = frame
+        elif frame > first_frame:
+            return {"teleport": travel, "scene": scene}
+    raise RogueClientError(f"Timed out waiting for {cell!r} to finish loading. Capture skipped.")
+
+
+def _apply_capture_scene(client: RogueClient, params: dict[str, Any]) -> dict[str, Any] | None:
+    # The destination's spawn point can overwrite coordinates applied during travel.
+    fields = params.copy()
+    cell = fields.pop("cell", None)
+    if cell is not None and (not isinstance(cell, str) or not cell):
+        raise RogueClientError("Expected a non-empty cell EditorID")
+    arrival = _load_capture_cell(client, cell) if cell else None
+    if not fields:
+        return arrival
+    result = client.call_tool("rogue.scene", {"action": "set", **fields})
+    if not isinstance(result, dict) or result.get("error"):
+        raise RogueClientError(f"Cannot apply capture settings. Response was {result!r}")
+    for part in ("time", "weather", "teleport", "camera"):
+        if part in result and (not isinstance(result[part], dict) or result[part].get("error")):
+            raise RogueClientError(f"Cannot apply capture {part}. Response was {result[part]!r}")
+    if arrival:
+        result["teleport"] = {**arrival["teleport"], **result.get("teleport", {})}
+    return result
+
+
 def _apply_optional_scene_args(client: RogueClient, args: argparse.Namespace) -> dict[str, Any] | None:
-    scene_params: dict[str, Any] = {"action": "set"}
+    scene_params: dict[str, Any] = {}
+    if getattr(args, "cell", None) is not None:
+        scene_params["cell"] = args.cell
     if getattr(args, "hour", None) is not None:
         scene_params["gameHour"] = args.hour
     if getattr(args, "timescale", None) is not None:
@@ -1434,8 +1483,6 @@ def _apply_optional_scene_args(client: RogueClient, args: argparse.Namespace) ->
     if getattr(args, "weather", None):
         scene_params["weather"] = args.weather
         scene_params["override"] = True
-    if getattr(args, "cell", None):
-        scene_params["cell"] = args.cell
     if getattr(args, "pos", None):
         scene_params["position"] = list(args.pos)
     if getattr(args, "angle_deg", None):
@@ -1444,9 +1491,7 @@ def _apply_optional_scene_args(client: RogueClient, args: argparse.Namespace) ->
         scene_params["fov"] = args.fov
     if getattr(args, "free_camera", None) is not None:
         scene_params["freeCamera"] = args.free_camera
-    if len(scene_params) == 1:
-        return None
-    return client.call_tool("rogue.scene", scene_params)
+    return _apply_capture_scene(client, scene_params)
 
 
 def cmd_capture(client: RogueClient, args: argparse.Namespace) -> int:
@@ -1689,14 +1734,14 @@ def cmd_benchmark(client: RogueClient, args: argparse.Namespace) -> int:
     try:
         for idx, spec in enumerate(scenes):
             name = str(spec.get("name") or f"scene_{idx:02d}")
-            set_args: dict[str, Any] = {"action": "set", "timeScale": 0.0}
+            set_args: dict[str, Any] = {"timeScale": 0.0}
             for key in ("gameHour", "weather", "override", "cell", "position", "angle", "angleDeg", "fov", "freeCamera"):
                 if key in spec:
                     set_args[key] = spec[key]
             if "weather" in spec and "override" not in set_args:
                 set_args["override"] = True
 
-            client.call_tool("rogue.scene", set_args)
+            _apply_capture_scene(client, set_args)
             client.wait_frames(args.settle_frames)
 
             prof = collect_profiler_snapshot(client, duration_sec=args.duration, include_nvperf=args.nvperf)
@@ -1902,7 +1947,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cap.add_argument("--hour", type=float, default=None, help="Optional scene gameHour [0..24)")
     p_cap.add_argument("--timescale", type=float, default=None, help="Optional scene timeScale (0 pauses)")
     p_cap.add_argument("--weather", default=None, help="Optional weather EditorID or hex FormID")
-    p_cap.add_argument("--cell", default=None, help="Optional cell EditorID for coc teleport")
+    p_cap.add_argument("--cell", default=None, help="Load this cell EditorID before applying the camera and weather")
     p_cap.add_argument("--pos", type=float, nargs=3, metavar=("X", "Y", "Z"), default=None)
     p_cap.add_argument("--angle-deg", type=float, nargs=3, metavar=("RX", "RY", "RZ"), default=None)
     p_cap.add_argument("--fov", type=float, default=None)
