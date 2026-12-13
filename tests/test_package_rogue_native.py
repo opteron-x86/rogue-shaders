@@ -68,18 +68,47 @@ class NativePackageTests(unittest.TestCase):
             release.inventory(self.plugin, None, include_hearths=True)
         with self.plugin.open("ab") as stream:
             stream.write(b"\0ReplaceHearths\0")
+        with self.assertRaisesRegex(ValueError, "hearth replacement"):
+            release.inventory(self.plugin, None, include_hearths=True)
+        with self.plugin.open("ab") as stream:
+            stream.write(b"\0ReplaceTorchFlames\0ReplaceCandleFlames\0")
         self.assertNotIn("Shaders/Features/SparseVolumetrics.ini", release.inventory(self.plugin, None))
         files = release.inventory(self.plugin, None, include_hearths=True)
         self.assertNotIn("Shaders/Features/Effects11.ini", files)
         for pack in release.PACKS:
             config = release.read_object(files[f"{pack}/Baseline/SparseVolumetrics.json"])
             self.assertTrue(config["Enabled"] and config["ReplaceHearths"])
+            self.assertTrue(config["ReplaceTorchFlames"] and config["ReplaceCandleFlames"])
             self.assertIs(config["HearthSmoke"], False)
             self.assertFalse(config["EnableDynamicSpells"])
             self.assertEqual(config["SpriteReplacementMode"], 0)
-        del files["Shaders/SparseVolumetrics/SmokeBoundsCS.hlsl"]
-        with self.assertRaisesRegex(ValueError, "SmokeBoundsCS"):
-            release.validate_files(files)
+        for asset in ("SmokeBoundsCS.hlsl", "AttachedFlame.hlsl", "HearthFlame.hlsli"):
+            path = f"Shaders/SparseVolumetrics/{asset}"
+            with self.subTest(asset=asset), self.assertRaisesRegex(ValueError, asset):
+                release.validate_files({k: v for k, v in files.items() if k != path})
+
+    def test_effects11_runtime_is_optional_and_contains_no_presets(self):
+        plain = release.inventory(self.plugin, None)
+        self.assertFalse(set(plain).intersection(release.EFFECTS11_ASSETS))
+        with self.assertRaisesRegex(ValueError, "independent Effects 11"):
+            release.inventory(self.plugin, None, include_effects11=True)
+        with self.plugin.open("ab") as stream:
+            stream.write(b"\0Effects 11 Preset\0")
+        files = release.inventory(self.plugin, None, include_effects11=True)
+        self.assertEqual(set(files) - set(plain), set(release.EFFECTS11_ASSETS))
+        for pack, title in release.PACKS.items():
+            manifest = release.read_object(files[f"{pack}/{title}.json"])
+            self.assertNotIn("Effects11", manifest["disableAtBoot"])
+            self.assertNotIn("Effects11", manifest["requiredFeatures"])
+            self.assertFalse(manifest["backends"]["effects11"])
+        for path in ("Shaders/Features/Effects11.ini", "Shaders/Effects11/SettingsPatches.json",
+                     "Shaders/Effects11/QuadVS.hlsl"):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "Missing native asset"):
+                release.validate_files({k: v for k, v in files.items() if k != path})
+        for path in ("Shaders/Effects11/stray.fx", "enbseries.ini", "enblocal.ini",
+                     "Shaders/Effects11/secret.json", f"{release.PLUGIN}/Effects11/Presets/Test/test.fxh"):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "Unexpected Effects 11 payload"):
+                release.validate_files({**files, path: b"unrelated"})
 
     def test_placed_light_rules_are_specific(self):
         rule = {"base": "0xB9BE7~Skyrim.esm", "cell": "0x165A3~Skyrim.esm", "role": "candle",

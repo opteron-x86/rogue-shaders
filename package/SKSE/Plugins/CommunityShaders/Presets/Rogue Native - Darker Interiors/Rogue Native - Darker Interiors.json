@@ -34,7 +34,6 @@
         "WaterEffects": false,
         "Skin": false,
         "SubsurfaceScattering": false,
-        "Effects11": true,
         "RayTracedGI": true,
         "PhysicalSky": true,
         "ProceduralSun": true

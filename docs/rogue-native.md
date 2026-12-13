@@ -34,6 +34,10 @@ Both packs also match selected daylight sources to the sky, reduce artificial fi
 - **GI** — the preset starts at four cascades, two near-field cascades, 4 px spacing, ten steps and AO power 1.0. It uses the DX11 trace path, Skylighting and the Dynamic LOD world proxy where available. An interior cache reuses recent indirect light. Glossy GI, vanilla SSAO and frame generation start off.
 - **Camera** — histogram exposure, edge protection, bloom highlight rolloff, and color grading run in RS. Keep another tonemapper or automatic exposure pass out of the chain.
 
+## Optional Effects 11
+
+The preview with Effects 11 support still starts with RS Post Processing. [Install and select an Effects 11 preset](switch-post-processing.md) to change the post-processing pipeline while keeping the current lighting pack. Switch back with **Post Processing**. Both choices work without an ENB graphics injector.
+
 ## Optional flames
 
 In **Lighting → Sparse Volumetrics**, keep **Replace wood fires and braziers** on. All three Rogue presets use the same flame settings in the preview archive built with `--include-hearths`. Light Limit Fix must be loaded. The preview supports the flat-screen DX11 path.

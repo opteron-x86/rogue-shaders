@@ -38,7 +38,7 @@ VENDOR_DLLS = {f"{FFX}/{n}" for n in BUNDLED_FFX} | {f"Shaders/Upscaling/Streaml
 RUNTIME = {p.casefold(): p for p in ("Interface", "Shaders", "SKSE", "meshes", "ParticleLights", "Textures")}
 PRESETS = {"default physical sky", "default post processing", "modern filmic", "pi-cho filmic",
            *(name.casefold() for name in PACK_NAMES)}
-DOCS = ("rogue-native.md", "rogue-lux.md", "native-lighting.md", "native-rcgi.md", "native-post-processing.md",
+DOCS = ("rogue-native.md", "rogue-lux.md", "switch-post-processing.md", "native-lighting.md", "native-rcgi.md", "native-post-processing.md",
         "texture-streaming-compatibility.md")
 NOTICES = {
     "TRADEMARKS.md": "TRADEMARKS.md",
@@ -51,6 +51,16 @@ NATIVE_FEATURES = ("LightLimitFix", "LinearLighting", "PostProcessing", "SkySync
 PERSONAL = {"meta.ini", "settingsuser.json", "settingsprofile.json", "scenemanager.json", "nativeemitters.json",
             "featuredefaults.json", "communityshaders_imgui.ini", "imgui.ini", "enbseries.ini", "enblocal.ini"}
 EXCLUDED = {"effects11", "enbseries", "renderdoc", "shadercache", "scenesettings", "profiles", "tests", "__pycache__"}
+# The optional runtime contains only RS support assets. Never walk an
+# installed effects directory or include an injector or a user's shaders.
+EFFECTS11_ASSETS = (
+    "Shaders/Features/Effects11.ini",
+    *(f"Shaders/Effects11/{name}" for name in (
+        "AdaptationSunMaskPS.hlsl", "ApplyVolumetricRaysPS.hlsl", "BlurVolumetricRaysCS.hlsl",
+        "ColorCorrectionCS.hlsl", "CopyPS.hlsl", "DownsamplePS.hlsl", "ProceduralSun.hlsli",
+        "QuadVS.hlsl", "RaymarchVolumetricRaysPS.hlsl", "SettingsPatches.json", "ShaderPatches.json",
+        "SkyScattering.hlsli", "StandardDepthCS.hlsl", "SunRaysPS.hlsl")),
+)
 ASSETS = {".ini", ".json", ".hlsl", ".hlsli", ".png", ".jpg", ".dds", ".ttf", ".nif", ".wpc", ".md", ".txt", ".license"}
 Files = dict[str, Path | bytes]
 
@@ -185,9 +195,17 @@ def validate_files(files: Files) -> None:
         "Shaders/Upscaling/Streamline/reflex.license.txt",
     ]
     required += sorted(VENDOR_DLLS)
+    for path in files:
+        parts = path.casefold().split("/")
+        if ("effects11" in parts or "enbseries" in parts or parts[-1] in {"effects11.ini", "enbseries.ini", "enblocal.ini"}
+                or path.casefold().endswith((".fx", ".fxh", ".dllplugin"))) and path not in EFFECTS11_ASSETS:
+            raise ValueError(f"Unexpected Effects 11 payload {path}")
+    if any(name in files for name in EFFECTS11_ASSETS):
+        required += EFFECTS11_ASSETS
     if "Shaders/Features/SparseVolumetrics.ini" in files:
         required += [f"Shaders/SparseVolumetrics/{name}" for name in (
-            "HearthCS.hlsl", "SmokeBoundsCS.hlsl", "FluidRaymarchCS.hlsl",
+            "HearthCS.hlsl", "HearthFlame.hlsli", "AttachedFlame.hlsl",
+            "SmokeBoundsCS.hlsl", "FluidRaymarchCS.hlsl",
             "FluidCompositeCS.hlsl", "FluidAdvectCombustCS.hlsl", "FluidProjectCS.hlsl",
             "FluidInjectCS.hlsl", "Common.hlsli")]
         required.append(f"{PLUGIN}/VolumetricEmitters/defaults.json")
@@ -255,7 +273,7 @@ def validate_pack(files: Files, pack: str, title: str) -> None:
     backends = manifest.get("backends")
     if (manifest.get("name") != title or not isinstance(features, list) or not all(isinstance(f, str) for f in features)
             or not set(NATIVE_FEATURES).issubset(features) or len(set(features)) != len(features)
-            or not isinstance(boot, dict) or boot.get("Effects11") is not True
+            or not isinstance(boot, dict) or "Effects11" in boot or "Effects11" in features
             or not isinstance(backends, dict) or backends.get("effects11") is not False
             or manifest.get("requiredPlugins", []) != (["Lux.esp"] if title == LUX_PACK else [])):
         raise ValueError(f"Invalid preset manifest for {title}")
@@ -285,7 +303,7 @@ def install_guide(source: Path) -> bytes:
     return text.encode("utf-8")
 
 
-def inventory(dll: Path, sdk: Path | None, *, include_hearths: bool = False) -> Files:
+def inventory(dll: Path, sdk: Path | None, *, include_hearths: bool = False, include_effects11: bool = False) -> Files:
     verify_plugin(dll)
     files: Files = {}
 
@@ -317,6 +335,15 @@ def inventory(dll: Path, sdk: Path | None, *, include_hearths: bool = False) -> 
                 tree(directory, root + "/")
 
     runtime(ROOT / "package")
+    if include_effects11:
+        if b"Effects 11 Preset" not in dll.read_bytes():
+            raise ValueError("This plugin does not support independent Effects 11 preset selection")
+        support = ROOT / "features/Effects11"
+        for name in EFFECTS11_ASSETS:
+            source = support / name
+            if any(p.is_symlink() for p in (support, source.parent, source.parent.parent)):
+                raise ValueError(f"Linked Effects 11 asset path {name}")
+            add(source, name)
     tree(ROOT / "src/Menu/Icons/glyphs", "Interface/CommunityShaders/Icons/glyphs/")
     tree(ROOT / "packs/Detail Maps Pack/Shaders", "Shaders/")
     for feature in sorted((ROOT / "features").iterdir()):
@@ -327,7 +354,8 @@ def inventory(dll: Path, sdk: Path | None, *, include_hearths: bool = False) -> 
         if feature.name == "Sparse Volumetrics" and include_hearths:
             # One explicit preview option. Keep the default alpha exclusions
             # and the user's own presets intact.
-            if b"ReplaceHearths" not in dll.read_bytes():
+            plugin = dll.read_bytes()
+            if not all(key in plugin for key in (b"ReplaceHearths", b"ReplaceTorchFlames", b"ReplaceCandleFlames")):
                 raise ValueError("This plugin does not support hearth replacement")
             runtime(feature)
             add(feature / "Emitters/defaults.json", f"{PLUGIN}/VolumetricEmitters/defaults.json")
@@ -397,9 +425,12 @@ def main() -> None:
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--include-hearths", action="store_true",
                         help="Include the Sparse Volumetrics preview with local wood fires in the three Rogue presets")
+    parser.add_argument("--include-effects11", action="store_true",
+                        help="Include RS support for player-supplied Effects 11 presets")
     args = parser.parse_args()
     try:
-        package(inventory(args.dll, args.fidelityfx, include_hearths=args.include_hearths), args.output)
+        package(inventory(args.dll, args.fidelityfx, include_hearths=args.include_hearths,
+                          include_effects11=args.include_effects11), args.output)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 

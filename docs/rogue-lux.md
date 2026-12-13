@@ -38,7 +38,9 @@ Outside, 11 families cover 61 original weather records and blend across six peri
 
 ## Fire, water and portraits
 
-Rogue Lux shares the [water controls](rogue-native.md#water-surfaces) and [skin profiles](rogue-native.md#skin-and-eyes) with Rogue Native. The [optional fire preview](rogue-native.md#optional-wood-fires) also works with Lux, Lux Orbis and supported Embers XD wood fires. It preserves the authored lights and models. Keep your matching Lux patches for edited rooms. In JK’s Dragonsreach, check the large central fire from the side and the smaller bowls from the stairs.
+Rogue Lux shares the [water controls](rogue-native.md#water-surfaces) and [skin profiles](rogue-native.md#skin-and-eyes) with Rogue Native. The [optional flames](rogue-native.md#optional-flames) also work with Lux, Lux Orbis and supported Embers XD fires. Existing lights, logs and coals stay in place. Keep your matching Lux patches for edited rooms. In JK’s Dragonsreach, check the large central fire from the side and the smaller bowls from the stairs.
+
+To try another post-processing look while keeping the Rogue Lux lighting pack, [choose your own Effects 11 preset](switch-post-processing.md). Check its interior exposure and fire controls in the same room. The reference images use RS Post Processing.
 
 ## Choosing companion mods
 

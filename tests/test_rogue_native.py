@@ -171,7 +171,7 @@ class RogueNativeTests(unittest.TestCase):
         manifest = read(LUX / "Rogue Lux.json")
         self.assertEqual(manifest["name"], LUX.name)
         self.assertEqual(manifest["requiredPlugins"], ["Lux.esp"])
-        self.assertTrue(manifest["disableAtBoot"]["Effects11"])
+        self.assertNotIn("Effects11", manifest["disableAtBoot"])
         self.assertFalse(manifest["backends"]["effects11"])
         self.assertFalse(read(LUX / "Baseline/PostProcessing.json")["enable_effects11_post_pass"])
         self.assertFalse(read(LUX / "Baseline/ScreenSpaceGI.json")["Enabled"])
@@ -242,7 +242,7 @@ class RogueNativeTests(unittest.TestCase):
     def test_native_requirements_and_exclusive_gi(self):
         pack = read("Rogue Native.json")
         self.assertEqual(pack["backends"]["effects11"], False)
-        self.assertTrue(pack["disableAtBoot"]["Effects11"])
+        self.assertNotIn("Effects11", pack["disableAtBoot"])
         for feature in pack["requiredFeatures"]:
             self.assertFalse(pack["disableAtBoot"][feature])
         self.assertFalse(read("Baseline/PostProcessing.json")["enable_effects11_post_pass"])

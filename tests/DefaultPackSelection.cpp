@@ -127,7 +127,7 @@ namespace
 		assert(fixture.Select() == kNativePack);
 		const auto manifest = Read(native / "Rogue Native.json").value();
 		assert(manifest.at("backends").at("effects11") == false);
-		assert(manifest.at("disableAtBoot").at("Effects11") == true);
+		assert(!manifest.at("disableAtBoot").contains("Effects11"));
 		assert(!manifest.contains("requiredPlugins") || manifest.at("requiredPlugins").empty());
 
 		static_assert(IsNativePack(kDarkInteriors) && !IsNativePack("Rogue Native - Custom"));
@@ -204,7 +204,7 @@ namespace
 	{
 		const BootToggles defaults{ { "Effects11", false }, { "RadianceCascadesGI", true }, { "PhysicalSky", true } };
 		const BootToggles before{ { "Effects11", false }, { "RadianceCascadesGI", true }, { "PhysicalSky", false }, { "Other", true } };
-		const BootToggles native{ { "Effects11", true }, { "RadianceCascadesGI", false }, { "PhysicalSky", true } };
+		const BootToggles native{ { "RadianceCascadesGI", false }, { "PhysicalSky", true } };
 		BootToggles current = before, owned, originals;
 		const auto transition = [&](const BootToggles& next, const BootToggles& explicitChanges = {}) {
 			auto changes = ChangeBootLayer(owned, next, explicitChanges, originals, [&](const auto& name) { return current.at(name); }, [&](const auto& name) { return defaults.at(name); });
@@ -215,7 +215,8 @@ namespace
 		};
 
 		transition(native, native);
-		assert(current.at("Effects11") && !current.at("RadianceCascadesGI"));
+		assert(!current.at("Effects11") && !current.at("RadianceCascadesGI"));
+		assert(!originals.contains("Effects11"));
 		originals = json::parse(json(originals).dump()).get<BootToggles>();
 		transition({}, {});
 		assert(current == before && originals.empty());
@@ -232,6 +233,7 @@ namespace
 
 		current.at("Effects11") = true;
 		transition(native, native);
+		assert(current.at("Effects11"));
 		current.at("Effects11") = false;
 		transition({});
 		assert(current == before && originals.empty());
