@@ -36,7 +36,7 @@ Both packs also match selected daylight sources to the sky, reduce artificial fi
 
 ## Optional wood fires
 
-The preview archive includes **Sparse Volumetrics**. Under Lighting, keep **Replace hearth and brazier flames** on to use world-space fire on recognized wood fires. **Simulate smoke from those fires** adds buoyant smoke. Switch that off to keep the original smoke and save GPU time. Switch off Sparse Volumetrics entirely to go back to the game's flames. Light Limit Fix has a separate **Hide Embers XD Fire Discs** switch.
+The preview archive includes **Sparse Volumetrics**. Under Lighting, keep **Replace hearth and brazier flames** on to use world-space fire on recognized wood fires. The game or your installed meshes supply the smoke by default. **Simulate smoke from those fires** opts into an experimental fluid simulation that costs extra GPU time. Switch off Sparse Volumetrics entirely to go back to the game's flames. Light Limit Fix has a separate **Hide Embers XD Fire Discs** switch.
 
 The three Rogue presets use the same fire settings when built with `--include-hearths`. Light Limit Fix must be loaded. The preview supports the flat-screen DX11 path. It checks the loaded reference, model and effect shapes before replacing a draw. The first visible frame, unsupported meshes and fires outside the budget keep their original effects. Empty coal beds, held torches, candles and spells are outside this mode. The smoke grid has no map of interior ceilings.
 

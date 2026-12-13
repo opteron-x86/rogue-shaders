@@ -73,7 +73,8 @@ class NativePackageTests(unittest.TestCase):
         self.assertNotIn("Shaders/Features/Effects11.ini", files)
         for pack in release.PACKS:
             config = release.read_object(files[f"{pack}/Baseline/SparseVolumetrics.json"])
-            self.assertTrue(config["Enabled"] and config["ReplaceHearths"] and config["HearthSmoke"])
+            self.assertTrue(config["Enabled"] and config["ReplaceHearths"])
+            self.assertIs(config["HearthSmoke"], False)
             self.assertFalse(config["EnableDynamicSpells"])
             self.assertEqual(config["SpriteReplacementMode"], 0)
         del files["Shaders/SparseVolumetrics/SmokeBoundsCS.hlsl"]

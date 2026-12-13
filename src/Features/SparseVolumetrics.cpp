@@ -97,8 +97,18 @@ void SparseVolumetrics::SaveSettings(json& o_json)
 
 void SparseVolumetrics::SetupResources()
 {
+	if (!globals::d3d::device)
+		return;
+	hearths.Setup();
+	if (UsesFluidGrid())
+		SetupFluidResources();
+	emitterCatalog.LoadCatalog();
+}
+
+void SparseVolumetrics::SetupFluidResources()
+{
 	auto* device = globals::d3d::device;
-	if (!device)
+	if (!device || compositeCB)
 		return;
 
 	compositeCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<FluidCompositeCB>(), "SparseVolumetrics::FluidCompositeCB");
@@ -117,10 +127,8 @@ void SparseVolumetrics::SetupResources()
 	DX::ThrowIfFailed(device->CreateSamplerState(&sDesc, linearClampSampler.put()));
 	Util::SetResourceName(linearClampSampler.get(), "SparseVolumetrics::CompositeLinearSampler");
 
-	hearths.Setup();
 	fluidGrid.SetupResources();
 	CompileCompositeShader();
-	emitterCatalog.LoadCatalog();
 }
 
 void SparseVolumetrics::CompileCompositeShader()
@@ -157,8 +165,10 @@ void SparseVolumetrics::GameReset()
 void SparseVolumetrics::ClearShaderCache()
 {
 	hearths.Compile();
-	fluidGrid.ClearShaderCache();
-	CompileCompositeShader();
+	if (compositeCB) {
+		fluidGrid.ClearShaderCache();
+		CompileCompositeShader();
+	}
 }
 
 bool SparseVolumetrics::ShadersOK() const
@@ -279,7 +289,11 @@ void SparseVolumetrics::Render()
 
 	RefreshWindBindingFromTreeWindIfUnset();
 
-	if (!ShadersOK() || !globals::d3d::context || !globals::game::renderer || !compositeCB)
+	// Flame-only installs need neither a fluid atlas nor a DX12 device.
+	// Initialize the solver on the render thread on first opt-in.
+	if (UsesFluidGrid() && !compositeCB)
+		SetupFluidResources();
+	if (!ShadersOK() || !globals::d3d::context || !globals::game::renderer)
 		return;
 
 	if (globals::state->isLoadingMenuOpen) {
@@ -385,19 +399,19 @@ void SparseVolumetrics::Render()
 			plumeIdleTime = 0.f;
 			hearthSpace = space;
 		}
+		simParams.hearthSmoke = UsesFluidGrid() && fluidGrid.ShadersOK() && compositeCS;
 		hearths.Draw(frameInputs, simParams, fluidGrid, mainTarget.UAV, settings.EmitterScanRange);
 		const bool visible = !hearths.Plumes().empty();
 		plumeIdleTime = visible ? 0.f : (plumeIdleTime + (paused ? 0.f : dt));
 		// Briefly advect residual wisps above an off-screen source. Keep
 		// the atlas warm across camera turns, then give its memory back.
 		const bool tail = plumeIdleTime < 1.5f && fluidGrid.GetTelemetry().activeBrickCount > 0u;
-		if (settings.HearthSmoke && settings.SmokeDensity > 0.f && (visible || tail) && fluidGrid.ShadersOK() && compositeCS) {
+		if (simParams.hearthSmoke && (visible || tail)) {
 			// Keep detailed reaction fronts separate from the coarser grid.
 			simParams.fireIntensity = 0.f;
-			simParams.hearthSmoke = true;
 			hasVolumetricOutput = fluidGrid.StepAndRaymarch(simParams, frameInputs, hearths.Plumes(), {});
 		} else if (fluidGrid.GetTelemetry().brickCapacity > 0u) {
-			if (plumeIdleTime >= 12.f || !settings.HearthSmoke || settings.SmokeDensity <= 0.f)
+			if (plumeIdleTime >= 12.f || !simParams.hearthSmoke)
 				fluidGrid.ReleaseGPUResources();
 			else if (fluidGrid.GetTelemetry().activeBrickCount > 0u)
 				fluidGrid.ResetGrid();

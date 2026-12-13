@@ -46,7 +46,7 @@ public:
 	{
 		bool Enabled = false;
 		bool ReplaceHearths = false;
-		bool HearthSmoke = true;
+		bool HearthSmoke = false;
 		bool PreferDX12AsyncCompute = true;
 		uint32_t BrickBudget = 256u;  ///< 128..512 active 16^3 bricks (quantized to multiples of 64)
 		float VoxelSize = 10.0f;      ///< Game units per voxel (~14.3 cm at 10.0)
@@ -139,6 +139,8 @@ public:
 	[[nodiscard]] std::string GetShaderCompileError() const;
 
 private:
+	[[nodiscard]] bool UsesFluidGrid() const { return !settings.ReplaceHearths || (settings.HearthSmoke && settings.SmokeDensity > 0.f); }
+	void SetupFluidResources();
 	void CompileCompositeShader();
 	void RefreshWindBindingFromTreeWindIfUnset();
 	void UpdateGpuTimingTelemetry();

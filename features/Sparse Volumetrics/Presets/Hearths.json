@@ -1,7 +1,7 @@
 {
     "Enabled": true,
     "ReplaceHearths": true,
-    "HearthSmoke": true,
+    "HearthSmoke": false,
     "PreferDX12AsyncCompute": false,
     "EnableDynamicSpells": false,
     "SpriteReplacementMode": 0,

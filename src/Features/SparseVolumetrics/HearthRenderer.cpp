@@ -249,6 +249,8 @@ void HearthRenderer::Draw(const SparseFluidGrid::RenderFrameInputs& a_frame, con
 		context->Dispatch((rect.Width() + 7u) / 8u, (rect.Height() + 7u) / 8u, 1u);
 		complete[draws++] = source.key;
 
+		if (!a_sim.hearthSmoke)
+			continue;
 		auto& smoke = plumes.emplace_back();
 		smoke.refID = source.key.reference;
 		smoke.worldPos = { pos.x, pos.y, pos.z + height * .46f };
