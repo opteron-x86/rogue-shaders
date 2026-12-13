@@ -117,6 +117,9 @@ public:
 	/** @brief Registers the TESSpellCastEvent sink once after game data is loaded. */
 	void RegisterEventSinks();
 
+	/** @brief Only the original fluid renderer consumes these events. Drop stale bursts on a mode change. */
+	void SetSpellBurstsActive(bool a_active);
+
 	/** @brief Clears cell/actor/spell caches and any active debug bonfire on save load or reset. */
 	void GameReset();
 
@@ -250,6 +253,7 @@ private:
 	std::unordered_map<RE::FormID, float3> actorSmoothedVel;
 
 	// Transient spell / shout bursts from TESSpellCastEvent
+	std::atomic_bool acceptBursts{ false };
 	std::mutex pendingBurstMutex;
 	std::vector<TransientBurst> pendingBursts;
 	std::vector<TransientBurst> activeBursts;

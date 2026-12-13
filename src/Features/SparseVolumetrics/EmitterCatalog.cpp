@@ -746,9 +746,21 @@ void VolumetricEmitterCatalog::ClearTestBonfire()
 	testBonfireRemaining = 0.0f;
 }
 
+void VolumetricEmitterCatalog::SetSpellBurstsActive(bool a_active)
+{
+	if (a_active == acceptBursts.load(std::memory_order_relaxed))
+		return;
+	std::scoped_lock lock(pendingBurstMutex);
+	acceptBursts.store(a_active, std::memory_order_relaxed);
+	pendingBursts.clear();
+	activeBursts.clear();
+}
+
 void VolumetricEmitterCatalog::QueueSpellBurst(const TransientBurst& a_burst)
 {
 	std::scoped_lock lock(pendingBurstMutex);
+	if (!acceptBursts.load(std::memory_order_relaxed))
+		return;
 	if (pendingBursts.size() >= kMaxPendingBursts)
 		pendingBursts.erase(pendingBursts.begin());
 	pendingBursts.push_back(a_burst);
@@ -758,7 +770,7 @@ RE::BSEventNotifyControl VolumetricEmitterCatalog::SpellCastSink::ProcessEvent(
 	const RE::TESSpellCastEvent* a_event,
 	RE::BSTEventSource<RE::TESSpellCastEvent>*)
 {
-	if (!owner || !a_event || !a_event->object)
+	if (!owner || !owner->acceptBursts.load(std::memory_order_relaxed) || !a_event || !a_event->object)
 		return RE::BSEventNotifyControl::kContinue;
 
 	auto* spell = RE::TESForm::LookupByID<RE::SpellItem>(a_event->spell);

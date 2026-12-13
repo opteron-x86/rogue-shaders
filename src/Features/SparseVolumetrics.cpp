@@ -269,6 +269,7 @@ bool SparseVolumetrics::ShouldSuppressEffectPass(RE::BSRenderPass* a_pass)
 void SparseVolumetrics::Render()
 {
 	const bool hearthMode = settings.Enabled && settings.ReplaceHearths;
+	emitterCatalog.SetSpellBurstsActive(loaded && settings.Enabled && !hearthMode && settings.EnableDynamicSpells);
 	if (wasHearthMode != hearthMode) {
 		ResetFluidGrid();
 		wasHearthMode = hearthMode;
