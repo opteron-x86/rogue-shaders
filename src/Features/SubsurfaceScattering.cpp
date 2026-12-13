@@ -21,6 +21,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	BaseProfile,
 	HumanProfile,
 	BurleySamples,
+	UseMillimeterDiffusion,
 	MeanFreePathBase,
 	MeanFreePathHuman)
 
@@ -97,6 +98,10 @@ void SubsurfaceScattering::DrawSettings()
 		updateKernels |= ImGui::ColorEdit3(T(TKEY("falloff"), "Falloff"), (float*)&settings.HumanProfile.Falloff);
 		ImGui::PopID();
 	} else if (settings.SSMode == 1) {
+		ImGui::Checkbox(T(TKEY("millimeter_diffusion"), "Millimeter Diffusion"), &settings.UseMillimeterDiffusion);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("millimeter_diffusion_tooltip"), "Treat the mean free path distances as millimeters. Light spreads across skin according to the camera projection and stops at depth and material boundaries. Turn off to use the original Burley filter."));
+		}
 		ImGui::SliderInt(T(TKEY("burley_samples"), "Burley Samples"), (int*)&settings.BurleySamples, 1, 64, "%d", ImGuiSliderFlags_AlwaysClamp);
 		ImGui::SeparatorText(T(TKEY("base_profile"), "Base Profile"));
 		ImGui::PushID("BaseProfile");
@@ -281,6 +286,7 @@ void SubsurfaceScattering::DrawSSS()
 		blurCBData.HumanProfile = { settings.HumanProfile.BlurRadius, settings.HumanProfile.Thickness, 0, 0 };
 
 		blurCBData.BurleySamples = settings.BurleySamples;
+		blurCBData.UseMillimeterDiffusion = settings.UseMillimeterDiffusion;
 		// Burley always does full albedo removal/reapply; scatter mode only applies to Separable SSS.
 		blurCBData.ScatterMode = (settings.SSMode == 0) ? (uint)std::clamp(settings.ScatterMode, (int)kPreScatter, (int)kPreAndPostScatter) : (uint)kPostScatter;
 
@@ -289,6 +295,8 @@ void SubsurfaceScattering::DrawSSS()
 
 		blurCBData.DispatchOrigin[0] = rect.left;
 		blurCBData.DispatchOrigin[1] = rect.top;
+		blurCBData.DispatchEnd[0] = rect.right;
+		blurCBData.DispatchEnd[1] = rect.bottom;
 
 		blurCB->Update(blurCBData);
 	}

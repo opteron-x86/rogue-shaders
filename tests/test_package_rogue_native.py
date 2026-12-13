@@ -25,7 +25,9 @@ class NativePackageTests(unittest.TestCase):
                    b"NativeWindowIntensity", b"EnableInteriorCache", b"Rogue Native - D", b"Darker Interiors",
                    b"HideInteriorGlows", b"HideInteriorLowMist", b"HideInteriorBeams",
                    b"EnableNativeFixtureShadows", b"NativeDaylightBlend", b"NativeCandleIntensity", b"NativeRoomFill",
-                   b"PreservePlacedLighting", b"IgnoreCSLightWindows", b"PlacedLightShadows", b"FocusCandlelight")
+                   b"PreservePlacedLighting", b"IgnoreCSLightWindows", b"PlacedLightShadows", b"FocusCandlelight",
+                   b"UseMillimeterDiffusion", b"EyeSocketOcclusion", b"HideEmbersGlow",
+                   b"EnableWaterOptics", b"EnableCurrentDetail")
         self.plugin.write_bytes(fsr._build_synthetic_x64_dll(signed=False) + b"\0".join(markers))
 
     def sdk(self):
@@ -131,6 +133,8 @@ class NativePackageTests(unittest.TestCase):
         files = release.inventory(self.plugin, None)
         for name in ("Shaders/Features/SceneManager.ini", f"{release.PACK}/Baseline/VolumetricLighting.json",
                      "Shaders/WaterEffects/WaterOptics.hlsli", f"{release.PACK}/Baseline/WaterEffects.json",
+                     "Shaders/SubsurfaceScattering/MillimeterDiffusion.hlsli", "Shaders/Skin/skin_detail_n.dds",
+                     f"{release.PACK}/Baseline/Skin.json", f"{release.PACK}/Baseline/SubsurfaceScattering.json",
                      f"{release.PACK} - Darker Interiors/Baseline/LightLimitFix.json",
                      f"{release.PLUGIN}/Presets/Rogue Lux/Baseline/LightLimitFix.json",
                      f"{release.PLUGIN}/AreaLights/rogue-rooms.json", f"{release.FFX}/license.md"):

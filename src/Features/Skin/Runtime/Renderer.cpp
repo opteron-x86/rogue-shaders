@@ -332,6 +332,12 @@ void Skin::BSLightingShader_SetupGeometry(RE::BSRenderPass* a_pass)
 	PerGeometryData data{};
 	data.profile = MakeData(Resolve({}, settings.DefaultProfile), false);
 	data.profile.skinParams.w = 0;
+	// Eye and skin are mutually exclusive materials. The third per-draw
+	// component controls eyelid shadows on eyes and micro-specular on heads.
+	if (settings.EnableSkin && settings.EnableEyeFacePolish && a_pass && SkinSurfaces::IsMappedEye(a_pass->geometry, a_pass->shaderProperty))
+		data.profile.eyeFacePolishParams.z = settings.EyeSocketOcclusion;
+	else
+		data.profile.eyeFacePolishParams = {};
 	if (a_pass && a_pass->geometry && !SkinSurfaces::IsRaceMenuOverlay(a_pass->geometry, a_pass->shaderProperty)) {
 		data.skinPerGeometry = GetWetness(a_pass->geometry);
 		if (SkinMaterials::IsCompatible(a_pass->shaderProperty)) {

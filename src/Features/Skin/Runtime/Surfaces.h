@@ -31,6 +31,7 @@ namespace SkinSurfaces
 	bool HasThickness(RE::BSShaderProperty* a_property);
 	bool IsRaceMenuOverlay(const RE::BSGeometry* a_geometry, const RE::BSShaderProperty* a_property);
 	bool IsHead(RE::BSGeometry* a_geometry);
+	bool IsMappedEye(RE::BSGeometry* a_geometry, const RE::BSShaderProperty* a_property);
 	bool Belongs(RE::BSGeometry* a_geometry, RE::Actor* a_actor);
 	RE::Actor* Owner(RE::BSGeometry* a_geometry);
 

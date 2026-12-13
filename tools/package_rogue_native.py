@@ -75,7 +75,9 @@ def verify_plugin_payload(image: bytes, name: str) -> None:
                                               b"HideInteriorLowMist", b"HideInteriorBeams", b"Rogue Native",
                                               b"EnableNativeFixtureShadows", b"NativeDaylightBlend",
                                               b"NativeCandleIntensity", b"NativeRoomFill", b"PreservePlacedLighting",
-                                              b"IgnoreCSLightWindows", b"PlacedLightShadows", b"FocusCandlelight")):
+                                              b"IgnoreCSLightWindows", b"PlacedLightShadows", b"FocusCandlelight",
+                                              b"UseMillimeterDiffusion", b"EyeSocketOcclusion", b"HideEmbersGlow",
+                                              b"EnableWaterOptics", b"EnableCurrentDetail")):
         raise ValueError("Expected a Community Shaders SKSE plugin with Rogue Native support")
     if b"LoopbackServer: listening" in image or b"ws2_32.dll" in image.lower():
         raise ValueError("Build a release DLL with the loopback server disabled")
@@ -199,8 +201,12 @@ def validate_files(files: Files) -> None:
     required += [f"{PLUGIN}/AreaLights/{n}.json" for n in ("defaults", "native", "rogue-rooms")]
     required += ["Shaders/Water.hlsl", "Shaders/Effect.hlsl", "Shaders/Features/WaterEffects.ini",
                  "Shaders/WaterEffects/WaterOptics.hlsli", "Shaders/WaterEffects/WaterCaustics.hlsli"]
-    baselines = (*NATIVE_FEATURES, "WaterEffects", "ScreenSpaceGI", "Upscaling", "ExponentialHeightFog", "ImageBasedLighting",
-                 "PhysicalSky", "ProceduralSun")
+    required += ["Shaders/Features/Skin.ini", "Shaders/Features/SubsurfaceScattering.ini",
+                 "Shaders/Skin/Skin.hlsli", "Shaders/Skin/skin_detail_n.dds"]
+    required += [f"Shaders/SubsurfaceScattering/{n}" for n in (
+        "DiffuseExtractionCS.hlsl", "SeparableSSSCS.hlsl", "SSSCommon.hlsli", "MillimeterDiffusion.hlsli")]
+    baselines = (*NATIVE_FEATURES, "WaterEffects", "Skin", "SubsurfaceScattering", "ScreenSpaceGI",
+                 "Upscaling", "ExponentialHeightFog", "ImageBasedLighting", "PhysicalSky", "ProceduralSun")
     for pack, title in PACKS.items():
         required += [f"{pack}/{n}" for n in (f"{title}.json", "Locations/Rooms.json", "Weather/Families.json", "cover.png")]
         required += [f"{pack}/Baseline/{n}.json" for n in baselines if n != "SceneManager"]

@@ -62,6 +62,7 @@ struct Skin : Feature
 		bool EnableEyeFacePolish = true;
 		float EyeCatchlightBoost = 0.35f;
 		float EyeReflectionPolish = 0.30f;
+		float EyeSocketOcclusion = 0.0f;
 		float FaceMicroSpecular = 0.20f;
 		float LipMoisturePolish = 0.25f;
 		/// Mod folder that receives material files saved by the editor; empty means the game's Data folder.

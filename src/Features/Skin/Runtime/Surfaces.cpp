@@ -1,5 +1,7 @@
 #include "Surfaces.h"
 
+#include "EyeMaterial.h"
+
 namespace SkinSurfaces
 {
 	namespace
@@ -114,6 +116,23 @@ namespace SkinSurfaces
 			if (netimmerse_cast<RE::BSFaceGenNiNode*>(parent))
 				return true;
 		return false;
+	}
+
+	bool IsMappedEye(RE::BSGeometry* a_geometry, const RE::BSShaderProperty* a_property)
+	{
+		if (!a_geometry || !a_property || !a_property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kSkinned))
+			return false;
+		const auto* material = a_property->material;
+		if (!material || material->GetType() != RE::BSShaderMaterial::Type::kLighting ||
+			material->GetFeature() != RE::BSShaderMaterial::Feature::kEnvironmentMap)
+			return false;
+
+		const auto* lighting = static_cast<const RE::BSLightingShaderMaterialBase*>(material);
+		const auto* texture = lighting->diffuseTexture ? lighting->diffuseTexture->name.c_str() : nullptr;
+		if ((!texture || !*texture) && lighting->textureSet)
+			texture = lighting->textureSet->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse);
+		const auto* name = a_geometry->name.c_str();
+		return name && texture && MatchesEyeMaterial(name, texture) && IsHead(a_geometry);
 	}
 
 	bool Belongs(RE::BSGeometry* a_geometry, RE::Actor* a_actor)

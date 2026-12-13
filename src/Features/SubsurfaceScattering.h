@@ -39,6 +39,7 @@ public:
 		DiffusionProfile BaseProfile{ 1.0f, 1.0f, { 0.48f, 0.41f, 0.28f }, { 0.56f, 0.56f, 0.56f } };
 		DiffusionProfile HumanProfile{ 1.0f, 1.0f, { 0.48f, 0.41f, 0.28f }, { 1.0f, 0.37f, 0.3f } };
 		uint BurleySamples = 16;
+		bool UseMillimeterDiffusion = false;
 		float4 MeanFreePathBase = { 0.56f, 0.56f, 0.56f, 2.67f };
 		float4 MeanFreePathHuman = { 1.0f, 0.37f, 0.3f, 2.67f };
 	};
@@ -62,11 +63,11 @@ public:
 		float SSSS_FOVY;
 		uint BurleySamples;
 		uint ScatterMode;
-		uint pad;
+		uint UseMillimeterDiffusion;
 		float4 MeanFreePathBase;
 		float4 MeanFreePathHuman;
 		uint DispatchOrigin[2]{};
-		uint padOrigin[2]{};
+		uint DispatchEnd[2]{};
 	};
 	STATIC_ASSERT_ALIGNAS_16(BlurCB);
 

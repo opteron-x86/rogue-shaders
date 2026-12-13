@@ -52,6 +52,7 @@ void Skin::LoadSettings(json& a_json)
 		next.EnableEyeFacePolish = a_json.value("EnableEyeFacePolish", next.EnableEyeFacePolish);
 		number("EyeCatchlightBoost", next.EyeCatchlightBoost, 0.0f, 2.0f);
 		number("EyeReflectionPolish", next.EyeReflectionPolish, 0.0f, 2.0f);
+		number("EyeSocketOcclusion", next.EyeSocketOcclusion, 0.0f, 1.5f);
 		number("FaceMicroSpecular", next.FaceMicroSpecular, 0.0f, 1.0f);
 		number("LipMoisturePolish", next.LipMoisturePolish, 0.0f, 1.0f);
 		settings = next;
@@ -75,6 +76,7 @@ void Skin::SaveSettings(json& a_json)
 		{ "EnableEyeFacePolish", settings.EnableEyeFacePolish },
 		{ "EyeCatchlightBoost", settings.EyeCatchlightBoost },
 		{ "EyeReflectionPolish", settings.EyeReflectionPolish },
+		{ "EyeSocketOcclusion", settings.EyeSocketOcclusion },
 		{ "FaceMicroSpecular", settings.FaceMicroSpecular },
 		{ "LipMoisturePolish", settings.LipMoisturePolish } };
 }
@@ -166,6 +168,12 @@ void Skin::DrawGlobalSettings()
 		changed |= ImGui::SliderFloat(T("feature.skin.eye_reflection_polish", "Eye Wetness & Reflection"), &settings.EyeReflectionPolish, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::TextWrapped("%s", T("feature.skin.eye_reflection_polish_tooltip", "Tightens corneal tear-film roughness, boosts eye environment reflections, and subtly clarifies sclera and iris contrast at close range."));
+		}
+		if (!REL::Module::IsVR()) {
+			changed |= ImGui::SliderFloat(T("feature.skin.eye_socket_occlusion", "Eyelid Shadow"), &settings.EyeSocketOcclusion, 0.0f, 1.5f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::TextWrapped("%s", T("feature.skin.eye_socket_occlusion_tooltip", "Uses nearby eyelids to shade the whites of the eyes and iris at close range. Supports standard FaceGen eyes with an environment map. Set to zero to skip the depth samples."));
+			}
 		}
 		changed |= ImGui::SliderFloat(T("feature.skin.face_micro_specular", "Face Micro-Specular Crispness"), &settings.FaceMicroSpecular, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper()) {

@@ -18,10 +18,11 @@ cbuffer PerFrameSSS : register(b1)
 	float SSSS_FOVY;
 	uint BurleySamples;
 	uint ScatterMode;
-	uint pad;
+	uint UseMillimeterDiffusion;
 	float4 MeanFreePathBase;
 	float4 MeanFreePathHuman;
 	uint2 DispatchOrigin;
+	uint2 DispatchEnd;
 };
 
 float3 SSSDecodeAlbedo(float3 encodedAlbedo)

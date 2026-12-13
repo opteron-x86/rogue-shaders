@@ -208,6 +208,26 @@ class RogueNativeTests(unittest.TestCase):
             self.assertFalse(read(pack / "Baseline/LightLimitFix.json").get("PreservePlacedLighting"))
             self.assertFalse(read(pack / (pack.name + ".json")).get("requiredPlugins"))
 
+    def test_skin_is_shared_and_respects_personal_wetness_and_texture_settings(self):
+        for pack in (PACK, DARK, LUX):
+            boot = read(pack / (pack.name + ".json"))["disableAtBoot"]
+            self.assertIs(boot["Skin"], False)
+            self.assertIs(boot["SubsurfaceScattering"], False)
+            skin = read(pack / "Baseline/Skin.json")
+            self.assertEqual(skin, read("Baseline/Skin.json"))
+            self.assertTrue(skin["EnableSkin"] and skin["EnableEyeFacePolish"])
+            self.assertTrue(0 < skin["EyeSocketOcclusion"] <= 1.5)
+            self.assertTrue(skin["DefaultProfile"]["UseSSS"])
+            self.assertFalse({"DetailTexture", "MaterialOutputFolder", "WetParams"} & skin.keys())
+            blur = read(pack / "Baseline/SubsurfaceScattering.json")
+            self.assertEqual(blur, read("Baseline/SubsurfaceScattering.json"))
+            self.assertTrue(blur["UseMillimeterDiffusion"])
+            self.assertEqual(blur["SSMode"], 1)
+            self.assertEqual(blur["BurleySamples"], 16)
+            r, g, b, mm = blur["MeanFreePathHuman"]
+            self.assertTrue(1 >= r > g >= b > 0)
+            self.assertTrue(0 < mm < 10)
+
     def test_surface_controls_keep_the_existing_ripple_budget(self):
         for pack in (PACK, DARK, LUX):
             self.assertIs(read(pack / (pack.name + ".json"))["disableAtBoot"]["WaterEffects"], False)

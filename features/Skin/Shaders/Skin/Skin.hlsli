@@ -3,6 +3,7 @@
 
 #include "Common/BRDF.hlsli"
 #include "Common/Color.hlsli"
+#include "Common/Game.hlsli"
 #include "Common/LightDisk.hlsli"
 #include "Common/LightingCommon.hlsli"
 #include "Common/Math.hlsli"
@@ -11,6 +12,39 @@
 
 namespace Skin
 {
+#if defined(PSHADER) && defined(ENVMAP) && !defined(VR)
+	// Forward-rendered FaceGen eyes can see the opaque eyelid in scene
+	// depth. Sample a small disk over the socket, rejecting distant props.
+	float EyelidCoverage(float3 position)
+	{
+		const float mmPerUnit = 10.0f * GAME_UNIT_TO_CM;
+		float depth = SharedData::GetScreenDepth(position.z);
+		float2 buffer = SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy;
+		float2 proj = abs(float2(FrameBuffer::CameraProj[0][0], FrameBuffer::CameraProj[1][1]));
+		float2 pixelsPerMM = 0.5f * buffer * proj / (mmPerUnit * max(depth, 1.0f));
+		if (pixelsPerMM.y < 0.38f || !(depth > 0.0f))
+			return 0.0f;
+
+		// Fixed golden-angle spiral. Linear spacing puts more weight near
+		// the iris and keeps a blinking lid independent of the frame index.
+		const uint taps = 32;
+		float covered = 0.0f;
+		float2 axis = float2(0.18f, -0.983667f);
+		[loop] for (uint k = 0; k < taps; ++k)
+		{
+			float radius = 1.1f + (10.0f / taps) * (float(k) + 0.5f);
+			int2 p = int2(floor(position.xy + axis * pixelsPerMM * radius));
+			axis = -0.73736888f * axis + 0.67549029f * float2(-axis.y, axis.x);
+			if (any(p < 0) || any(p >= int2(buffer)))
+				continue;
+			float z = SharedData::GetScreenDepth(SharedData::DepthTexture.Load(int3(p, 0)).x);
+			float dz = (depth - z) * mmPerUnit;
+			covered += smoothstep(0.3f, 1.8f + 0.23f * radius, dz) * (1.0f - smoothstep(18.0f, 38.0f, dz));
+		}
+		return saturate(covered * (2.0f / taps)) * smoothstep(0.38f, 0.95f, pixelsPerMM.y);
+	}
+#endif
+
 	float CalculateCurvature(float3 N)
 	{
 		const float3 dNdx = ddx(N);

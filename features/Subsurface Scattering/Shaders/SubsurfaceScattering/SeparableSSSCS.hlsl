@@ -16,6 +16,7 @@ SamplerState PointSampler : register(s0);
 
 #if defined(BURLEY)
 #	include "SubsurfaceScattering/Burley.hlsli"
+#	include "SubsurfaceScattering/MillimeterDiffusion.hlsli"
 #else
 #	include "SubsurfaceScattering/SeparableSSS.hlsli"
 #endif
@@ -35,7 +36,17 @@ SamplerState PointSampler : register(s0);
 	if (sssAmount > 0.0) {
 		bool humanProfile = MaskTexture[DTid.xy].y > 0.0;
 
-		float4 color = BurleyNormalizedSS(DTid.xy, texCoord, sssAmount, humanProfile, SSSRW[DTid.xy]);
+		float4 color = SSSRW[DTid.xy];
+		[branch] if (UseMillimeterDiffusion)
+		{
+			if (any(DTid.xy >= DispatchEnd))
+				return;
+			color = MillimeterDiffusion::Filter(DTid.xy, sssAmount, humanProfile, color);
+		}
+		else
+		{
+			color = BurleyNormalizedSS(DTid.xy, texCoord, sssAmount, humanProfile, color);
+		}
 		SSSRW[DTid.xy] = max(0, color);
 	}
 

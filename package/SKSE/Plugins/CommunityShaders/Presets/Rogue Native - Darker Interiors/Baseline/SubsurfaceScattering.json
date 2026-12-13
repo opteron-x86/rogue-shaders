@@ -1,0 +1,18 @@
+{
+    "SSMode": 1,
+    "UseMillimeterDiffusion": true,
+    "BurleySamples": 16,
+    "MeanFreePathHuman": [
+        1.0,
+        0.37,
+        0.3,
+        4.3
+    ],
+    "MeanFreePathBase": [
+        0.56,
+        0.56,
+        0.56,
+        2.67
+    ],
+    "CharacterLightingStrength": 0.45
+}

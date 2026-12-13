@@ -32,6 +32,8 @@
         "Skylighting": false,
         "VolumetricLighting": false,
         "WaterEffects": false,
+        "Skin": false,
+        "SubsurfaceScattering": false,
         "Effects11": true,
         "RayTracedGI": true,
         "PhysicalSky": true,
