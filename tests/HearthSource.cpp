@@ -33,13 +33,42 @@ namespace
 	static_assert(Key{ 10, 2, 1 } != Key{ 10, 2, 7 });
 	static_assert(Key{ 10, 2, 1 } != Key{ 12, 2, 1 });
 	static_assert(Key{ 10, 2, 1 } != Key{ 10, 3, 1 });
-	static_assert(Size(0x33DA9).Fits(3.27f));  // JK's Dragonsreach with Lux
-	static_assert(Size(0xE92FF).Fits(3.f));
-	static_assert(!Size(0xE92FF).Fits(3.27f));
-	static_assert(!Size(0x33DA9).Fits(0.24f));
-	static_assert(!Size(0x33DA9).Fits(5.f));
-	static_assert(!Size(0x33DA9).Fits(std::numeric_limits<float>::quiet_NaN()));
-	static_assert(!Size(0x33DA9).Fits(std::numeric_limits<float>::infinity()));
+	static_assert(Key{ 10, 2, 1, 3 } != Key{ 10, 2, 1, 4 });
+	constexpr auto small = Size("effects/fxfirewithembers02.nif");
+	constexpr auto large = Size("effects/fxfirewithemberslogs04.nif");
+	static_assert(small.radius == 18.f && small.height == 49.f);
+	static_assert(large.z == 22.f && large.height == 73.f);
+	static_assert(Size(R"(Meshes\_PGPatcher_Dups\2\Clutter\WoodFires\CampFire01LandBurning.nif)").kind == Kind::Campfire);
+	static_assert(Size("clutter/woodfires/campfire01burning.nif").Fits(3.f));
+	static_assert(Size("clutter/woodfires/campfire01.nif").kind == Kind::Unknown);
+	static_assert(Size("effects/fxfirepit01.nif").kind == Kind::Pit);
+	static_assert(Size("clutter/giant/giantcampfire01burningnoland.nif").Fits(1.f));
+	static_assert(!Size("clutter/giant/giantcampfire01burning.nif").Fits(2.f));
+	static_assert(!Size("fx/play/effects/fxfirewithembers02.nif").Fits(1.f));
+	static_assert(!Size("effects/fxfirewithembers02toggle.nif").Fits(1.f));
+	static_assert(!Size("effects/tg09nocturnalfxfirepurple.nif").Fits(1.f));
+	static_assert(!Size("effects/fxfiresovngarde.nif").Fits(1.f));
+	static_assert(!Size("actors/atronachflame/character assets/atronachflame.nif").Fits(1.f));
+	static_assert(!Size("_pgpatcher_dups/../effects/fxfirewithembers01.nif").Fits(1.f));
+	static_assert(!Size("_pgpatcher_dups/0123").Fits(1.f));
+	static_assert(!Size("_pgpatcher_dups//effects/fxfirewithembers01.nif").Fits(1.f));
+	static_assert(Classify("textures/effects/fxfireatlas02.dds", "FlamesSmall02-Emitter", "FlamesSmall02", true) == Layer::Flame);
+	static_assert(Classify("textures/effects/fxfirecolumnanimloop.dds", "Firearticles01-Emitter", "Firearticles01", true) == Layer::Flame);
+	static_assert(Classify("textures/effects/fxfirecolumnanimloop.dds", "Firearticles01-Emitter", "Firearticles", true) == Layer::Other);
+	static_assert(Classify(mainAtlas, "FXfireWithEmbers:8", "pFXfireWithEmbers:8", true) == Layer::Flame);
+	static_assert(Classify(mainAtlas, "Flames03-02", ":84", true) == Layer::Flame);
+	static_assert(Classify(mainAtlas, "Flames03-03", ":84", true) == Layer::Other);
+	static_assert(Classify("textures/effects/fxfireatlas04.dds", "L2_Flames01", "L2_Flames01:3", false) == Layer::Flame);
+	static_assert(Classify("textures/effects/fxfireatlas04.dds", "L2_Flames01", "L2_Flames01:4", false) == Layer::Other);
+	static_assert(Classify("textures/effects/glowslightflash.dds", "Glow01", "Glow01:0", false) == Layer::Halo);
+	static_assert(Classify("textures/effects/woodfires01_g.dds", "Glow", "Glow:2", false) == Layer::Other);
+	static_assert(small.Fits(3.27f));  // JK's Dragonsreach with Lux
+	static_assert(large.Fits(3.f));
+	static_assert(!large.Fits(3.27f));
+	static_assert(!small.Fits(0.24f));
+	static_assert(!small.Fits(5.f));
+	static_assert(!small.Fits(std::numeric_limits<float>::quiet_NaN()));
+	static_assert(!small.Fits(std::numeric_limits<float>::infinity()));
 }
 
 int main()

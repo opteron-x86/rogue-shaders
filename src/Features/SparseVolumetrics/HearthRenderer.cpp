@@ -89,6 +89,7 @@ bool HearthRenderer::Observe(RE::BSRenderPass* a_pass)
 {
 	using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
 	using Layer = HearthSource::Layer;
+	using Kind = HearthSource::Kind;
 	if (!globals::state || !a_pass || !a_pass->shader || a_pass->shader->shaderType.get() != RE::BSShader::Type::Effect ||
 		!a_pass->geometry || !a_pass->shaderProperty || !a_pass->shaderProperty->flags.any(Flag::kZBufferTest) ||
 		a_pass->shaderProperty->flags.any(Flag::kZBufferWrite) ||
@@ -116,30 +117,52 @@ bool HearthRenderer::Observe(RE::BSRenderPass* a_pass)
 	// Resolve its live scene root, never the nearest light or a billboard.
 	auto* ref = a_pass->geometry->GetUserData();
 	const auto* tes = RE::TES::GetSingleton();
-	if (!tes || !ref || ref->IsDynamicForm() || !ref->GetParentCell() || (tes->interiorCell && ref->GetParentCell() != tes->interiorCell))
+	if (!tes || !ref || !ref->GetParentCell() || (tes->interiorCell && ref->GetParentCell() != tes->interiorCell))
 		return false;
 	auto* base = ref->GetBaseObject();
-	if (!base || base->IsDynamicForm() || base->GetFormType() != RE::FormType::MovableStatic)
+	if (!base || base->IsDynamicForm() ||
+		!base->Is(RE::FormType::MovableStatic, RE::FormType::Static, RE::FormType::Activator, RE::FormType::Furniture))
 		return false;
 	const auto* model = base->As<RE::TESModel>();
 	const auto* path = model ? model->GetModel() : nullptr;
-	const auto* plugin = base->GetFile(0);
-	const auto id = base->GetLocalFormID();
-	// The multi-pit model has distinct beds on the same root. Replacing
-	// all of them with a single flame would leave a dark ring of logs.
-	if (!plugin || !path || !LLFInteriorEffects::FireModel(plugin->GetFilename(), id, path) || (lite && id != 0xCD823) || id == 0x135210)
+	if (!path)
+		return false;
+	auto size = HearthSource::Size(path);
+	if (size.kind == Kind::Unknown || (lite && size.kind != Kind::Lite))
+		return false;
+	if (layer == Layer::Halo && (size.kind == Kind::Hearth || size.kind == Kind::Lite))
 		return false;
 	const auto* root = ref->Get3D();
 	if (!root || !root->parent || root->GetAppCulled())
 		return false;
-	const auto& p = root->world.translate;
-	const float scale = root->world.scale;
-	const auto size = HearthSource::Size(id);
+	auto p = root->world.translate;
+	float scale = root->world.scale;
+	HearthSource::Key key{ ref->GetFormID(), base->GetFormID(), reinterpret_cast<uintptr_t>(root) };
+	if (size.kind == Kind::Pit) {
+		// Embers places a large centre bed, two shoulders and two ends
+		// on one reference. Resolve live transforms even on rotated pits.
+		const auto* bed = parent->parent;
+		if (!bed || bed->name.empty() || bed->GetAppCulled())
+			return false;
+		const float x = bed->local.translate.x;
+		if (AssetPath::PathEquals(bed->name.c_str(), "fxfirewithemberss")) {
+			key.bed = x < 0.f ? 3 : 4;
+			size = { 19.f, 53.f, 0.f, Kind::Pit };
+		} else if (AssetPath::PathEquals(bed->name.c_str(), "fxfirewithembersl")) {
+			if (std::abs(x) > 1.f)
+				key.bed = x < 0.f ? 1 : 2;
+		} else {
+			return false;
+		}
+		p = bed->world.translate;
+		scale = bed->world.scale;
+	} else if (size.kind == Kind::Oven) {
+		p = root->world * RE::NiPoint3{ 0.f, 23.f, 0.f };
+	}
 	if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) || !size.Fits(scale))
 		return false;
 
 	const uint32_t frame = globals::state->frameCount;
-	const HearthSource::Key key{ ref->GetFormID(), base->GetFormID(), reinterpret_cast<uintptr_t>(root) };
 	std::scoped_lock lock(mutex);
 	if (layer == Layer::Flame) {
 		const Source source{ key, { p.x, p.y, p.z + size.z * scale }, size.radius * scale, size.height * scale, frame };
@@ -190,7 +213,9 @@ void HearthRenderer::Draw(const SparseFluidGrid::RenderFrameInputs& a_frame, con
 	std::sort(candidates.begin(), candidates.begin() + count, [&](const Source& a, const Source& b) {
 		const float da = priority(a);
 		const float db = priority(b);
-		return da == db ? a.key.reference < b.key.reference : da < db;
+		if (da != db)
+			return da < db;
+		return a.key.reference == b.key.reference ? a.key.bed < b.key.bed : a.key.reference < b.key.reference;
 	});
 
 	auto* context = globals::d3d::context;
@@ -234,7 +259,7 @@ void HearthRenderer::Draw(const SparseFluidGrid::RenderFrameInputs& a_frame, con
 			continue;
 		budget -= pixels;
 
-		const float seed = static_cast<float>(Scatter(source.key.reference) & 0xffffu) / 65536.f;
+		const float seed = static_cast<float>(Scatter(source.key.reference ^ (source.key.bed * 0x9E3779B9u)) & 0xffffu) / 65536.f;
 		const auto rel = pos - a_frame.eyePosWS;
 		cb.originRadius = { rel.x, rel.y, rel.z, radius };
 		cb.dimensions = { height, extent, static_cast<float>(std::fmod(clock, 4096.0)), seed };
