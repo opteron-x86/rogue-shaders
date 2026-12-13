@@ -4,9 +4,19 @@
 
 #include "SceneSettingsInternal.h"
 
+#include <span>
+
 /// Resolution of the broadest-to-narrowest location target chain a scene layer keys off.
 namespace SceneSettingsLocationTargets
 {
+	// Interior CELLs have their own sparse array. The generic form
+	// array does not enumerate them on AE. free_idx includes holes.
+	inline std::span<RE::TESObjectCELL* const> GetInteriorCells(const RE::TESDataHandler& handler)
+	{
+		const auto& cells = handler.interiorCells;
+		return { cells.begin(), cells.free_idx() };
+	}
+
 	/** @brief Whether a type is one of kLocationTargetTypes. */
 	bool IsValidLocationTargetType(SceneSettingsManager::LocationTargetType type);
 

@@ -193,13 +193,18 @@ namespace SceneSettingsLocationTargets
 			if (location)
 				targets.push_back(MakeLocationTarget(location, {}));
 		// Unnamed cells cannot be told apart in a list, so only cells with an editor ID or a name are offered.
-		for (auto* cell : dataHandler->GetFormArray<RE::TESObjectCELL>()) {
-			if (!cell)
-				continue;
+		std::set<RE::FormID> seenCells;
+		const auto addCell = [&](const RE::TESObjectCELL* cell) {
+			if (!cell || cell->IsDeleted() || cell->IsDynamicForm() || !seenCells.insert(cell->GetFormID()).second)
+				return;
 			const char* fullName = cell->GetFullName();
 			if (!Util::GetFormEditorID(cell).empty() || (fullName && fullName[0] != '\0'))
 				targets.push_back(MakeCellTarget(cell));
-		}
+		};
+		for (const auto* cell : dataHandler->GetFormArray<RE::TESObjectCELL>())
+			addCell(cell);
+		for (const auto* cell : GetInteriorCells(*dataHandler))
+			addCell(cell);
 
 		std::erase_if(targets, [](const auto& target) { return target.formKey.empty(); });
 		std::ranges::sort(targets, [](const auto& lhs, const auto& rhs) {

@@ -2,8 +2,10 @@
 
 #include "RoomProfiles.h"
 #include "SceneSettingsInternal.h"
+#include "SceneSettingsLocationTargets.h"
 #include "SceneSettingsOverwrites.h"
 #include "Utils/Form.h"
+#include "Utils/Format.h"
 #include "WeatherFamilies.h"
 
 using namespace SceneSettingsInternal;
@@ -188,7 +190,26 @@ void SceneSettingsManager::DiscoverRoomProfiles(const std::filesystem::path& fil
 			}
 			return cell->GetFormID();
 		};
-		const auto profiles = RoomProfiles::Compile(data, resolve);
+		auto profiles = RoomProfiles::Compile(data, resolve);
+		const auto [matched, skipped] = RoomProfiles::MatchNewCells(profiles, [handler](auto visit) {
+			// Inspect the original file, not the last lighting patch. A mod
+			// overriding a vanilla CELL must not reclassify the base game.
+			constexpr std::array baseFiles{ "Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm" };
+			for (const auto* cell : SceneSettingsLocationTargets::GetInteriorCells(*handler)) {
+				if (!cell || !cell->IsInteriorCell() || cell->IsDynamicForm() || cell->IsDeleted() ||
+					cell->cellFlags.any(RE::TESObjectCELL::Flag::kUseSkyLighting))
+					continue;
+				const auto* origin = cell->GetFile(0);
+				if (!origin || std::ranges::any_of(baseFiles, [&](auto name) { return Util::IEquals(origin->GetFilename(), name); }))
+					continue;
+				// A parent can be a city, a dungeon complex or a worldspace.
+				// Only use tags from the cell's direct location.
+				if (const auto* location = cell->GetLocation())
+					visit(cell->GetFormID(), [location](const auto& key) { return location->HasKeywordString(key); });
+			}
+		});
+		if (matched || skipped)
+			logger::info("[SceneSettings] Matched {} new interior cells by location keywords, {} beyond the settings budget", matched, skipped);
 		FeatureSettingsCache cache;
 		std::vector<std::vector<SettingEntry>> pending;
 		for (const auto& profile : profiles) {
