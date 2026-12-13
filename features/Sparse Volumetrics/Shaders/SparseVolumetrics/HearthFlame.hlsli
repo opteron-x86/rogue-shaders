@@ -37,6 +37,29 @@ struct SampleGas
 	float coreIntegral;
 };
 
+#ifdef TORCH_FLAME
+// The origin is six units below TorchFire for an eight-unit sampling radius.
+static const float WickCenter = 0.75;
+
+// First person has no readable scene depth. Fade the end of the march
+// toward the front of the cloth so the far side cannot light up the wick
+// whenever a wisp crosses in front of it. Hardware depth still tests the
+// first luminous sample. The ellipsoid is only an occluder.
+float ClipToWick(float3 ray, float4 originRadius, float3 axis, float end)
+{
+	float3 center = originRadius.xyz + float3(0.0, 0.0, WickCenter * originRadius.w);
+	float3 d = ray - 0.5 * axis * dot(ray, axis);
+	float3 c = center - 0.5 * axis * dot(center, axis);
+	float invD = rcp(dot(d, d));
+	float t = dot(d, c) * invD;
+	float3 offset = c - t * d;
+	float r = originRadius.w * 0.47;
+	float chord = r * r - dot(offset, offset);
+	float limit = t - sqrt(max(0.0, chord * invD));
+	return lerp(end, min(end, limit), smoothstep(0.0, 0.40, chord / (r * r)));
+}
+#endif
+
 SampleGas Radiance(float3 p, float2 bend, float time, float seed, float radius, float height, float kind, float3 wickAxis)
 {
 	float h = p.z / height;
@@ -58,19 +81,18 @@ SampleGas Radiance(float3 p, float2 bend, float time, float seed, float radius, 
 	q += wrinkle.xy * (0.015 + 0.045 * h);
 	float mix, base;
 #ifdef TORCH_FLAME
-	// One connected flame around the cloth. The root follows the shaft,
-	// independent of wind, and the free plume rises away from the tip.
-	float3 cloth = p / radius - float3(0.0, 0.0, 0.75);
-	float along = clamp(dot(cloth, wickAxis), -0.46, 0.46);
-	float skin = length(cloth - wickAxis * along);
-	float mantle = (0.575 - skin) * 3.2 + 0.13 * fold.z + 0.11 * small.z + 0.06 * wrinkle.x;
-	float rise = smoothstep(0.19, 0.72, h);
-	float2 plume = lerp(fuel, q, 0.24 + 0.76 * rise);
-	float tips = 0.39 * roll.z + 0.34 * fold.w + 0.19 * small.z + 0.13 * wrinkle.x;
-	float tongue = 1.53 - 1.82 * h - 2.8 * length(plume) + (0.24 + rise) * tips;
-	// Suppress the vertical column below a tilted or horizontal wick.
-	mix = max(mantle, tongue - 2.0 * (1.0 - smoothstep(0.12, 0.29, h)));
-	base = smoothstep(0.0, 0.15, h + 0.023 * small.z);
+	// Feed a rising sheet from the exposed cloth. As the torch tips over,
+	// the source widens along the shaft and lifts off its upper side.
+	float tilt = dot(wickAxis.xy, wickAxis.xy);
+	float2 slope = wickAxis.xy * wickAxis.z;
+	float lift = smoothstep(0.23, 0.74, h);
+	float2 plume = lerp(fuel, q, 0.68 + 0.32 * lift);
+	plume -= slope * clamp(p.z / radius - WickCenter, -0.45, 0.70);
+	plume -= wickAxis.xy * dot(plume, wickAxis.xy) * (0.43 * (1.0 - lift));
+	float torn = 0.43 * roll.z + 0.46 * fold.w + 0.24 * small.z + 0.14 * wrinkle.x;
+	mix = 1.24 - 2.65 * length(plume) - 2.05 * max(h - 0.31, 0.0) + (0.72 + 0.35 * lift) * torn;
+	float feed = h - 0.10 * tilt - 0.19 * dot(fuel, slope);
+	base = smoothstep(0.06, 0.34, feed + 0.12 * fold.z + 0.05 * small.y) * smoothstep(0.0, 0.11, h);
 #else
 	[branch] if (kind > 1.5) {
 		// Broken sheets lick the sides of a stacked giant fire. Only
@@ -108,7 +130,11 @@ SampleGas Radiance(float3 p, float2 bend, float time, float seed, float radius, 
 	float heat = saturate(0.75 - 0.76 * h + 0.36 * roll.z + 0.19 * small.x);
 	float3 flame = float3(1.0, 0.091 + 0.54 * heat, 0.006 + 0.194 * heat * heat);
 
+#ifdef TORCH_FLAME
+	const float blue = 0.0;
+#else
 	float blue = 1.0 - smoothstep(0.02, 0.22, h);
+#endif
 	SampleGas gas;
 	float variation = max(0.0, 1.0 + 0.50 * small.z + 0.43 * fold.y + 0.31 * wrinkle.y);
 	float intensity = (0.3 + 1.17 * heat * heat) * variation * base * (1.0 - broad * 0.18);
@@ -152,6 +178,10 @@ float3 IntegrateFlame(float3 ray, float distance, float2 bend, float4 originRadi
 	float2 caps = (o.z + float2(0.0, 1.02 * dimensions.x)) * invZ;
 	float begin = max(max(tCenter - halfDist, min(caps.x, caps.y)), 0.0);
 	float end = min(min(tCenter + halfDist, max(caps.x, caps.y)), distance);
+#ifdef TORCH_FLAME
+	[branch] if (Frame.w < 0.5)
+		end = ClipToWick(ray, originRadius, wickAxis, end);
+#endif
 	if (!(end > begin))
 		return 0.0;
 
