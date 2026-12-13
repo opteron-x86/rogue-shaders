@@ -438,8 +438,10 @@ namespace
 		if constexpr (requires { stl::detour_thunk<T>(a_relId); }) {
 			stl::detour_thunk<T>(a_relId);
 			return T::func.address() != 0;
+		} else {
+			(void)a_relId;
+			return false;
 		}
-		return false;
 	}
 }  // namespace
 
