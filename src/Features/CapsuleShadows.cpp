@@ -3,6 +3,7 @@
 #include "Deferred.h"
 #include "Features/TerrainBlending.h"
 #include "Globals.h"
+#include "LightLimitFix.h"
 #include "State.h"
 #include "Utils/D3D.h"
 #include "Utils/Game.h"
@@ -144,6 +145,9 @@ void CapsuleShadows::CollectLights()
 			continue;
 		auto* niLight = bsLight->light.get();
 		if (!niLight || niLight->GetFlags().any(RE::NiAVObject::Flag::kHidden))
+			continue;
+		const auto& llf = globals::features::lightLimitFix;
+		if (llf.loaded && llf.SkipAuxiliaryLight(bsLight, true))
 			continue;
 		const auto& data = niLight->GetLightRuntimeData();
 		const float luminance = (data.diffuse.red + data.diffuse.green + data.diffuse.blue) / 3.0f * data.fade * bsLight->lodDimmer;

@@ -900,13 +900,30 @@ namespace
 					{ "retained", window.retained },
 					{ "valid", window.valid },
 					{ "fixtures", fixtures.size() },
+					{ "shadowMaps", lights.localShadowStatCached },
+					{ "shadowLights", lights.localShadowStatTracked },
+					{ "renderedShadows", lights.localShadowStatRendered },
 					{ "placedLightMatches", lights.placedLightRoles.size() },
 					{ "fixtureShadows", std::ranges::count_if(fixtures, [](const auto& e) { return e.shadowed; }) },
+					{ "ignoredWindowLights", lights.ignoredWindowLights },
+					{ "placedMaps", std::ranges::count_if(lights.placedShadows, [](const auto& s) { return s.light.get() != nullptr; }) },
+					{ "placedShadows", std::ranges::count_if(lights.placedShadows, [](const auto& s) { return s.inUse; }) },
 					{ "active", std::ranges::count_if(fixtures, [](const auto& e) { return e.active; }) },
 					{ "windows", std::ranges::count_if(fixtures, [](const auto& e) { return e.window; }) },
 					{ "bounded", lights.nativeRoomCount },
 					{ "panes", lights.nativePanes.size() }
 				};
+				for (const auto& slot : lights.placedShadows) {
+					if (!slot.light)
+						continue;
+					const auto projection = std::ranges::find(lights.localShadowCasters, slot.light.get(), &LightLimitFix::LocalShadowCaster::light);
+					if (projection == lights.localShadowCasters.end())
+						continue;
+					out["nativeLighting"]["placed"].push_back({ { "ref", slot.ref }, { "base", slot.base }, { "bound", slot.inUse }, { "slice", projection->slice },
+						{ "eligible", projection->lastEligibleFrame }, { "updated", projection->lastRenderedFrame },
+						{ "hidden", projection->hidden }, { "radius", projection->radius },
+						{ "position", json::array({ projection->position.x, projection->position.y, projection->position.z }) } });
+				}
 				if (const auto* sky = RE::Sky::GetSingleton()) {
 					out["nativeLighting"]["fog"] = {
 						{ "near", sky->fogNear }, { "far", sky->fogFar }, { "power", sky->fogPower }

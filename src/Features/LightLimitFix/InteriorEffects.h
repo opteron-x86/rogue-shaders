@@ -4,8 +4,8 @@
 #include <iterator>
 #include <string_view>
 
-// These are separate placed effects, not the light or the fire in a fixture.
-// A texture on its own is not an identifier. Other objects use the same atlases.
+// Match individual effect draws. A texture alone is ambiguous because
+// different objects can share the same atlas.
 namespace LLFInteriorEffects
 {
 	enum Layer : uint8_t
@@ -38,9 +38,17 @@ namespace LLFInteriorEffects
 		return true;
 	}
 
+	inline constexpr std::string_view CandleGlowTexture = "textures/effects/candleglow01.dds";
+
+	constexpr bool CandleGlow(std::string_view texture, std::string_view shape)
+	{
+		return PathEquals(texture, CandleGlowTexture) && PathEquals(shape, "candleglow01");
+	}
+
 	constexpr uint8_t TextureLayers(std::string_view a_path)
 	{
-		if (PathEquals(a_path, "textures/effects/glowsoft01.dds"))
+		if (PathEquals(a_path, "textures/effects/glowsoft01.dds") || PathEquals(a_path, "textures/effects/glowslightflash.dds") ||
+			PathEquals(a_path, CandleGlowTexture))
 			return Glow;
 		if (PathEquals(a_path, "textures/effects/cloudtile.dds"))
 			return LowMist;
@@ -53,6 +61,25 @@ namespace LLFInteriorEffects
 		if (PathEquals(a_path, "textures/effects/cloudtest.dds") || PathEquals(a_path, "textures/effects/dimfog.dds"))
 			return Beam;
 		return None;
+	}
+
+	// The soft disc on stock fires is one named shape inside the fire.
+	// Require the original base, model, texture and geometry together.
+	constexpr bool FireGlow(uint32_t id, std::string_view model, std::string_view shape)
+	{
+		switch (id) {
+		case 0x33DA4:
+		case 0x106112:
+			return PathEquals(model, "effects/fxfirewithembers01.nif") && PathEquals(shape, "glow:0");
+		case 0xCD823:
+			return PathEquals(model, "effects/fxfirewithembers01_lite.nif") && PathEquals(shape, "glow04:0");
+		case 0x33DA9:
+			return PathEquals(model, "effects/fxfirewithembers02.nif") && PathEquals(shape, "glow02:0");
+		case 0x4318B:
+			return PathEquals(model, "effects/fxfirewithemberslogs01.nif") && PathEquals(shape, "glow03:0");
+		default:
+			return false;
+		}
 	}
 
 	// Full Skyrim.esm base IDs. Never discard a mod index by masking to 24 bits.

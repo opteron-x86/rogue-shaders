@@ -48,6 +48,10 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	LTCAreaLightIntensity,
 	LTCAreaLightMaxDistance,
 	EnableNativeEmitters,
+	PreservePlacedLighting,
+	FocusCandlelight,
+	IgnoreCSLightWindows,
+	PlacedLightShadows,
 	NativeEmitterBudget,
 	NativeWindowIntensity,
 	NativeFireIntensity,
@@ -79,9 +83,7 @@ void LightLimitFix::DrawLocalShadowSettings()
 
 	ImGui::Checkbox(T(TKEY("enable_local_shadows"), "(Experimental) Enable Local Light Shadows"), &settings.EnableLocalShadows);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T(TKEY("enable_local_shadows_tooltip"),
-							  "Keeps a cache of the shadow maps the game renders for shadow-casting lights and rotates which lights the game renders each frame.\n"
-							  "More than four lights can cast shadows at once at the same rendering cost as vanilla. Lights with characters inside their radius are refreshed every frame, nearest to the camera first."));
+		ImGui::Text("%s", T(TKEY("enable_local_shadows_tooltip"), "Keep more than four local shadows visible by reusing shadow maps between updates. Lights near characters get priority. Extra maps and filtering cost GPU time and memory."));
 	}
 
 	if (settings.EnableLocalShadows && !localShadowHooksInstalled)
@@ -178,24 +180,39 @@ void LightLimitFix::DrawLTCSettings()
 			ImGui::Text("%s", T(TKEY("native_emitters_tooltip"), "Light windows and fires from their meshes. Match selected placed lights to the sky and nearby candles. This replaces the standard area light catalog."));
 		}
 		if (settings.EnableNativeEmitters) {
-			ImGui::SliderInt(T(TKEY("native_budget"), "Native Light Budget"), &settings.NativeEmitterBudget, 1, NativePolicy::MaxLights, "%d", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat(T(TKEY("native_windows"), "Window Light"), &settings.NativeWindowIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat(T(TKEY("native_fire"), "Fire and Candlelight"), &settings.NativeFireIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat(T(TKEY("native_candles"), "Interior Candlelight"), &settings.NativeCandleIntensity, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			Util::AddTooltip(T(TKEY("native_candles_tip"), "Scale light from interior candle meshes. Reduce the brightness and reach of matching game bulbs. Torches and hearths keep their own settings."));
-			ImGui::SliderFloat(T(TKEY("native_daylight_blend"), "Match Placed Daylight to Sky"), &settings.NativeDaylightBlend, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			Util::AddTooltip(T(TKEY("native_daylight_blend_tip"), "Fade constant skylights with time and weather. Limit excess light around windows that already follow the sky. At zero, keep the original placed daylight."));
-			ImGui::SliderFloat(T(TKEY("native_room_fill"), "Artificial Room Fill"), &settings.NativeRoomFill, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			Util::AddTooltip(T(TKEY("native_room_fill_tip"), "Scale selected fill lights in Dragonsreach and the Blue Palace. At zero, only these extra pools of light disappear."));
+			ImGui::Checkbox(T(TKEY("preserve_placed"), "Preserve Placed Lighting"), &settings.PreservePlacedLighting);
+			Util::AddTooltip(T(TKEY("preserve_placed_tip"), "Use with lighting overhauls such as Lux. Leave room lighting and windows to the plugin. Only add light at verified fire and bowl pairs without a nearby source."));
+			if (settings.PreservePlacedLighting) {
+				ImGui::Checkbox(T(TKEY("ignore_cs_windows"), "Skip CS Light Window Fill"), &settings.IgnoreCSLightWindows);
+				Util::AddTooltip(T(TKEY("ignore_cs_windows_tip"), "Leave window lighting to the interior overhaul. Skip Light Placer lights from CS Light interior window files in the world lighting pass. Other Light Placer files stay active."));
+				ImGui::SliderInt(T(TKEY("placed_shadows"), "Placed Light Shadows"), &settings.PlacedLightShadows, 0, RoomLighting::MaxPlacedShadows, "%d", ImGuiSliderFlags_AlwaysClamp);
+				Util::AddTooltip(T(TKEY("placed_shadows_tip"), "Use spare local shadow maps for existing lights matched to fires, candles and Dwemer lamps. Zero disables these extra shadows. Requires Local Shadows."));
+				ImGui::Checkbox(T(TKEY("focus_candlelight"), "Candlelight Falloff"), &settings.FocusCandlelight);
+				Util::AddTooltip(T(TKEY("focus_candlelight_tip"), "Concentrate light near candles and chandeliers. Keeps their original range and shadow placement. Skips lights already using inverse square falloff."));
+			} else {
+				ImGui::SliderInt(T(TKEY("native_budget"), "Native Light Budget"), &settings.NativeEmitterBudget, 1, NativePolicy::MaxLights, "%d", ImGuiSliderFlags_AlwaysClamp);
+				ImGui::SliderFloat(T(TKEY("native_windows"), "Window Light"), &settings.NativeWindowIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+				ImGui::SliderFloat(T(TKEY("native_daylight_blend"), "Match Placed Daylight to Sky"), &settings.NativeDaylightBlend, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+				Util::AddTooltip(T(TKEY("native_daylight_blend_tip"), "Fade constant skylights with time and weather. Limit excess light around windows that already follow the sky. At zero, keep the original placed daylight."));
+				ImGui::SliderFloat(T(TKEY("native_room_fill"), "Artificial Room Fill"), &settings.NativeRoomFill, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+				Util::AddTooltip(T(TKEY("native_room_fill_tip"), "Scale selected fill lights in Dragonsreach and the Blue Palace. At zero, only these extra pools of light disappear."));
+			}
+			ImGui::SliderFloat(!settings.PreservePlacedLighting ? T(TKEY("native_candles"), "Interior Candlelight") : T(TKEY("placed_candles"), "Small Candlelight"), &settings.NativeCandleIntensity, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+			if (settings.PreservePlacedLighting)
+				Util::AddTooltip(T(TKEY("placed_candles_tip"), "Reduce brightness and reach near small candles. At one this slider leaves both unchanged. Candlelight Falloff applies separately. Excludes chandeliers, hearths, carried lights and inverse-square sources."));
+			else
+				Util::AddTooltip(T(TKEY("native_candles_tip"), "Scale light from interior candle meshes. Reduce the brightness and reach of matching game bulbs. Torches and hearths keep their own settings."));
+			ImGui::SliderFloat(!settings.PreservePlacedLighting ? T(TKEY("native_fire"), "Fire and Candlelight") : T(TKEY("brazier_intensity"), "Brazier Intensity"), &settings.NativeFireIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 			ImGui::Checkbox(T(TKEY("native_fixture_shadows"), "Brazier Shadows"), &settings.EnableNativeFixtureShadows);
 			Util::AddTooltip(T(TKEY("native_fixture_shadows_tip"), "Give the six stair braziers in Dragonsreach local shadows when slots are available. Requires Local Shadows."));
 			ImGui::Checkbox(T(TKEY("hide_interior_glows"), "Hide Interior Glow Orbs"), &settings.HideInteriorGlows);
-			Util::AddTooltip(T(TKEY("hide_interior_glows_tip"), "Hide the white discs placed over candles and lamps. The flame, light and bloom stay visible."));
+			Util::AddTooltip(T(TKEY("hide_interior_glows_tip"), "Hide glow discs on supported candles, lamps and fires. Keep flames, smoke, lighting and bloom."));
 			ImGui::Checkbox(T(TKEY("hide_interior_low_mist"), "Hide Low Interior Mist"), &settings.HideInteriorLowMist);
 			Util::AddTooltip(T(TKEY("hide_interior_low_mist_tip"), "Remove flat mist sheets near the floor. Keep distance fog, smoke, water spray and swirls."));
 			ImGui::Checkbox(T(TKEY("hide_interior_beams"), "Hide Painted Light Beams"), &settings.HideInteriorBeams);
 			Util::AddTooltip(T(TKEY("hide_interior_beams_tip"), "Hide painted fog shafts near windows. Keep drifting dust, daylight and volumetric lighting."));
-			NativeEmitterEditor::Draw(*this);
+			if (!settings.PreservePlacedLighting)
+				NativeEmitterEditor::Draw(*this);
 		}
 	}
 
@@ -239,6 +256,10 @@ void LightLimitFix::DrawDebugSection()
 		const size_t managedCount = placedLightRoles.size();
 		const auto shadowCount = std::ranges::count_if(fixtureLights, [](const auto& f) { return f.inUse; });
 		ImGui::Text("%s", std::vformat(T(TKEY("native_room_lights"), "{} placed lights recognized, {} braziers casting shadows"), std::make_format_args(managedCount, shadowCount)).c_str());
+		if (settings.PreservePlacedLighting) {
+			const auto placedCount = std::ranges::count_if(placedShadows, [](const auto& s) { return s.inUse; });
+			ImGui::Text("%s", std::vformat(T(TKEY("placed_shadow_count"), "{} placed lights using extra shadow maps"), std::make_format_args(placedCount)).c_str());
+		}
 		const size_t paneCount = nativePanes.size();
 		ImGui::Text("%s", std::vformat(T(TKEY("native_panes"), "{} emissive glass surfaces linked to daylight"), std::make_format_args(paneCount)).c_str());
 	}
@@ -523,6 +544,8 @@ void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLig
 			continue;
 
 		auto light = ProcessLight(bsLight, niLight);
+		if (light.lightFlags.any(LightFlags::NativeFixture))
+			continue;
 
 		light.lightFlags.reset(LightFlags::Shadow, LightFlags::ShadowCaster, LightFlags::LocalShadow);
 		light.fade *= bsLight->lodDimmer;
@@ -622,7 +645,7 @@ void LightLimitFix::Prepass()
 	PrepareRoomLighting();
 	UpdateLights();
 	UpdateAreaLights();
-	UpdateFixtureLights();
+	UpdateRoomShadows();
 
 	ID3D11ShaderResourceView* views[3]{};
 	views[0] = lights->srv.get();
@@ -818,6 +841,7 @@ void LightLimitFix::UpdateLights()
 	// Process point lights
 
 	roomNodes.clear();
+	ignoredWindowLights = 0;
 
 	auto addRoom = [&](RE::NiNode* node, LightData& light) {
 		uint8_t roomIndex = 0;
@@ -836,7 +860,13 @@ void LightLimitFix::UpdateLights()
 		if (auto bsLight = e.get()) {
 			if (auto niLight = bsLight->light.get()) {
 				if (IsValidLight(bsLight)) {
+					if (IgnoreWindowLight(bsLight)) {
+						++ignoredWindowLights;
+						return;
+					}
 					auto light = ProcessLight(bsLight, niLight);
+					if (light.lightFlags.any(LightFlags::DepthOnly))
+						return;
 					if (managedInterior && light.lightFlags.none(LightFlags::InverseSquare))
 						ApplyRoomLighting(niLight, LLFCommon::RuntimeLightDataExt::Get(niLight)->lighFormId, light);
 
@@ -891,6 +921,8 @@ void LightLimitFix::UpdateLights()
 					if ((light.color.x + light.color.y + light.color.z) * light.fade > 1e-4 && light.radius > 1e-4) {
 						if (light.lightFlags.any(LightFlags::NativeFixture) && !BindFixtureLight(bsLight, light))
 							return;
+						if (placedScene && bsLight->pointLight && !bsLight->IsShadowLight())
+							BindPlacedShadow(niLight, light);
 						lightsData.push_back(light);
 					}
 				}
@@ -1549,8 +1581,9 @@ void LightLimitFix::UpdateAreaLights()
 		return;
 
 	const float globalIntensity = SanitizeFloat(settings.LTCAreaLightIntensity, 0.0f, 3.0f, 1.0f);
-	const bool switching = nativeMode != settings.EnableNativeEmitters;
+	const bool switching = nativeMode != settings.EnableNativeEmitters || preservePlacedLighting != settings.PreservePlacedLighting;
 	nativeMode = settings.EnableNativeEmitters;
+	preservePlacedLighting = settings.PreservePlacedLighting;
 	const bool noRules = nativeMode ? areaLightCatalog.nativeRules.empty() : areaLightCatalog.rules.empty();
 	const bool inactive = !settings.EnableLTCAreaLights || !HasLTCLuts() || globalIntensity <= 1e-4f || noRules || globals::state->isLoadingMenuOpen;
 	const bool newGame = areaLightResetPending.exchange(false, std::memory_order_acq_rel);
@@ -2248,7 +2281,7 @@ void LightLimitFix::ScheduleLocalShadowCasters()
 			newcomers.push_back(i);
 			continue;
 		}
-		if (!moved && fixtureScene && LLFCommon::RuntimeLightDataExt::Get(caster.niLight)->flags.any(LightFlags::NativeFixture) &&
+		if (!moved && (fixtureScene || placedScene) && LLFCommon::RuntimeLightDataExt::Get(caster.niLight)->flags.any(LightFlags::NativeFixture) &&
 			RoomLighting::ReuseDepth(globals::state->timer - caster.lastRenderedTime, frame - caster.lastRenderedFrame, caster.dynamic, caster.actorSpeed))
 			continue;
 		if (moved) {

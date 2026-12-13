@@ -1647,6 +1647,12 @@ class SceneSettingsCatalogGeneratorTests(unittest.TestCase):
     def test_catalog_satisfies_the_build_time_minimum(self):
         GENERATOR.validate_entries(self.entries, *CMAKE_CATALOG_FLOORS, FEATURE_FLOORS)
 
+    def test_placed_lighting_controls_are_available_to_scene_profiles(self):
+        for key in ("PreservePlacedLighting", "PlacedLightShadows", "IgnoreCSLightWindows", "FocusCandlelight"):
+            with self.subTest(key=key):
+                entry = self.entries_by_id[("LightLimitFix", "", key)]
+                self.assertIn(CONTROLLABLE_FLAG, entry["flags"])
+
     def test_catalog_validation_rejects_a_feature_losing_part_of_its_bindings(self):
         # Lose one known scalar per feature. The totals and aggregate completeness still hold,
         # so only the per-feature floor can catch each missing control.

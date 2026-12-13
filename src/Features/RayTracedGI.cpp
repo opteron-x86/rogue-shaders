@@ -1580,7 +1580,7 @@ uint32_t RayTracedGI::GatherActiveLights(const float4& a_camPosAbs, const Shared
 				if (!bsLight || bsLight->lodDimmer <= 1e-4f)
 					return;
 				auto* niLight = bsLight->light.get();
-				if (!niLight || niLight->GetAppCulled())
+				if (!niLight || niLight->GetAppCulled() || (llf.loaded && llf.SkipAuxiliaryLight(bsLight, false)))
 					return;
 				const auto& rd = niLight->GetLightRuntimeData();
 				const float fade = rd.fade * bsLight->lodDimmer;

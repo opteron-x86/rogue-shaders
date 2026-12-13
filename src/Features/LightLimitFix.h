@@ -242,6 +242,7 @@ public:
 		InverseSquare = (1 << 10),
 		Linear = (1 << 11),
 		NativeFixture = (1 << 12),  // RS-owned render light. Exclude from gameplay luminance.
+		DepthOnly = (1 << 13),      // Projection for an existing source. Never add its color.
 	};
 
 	struct PositionOpt
@@ -476,6 +477,7 @@ public:
 	std::atomic_bool areaLightResetPending{ false };
 	bool nativePlacementDirty = false;
 	bool nativeMode = false;
+	bool preservePlacedLighting = false;
 	bool nativeOverridesLoaded = false;
 	bool nativeOverridesWritable = false;
 	bool nativeOverridesDirty = false;
@@ -486,7 +488,8 @@ public:
 	std::vector<NativeEmitter> nativeEmitters;
 	bool FixtureShadowsEnabled() const;
 	bool BindFixtureLight(RE::BSLight* a_light, LightData& a_data);
-	void UpdateFixtureLights();
+	void UpdateRoomShadows();
+	void UpdateFixtureLights(RE::ShadowSceneNode* a_scene, uint32_t a_budget);
 	void ClearFixtureLights();
 	struct FixtureLight
 	{
@@ -499,11 +502,30 @@ public:
 	};
 	std::array<FixtureLight, RoomLighting::StairFires.size()> fixtureLights{};
 	RE::ShadowSceneNode* fixtureScene = nullptr;  // Identity only. Never dereference after a change.
+	struct PlacedShadow
+	{
+		RE::NiPointer<RE::BSLight> light;
+		RE::FormID ref = 0;
+		RE::FormID base = 0;
+		bool inUse = false;
+	};
+	std::array<PlacedShadow, RoomLighting::MaxPlacedShadows> placedShadows{};
+	bool PlacedShadowsEnabled() const;
+	bool IgnoreWindowLight(RE::BSLight* a_light) const;
+	bool SkipAuxiliaryLight(RE::BSLight* a_light, bool a_skipShadowed) const;
+	void BindPlacedShadow(RE::NiLight* a_light, LightData& a_data);
+	void UpdatePlacedShadows(RE::ShadowSceneNode* a_scene, uint32_t a_budget);
+	void ClearPlacedShadows();
+	RE::ShadowSceneNode* placedScene = nullptr;
+	uint32_t placedShadowScan = 0;
+	uint32_t placedBudget = 0;
+	uint32_t ignoredWindowLights = 0;
 	RE::FormID managedInterior = 0;
 	struct PlacedLightRole
 	{
 		RE::FormID base;
 		RoomLighting::Source source;
+		bool alreadyShadowed = false;
 	};
 	ankerl::unordered_dense::map<RE::FormID, PlacedLightRole> nativePlacedRules;  // Catalog entries for this cell.
 	ankerl::unordered_dense::map<RE::FormID, PlacedLightRole> placedLightRoles;   // Validated lights in the current scan.
@@ -743,7 +765,7 @@ public:
 	 * @param a_light The light to validate.
 	 * @return True if the light is valid for processing.
 	 */
-	static inline bool IsValidLight(RE::BSLight* a_light);
+	static bool IsValidLight(RE::BSLight* a_light);
 	/**
 	 * @brief Checks whether a BSLight is a global (non-portal-strict) light.
 	 * @param a_light The light to check.
@@ -774,6 +796,10 @@ public:
 		float LTCAreaLightIntensity = 1.0f;
 		float LTCAreaLightMaxDistance = 3072.0f;
 		bool EnableNativeEmitters = false;
+		bool PreservePlacedLighting = false;
+		bool FocusCandlelight = false;
+		bool IgnoreCSLightWindows = false;
+		int PlacedLightShadows = 0;
 		int NativeEmitterBudget = 12;
 		float NativeWindowIntensity = 1.0f;
 		float NativeFireIntensity = 1.0f;

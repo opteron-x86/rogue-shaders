@@ -108,7 +108,7 @@ bool LLFArea::ReadOverride(LightLimitFix::NativeOverrides& a_out, const std::str
 
 bool LightLimitFix::SetNativeEmitterOverride(uint32_t a_refID, float a_strength, RE::NiPoint3 a_offset)
 {
-	if (!settings.EnableNativeEmitters || !nativeOverridesWritable || !std::isfinite(a_strength) ||
+	if (!settings.EnableNativeEmitters || settings.PreservePlacedLighting || !nativeOverridesWritable || !std::isfinite(a_strength) ||
 		a_strength < 0.0f || a_strength > 4.0f || !ValidOffset(a_offset) || a_refID >= 0xFF000000u)
 		return false;
 	const auto key = CanonicalKey(Util::FormIdToSpid(a_refID));
@@ -133,7 +133,7 @@ bool LightLimitFix::SetNativeEmitterOverride(uint32_t a_refID, float a_strength,
 
 bool LightLimitFix::ResetNativeEmitterOverride(uint32_t a_refID)
 {
-	if (!settings.EnableNativeEmitters || !nativeOverridesWritable || a_refID >= 0xFF000000u)
+	if (!settings.EnableNativeEmitters || settings.PreservePlacedLighting || !nativeOverridesWritable || a_refID >= 0xFF000000u)
 		return false;
 	const auto key = CanonicalKey(Util::FormIdToSpid(a_refID));
 	if (key.empty() || ResolveKey(key) != a_refID)
@@ -147,7 +147,7 @@ bool LightLimitFix::ResetNativeEmitterOverride(uint32_t a_refID)
 
 bool LightLimitFix::SaveNativeEmitterOverrides()
 {
-	if (!settings.EnableNativeEmitters || !nativeOverridesLoaded || !nativeOverridesWritable)
+	if (!settings.EnableNativeEmitters || settings.PreservePlacedLighting || !nativeOverridesLoaded || !nativeOverridesWritable)
 		return false;
 	json doc{ { "version", 1 }, { "overrides", json::object() } };
 	for (const auto& [key, value] : nativeUserOverrides) {
@@ -169,7 +169,7 @@ bool LightLimitFix::SaveNativeEmitterOverrides()
 
 void LightLimitFix::PrepareNativeCatalog(RE::FormID a_cellID, bool a_interior)
 {
-	if (!nativeOverridesLoaded) {
+	if (!preservePlacedLighting && !nativeOverridesLoaded) {
 		nativeOverridesWritable = ReadUserOverrides(nativeUserOverrides);
 		nativeOverridesLoaded = true;
 		if (!nativeOverridesWritable)
@@ -182,11 +182,15 @@ void LightLimitFix::PrepareNativeCatalog(RE::FormID a_cellID, bool a_interior)
 				nativeResolvedOverrides.insert_or_assign(id, value);
 		}
 	};
-	resolve(areaLightCatalog.nativeOverrides);
-	resolve(nativeUserOverrides);
+	// The Native editor is hidden in the Lux mode. Its saved offsets and
+	// mutes must not change which placed lights are matched to a fixture.
+	if (!preservePlacedLighting) {
+		resolve(areaLightCatalog.nativeOverrides);
+		resolve(nativeUserOverrides);
+	}
 
 	nativePlacedRules.clear();
-	if (a_interior && a_cellID) {
+	if (a_interior && a_cellID && !preservePlacedLighting) {
 		for (const auto& rule : areaLightCatalog.placedRules) {
 			if (ResolveKey(rule.cell) != a_cellID)
 				continue;
@@ -206,6 +210,8 @@ void LightLimitFix::PrepareNativeCatalog(RE::FormID a_cellID, bool a_interior)
 	const auto& rules = areaLightCatalog.nativeRules;
 	for (uint32_t i = 0; i < rules.size(); ++i) {
 		const auto& rule = rules[i];
+		if (preservePlacedLighting && rule.group != "fire" && rule.group != "candle" && rule.group != "dwemer")
+			continue;
 		if ((rule.scope == NativePolicy::Scope::Interior && !a_interior) ||
 			(rule.scope == NativePolicy::Scope::Exterior && a_interior))
 			continue;
@@ -447,7 +453,7 @@ namespace
 		return true;
 	}
 
-	bool IsLoadedBowl(uint8_t a_slot, RE::TESObjectREFR& a_fire)
+	bool IsLoadedBowl(uint8_t a_slot, RE::TESObjectREFR& a_fire, bool a_allowMovedPair)
 	{
 		auto* bowl = RE::TESForm::LookupByID<RE::TESObjectREFR>(RoomLighting::StairBowls[a_slot]);
 		if (!bowl || bowl->GetParentCell() != a_fire.GetParentCell() || bowl->IsDisabled() || bowl->IsDeleted())
@@ -455,7 +461,10 @@ namespace
 		const auto* base = bowl->GetBaseObject();
 		const auto* root = bowl->Get3D();
 		if (!base || base->GetFormID() != 0x8278C || !root || root->GetFlags().any(RE::NiAVObject::Flag::kHidden) ||
-			!IsOfficial(*bowl) || !IsOfficial(*base))
+			(!a_allowMovedPair && !IsOfficial(*bowl)) || !IsOfficial(*base))
+			return false;
+		if (a_allowMovedPair && (bowl->extraList.HasType(RE::ExtraDataType::kEnableStateParent) ||
+									a_fire.extraList.HasType(RE::ExtraDataType::kEnableStateParent)))
 			return false;
 		const auto delta = a_fire.GetPosition() - bowl->GetPosition();
 		return delta.x * delta.x + delta.y * delta.y < 16.f * 16.f && delta.z > 4.f && delta.z < 48.f;
@@ -470,6 +479,8 @@ namespace
 		RE::FormID baseID;
 		RoomLighting::Source source;
 		bool needsFixture;
+		bool omniShadow = false;
+		std::string_view steadyGroup{};
 	};
 
 	// Prefer placed lights to the frustum-dependent active light list. A camera turn must not
@@ -484,6 +495,21 @@ namespace
 			a_ref.GetFormID(), a_light.GetFormID(), RoomLighting::Source::Unmanaged, false });
 		if (a_ref.IsDynamicForm() || a_ref.extraList.HasType(RE::ExtraDataType::kEnableStateParent))
 			return;
+		if (a_llf.preservePlacedLighting) {
+			using Flags = RE::TES_LIGHT_FLAGS;
+			// Lux also uses region emittance to switch candles on at night.
+			// The original bulb still owns that curve and its visibility.
+			bulb.omniShadow = a_light.data.flags.any(Flags::kOmniShadow);
+			if (a_light.data.flags.none(Flags::kFlicker, Flags::kFlickerSlow)) {
+				bulb.steadyGroup = RoomLighting::SteadyFixtureGroup(bulb.baseID);
+				if (bulb.steadyGroup.empty() || !IsOfficial(a_light))
+					return;
+			}
+			if (a_light.data.flags.none(Flags::kSpotlight, Flags::kSpotShadow, Flags::kHemiShadow) &&
+				std::isfinite(pos.SqrLength()) && bulb.radius >= 64.f && bulb.radius <= 1024.f)
+				bulb.source = RoomLighting::Source::Practical;
+			return;
+		}
 		if (const auto rule = a_llf.nativePlacedRules.find(bulb.refID); rule != a_llf.nativePlacedRules.end()) {
 			// A changed base or a later overhaul invalidates the match. Allow
 			// new plugin-owned lights only when explicitly named by the catalog.
@@ -512,6 +538,39 @@ namespace
 		for (const auto& bulb : a_bulbs) {
 			if (bulb.source == RoomLighting::Source::Unmanaged)
 				continue;
+			if (bulb.source == RoomLighting::Source::Practical) {
+				// Choose the closest live fixture. A nearby table candle must
+				// never turn a closer hearth into a dimmed candle source.
+				const NativeEmitter* nearest = nullptr;
+				float best = std::numeric_limits<float>::max();
+				for (const auto& e : a_llf.nativeEmitters) {
+					if (e.merged || e.window || e.strength <= 0.f)
+						continue;
+					const auto d2 = bulb.center.GetSquaredDistance(e.center);
+					if (!(d2 < best))
+						continue;
+					const auto& rule = a_llf.areaLightCatalog.nativeRules[e.ruleIndex];
+					const float dz = bulb.center.z - e.center.z;
+					const bool aboveFire = (rule.id == "brazier_flame" || rule.id == "low_brazier_flame") &&
+					                       RoomLighting::AboveFire(bulb.room, e.room.id, d2, dz);
+					if (!bulb.steadyGroup.empty() && (rule.group != bulb.steadyGroup || (rule.group == "fire" && !aboveFire)))
+						continue;
+					if (aboveFire || RoomLighting::MatchesFixture(bulb.room, e.room.id, d2, dz) ||
+						(bulb.omniShadow && rule.group == "candle" && rule.halfWidth > 20.f &&
+							RoomLighting::BelowChandelier(bulb.room, e.room.id, d2, dz))) {
+						best = d2;
+						nearest = &e;
+					}
+				}
+				if (nearest) {
+					const auto& rule = a_llf.areaLightCatalog.nativeRules[nearest->ruleIndex];
+					auto source = RoomLighting::Source::Practical;
+					if (rule.group == "candle")
+						source = rule.halfWidth <= 20.f ? RoomLighting::Source::PracticalCandle : RoomLighting::Source::Chandelier;
+					a_llf.placedLightRoles.emplace(bulb.refID, LightLimitFix::PlacedLightRole{ bulb.baseID, source, bulb.omniShadow });
+				}
+				continue;
+			}
 			if (bulb.needsFixture) {
 				const bool window = bulb.source == RoomLighting::Source::Window;
 				const float reach = window ? 256.f : 152.f;
@@ -587,16 +646,30 @@ bool LightLimitFix::HideInteriorEffect(const RE::BSRenderPass& a_pass) const
 	// Check the current owner on each matching draw. Neither the scene pointer
 	// nor the reference survives a room rebuild or save load.
 	const auto* tes = RE::TES::GetSingleton();
+	if (!tes || !tes->interiorCell)
+		return false;
+	// The stock candle add-on batches its glow separately from the wick.
+	// A shared particle system has no single placing reference.
+	const auto* geometry = a_pass.geometry;
+	if (layer == LLFInteriorEffects::Glow && geometry->GetType().get() == RE::BSGeometry::Type::kParticles)
+		return !geometry->name.empty() && LLFInteriorEffects::CandleGlow(material->sourceTexturePath, geometry->name.c_str());
 	auto* ref = a_pass.geometry->GetUserData();
-	if (!tes || !tes->interiorCell || !ref || ref->GetParentCell() != tes->interiorCell)
+	if (!ref || ref->GetParentCell() != tes->interiorCell)
 		return false;
 	auto* base = ref->GetBaseObject();
-	const auto type = layer == LLFInteriorEffects::Glow ? RE::FormType::Static : RE::FormType::MovableStatic;
+	const bool fire = layer == LLFInteriorEffects::Glow &&
+	                  LLFInteriorEffects::PathEquals(material->sourceTexturePath, "textures/effects/glowslightflash.dds");
+	const auto type = layer == LLFInteriorEffects::Glow && !fire ? RE::FormType::Static : RE::FormType::MovableStatic;
 	if (!base || base->GetFormType() != type || ref->IsDynamicForm())
 		return false;
 	const auto* model = base->As<RE::TESModel>();
 	const auto* path = model ? model->GetModel() : nullptr;
-	return path && LLFInteriorEffects::IsStockEffect(layer, base->GetFormID(), path) && IsOfficial(*base) && IsOfficial(*ref);
+	if (!path || !IsOfficial(*base))
+		return false;
+	if (fire)
+		return !a_pass.geometry->name.empty() && LLFInteriorEffects::FireGlow(base->GetFormID(), path, a_pass.geometry->name.c_str()) &&
+		       (preservePlacedLighting || IsOfficial(*ref));
+	return LLFInteriorEffects::IsStockEffect(layer, base->GetFormID(), path) && IsOfficial(*ref);
 }
 
 bool LightLimitFix::TagNativePanes(RE::TESObjectREFR& a_ref, RE::NiAVObject& a_root)
@@ -668,7 +741,7 @@ void LightLimitFix::ScanNativeEmitters(RE::TES& a_tes, RE::PlayerCharacter& a_pl
 		PrepareNativeCatalog(cell ? cell->GetFormID() : 0, a_interior);
 
 	ankerl::unordered_dense::map<RE::FormID, float> previousFade;
-	if (!changedCell) {
+	if (!changedCell && !preservePlacedLighting) {
 		for (const auto& e : nativeEmitters) {
 			if (e.active)
 				previousFade.emplace(e.refID, e.fade);
@@ -681,11 +754,19 @@ void LightLimitFix::ScanNativeEmitters(RE::TES& a_tes, RE::PlayerCharacter& a_pl
 		nativeSummaryCell = 0;
 		nativeSummaryDeadline = 0.0f;
 	}
+	if (preservePlacedLighting && !a_interior) {
+		nativeRoomCount = nativeMergedCount = nativeBulbCount = 0;
+		areaLightLastScanPos = a_player.GetPosition();
+		areaLightLastCell = cell;
+		areaLightScanFrame = globals::state->frameCount;
+		areaLightCatalogDirty = false;
+		return;
+	}
 	const auto& rules = areaLightCatalog.nativeRules;
 	const auto rooms = a_interior ? GetRooms(nativeScanStats) : std::vector<RoomBox>{};
-	const bool unmarked = a_interior && !nativeScanStats.roomNodes;
+	const bool unmarked = a_interior && !nativeScanStats.roomNodes && !preservePlacedLighting;
 	const auto* manager = SceneSettingsManager::GetSingleton();
-	const auto roomID = a_interior && cell && manager && !manager->GetRoomProfileName(cell->GetFormID()).empty() &&
+	const auto roomID = !preservePlacedLighting && a_interior && cell && manager && !manager->GetRoomProfileName(cell->GetFormID()).empty() &&
 	                            IsStockLightingCell(*cell) ?
 	                        cell->GetFormID() :
 	                        0u;
@@ -744,9 +825,11 @@ void LightLimitFix::ScanNativeEmitters(RE::TES& a_tes, RE::PlayerCharacter& a_pl
 		e.refID = refID;
 		e.ruleIndex = static_cast<uint32_t>(index);
 		e.ruleId = rule.id;
-		if (roomID) {
-			const auto slot = RoomLighting::StairSlot(roomID, refID, base->GetFormID());
-			if (slot != RoomLighting::NoFixture && IsOfficial(*ref) && IsOfficial(*base) && IsLoadedBowl(slot, *ref))
+		// Overhauls can move the original pair as a unit. Validate its live
+		// identity and alignment independently of ownership of the cell.
+		if (roomID || (preservePlacedLighting && a_interior && cell)) {
+			const auto slot = RoomLighting::StairSlot(cell->GetFormID(), refID, base->GetFormID());
+			if (slot != RoomLighting::NoFixture && (preservePlacedLighting || IsOfficial(*ref)) && IsOfficial(*base) && IsLoadedBowl(slot, *ref, preservePlacedLighting))
 				e.fixtureSlot = slot;
 		}
 		e.window = rule.timeMode == AreaLightTimeMode::InteriorWindow || rule.group == "window";
@@ -766,7 +849,7 @@ void LightLimitFix::ScanNativeEmitters(RE::TES& a_tes, RE::PlayerCharacter& a_pl
 		if (!std::isfinite(e.center.SqrLength()))
 			return next;
 		if (a_interior) {
-			if (rule.timeMode == AreaLightTimeMode::InteriorWindow && e.strength > 0.0f)
+			if (!preservePlacedLighting && rule.timeMode == AreaLightTimeMode::InteriorWindow && e.strength > 0.0f)
 				e.pane = TagNativePanes(*ref, *root);
 			e.room = FindRoom(rooms, GetParentRoomNode(root), e.center);
 			// Cells without room markers cannot provide a reliable wall boundary.
@@ -802,6 +885,30 @@ void LightLimitFix::UpdateNativeAreaLights(bool a_interior, float a_scanDistance
 	trackedAreaLights.clear();
 	AreaLightCB cb{};
 	cb.LTCAreaLightIntensity = a_globalIntensity;
+	if (preservePlacedLighting) {
+		// Never stack an area fill on an authored room, even for a cold
+		// shadow cache. Only a live fire and bowl pair contributes color.
+		uint32_t fires = 0;
+		for (auto& e : nativeEmitters) {
+			e.shadowed = e.fixtureSlot != RoomLighting::NoFixture && fixtureLights[e.fixtureSlot].inUse;
+			e.active = e.shadowed;
+			fires += e.shadowed;
+		}
+		nativePaneDelta = nativeWeatherDelta = {};
+		UploadAreaLights(cb, {});
+		if (a_interior && areaLightLastCell) {
+			if (nativeSummaryCell != areaLightLastCell->GetFormID()) {
+				nativeSummaryCell = areaLightLastCell->GetFormID();
+				nativeSummaryDeadline = globals::state->timer + 2.0f;
+			} else if (nativeSummaryDeadline > 0.0f && globals::state->timer >= nativeSummaryDeadline) {
+				nativeSummaryDeadline = 0.0f;
+				const auto used = std::ranges::count_if(placedShadows, [](const auto& s) { return s.inUse; });
+				logger::info("[LLF] Placed lighting 0x{:08X}: {} shadowed braziers, {} shadowed of {} matched lights, {} skipped window lights, {} cached shadows",
+					nativeSummaryCell, fires, used, placedLightRoles.size(), ignoredWindowLights, localShadowStatCached);
+			}
+		}
+		return;
+	}
 	if (nativeEmitters.empty()) {
 		UploadAreaLights(cb, {});
 		return;
