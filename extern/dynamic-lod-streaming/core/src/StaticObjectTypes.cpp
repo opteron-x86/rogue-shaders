@@ -643,7 +643,7 @@ bool IsLandmarkStaticModel(
 
     // Any large visible structure, peak, mountain, castle, bridge, or keep (>= 650u world radius)
     // is always protected from Adaptive LOD culling/tier compression.
-    if (std::isfinite(maxWorldBoundRadius) && maxWorldBoundRadius >= 650.0f)
+    if (IsLandmarkRadius(maxWorldBoundRadius))
     {
         return true;
     }

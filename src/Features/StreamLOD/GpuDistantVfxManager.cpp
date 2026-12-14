@@ -1,4 +1,5 @@
 #include "GpuDistantVfxManager.h"
+#include "SeasonalModels.h"
 #include "ShaderPrograms.h"
 
 #include <DirectXTex.h>
@@ -374,23 +375,7 @@ bool GpuDistantVfxManager::BeginWorldspace(
 	const std::string_view effectiveSeasonWs = !seasonWorldspaceEdid.empty()
 		? seasonWorldspaceEdid
 		: std::string_view(ws->editorId);
-	const bool applySeasons = seasonCatalog && activeSeason != Season::Default && seasonCatalog->RuleCount() > 0u;
-	std::unordered_map<FormId, std::uint32_t> modelByFormId;
-	std::unordered_map<std::string, std::uint32_t> modelByEdid;
-	if (applySeasons) {
-		modelByFormId.reserve(worldIndex.models.size());
-		modelByEdid.reserve(worldIndex.models.size());
-		for (std::uint32_t mi = 0u; mi < static_cast<std::uint32_t>(worldIndex.models.size()); ++mi) {
-			const auto& bm = worldIndex.models[mi];
-			modelByFormId.emplace(bm.baseFormId, mi);
-			if (!bm.editorId.empty()) {
-				std::string lo = bm.editorId;
-				std::transform(lo.begin(), lo.end(), lo.begin(),
-					[](unsigned char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c); });
-				modelByEdid.emplace(std::move(lo), mi);
-			}
-		}
-	}
+	SeasonalModels seasonalModels(worldIndex.models, seasonCatalog, activeSeason, effectiveSeasonWs);
 
 	// Group active VFX placements by unique modelPath so each VFX model owns a contiguous instance range.
 	struct PendingPlacement
@@ -421,6 +406,7 @@ bool GpuDistantVfxManager::BeginWorldspace(
 		       lo.find("giantflame") != std::string::npos;
 	};
 
+	std::vector<std::optional<bool>> hybridFire(worldIndex.models.size());
 	auto considerPlacement = [&](const WorldPlacement& rawPl, bool fromStaticPool) {
 		WorldPlacement pl = rawPl;
 		if ((pl.flags & static_cast<std::uint16_t>(PlacementFlags::Deleted)) != 0u) return;
@@ -431,26 +417,10 @@ bool GpuDistantVfxManager::BeginWorldspace(
 				return;
 			}
 		}
-		if (applySeasons && pl.modelIndex < worldIndex.models.size()) {
-			const IndexedBaseModel& bm0 = worldIndex.models[pl.modelIndex];
-			if (const auto sw = seasonCatalog->ResolveFormSwap(activeSeason, bm0.baseFormId, bm0.editorId, effectiveSeasonWs)) {
-				if (sw->remove) {
-					return;
-				}
-				if (sw->targetFormId != kInvalidFormId) {
-					if (auto it = modelByFormId.find(sw->targetFormId); it != modelByFormId.end()) {
-						pl.modelIndex = it->second;
-					}
-				} else if (!sw->targetEditorId.empty()) {
-					std::string lo = sw->targetEditorId;
-					std::transform(lo.begin(), lo.end(), lo.begin(),
-						[](unsigned char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c); });
-					if (auto it = modelByEdid.find(lo); it != modelByEdid.end()) {
-						pl.modelIndex = it->second;
-					}
-				}
-			}
-		}
+		const auto target = seasonalModels.Resolve(pl.modelIndex);
+		if (!target)
+			return;
+		pl.modelIndex = *target;
 		if ((pl.flags & static_cast<std::uint16_t>(PlacementFlags::Deleted)) != 0u) return;
 		const bool initDisabled = (pl.flags & static_cast<std::uint16_t>(PlacementFlags::InitiallyDisabled)) != 0u;
 		const bool isPersistent = (pl.flags & static_cast<std::uint16_t>(PlacementFlags::Persistent)) != 0u;
@@ -459,7 +429,13 @@ bool GpuDistantVfxManager::BeginWorldspace(
 
 		const IndexedBaseModel& bm = worldIndex.models[pl.modelIndex];
 		if (bm.modelPath.empty()) return;
-		if (fromStaticPool && !isHybridFireVfxPath(bm.modelPath)) return;
+		if (fromStaticPool) {
+			auto& fire = hybridFire[pl.modelIndex];
+			if (!fire.has_value())
+				fire = isHybridFireVfxPath(bm.modelPath);
+			if (!*fire)
+				return;
+		}
 
 		ResolvedRule r{};
 		if (ruleCatalog && !ruleCatalog->Empty()) {

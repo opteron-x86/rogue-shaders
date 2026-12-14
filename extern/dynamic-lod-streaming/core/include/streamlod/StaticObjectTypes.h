@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -74,6 +75,12 @@ std::uint32_t ApplyTextureSetOverrides(
 
 // Returns true when `modelPath` is already a pre-authored LOD mesh (e.g. `*lod.nif`, `*_lod.nif`, `*_lod_0.nif`).
 [[nodiscard]] bool IsPreAuthoredLodMeshPath(std::string_view modelPath) noexcept;
+
+// Placement scale can make an otherwise ordinary model a landmark.
+[[nodiscard]] inline bool IsLandmarkRadius(float worldRadius) noexcept
+{
+    return std::isfinite(worldRadius) && worldRadius >= 650.0f;
+}
 
 // Determines whether a static model is a major visible landmark or skyline structure
 // (Dragonsreach, Blue Palace, High Hrothgar, castles, keeps, towers, temples, statues, bridges,

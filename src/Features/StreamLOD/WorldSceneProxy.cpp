@@ -338,6 +338,21 @@ namespace streamlod::adapter
 		std::vector<TaggedItem> tagged;
 		tagged.reserve(std::min<std::size_t>(ws.staticPlacements.size() / 2u + treeInstances.size() / 4u, 65536u));
 
+		// A model's path, bounds and surface properties are invariant for
+		// this activation. Its world radius and transform vary per placement.
+		struct ModelInfo
+		{
+			Vec3 center{};
+			float radius = -1.0f;
+			bool landmark = false;
+			bool materialReady = false;
+			float albedo[3]{ 0.22f, 0.21f, 0.20f };
+			float emissive = 0.0f;
+			bool canopyReady = false;
+			float canopy[3]{ 0.10f, 0.16f, 0.07f };
+		};
+		std::vector<ModelInfo> models(worldIndex.models.size());
+
 		// 1. Index coarse static architecture, cliffs, mountains, and landmarks.
 		std::uint32_t staticCount = 0u;
 		for (const WorldPlacement& pl : ws.staticPlacements) {
@@ -360,20 +375,21 @@ namespace streamlod::adapter
 				continue;
 			}
 
-			const StaticModelExtra* extra = worldIndex.FindStaticExtra(pl.modelIndex);
-
-			const float scale = std::max(pl.scale, 0.05f);
-			const Vec3 localCenter = bm.localBounds.Center();
-			const Vec3 localExt = bm.localBounds.Extents();
-			const float localRadius = Length(localExt);
-			const float worldRadius = localRadius * scale;
-			const bool isLandmark = extra ? IsLandmarkStaticModel(bm.modelPath, *extra, worldRadius, false) : (worldRadius >= 650.0f);
-
-			if (worldRadius < kMinStaticProxyRadius && !isLandmark) {
-				continue;
+			auto& model = models[pl.modelIndex];
+			if (model.radius < 0.0f) {
+				model.center = bm.localBounds.Center();
+				model.radius = Length(bm.localBounds.Extents());
+				if (const auto* extra = worldIndex.FindStaticExtra(pl.modelIndex))
+					model.landmark = IsLandmarkStaticModel(bm.modelPath, *extra, 0.0f, false);
 			}
 
-			const Vec3 rotOffset = RotateEulerXYZ(localCenter * scale, pl.rotation);
+			const float scale = std::max(pl.scale, 0.05f);
+			const float worldRadius = model.radius * scale;
+			const bool isLandmark = model.landmark || IsLandmarkRadius(worldRadius);
+			if (worldRadius < kMinStaticProxyRadius && !isLandmark)
+				continue;
+
+			const Vec3 rotOffset = RotateEulerXYZ(model.center * scale, pl.rotation);
 			const Vec3 worldCenter = pl.position + rotOffset;
 
 			IndexedProxyItem item{};
@@ -382,13 +398,15 @@ namespace streamlod::adapter
 			item.centerZ = worldCenter.z;
 			// Tighten proxy sphere slightly vs. full corner-diagonal AABB so empty corners don't over-occlude GI.
 			item.radius = std::clamp(worldRadius * 0.78f, 96.0f, 32768.0f);
-			float albedo[3]{ 0.22f, 0.21f, 0.20f };
-			float emissive = 0.0f;
-			EstimateStaticAlbedoEmissive(bm.modelPath, extra ? extra->isDirectionalSnow : false, albedo, emissive);
-			item.albedoR = albedo[0];
-			item.albedoG = albedo[1];
-			item.albedoB = albedo[2];
-			item.emissive = emissive;
+			if (!model.materialReady) {
+				const auto* extra = worldIndex.FindStaticExtra(pl.modelIndex);
+				EstimateStaticAlbedoEmissive(bm.modelPath, extra && extra->isDirectionalSnow, model.albedo, model.emissive);
+				model.materialReady = true;
+			}
+			item.albedoR = model.albedo[0];
+			item.albedoG = model.albedo[1];
+			item.albedoB = model.albedo[2];
+			item.emissive = model.emissive;
 			item.modelIndex = pl.modelIndex;
 			item.kind = 0u;
 			item.isLandmark = isLandmark ? 1u : 0u;
@@ -431,9 +449,15 @@ namespace streamlod::adapter
 			const std::int32_t cy = static_cast<std::int32_t>(std::floor(crownPos.y * kInvTreeClusterCellSize));
 			const std::uint64_t key = PackTileKey(cx, cy);
 
-			float albedo[3]{ 0.10f, 0.16f, 0.07f };
-			if (inst.modelIndex < worldIndex.models.size()) {
-				EstimateTreeCanopyAlbedo(worldIndex.models[inst.modelIndex].modelPath, albedo);
+			constexpr float fallback[3]{ 0.10f, 0.16f, 0.07f };
+			const float* albedo = fallback;
+			if (inst.modelIndex < models.size()) {
+				auto& model = models[inst.modelIndex];
+				if (!model.canopyReady) {
+					EstimateTreeCanopyAlbedo(worldIndex.models[inst.modelIndex].modelPath, model.canopy);
+					model.canopyReady = true;
+				}
+				albedo = model.canopy;
 			}
 			const float w = treeRad * treeRad;
 

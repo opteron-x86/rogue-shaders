@@ -2,6 +2,7 @@
 #	include "FrameTrace.h"
 #endif
 #include "GpuStaticObjectManager.h"
+#include "SeasonalModels.h"
 #include "ShaderPrograms.h"
 
 #include <algorithm>
@@ -1888,7 +1889,6 @@ namespace streamlod::adapter
 		// Optional M6 Seasons of Skyrim static form/EDID swap lookup table + Winter dynamic snow.
 		const std::string_view effectiveSeasonWs =
 			!seasonWorldspaceEdid.empty() ? seasonWorldspaceEdid : std::string_view(ws->editorId);
-		const bool applySeasons = seasonCatalog && activeSeason != Season::Default && seasonCatalog->RuleCount() > 0u;
 		const bool applyWinterDynamicSnow =
 			activeSeason == Season::Winter &&
 			seasonCatalog &&
@@ -1897,30 +1897,20 @@ namespace streamlod::adapter
 		std::uint32_t seasonSwappedStatics = 0u;
 		std::uint32_t seasonRemovedStatics = 0u;
 		std::uint32_t winterDynamicSnowStatics = 0u;
-		std::unordered_map<FormId, std::uint32_t> modelByFormId;
-		std::unordered_map<std::string, std::uint32_t> modelByEdid;
-		if (applySeasons) {
-			modelByFormId.reserve(worldIndex.models.size());
-			modelByEdid.reserve(worldIndex.models.size());
-			for (std::uint32_t mi = 0u; mi < static_cast<std::uint32_t>(worldIndex.models.size()); ++mi) {
-				const auto& bm = worldIndex.models[mi];
-				modelByFormId.emplace(bm.baseFormId, mi);
-				if (!bm.editorId.empty()) {
-					std::string lo = bm.editorId;
-					std::transform(lo.begin(), lo.end(), lo.begin(),
-						[](unsigned char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c); });
-					modelByEdid.emplace(std::move(lo), mi);
-				}
-			}
-		}
+		SeasonalModels seasonalModels(worldIndex.models, seasonCatalog, activeSeason, effectiveSeasonWs);
 
-		auto isWinterSnowExcludedMesh = [](std::string_view modelPath) {
+		std::vector<std::optional<bool>> winterExcluded(applyWinterDynamicSnow ? worldIndex.models.size() : 0);
+		auto isWinterSnowExcludedMesh = [&](std::uint32_t index) {
+			auto& cached = winterExcluded[index];
+			if (cached.has_value())
+				return *cached;
+			const auto& modelPath = worldIndex.models[index].modelPath;
 			std::string lo(modelPath.size(), '\0');
 			for (std::size_t i = 0u; i < modelPath.size(); ++i) {
 				const char c = modelPath[i];
 				lo[i] = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
 			}
-			return lo.find("campfire") != std::string::npos ||
+			cached = lo.find("campfire") != std::string::npos ||
 			       lo.find("woodfires") != std::string::npos ||
 			       lo.find("burning") != std::string::npos ||
 			       lo.find("fire") != std::string::npos ||
@@ -1932,6 +1922,7 @@ namespace streamlod::adapter
 			       lo.find("snow") != std::string::npos ||
 			       lo.find("banner") != std::string::npos ||
 			       lo.find("sign") != std::string::npos;
+			return *cached;
 		};
 
 		std::vector<GpuStaticInstanceData> instances;
@@ -1952,35 +1943,15 @@ namespace streamlod::adapter
 					continue;
 				}
 			}
-			bool seasonalSwapped = false;
-			if (applySeasons && pl.modelIndex < worldIndex.models.size()) {
-				const IndexedBaseModel& bm = worldIndex.models[pl.modelIndex];
-				if (const auto sw = seasonCatalog->ResolveFormSwap(activeSeason, bm.baseFormId, bm.editorId, effectiveSeasonWs)) {
-					if (sw->remove) {
-						++seasonRemovedStatics;
-						continue;
-					}
-					if (sw->targetFormId != kInvalidFormId) {
-						if (auto it = modelByFormId.find(sw->targetFormId); it != modelByFormId.end()) {
-							if (it->second != pl.modelIndex) {
-								pl.modelIndex = it->second;
-								seasonalSwapped = true;
-								++seasonSwappedStatics;
-							}
-						}
-					} else if (!sw->targetEditorId.empty()) {
-						std::string lo = sw->targetEditorId;
-						std::transform(lo.begin(), lo.end(), lo.begin(),
-							[](unsigned char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c); });
-						if (auto it = modelByEdid.find(lo); it != modelByEdid.end()) {
-							if (it->second != pl.modelIndex) {
-								pl.modelIndex = it->second;
-								seasonalSwapped = true;
-								++seasonSwappedStatics;
-							}
-						}
-					}
-				}
+			const auto target = seasonalModels.Resolve(pl.modelIndex);
+			if (!target) {
+				++seasonRemovedStatics;
+				continue;
+			}
+			const bool seasonalSwapped = *target != pl.modelIndex;
+			if (seasonalSwapped) {
+				pl.modelIndex = *target;
+				++seasonSwappedStatics;
 			}
 			if ((pl.flags & static_cast<std::uint16_t>(PlacementFlags::Deleted)) != 0u) {
 				continue;
@@ -2020,7 +1991,7 @@ namespace streamlod::adapter
 			}
 			if (applyWinterDynamicSnow && !seasonalSwapped &&
 				(instFlags & static_cast<std::uint32_t>(InstanceFlags::DirectionalSnow)) == 0u &&
-				!isDoor && !isWinterSnowExcludedMesh(model.modelPath)) {
+				!isDoor && !isWinterSnowExcludedMesh(pl.modelIndex)) {
 				instFlags |= InstanceFlags::DirectionalSnow;
 				++winterDynamicSnowStatics;
 			}

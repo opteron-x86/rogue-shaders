@@ -1,4 +1,5 @@
 #include "StreamLOD.h"
+#include "StreamLOD/SeasonalModels.h"
 #include "FrameTrace.h"
 #include "StreamLOD/ShaderPrograms.h"
 
@@ -3765,24 +3766,8 @@ void StreamLOD::ActivateWorldspace(
 			bundle->index.models);
 	}
 
-	// Optional M6 Seasons of Skyrim swap lookup tables for M1 trees.
-	const bool applySeasons = settings.EnableSeasonsOfSkyrim &&
-	                          activeSeason_ != streamlod::Season::Default &&
-	                          bundle->seasonCatalog &&
-	                          bundle->seasonCatalog->RuleCount() > 0u;
-	std::unordered_map<streamlod::FormId, uint32_t> treeModelByForm;
-	std::unordered_map<std::string, uint32_t> treeModelByEdid;
-	if (applySeasons) {
-		treeModelByForm.reserve(bundle->index.models.size());
-		treeModelByEdid.reserve(bundle->index.models.size());
-		for (uint32_t mi = 0u; mi < static_cast<uint32_t>(bundle->index.models.size()); ++mi) {
-			const auto& bm = bundle->index.models[mi];
-			treeModelByForm.emplace(bm.baseFormId, mi);
-			if (!bm.editorId.empty()) {
-				treeModelByEdid.emplace(ToLowerAsciiStr(bm.editorId), mi);
-			}
-		}
-	}
+	streamlod::adapter::SeasonalModels treeModels(bundle->index.models,
+		settings.EnableSeasonsOfSkyrim ? bundle->seasonCatalog.get() : nullptr, activeSeason_, activeLandWorldspaceEdid_);
 
 	timings.Mark("World.Setup");
 	// 1. Milestone 1a / 1b — Trees (Impostors + Near-Ring 3D Meshes)
@@ -3808,29 +3793,14 @@ void StreamLOD::ActivateWorldspace(
 					continue;
 				}
 			}
-			if (applySeasons && pl.modelIndex < bundle->index.models.size()) {
-				const auto& bm = bundle->index.models[pl.modelIndex];
-				if (const auto sw = bundle->seasonCatalog->ResolveFormSwap(activeSeason_, bm.baseFormId, bm.editorId, activeLandWorldspaceEdid_)) {
-					if (sw->remove) {
-						++seasonTreeRemoved;
-						continue;
-					}
-					if (sw->targetFormId != streamlod::kInvalidFormId) {
-						if (auto it = treeModelByForm.find(sw->targetFormId); it != treeModelByForm.end()) {
-							if (it->second != pl.modelIndex) {
-								pl.modelIndex = it->second;
-								++seasonTreeSwapped;
-							}
-						}
-					} else if (!sw->targetEditorId.empty()) {
-						if (auto it = treeModelByEdid.find(ToLowerAsciiStr(sw->targetEditorId)); it != treeModelByEdid.end()) {
-							if (it->second != pl.modelIndex) {
-								pl.modelIndex = it->second;
-								++seasonTreeSwapped;
-							}
-						}
-					}
-				}
+			const auto target = treeModels.Resolve(pl.modelIndex);
+			if (!target) {
+				++seasonTreeRemoved;
+				continue;
+			}
+			if (*target != pl.modelIndex) {
+				pl.modelIndex = *target;
+				++seasonTreeSwapped;
 			}
 			if ((pl.flags & static_cast<uint16_t>(streamlod::PlacementFlags::Deleted)) != 0u) {
 				continue;
@@ -3989,6 +3959,7 @@ void StreamLOD::ActivateWorldspace(
 
 	// Collect M7 building/structure XY footprints from genuine architecture/fort/bridge/wall statics
 	// so GPU procedural grass never pokes through buildings without carving dead zones around boulders!
+	std::vector<std::optional<bool>> isBuilding(bundle->index.models.size());
 	activeBuildingFootprints_.clear();
 	activeBuildingFootprints_.reserve(std::min<size_t>(ws->staticPlacements.size() / 6u, 16384u));
 	for (const streamlod::WorldPlacement& pl : ws->staticPlacements) {
@@ -4004,22 +3975,23 @@ void StreamLOD::ActivateWorldspace(
 		if (bm.kind != streamlod::BaseFormKind::Static && bm.kind != streamlod::BaseFormKind::Door)
 			continue;
 
-		const std::string& mp = bm.modelPath;
-		const bool isStructure =
-			mp.find("\\architecture\\") != std::string::npos ||
-			mp.find("\\dungeons\\") != std::string::npos ||
-			mp.find("bridge") != std::string::npos ||
-			mp.find("farmhouse") != std::string::npos ||
-			mp.find("fort") != std::string::npos ||
-			mp.find("wall") != std::string::npos ||
-			mp.find("tower") != std::string::npos ||
-			mp.find("house") != std::string::npos ||
-			mp.find("dock") != std::string::npos ||
-			mp.find("pier") != std::string::npos ||
-			mp.find("road") != std::string::npos;
-		if (!isStructure) {
-			continue;
+		auto& building = isBuilding[pl.modelIndex];
+		if (!building.has_value()) {
+			const auto& mp = bm.modelPath;
+			building = mp.find("\\architecture\\") != std::string::npos ||
+			           mp.find("\\dungeons\\") != std::string::npos ||
+			           mp.find("bridge") != std::string::npos ||
+			           mp.find("farmhouse") != std::string::npos ||
+			           mp.find("fort") != std::string::npos ||
+			           mp.find("wall") != std::string::npos ||
+			           mp.find("tower") != std::string::npos ||
+			           mp.find("house") != std::string::npos ||
+			           mp.find("dock") != std::string::npos ||
+			           mp.find("pier") != std::string::npos ||
+			           mp.find("road") != std::string::npos;
 		}
+		if (!*building)
+			continue;
 		const float sc = std::max(pl.scale, 0.1f);
 		const float extX = (bm.localBounds.max.x - bm.localBounds.min.x) * 0.5f * sc;
 		const float extY = (bm.localBounds.max.y - bm.localBounds.min.y) * 0.5f * sc;
