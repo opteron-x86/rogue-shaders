@@ -370,7 +370,14 @@ int32_t DetailMaps::FindRule(RE::BSRenderPass* a_pass)
 
 bool DetailMaps::ShouldPrecompile(uint32_t a_descriptor) const
 {
-	return loaded && settings.Enabled && HasContent() && IsDetailDescriptor(a_descriptor, false);
+	// First-person geometry can use the forward path. Warm just the common
+	// textured, cutout and environment-mapped variants, not the full cross product.
+	using Flags = SIE::ShaderCache::LightingShaderFlags;
+	constexpr auto vc = static_cast<uint32_t>(Flags::VC);
+	constexpr auto envmap = static_cast<uint32_t>(SIE::ShaderCache::LightingShaderTechniques::Envmap) << 24;
+	const bool firstPerson = a_descriptor == vc || a_descriptor == (vc | static_cast<uint32_t>(Flags::DoAlphaTest)) ||
+	                         a_descriptor == (vc | envmap);
+	return loaded && settings.Enabled && HasContent() && IsDetailDescriptor(a_descriptor, firstPerson);
 }
 
 bool DetailMaps::IsEligible(uint32_t a_descriptor) const

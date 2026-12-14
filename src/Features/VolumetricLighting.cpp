@@ -189,20 +189,23 @@ void VolumetricLighting::PostPostLoad()
 void VolumetricLighting::SetupResources()
 {
 	vlDataCB = new ConstantBuffer(ConstantBufferDesc<VLData>(), "VolumetricLighting::VLDataCB");
+
+	// These compute passes are only exposed by the engine on dispatch.
+	// The cache keys use the wrapper names, so they can be queued now.
+	auto* cache = globals::shaderCache;
+	if (cache->IsEnabled() && cache->IsDiskCache() && cache->IsAsync() && !cache->backgroundCompilation &&
+		globals::state->ShaderEnabled(RE::BSShader::Type::ImageSpace)) {
+		cache->GetComputeShader(*GetOrCreateGenerateCS(nullptr), 0, true);
+		cache->GetComputeShader(*GetOrCreateRaymarchCS(nullptr), 0, true);
+		cache->GetComputeShader(*GetOrCreateBlurHCS(nullptr), 0, true);
+		cache->GetComputeShader(*GetOrCreateBlurVCS(nullptr), 0, true);
+	}
 }
 
 void VolumetricLighting::EarlyPrepass()
 {
 	int32_t width = static_cast<int32_t>(globals::game::graphicsState->screenWidth);
 	int32_t height = static_cast<int32_t>(globals::game::graphicsState->screenHeight);
-
-	if (width != fullScreenX || height != fullScreenY) {
-		blurHCS = nullptr;
-		blurVCS = nullptr;
-	}
-
-	fullScreenX = width;
-	fullScreenY = height;
 
 	// The blur targets are allocated at the full screen size, but under dynamic resolution only
 	// the top-left render area holds valid data. Clamping and dispatching against the full size
@@ -272,6 +275,8 @@ RE::BSImagespaceShader* VolumetricLighting::GetOrCreateGenerateCS(RE::BSComputeS
 {
 	if (generateCS == nullptr)
 		generateCS = CreateShader("BSImagespaceShaderVolumetricLightingGenerateCS", "ISVolumetricLightingGenerateCS", computeShader);
+	else if (computeShader && generateCS->computeShader != computeShader)
+		generateCS->computeShader = computeShader;
 	return generateCS;
 }
 
@@ -279,6 +284,8 @@ RE::BSImagespaceShader* VolumetricLighting::GetOrCreateRaymarchCS(RE::BSComputeS
 {
 	if (raymarchCS == nullptr)
 		raymarchCS = CreateShader("BSImagespaceShaderVolumetricLightingRaymarchCS", "ISVolumetricLightingRaymarchCS", computeShader);
+	else if (computeShader && raymarchCS->computeShader != computeShader)
+		raymarchCS->computeShader = computeShader;
 	return raymarchCS;
 }
 
@@ -286,6 +293,8 @@ RE::BSImagespaceShader* VolumetricLighting::GetOrCreateBlurHCS(RE::BSComputeShad
 {
 	if (blurHCS == nullptr)
 		blurHCS = CreateShader("BSImagespaceShaderVolumetricLightingBlurHCS", "ISVolumetricLightingBlurHCS", computeShader);
+	else if (computeShader && blurHCS->computeShader != computeShader)
+		blurHCS->computeShader = computeShader;
 	return blurHCS;
 }
 
@@ -293,6 +302,8 @@ RE::BSImagespaceShader* VolumetricLighting::GetOrCreateBlurVCS(RE::BSComputeShad
 {
 	if (blurVCS == nullptr)
 		blurVCS = CreateShader("BSImagespaceShaderVolumetricLightingBlurVCS", "ISVolumetricLightingBlurVCS", computeShader);
+	else if (computeShader && blurVCS->computeShader != computeShader)
+		blurVCS->computeShader = computeShader;
 	return blurVCS;
 }
 

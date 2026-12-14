@@ -2423,8 +2423,11 @@ namespace SIE
 	}
 
 	RE::BSGraphics::ComputeShader* ShaderCache::GetComputeShader(const RE::BSShader& shader,
-		uint32_t descriptor)
+		uint32_t descriptor, bool a_precompile)
 	{
+		if (a_precompile && backgroundCompilation)
+			return nullptr;
+
 		auto state = globals::state;
 		if (!((ShaderCache::IsSupportedShader(shader) || state->IsDeveloperMode() && state->IsShaderEnabled(shader)) && state->enableCShaders)) {
 			return nullptr;
@@ -2461,7 +2464,7 @@ namespace SIE
 		}
 
 		if (IsAsync()) {
-			compilationSet.Add({ ShaderClass::Compute, shader, descriptor });
+			compilationSet.Add({ ShaderClass::Compute, shader, descriptor, a_precompile });
 		} else {
 			return MakeAndAddComputeShader(shader, descriptor);
 		}

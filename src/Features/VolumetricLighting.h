@@ -71,25 +71,25 @@ public:
 	static RE::BSImagespaceShader* CreateShader(const std::string_view& name, const std::string_view& fileName, RE::BSComputeShader* computeShader);
 	/**
 	 * @brief Returns the density generation compute shader, creating it on first call.
-	 * @param computeShader The compute shader to wrap if creation is needed.
+	 * @param computeShader The current engine shader, or nullptr during precompilation.
 	 * @return The cached BSImagespaceShader for the generate pass.
 	 */
 	RE::BSImagespaceShader* GetOrCreateGenerateCS(RE::BSComputeShader* computeShader);
 	/**
 	 * @brief Returns the raymarching compute shader, creating it on first call.
-	 * @param computeShader The compute shader to wrap if creation is needed.
+	 * @param computeShader The current engine shader, or nullptr during precompilation.
 	 * @return The cached BSImagespaceShader for the raymarch pass.
 	 */
 	RE::BSImagespaceShader* GetOrCreateRaymarchCS(RE::BSComputeShader* computeShader);
 	/**
 	 * @brief Returns the horizontal blur compute shader, creating it on first call.
-	 * @param computeShader The compute shader to wrap if creation is needed.
+	 * @param computeShader The current engine shader, or nullptr during precompilation.
 	 * @return The cached BSImagespaceShader for the horizontal blur pass.
 	 */
 	RE::BSImagespaceShader* GetOrCreateBlurHCS(RE::BSComputeShader* computeShader);
 	/**
 	 * @brief Returns the vertical blur compute shader, creating it on first call.
-	 * @param computeShader The compute shader to wrap if creation is needed.
+	 * @param computeShader The current engine shader, or nullptr during precompilation.
 	 * @return The cached BSImagespaceShader for the vertical blur pass.
 	 */
 	RE::BSImagespaceShader* GetOrCreateBlurVCS(RE::BSComputeShader* computeShader);
@@ -168,10 +168,6 @@ private:
 	};
 	VLData vlData = VLData();
 
-	// Full (non-dynamic) screen size, tracked separately so the cached blur shaders are
-	// only invalidated on an actual resolution change and not every dynamic resolution step.
-	int32_t fullScreenX = 0;
-	int32_t fullScreenY = 0;
 	ConstantBuffer* vlDataCB = nullptr;
 
 	static constexpr int32_t BlurThreadGroupSizeX = 256;

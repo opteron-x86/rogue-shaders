@@ -167,6 +167,15 @@ struct BSShader_LoadShaders
 				shaderCache->GetPixelShader(*shader, pixelShaderDescriptor, true);
 			}
 
+			if (shaderCache->IsDiskCache() && shader->shaderType.get() == RE::BSShader::Type::Utility) {
+				// The animated cutout depth pass can be synthesized after loading.
+				using Flags = SIE::ShaderCache::UtilityShaderFlags;
+				constexpr auto treeDepth = static_cast<uint32_t>(Flags::TreeAnim) | static_cast<uint32_t>(Flags::RenderDepth) |
+				                           static_cast<uint32_t>(Flags::AlphaTest) | static_cast<uint32_t>(Flags::Texture) |
+				                           static_cast<uint32_t>(Flags::Vc);
+				shaderCache->GetVertexShader(*shader, treeDepth, true);
+			}
+
 			if (shaderCache->IsDiskCache() && shader->shaderType.get() == RE::BSShader::Type::Effect) {
 				constexpr auto sharedRuntimeUnionDescriptor =
 					static_cast<std::uint32_t>(SIE::ShaderCache::EffectShaderFlags::MultBlend) |
