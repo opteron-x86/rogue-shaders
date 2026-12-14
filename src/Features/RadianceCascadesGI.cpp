@@ -852,6 +852,9 @@ void RadianceCascadesGI::DrawDebugSection()
 	bool directMerge = DEV_FLAG("rcgi.directMerge");
 	if (ImGui::Checkbox(T(TKEY("debug_direct_merge"), "Compare with direct 16-tap merge"), &directMerge))
 		DevFlags::Set("rcgi.directMerge", directMerge);
+	bool directOrigins = DEV_FLAG("rcgi.directOrigins");
+	if (ImGui::Checkbox(T(TKEY("debug_direct_origins"), "Reconstruct the probe position for every ray"), &directOrigins))
+		DevFlags::Set("rcgi.directOrigins", directOrigins);
 	bool directProxies = DEV_FLAG("rcgi.directProxies");
 	if (ImGui::Checkbox(T(TKEY("debug_direct_proxies"), "Compare with first 48 proxies"), &directProxies))
 		DevFlags::Set("rcgi.directProxies", directProxies);
@@ -1036,6 +1039,21 @@ bool RadianceCascadesGI::EnsureCascadeAtlases(uint32_t a_fullW, uint32_t a_fullH
 		newProbeDepth1->CreateSRV(probeSrvDesc);
 		newProbeDepth1->CreateUAV(probeUavDesc);
 
+		// One full precision position and a validity flag per probe. All levels
+		// reuse the same storage, with no history across frames or cascades.
+		eastl::unique_ptr<Texture2D> newOrigins;
+		try {
+			probeDesc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+			probeSrvDesc.Format = probeDesc.Format;
+			probeUavDesc.Format = probeDesc.Format;
+			auto origins = eastl::make_unique<Texture2D>(probeDesc, "RadianceCascadesGI::ProbeOrigins");
+			origins->CreateSRV(probeSrvDesc);
+			origins->CreateUAV(probeUavDesc);
+			newOrigins = std::move(origins);
+		} catch (...) {
+			logger::warn("[RadianceCascadesGI] Probe position buffer unavailable, using per-ray reconstruction");
+		}
+
 		texCascadeTrace = std::move(newTrace);
 		texCascadeMerged = std::move(newMerged);
 		texCascadeAux = std::move(newAux);
@@ -1046,6 +1064,7 @@ bool RadianceCascadesGI::EnsureCascadeAtlases(uint32_t a_fullW, uint32_t a_fullH
 		queuedResetHistory = true;
 		texProbeDepth[0] = std::move(newProbeDepth0);
 		texProbeDepth[1] = std::move(newProbeDepth1);
+		texProbeOrigins = std::move(newOrigins);
 
 		allocatedAtlasWidth = reqAtlasW;
 		allocatedAtlasHeight = reqAtlasH;
@@ -1257,6 +1276,7 @@ void RadianceCascadesGI::ReleaseWorkingTextures()
 	texCascadeAux = nullptr;
 	texProbeDepth[0] = nullptr;
 	texProbeDepth[1] = nullptr;
+	texProbeOrigins = nullptr;
 	texDebugCascade = nullptr;
 
 	texAo[0] = nullptr;
@@ -1374,6 +1394,9 @@ void RadianceCascadesGI::CompileComputeShaders()
 	pendingShaders.Add(interiorEnvironmentCS, L"Data\\Shaders\\RadianceCascadesGI\\InteriorEnvironment.cs.hlsl", traceDefines);
 	pendingShaders.Add(mergeInteriorCS, L"Data\\Shaders\\RadianceCascadesGI\\MergeInterior.cs.hlsl");
 	pendingShaders.Add(traceCascadeCS, L"Data\\Shaders\\RadianceCascadesGI\\TraceCascade.cs.hlsl", traceDefines);
+	pendingShaders.Add(prepareProbesCS, L"Data\\Shaders\\RadianceCascadesGI\\PrepareProbes.cs.hlsl");
+	traceDefines.push_back({ "RCGI_CACHED_ORIGIN", "1" });
+	pendingShaders.Add(traceCachedCS, L"Data\\Shaders\\RadianceCascadesGI\\TraceCascade.cs.hlsl", traceDefines);
 	pendingShaders.Add(mergeCascadeCS, L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl");
 	pendingShaders.Add(reduceCascadeCS, L"Data\\Shaders\\RadianceCascadesGI\\ReduceCascade.cs.hlsl");
 	pendingShaders.Add(mergeReducedCS, L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl", { { "RCGI_REDUCED_INPUT", "1" } });
@@ -2032,6 +2055,7 @@ void RadianceCascadesGI::DrawRadianceCascades()
 		const uint32_t inspectedCascade = static_cast<uint32_t>(std::clamp(debugCascadeIndex, 0, static_cast<int>(spatialCount) - 1));
 		UpdateDebugAtlas((frame - debugViewDrawnFrame.load(std::memory_order_relaxed)) <= 2u);
 		ID3D11ShaderResourceView* vrsMaskSRV = vrsTraceCompiled ? globals::features::adaptiveVRS.GetShadingRateSRV() : nullptr;
+		const bool useOrigins = texProbeOrigins && prepareProbesCS && traceCachedCS && !DEV_FLAG("rcgi.directOrigins");
 
 		for (int c = static_cast<int>(spatialCount) - 1; c >= 0; --c) {
 			const uint32_t cascadeIdx = static_cast<uint32_t>(c);
@@ -2087,7 +2111,7 @@ void RadianceCascadesGI::DrawRadianceCascades()
 					texRadiancePyramid->srv.get(),                                     // t3 RadiancePyramidTexture
 					gridActiveThisFrame ? proxyGrid->SRV() : nullptr,                  // t4 WorldProxyGrid
 					gridActiveThisFrame && proxyMasks ? proxyMasks->SRV() : nullptr,  // t5 WorldProxyMasks
-					nullptr,                                                           // t6 reserved
+					useOrigins ? texProbeOrigins->srv.get() : nullptr,                 // t6 ProbeOrigins
 					nullptr,                                                           // t7 reserved
 					skylightingReady ? skylighting.texProbeArray->srv.get() : nullptr  // t8 SkylightingProbeArray
 				};
@@ -2106,9 +2130,20 @@ void RadianceCascadesGI::DrawRadianceCascades()
 					worldProxyActiveThisFrame ? worldProxy.proxyBoundsSRV : nullptr     // t27 WorldProxyPrimitives
 				};
 
+				if (useOrigins) {
+					ID3D11UnorderedAccessView* outputs[] = {
+						texProbeOrigins->uav.get(), texProbeDepth[depthWriteIdx]->uav.get()
+					};
+					context->CSSetShaderResources(0, 2, traceSRVs.data());
+					context->CSSetUnorderedAccessViews(0, 2, outputs, nullptr);
+					context->CSSetShader(prepareProbesCS.get(), nullptr, 0);
+					context->Dispatch((currDims.probeW + 7u) / 8u, (currDims.probeH + 7u) / 8u, 1u);
+					context->CSSetUnorderedAccessViews(0, 2, nullUAVs, nullptr);
+				}
+
 				std::array<ID3D11UnorderedAccessView*, 2> traceUAVs = {
 					traceOutputTex->uav.get(),
-					texProbeDepth[depthWriteIdx]->uav.get()
+					useOrigins ? nullptr : texProbeDepth[depthWriteIdx]->uav.get()
 				};
 
 				context->CSSetShaderResources(0, static_cast<UINT>(traceSRVs.size()), traceSRVs.data());
@@ -2118,7 +2153,7 @@ void RadianceCascadesGI::DrawRadianceCascades()
 				// t28 ShadingRateMask: an unbound mask reads 0 (kRate1x1), so tracing stays full rate without it.
 				context->CSSetShaderResources(28, 1, &vrsMaskSRV);
 				context->CSSetUnorderedAccessViews(0, static_cast<UINT>(traceUAVs.size()), traceUAVs.data(), nullptr);
-				context->CSSetShader(traceCascadeCS.get(), nullptr, 0);
+				context->CSSetShader(useOrigins ? traceCachedCS.get() : traceCascadeCS.get(), nullptr, 0);
 
 				context->Dispatch((currDims.atlasW + 7u) / 8u, (currDims.atlasH + 7u) / 8u, 1u);
 				resetViews();

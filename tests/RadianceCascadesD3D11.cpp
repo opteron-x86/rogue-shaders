@@ -939,6 +939,11 @@ RWTexture2D<float4> output : register(u0);
 			// A translated camera looking along +Y, with Z up. Exercise signed tile coordinates.
 			const float ox = 43274.f, oy = -17401.f, oz = -1517.f;
 			std::array<Vec4, 45> frame{};
+			frame[0][0] = frame[1][2] = frame[2][1] = frame[3][3] = 1;
+			frame[4][0] = frame[7][2] = 1;
+			frame[5][1] = float(w) / h;
+			frame[6][2] = a;
+			frame[6][3] = b;
 			frame[28][0] = frame[29][2] = frame[30][1] = frame[31][3] = 1;
 			frame[32][0] = frame[33][3] = 1;
 			frame[34][1] = float(h) / w;
@@ -992,6 +997,40 @@ RWTexture2D<float4> output : register(u0);
 					zmap[y * tdim + x] = .59f + ground(float(x * 32) - 8192, float(y * 32) - 8192) * .001f;
 			auto ztex = Input(tdim, tdim, DXGI_FORMAT_R32_FLOAT, zmap);
 			auto albedo = Solid(tdim, tdim, rgba, Half(.64f, .28f, .14f, 1));
+			// Near cascades use a closest-depth pyramid starting at quarter resolution.
+			std::array<std::vector<std::array<float, 2>>, 2> mip;
+			std::array<D3D11_SUBRESOURCE_DATA, 2> levels{};
+			for (unsigned i = 0; i < 2; ++i) {
+				const unsigned scale = 4u << i;
+				const unsigned columns = w / scale, rows = h / scale;
+				mip[i].resize(columns * rows);
+				for (unsigned y = 0; y < rows; ++y) {
+					for (unsigned x = 0; x < columns; ++x) {
+						float closest = reverse ? 0.f : 1.f;
+						for (unsigned iy = 0; iy < scale; ++iy) {
+							for (unsigned ix = 0; ix < scale; ++ix) {
+								const float z = depthTex[w * (y * scale + iy) + x * scale + ix];
+								closest = reverse ? std::max(z, closest) : std::min(z, closest);
+							}
+						}
+						mip[i][y * columns + x] = { closest, closest };
+					}
+				}
+				levels[i] = { mip[i].data(), columns * 8u, 0 };
+			}
+			Image hiz;
+			D3D11_TEXTURE2D_DESC desc{};
+			desc.Width = cb.hiz[0] = w / 4;
+			desc.Height = cb.hiz[1] = h / 4;
+			desc.ArraySize = desc.SampleDesc.Count = 1;
+			desc.MipLevels = 2;
+			desc.Format = DXGI_FORMAT_R32G32_FLOAT;
+			desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+			Require(device->CreateTexture2D(&desc, levels.data(), &hiz.texture));
+			Require(device->CreateShaderResourceView(hiz.texture.Get(), nullptr, &hiz.srv));
+			cb.hiz[2] = 4;
+			auto radiance = Solid(w / 2, h / 2, rgba, Half(.321f, .87f, .154f, 1));
+
 			ID3D11ShaderResourceView* resources[] = { ztex.srv.Get(), albedo.srv.Get(), bounds.srv.Get() };
 			context->CSSetShaderResources(25, 3, resources);
 			const auto skylight = Volume<Half4>(256, 256, 128, rgba, std::vector<Half4>(256 * 256 * 128, Half(1.25f, .13f, .09f, .24f)));
@@ -1001,24 +1040,35 @@ RWTexture2D<float4> output : register(u0);
 			                                Compile(L"TraceCascade", { "SKYLIGHTING", "DYNAMIC_CUBEMAPS", "RCGI_SCALAR_GRID" });
 			const Shader batched = reverse ? Compile(L"TraceCascade", { "SKYLIGHTING", "DYNAMIC_CUBEMAPS", "REVERSE_Z" }) :
 			                                 Compile(L"TraceCascade", { "SKYLIGHTING", "DYNAMIC_CUBEMAPS" });
+			const Shader prepare = reverse ? Compile(L"PrepareProbes", { "REVERSE_Z" }) : Compile(L"PrepareProbes");
+			const Shader cached = reverse ? Compile(L"TraceCascade", { "SKYLIGHTING", "DYNAMIC_CUBEMAPS", "REVERSE_Z", "RCGI_CACHED_ORIGIN" }) :
+			                                Compile(L"TraceCascade", { "SKYLIGHTING", "DYNAMIC_CUBEMAPS", "RCGI_CACHED_ORIGIN" });
 			unsigned pixels = 0;
 			unsigned red = 0, blue = 0;
-			for (unsigned level : { 2u, 3u }) {
+			for (unsigned level : { 0u, 1u, 2u, 3u }) {
 				cb.level = level;
 				cb.Size(w, h);
 				const unsigned aw = cb.w * cb.angular, ah = cb.h * cb.angular;
 				auto atlas = Texture(aw, ah, rgba), probes = Texture(cb.w, cb.h, DXGI_FORMAT_R32_FLOAT);
-				auto run = [&](bool grouped) {
+				auto origins = Texture(cb.w, cb.h, DXGI_FORMAT_R32G32B32A32_FLOAT);
+				auto run = [&](bool grouped, bool reuse = false) {
 					cb.grid = grouped ? 2u : 1u;
-					Run(grouped ? batched : scalar, aw, ah, { &depth, &normals, nullptr, nullptr, &indices, grouped ? &masks : nullptr, nullptr, nullptr, &skylight }, { &atlas, &probes });
+					if (reuse) {
+						Run(prepare, cb.w, cb.h, { &depth, &normals }, { &origins, &probes });
+						Run(cached, aw, ah, { &depth, &normals, &hiz, &radiance, &indices, &masks, &origins, nullptr, &skylight }, { &atlas });
+						return;
+					}
+					Run(grouped ? batched : scalar, aw, ah, { &depth, &normals, &hiz, &radiance, &indices, grouped ? &masks : nullptr, nullptr, nullptr, &skylight }, { &atlas, &probes });
 				};
 				for (unsigned k = 0; k < (benchmark ? 1u : 4u); ++k) {
 					cb.hiz[3] = k * 47 + 23;
 					run(false);
 					const auto expected = Read<Half4>(atlas);
-					for (const auto& v : expected) {
-						red += v[0] > 0 && v[1] == 0 && v[2] == 0;
-						blue += v[0] == 0 && v[1] == 0 && v[2] > 0;
+					if (level >= cb.nearCount) {
+						for (const auto& v : expected) {
+							red += v[0] > 0 && v[1] == 0 && v[2] == 0;
+							blue += v[0] == 0 && v[1] == 0 && v[2] > 0;
+						}
 					}
 					const auto probeValues = Read<float>(probes);
 					const auto blocked = std::count_if(expected.begin(), expected.end(), [](const Half4& p) { return p[3] == 0; });
@@ -1026,6 +1076,9 @@ RWTexture2D<float4> output : register(u0);
 					run(true);
 					Check(Read<Half4>(atlas) == expected, "batched trace changed radiance or visibility");
 					Check(Read<float>(probes) == probeValues, "batched trace changed probe depth");
+					run(true, true);
+					Check(Read<Half4>(atlas) == expected, "reused origins changed radiance or visibility");
+					Check(Read<float>(probes) == probeValues, "reused origins changed probe depth");
 					pixels += aw * ah;
 				}
 				if (benchmark) {
@@ -1033,9 +1086,9 @@ RWTexture2D<float4> output : register(u0);
 					std::array<unsigned, 2> frameIndex{};
 					const auto timings = ComparePasses([&](bool grouped) {
 						cb.hiz[3] = frameIndex[grouped]++;
-						run(grouped);
+						run(true, grouped);
 					});
-					std::printf("2560x1440 %u proxies C%u, median GPU ms, 11 batches of 24 frames. Scalar %.4f, masked %.4f (%.1f%% change)\n",
+					std::printf("2560x1440 %u proxies C%u, median GPU ms, 11 batches of 24 frames. Per ray %.4f, per probe %.4f (%.1f%% change)\n",
 						proxyCount, level, timings[0], timings[1], 100. * (timings[1] / timings[0] - 1.));
 				}
 			}

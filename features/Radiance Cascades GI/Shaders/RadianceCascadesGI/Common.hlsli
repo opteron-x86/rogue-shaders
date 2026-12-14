@@ -255,6 +255,25 @@ namespace RadianceCascades
 		return worldPos.xyz * rcp(max(abs(worldPos.w), 1e-6)) * (worldPos.w >= 0.0 ? 1.0 : -1.0);
 	}
 
+	// Shared by the single-dispatch trace and the per-probe pass. The validity
+	// bit must stay separate from the actual depth used by the cascade merge.
+	float4 TraceOrigin(Texture2D<unorm float3> normalTex, int2 probePixel, float depth)
+	{
+		if (depth >= 1.0 - kSkyDepthEpsilon)
+			return 0.0;
+
+		const float2 probeUV = (float2(probePixel) + 0.5) * RcpFrameDim;
+		const float probeLinZ = StandardDepthToLinear(depth);
+		if (probeLinZ < kFirstPersonZ || probeLinZ > DepthFadeEnd)
+			return 0.0;
+
+		const float3 normalVS = SafeNormalize(GBuffer::DecodeNormal(normalTex.Load(int3(probePixel, 0)).xy), float3(0.0, 0.0, -1.0));
+		const float3 normalWS = SafeNormalize(mul(FrameBuffer::CameraViewInverse, float4(normalVS, 0.0)).xyz, float3(0.0, 0.0, 1.0));
+		const float3 surfaceWS = ReconstructWorldPos(probeUV, depth);
+		const float3 originWS = surfaceWS + normalWS * (NormalBias * (1.0 + probeLinZ * 0.002));
+		return float4(originWS, 1.0);
+	}
+
 	// Projects a view-space position (positive Z forward) into viewport UV [0, 1]^2 and Standard-Z [0, 1]
 	// using the exact jittered CameraProj matching DepthTexture and HiZPyramidTexture.
 	float3 ProjectViewToScreen(float3 posVS)

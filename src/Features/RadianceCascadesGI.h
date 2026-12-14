@@ -288,6 +288,7 @@ public:
 	// Quarter-size angular averages, or a second full atlas for the direct merge reference.
 	eastl::unique_ptr<Texture2D> texCascadeAux;
 	std::array<eastl::unique_ptr<Texture2D>, 2> texProbeDepth;
+	eastl::unique_ptr<Texture2D> texProbeOrigins;
 	eastl::unique_ptr<Texture2D> texDebugCascade;
 
 	// Full-res outputs matching DeferredCompositeCS t10-t13 + ping-pong history / bilateral targets
@@ -312,6 +313,8 @@ public:
 	winrt::com_ptr<ID3D11ComputeShader> interiorEnvironmentCS;
 	winrt::com_ptr<ID3D11ComputeShader> mergeInteriorCS;
 	winrt::com_ptr<ID3D11ComputeShader> traceCascadeCS;
+	winrt::com_ptr<ID3D11ComputeShader> prepareProbesCS;
+	winrt::com_ptr<ID3D11ComputeShader> traceCachedCS;
 	winrt::com_ptr<ID3D11ComputeShader> mergeCascadeCS;
 	winrt::com_ptr<ID3D11ComputeShader> reduceCascadeCS;
 	winrt::com_ptr<ID3D11ComputeShader> mergeReducedCS;

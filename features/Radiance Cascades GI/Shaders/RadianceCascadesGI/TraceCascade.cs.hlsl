@@ -124,7 +124,11 @@ uint AdjustRayStepsForVRS(uint baseSteps, uint cascadeIdx, uint vrsRate)
 #endif
 
 RWTexture2D<float4> OutCascadeAtlas : register(u0);  // rgb = linear radiance, a = transmittance
+#if defined(RCGI_CACHED_ORIGIN)
+Texture2D<float4> ProbeOrigins : register(t6);
+#else
 RWTexture2D<float> OutProbeDepth : register(u1);     // Standard-Z depth [0..1] per probe
+#endif
 
 // Evaluates far-field sky / environment radiance when a ray escapes the outermost cascade.
 rc_half3 EvaluateFarEnvironmentRadiance(float3 rayDirWS)
@@ -471,34 +475,26 @@ float EvaluateSkyVisibility(float3 originWS, float3 dirWS)
 	const uint2 dirCoord = dtid / ProbeGridDim;
 	const uint2 probeCoord = dtid - dirCoord * ProbeGridDim;
 
+#if !defined(RCGI_CACHED_ORIGIN) || defined(ADAPTIVE_VRS)
 	const uint probeSpacing = max(BaseProbeSpacing, 1u) << CascadeIndex;
 	const int2 maxFull = max(int2(FrameDim) - 1, int2(0, 0));
 	const int2 probePixel = RadianceCascades::ComputeProbePixel(probeCoord, probeSpacing, maxFull);
+#endif
 
+#if defined(RCGI_CACHED_ORIGIN)
+	const float4 origin = ProbeOrigins.Load(int3(probeCoord, 0));
+#else
 	const float probeStdDepth = FrameBuffer::ToStandardDepth(DepthTexture.Load(int3(probePixel, 0)).x);
-
-	// Record probe depth once per spatial probe (dirCoord == 0) for bilateral merge and resolve.
-	if (dirCoord.x == 0u && dirCoord.y == 0u) {
+	if (all(dirCoord == 0u))
 		OutProbeDepth[probeCoord] = probeStdDepth;
-	}
-
-	if (probeStdDepth >= 1.0 - RadianceCascades::kSkyDepthEpsilon) {
+	const float4 origin = RadianceCascades::TraceOrigin(NormalRoughnessTexture, probePixel, probeStdDepth);
+#endif
+	if (origin.w == 0.0) {
 		OutCascadeAtlas[dtid] = float4(0.0, 0.0, 0.0, 1.0);
 		return;
 	}
 
-	const float2 probeUV = (float2(probePixel) + 0.5) * RcpFrameDim;
-	const float probeLinZ = RadianceCascades::StandardDepthToLinear(probeStdDepth);
-	if (probeLinZ < RadianceCascades::kFirstPersonZ || probeLinZ > DepthFadeEnd) {
-		OutCascadeAtlas[dtid] = float4(0.0, 0.0, 0.0, 1.0);
-		return;
-	}
-
-	const float3 normalVS = RadianceCascades::SafeNormalize(GBuffer::DecodeNormal(NormalRoughnessTexture.Load(int3(probePixel, 0)).xy), float3(0.0, 0.0, -1.0));
-	const float3 normalWS = RadianceCascades::SafeNormalize(mul(FrameBuffer::CameraViewInverse, float4(normalVS, 0.0)).xyz, float3(0.0, 0.0, 1.0));
-	const float3 surfaceWS = RadianceCascades::ReconstructWorldPos(probeUV, probeStdDepth);
-	const float3 originWS = surfaceWS + normalWS * (NormalBias * (1.0 + probeLinZ * 0.002));
-
+	const float3 originWS = origin.xyz;
 	const float2 octUV = (float2(dirCoord) + 0.5) / float(AngularRes);
 	const float3 dirWS = RadianceCascades::OctDecode(octUV);
 
