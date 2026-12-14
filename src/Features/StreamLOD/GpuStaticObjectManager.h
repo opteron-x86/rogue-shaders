@@ -24,6 +24,7 @@
 #include "Utils/ReadbackEvent.h"
 #include "NamedLodMeshIndex.h"
 #include "DistantTextureCache.h"
+#include "StaticDrawOrder.h"
 #include "streamlod/BsaArchive.h"
 #include "streamlod/DiskCache.h"
 #include "streamlod/MeshSimplifier.h"
@@ -946,6 +947,8 @@ namespace streamlod::adapter
 		std::vector<std::uint32_t> inRangeIds_;
 		std::vector<std::uint32_t> residentVariantIds_;
 		std::array<std::vector<std::uint32_t>, 4> drawBuckets_;
+		std::array<std::array<StaticDrawOrder::Bucket, 4>, 3> sortedDraws_;  // pass kind, then bucket
+		StaticDrawOrder drawOrder_;
 
 		// Reusable bucket, visible-indices, and Mega-VB/Mega-IB slab pool allocators (render-thread owned)
 		std::vector<std::uint32_t> freeBuckets_;

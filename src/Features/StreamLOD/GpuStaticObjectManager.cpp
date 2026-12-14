@@ -1205,6 +1205,9 @@ namespace streamlod::adapter
 		for (auto& b : drawBuckets_) {
 			b.clear();
 		}
+		for (auto& pass : sortedDraws_)
+			for (auto& bucket : pass)
+				bucket.clear();
 		freeBuckets_.clear();
 		freeVisibleSpans_.clear();
 		ClearMegaPools();
@@ -1879,6 +1882,9 @@ namespace streamlod::adapter
 		for (auto& b : drawBuckets_) {
 			b.clear();
 		}
+		for (auto& pass : sortedDraws_)
+			for (auto& bucket : pass)
+				bucket.clear();
 		activeSubmeshCount_ = 0u;
 		freeBuckets_.clear();
 		freeVisibleSpans_.clear();
@@ -2482,6 +2488,9 @@ namespace streamlod::adapter
 		for (auto& b : drawBuckets_) {
 			b.clear();
 		}
+		for (auto& pass : sortedDraws_)
+			for (auto& bucket : pass)
+				bucket.clear();
 		activeSubmeshCount_ = 0u;
 		loggedMissingDiffuses_.clear();
 
@@ -6004,41 +6013,21 @@ namespace streamlod::adapter
 			return true;
 		}
 
-		// Mega-slab & texture-coherent draw sort inside every bucket:
-		//   - Primary key `(vertSlabIdx, idxSlabIdx[tier])` keeps Mega-VB & Mega-IB bound for hundreds of draws (~2-6 binds/pass!).
-		//   - Secondary key `(diffuseSRV, normalSRV)` maximizes PS texture cache hits on non-NullPS buckets.
-		for (std::uint32_t bKey = 0u; bKey < 4u; ++bKey) {
-			auto& bucket = drawBuckets_[bKey];
-			if (bucket.size() <= 2u) {
-				continue;
-			}
-			const bool isNullPsBucket = isDepthPrepass && ((bKey & 2u) == 0u);
-			std::sort(bucket.begin(), bucket.end(), [this, isNullPsBucket](std::uint32_t a, std::uint32_t b) {
-				const std::uint32_t sa = a >> 2u;
-				const std::uint32_t sb = b >> 2u;
-				const std::uint32_t ta = a & 3u;
-				const std::uint32_t tb = b & 3u;
-				const auto& subA = residentSubmeshes_[sa];
-				const auto& subB = residentSubmeshes_[sb];
-				if (subA.vertSlabIdx != subB.vertSlabIdx) {
-					return subA.vertSlabIdx < subB.vertSlabIdx;
-				}
-				if (subA.idxSlabIdx[ta] != subB.idxSlabIdx[tb]) {
-					return subA.idxSlabIdx[ta] < subB.idxSlabIdx[tb];
-				}
-				if (!isNullPsBucket) {
-					if (subA.diffuseSRV.get() != subB.diffuseSRV.get()) {
-						return subA.diffuseSRV.get() < subB.diffuseSRV.get();
-					}
-					if (subA.normalSRV.get() != subB.normalSRV.get()) {
-						return subA.normalSRV.get() < subB.normalSRV.get();
-					}
-				}
-				if (sa != sb) {
-					return sa < sb;
-				}
-				return ta < tb;
-			});
+		// Match the full slab, texture, submesh and tier ordering of a fresh
+		// sort. Depth draws with a null pixel shader have no texture key.
+		auto& sorted = sortedDraws_[static_cast<std::size_t>(input.passKind)];
+		for (std::uint32_t bKey = 0u; bKey < drawBuckets_.size(); ++bKey) {
+			const bool nullPS = isDepthPrepass && (bKey & 2u) == 0u;
+			drawOrder_.Sort(drawBuckets_[bKey], sorted[bKey], residentSubmeshes_.size() * 4u,
+				[this, nullPS](std::uint32_t slot) {
+					const auto& sub = residentSubmeshes_[slot >> 2u];
+					return StaticDrawKey{
+						sub.vertSlabIdx,
+						sub.idxSlabIdx[slot & 3u],
+						nullPS ? 0u : reinterpret_cast<std::uintptr_t>(sub.diffuseSRV.get()),
+						nullPS ? 0u : reinterpret_cast<std::uintptr_t>(sub.normalSRV.get())
+					};
+				});
 		}
 
 		ID3D11VertexShader* vsDepthNull = nullptr;
