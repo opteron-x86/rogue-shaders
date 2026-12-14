@@ -60,6 +60,10 @@ IndirectContext CreateIndirectLightingContext(float3 worldNormal, float3 vertexN
 	return context;
 }
 
+// True PBR uses its own specular model. Keep the unused anisotropic
+// branch out of the preprocessed source so identical glint variants
+// can share one compiler job when Snow Cover already enables glints.
+#if defined(LIGHTING) && !defined(TRUE_PBR)
 float3 VanillaSpecular(DirectContext context, float shininess, bool specular, float2 uv, float2 uv_ddx, float2 uv_ddy)
 {
 	const float3 N = context.worldNormal;
@@ -105,6 +109,7 @@ float3 VanillaSpecular(DirectContext context, float shininess, bool specular, fl
 #endif
 	return lightColorMultiplier;
 }
+#endif
 
 float3 MicrofacetSpecular(DirectContext context, float3 F0, float roughness)
 {
