@@ -1,6 +1,8 @@
 #include "ShaderWarmup.h"
 
+#include <atomic>
 #include <cstring>
+#include <unordered_set>
 
 #include "Feature.h"
 #include "ShaderCache.h"
@@ -120,7 +122,14 @@ namespace Util
 		Defines defines;
 		std::string profile;
 		std::once_flag started;
-		bool bytecodeOnly = false;
+		bool beforeDevice = false;
+		std::once_flag created;
+		// Either the bytecode or the D3D device can become available first.
+		// The second notification starts device creation, without tying up
+		// a worker waiting for the other prerequisite.
+		static constexpr unsigned kBytecode = 1;
+		static constexpr unsigned kDevice = 2;
+		std::atomic_uint ready{};
 		winrt::com_ptr<ID3DBlob> bytecode;
 		winrt::com_ptr<ID3D11DeviceChild> shader;
 
@@ -130,12 +139,32 @@ namespace Util
 			// Never wait for a job that has not started.
 			std::call_once(started, [this]() {
 				try {
-					if (bytecodeOnly)
+					if (beforeDevice)
 						bytecode = Util::PrecompileShader(path.c_str(), defines, profile.c_str());
 					else if (globals::d3d::device && globals::state)
 						shader.attach(Util::CompileShader(path.c_str(), defines, profile.c_str()));
 				} catch (...) {
 					logger::error("Could not create {} shader {}", profile, Util::WStringToString(path));
+				}
+			});
+		}
+
+		void Create()
+		{
+			Compile();
+			if (!beforeDevice)
+				return;
+
+			std::call_once(created, [this]() {
+				try {
+					if (bytecode) {
+						shader.attach(Util::CreatePreparedShader(path.c_str(), profile.c_str(), bytecode.get()));
+						bytecode = nullptr;
+					}
+					if (!shader)
+						shader.attach(Util::CompileShader(path.c_str(), defines, profile.c_str()));
+				} catch (...) {
+					logger::error("Could not create prepared shader {}", Util::WStringToString(path));
 				}
 			});
 		}
@@ -165,15 +194,32 @@ namespace Util
 		request->path = a_path;
 		request->defines = std::move(a_defines);
 		request->profile = a_profile;
-		request->bytecodeOnly = a_critical;
+		request->beforeDevice = a_critical && !globals::d3d::device;
 		requests.push_back(request);
 		// A reload drops the last owner of queued requests. In-flight results
 		// stay in their old generation and are released when the worker exits.
 		globals::shaderCache->EnqueueShaderWork([weak = std::weak_ptr{ request }] {
-			if (auto job = weak.lock())
+			if (auto job = weak.lock()) {
 				job->Compile();
+				if (job->beforeDevice && job->ready.fetch_or(Request::kBytecode) == Request::kDevice)
+					job->Create();
+			}
 		},
 			a_critical);
+	}
+
+	void ShaderWarmup::DeviceReady()
+	{
+		if (!globals::d3d::device)
+			return;
+		for (const auto& request : requests) {
+			if (request->beforeDevice && request->ready.fetch_or(Request::kDevice) == Request::kBytecode) {
+				globals::shaderCache->EnqueueShaderWork([weak = std::weak_ptr{ request }] {
+					if (auto job = weak.lock())
+						job->Create();
+				}, true);
+			}
+		}
 	}
 
 	ID3D11DeviceChild* ShaderWarmup::Require(const wchar_t* a_path, const Defines& a_defines, const char* a_profile)
@@ -182,14 +228,7 @@ namespace Util
 		if (!request)
 			return Util::CompileShader(a_path, a_defines, a_profile);
 
-		request->Compile();
-		if (request->bytecode) {
-			// Only the owner touches the bytecode after call_once has returned.
-			request->shader.attach(Util::CreatePreparedShader(a_path, a_profile, request->bytecode.get()));
-			request->bytecode = nullptr;
-			if (!request->shader)
-				request->shader.attach(Util::CompileShader(a_path, a_defines, a_profile));
-		}
+		request->Create();
 		ID3D11DeviceChild* shader = nullptr;
 		request->shader.copy_to(&shader);
 		return shader;

@@ -927,6 +927,7 @@ void Deferred::PrepareComposites()
 	compositesRequested = true;
 	compositeWarmup.Queue(kCompositePath, CompositeDefines(false), "cs_5_0", true);
 	compositeWarmup.Queue(kCompositePath, CompositeDefines(true), "cs_5_0", true);
+	compositeWarmup.DeviceReady();
 }
 
 ID3D11ComputeShader* Deferred::GetComputeMainComposite(bool a_interior)

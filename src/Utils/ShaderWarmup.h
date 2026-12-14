@@ -27,6 +27,9 @@ namespace Util
 		 * draw can start queued work itself, or join an already running compile. */
 		ID3D11DeviceChild* Require(const wchar_t* a_path, const Defines& a_defines, const char* a_profile);
 
+		/** Notify pre-device jobs that the driver can now prepare their shaders. */
+		void DeviceReady();
+
 		void Clear() { requests.clear(); }
 
 	private:
