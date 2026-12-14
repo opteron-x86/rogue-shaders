@@ -3247,6 +3247,7 @@ namespace SIE
 		switch (type) {
 		case Type::Grass:
 		case Type::DistantTree:
+		case Type::Sky:
 			return true;
 		case Type::Lighting:
 			break;
@@ -3256,30 +3257,24 @@ namespace SIE
 		const auto has = [descriptor](Flag flag) { return (descriptor & static_cast<uint32_t>(flag)) != 0; };
 		if (has(Flag::FurShells) || has(Flag::FurShellsDepth) || has(Flag::WorldMap))
 			return false;
-		const bool plain = !has(Flag::ProjectedUV) && !has(Flag::AnisoLighting);
 		switch (ShaderCache::GetLightingTechnique(descriptor)) {
 		case Technique::None:
-			if (has(Flag::TruePbr))
-				return !has(Flag::Skinned) && (plain || (has(Flag::Deferred) && !has(Flag::DetailMaps)));
-			return plain || (!has(Flag::DetailMaps) && has(Flag::DoAlphaTest) && !has(Flag::ProjectedUV));
+			return !(has(Flag::AnisoLighting) && has(Flag::DetailMaps)) &&
+			       (!has(Flag::TruePbr) || !has(Flag::Skinned));
 		case Technique::Envmap:
-			return plain;
 		case Technique::Facegen:
 		case Technique::FacegenRGBTint:
-			return !has(Flag::DoAlphaTest);
 		case Technique::Hair:
-			return has(Flag::DoAlphaTest);
+			return !has(Flag::TruePbr);
 		case Technique::MTLand:
 		case Technique::MTLandLODBlend:
-			return has(Flag::Deferred);
 		case Technique::LODLand:
 		case Technique::LODLandNoise:
 			return true;
 		case Technique::TreeAnim:
-			return has(Flag::DoAlphaTest) && has(Flag::Deferred) && !has(Flag::Skinned) && !has(Flag::DetailMaps);
 		case Technique::LODObjects:
 		case Technique::LODObjectHD:
-			return has(Flag::DoAlphaTest) && !has(Flag::TruePbr);
+			return has(Flag::DoAlphaTest) && !has(Flag::DetailMaps);
 		default:
 			return false;
 		}

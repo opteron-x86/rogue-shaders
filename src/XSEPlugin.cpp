@@ -164,7 +164,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 				// delayed the first menu frame on DXVK.
 				if (GetModuleHandleW(L"winevulkan.dll") && shaderCache->IsEnabled() && shaderCache->IsDiskCache() &&
 					!shaderCache->backgroundCompilation && !REL::Module::IsVR())
-					shaderCache->surfaceWarmupFrames.store(5u, std::memory_order_release);
+					shaderCache->surfaceWarmupFrames.store(4u, std::memory_order_release);
 				NativeMenu::Register();
 			}
 
