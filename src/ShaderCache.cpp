@@ -3960,13 +3960,19 @@ namespace SIE
 	std::optional<std::variant<ShaderCompilationTask, std::function<void()>>> CompilationSet::TryTakeNext(ShaderCache& shaderCache, std::stop_token stoken)
 	{
 		std::unique_lock lock(compilationMutex);
-		if (!conditionVariable.wait(
-				lock, stoken,
-				[this, &shaderCache]() { return (!availableTasks.empty() || !demandedTasks.empty() || !criticalAuxTasks.empty() || !pendingAuxTasks.empty()) &&
-			                                    // Count matrix and auxiliary tasks; ReleaseDispatchSlot()
-			                                    // decrements under this mutex before notifying the waiter.
-			                                    static_cast<int32_t>(dispatchedTasksInFlight.load(std::memory_order_relaxed)) <
-			                                        shaderCache.CompilerThreadLimit(); })) {
+		// A first-time effect toggle can queue dozens of long FXC jobs.
+		// Give optional work a smaller budget during play, leaving workers
+		// free for shader permutations requested by a draw. Critical work
+		// and startup still have the entire configured pool available.
+		const auto optionalLimit = (Util::GetPerformanceCoreCount() + 5u) / 6u;
+		const auto optionalReady = [&] {
+			return !pendingAuxTasks.empty() &&
+			       (!shaderCache.startupComplete.load(std::memory_order_relaxed) || auxiliaryInFlight < optionalLimit);
+		};
+		if (!conditionVariable.wait(lock, stoken, [&] {
+				return (!availableTasks.empty() || !demandedTasks.empty() || !criticalAuxTasks.empty() || optionalReady()) &&
+				       static_cast<int32_t>(dispatchedTasksInFlight.load(std::memory_order_relaxed)) < shaderCache.CompilerThreadLimit();
+			})) {
 			/*Woke up because of a stop request. */
 			return std::nullopt;
 		}
@@ -3980,10 +3986,10 @@ namespace SIE
 
 		// A cold permutation queue can take minutes to drain. Let a small
 		// share of the same pool work on feature shaders throughout startup.
-		// With one slot, alternate. Once either queue drains there is no cap.
+		// With one slot, alternate. The optional ceiling still applies during play.
 		const auto slots = shaderCache.CompilerThreadLimit();
 		const bool roomForFeature = slots <= 1 ? !lastWasAuxiliary : auxiliaryInFlight < std::max(1u, static_cast<uint32_t>(slots) / 6);
-		const bool takeFeature = !pendingAuxTasks.empty() && (availableTasks.empty() || roomForFeature);
+		const bool takeFeature = optionalReady() && (availableTasks.empty() || roomForFeature);
 		if (demandedTasks.empty() && (!criticalAuxTasks.empty() || takeFeature)) {
 			auto& queue = criticalAuxTasks.empty() ? pendingAuxTasks : criticalAuxTasks;
 			auto work = std::move(queue.front());
