@@ -2,12 +2,118 @@
 
 #include <cstring>
 
+#include "Feature.h"
 #include "ShaderCache.h"
+#include "State.h"
 #include "Utils/D3D.h"
 #include "Utils/Format.h"
 
 namespace Util
 {
+	void WarmFirstFrameShaders()
+	{
+		if (!globals::shaderCache->IsEnabled() || !globals::shaderCache->IsAsync() ||
+			!globals::state->enableContentStore.load(std::memory_order_relaxed))
+			return;
+
+		// Hints for expensive first uses in SetupResources and on entering a
+		// cell. Only the bytecode store is shared. The actual render pass
+		// still validates the source, entry, feature defines and compiler
+		// options, so changed settings simply select a different key.
+		std::unordered_set<std::string> loaded;
+		for (auto* feature : Feature::GetFeatureList()) {
+			if (feature->loaded)
+				loaded.emplace(feature->GetShortName());
+		}
+
+		using Defines = ShaderWarmup::Defines;
+		// Path, entries and defines below have static storage. Leave priority
+		// to the required world composites, which take longer than these jobs.
+		const auto queue = [](const wchar_t* path, Defines defines = {}, const char* profile = "cs_5_0", const char* entry = "main") {
+			globals::shaderCache->EnqueueShaderWork([path, defines = std::move(defines), profile, entry]() {
+				try {
+					if (std::filesystem::exists(path))
+						(void)PrecompileShader(path, defines, profile, entry);
+				} catch (...) {
+					logger::warn("Could not precompile {}:{}", WStringToString(path), entry);
+				}
+			});
+		};
+
+		const auto terrain = loaded.contains("TerrainBlending") ? Defines{ { "TERRAIN_BLENDING", nullptr } } : Defines{};
+		if (loaded.contains("ProceduralLightning")) {
+			queue(L"Data\\Shaders\\ProceduralLightning\\BoltVS.hlsl", {}, "vs_5_0");
+			queue(L"Data\\Shaders\\ProceduralLightning\\BoltPS.hlsl", terrain, "ps_5_0");
+		}
+		if (loaded.contains("SparseVolumetrics")) {
+			constexpr auto flame = L"Data\\Shaders\\SparseVolumetrics\\AttachedFlame.hlsl";
+			queue(flame, {}, "vs_5_0", "FlameVS");
+			queue(flame, {}, "ps_5_0", "FlamePS");
+			queue(L"Data\\Shaders\\SparseVolumetrics\\HearthCS.hlsl");
+		}
+		if (loaded.contains("ImageBasedLighting"))
+			queue(L"Data\\Shaders\\IBL\\DiffuseIBLCS.hlsl", loaded.contains("DynamicCubemaps") ? Defines{ { "DYNAMIC_CUBEMAPS", nullptr } } : Defines{});
+		if (loaded.contains("DynamicCubemaps")) {
+			queue(L"Data\\Shaders\\DynamicCubemaps\\DetectCaptureLightingCS.hlsl");
+			for (auto path : { L"Data\\Shaders\\DynamicCubemaps\\UpdateCubemapCS.hlsl", L"Data\\Shaders\\DynamicCubemaps\\InferCubemapCS.hlsl" }) {
+				queue(path);
+				queue(path, { { "REFLECTIONS", "" } });
+				queue(path, { { "FAKEREFLECTIONS", "" } });
+			}
+			queue(L"Data\\Shaders\\DynamicCubemaps\\SpecularIrradianceCS.hlsl");
+			queue(L"Data\\Shaders\\DynamicCubemaps\\BC6HEncodeCS.hlsl");
+		}
+
+		queue(L"Data\\Shaders\\Common\\HiZ\\SPD.hlsl");
+		queue(L"Data\\Shaders\\Common\\HiZ\\GrassHiZCS.hlsl");
+		if (loaded.contains("TruePBR"))
+			queue(L"Data\\Shaders\\Common\\Glints\\noisegen.cs.hlsl");
+		if (loaded.contains("TreeWind"))
+			queue(L"Data\\Shaders\\TreeWind\\WindFieldUpdateCS.hlsl");
+		if (loaded.contains("GrassOptimizations"))
+			queue(L"Data\\Shaders\\GrassOptimizations\\GrassCullingCS.hlsl");
+		if (loaded.contains("GrassCollision"))
+			queue(L"Data\\Shaders\\GrassCollision\\CollisionUpdateCS.hlsl");
+		if (loaded.contains("LightLimitFix")) {
+			queue(L"Data\\Shaders\\LightLimitFix\\ClusterBuildingCS.hlsl");
+			queue(L"Data\\Shaders\\LightLimitFix\\ClusterCullingCS.hlsl");
+		}
+		if (loaded.contains("TerrainShadows"))
+			queue(L"Data\\Shaders\\TerrainShadows\\ShadowUpdate.cs.hlsl");
+		if (loaded.contains("Skylighting"))
+			queue(L"Data\\Shaders\\Skylighting\\UpdateProbesCS.hlsl");
+		if (loaded.contains("WaterEffects")) {
+			queue(L"Data\\Shaders\\WaterEffects\\SWEStepCS.hlsl");
+			queue(L"Data\\Shaders\\WaterEffects\\SWENormalsCS.hlsl");
+		}
+		if (loaded.contains("VolumetricShadows")) {
+			for (auto mip : { "DOWNSAMPLE_SHADOW_MIP0", "DOWNSAMPLE_SHADOW_MIP1" })
+				queue(L"Data\\Shaders\\VolumetricShadows\\DownsampleShadowCS.hlsl", { { mip, nullptr } });
+			for (auto axis : { "BLUR_HORIZONTAL", "BLUR_VERTICAL" })
+				queue(L"Data\\Shaders\\VolumetricShadows\\BlurShadowCS.hlsl", { { axis, nullptr } });
+		}
+		if (loaded.contains("HDRDisplay")) {
+			queue(L"Data\\Shaders\\HDRDisplay\\HDROutputCS.hlsl");
+			queue(L"Data\\Shaders\\HDRDisplay\\UIBrightnessCS.hlsl");
+		}
+		if (loaded.contains("CapsuleShadows"))
+			queue(L"Data\\Shaders\\CapsuleShadows\\CapsuleShadowsCS.hlsl", terrain);
+		if (loaded.contains("SubsurfaceScattering")) {
+			for (auto path : { L"Data\\Shaders\\SubsurfaceScattering\\DiffuseExtractionCS.hlsl", L"Data\\Shaders\\SubsurfaceScattering\\SeparableSSSCS.hlsl" }) {
+				queue(path);
+				queue(path, { { "BURLEY", "" } });
+			}
+			queue(L"Data\\Shaders\\SubsurfaceScattering\\SeparableSSSCS.hlsl", { { "HORIZONTAL", "" } });
+		}
+
+		constexpr auto filter = L"Data\\Shaders\\Menu\\BackgroundBlurDualFilter.hlsl";
+		queue(filter, {}, "vs_5_0", "VS_Main");
+		for (auto entry : { "PS_Downsample", "PS_Down", "PS_Up" })
+			queue(filter, {}, "ps_5_0", entry);
+		for (auto entry : { "PS_Main", "PS_Clear" })
+			queue(L"Data\\Shaders\\Menu\\BackgroundBlurComposite.hlsl", {}, "ps_5_0", entry);
+	}
+
 	struct ShaderWarmup::Request
 	{
 		std::wstring path;

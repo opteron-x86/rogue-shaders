@@ -418,10 +418,10 @@ namespace Util
 		return device ? CompileShaderImpl(device, FilePath, Defines, ProgramType, Program, OutBlob) : nullptr;
 	}
 
-	winrt::com_ptr<ID3DBlob> PrecompileShader(const wchar_t* path, const std::vector<std::pair<const char*, const char*>>& defines, const char* profile)
+	winrt::com_ptr<ID3DBlob> PrecompileShader(const wchar_t* path, const std::vector<std::pair<const char*, const char*>>& defines, const char* profile, const char* entry)
 	{
 		winrt::com_ptr<ID3DBlob> bytecode;
-		CompileShaderImpl(nullptr, path, defines, profile, "main", bytecode.put());
+		CompileShaderImpl(nullptr, path, defines, profile, entry, bytecode.put());
 		return bytecode;
 	}
 

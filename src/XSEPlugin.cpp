@@ -9,6 +9,7 @@
 #include "Menu/ThemeManager.h"
 #include "NativeMenu/NativeMenu.h"
 #include "ShaderCache.h"
+#include "Utils/ShaderWarmup.h"
 #include "State.h"
 #include "Utils/EditorIDCache.h"
 #include "Utils/WeatherContext.h"
@@ -118,6 +119,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 				// The full feature set and cache keys are known before D3D creation.
 				// Start both world composites while Skyrim loads its data.
 				globals::deferred->PrepareComposites();
+				Util::WarmFirstFrameShaders();
 
 				if (shaderCache->UseFileWatcher())
 					shaderCache->StartFileWatcher();

@@ -7,6 +7,9 @@
 
 namespace Util
 {
+	/** Fill the content store during game data load, before device creation. */
+	void WarmFirstFrameShaders();
+
 	/**
 	 * @brief Prepares the exact permutations required by a render pass.
 	 * The owner calls Queue, Require and Clear on the render thread. Workers
