@@ -1835,7 +1835,9 @@ bool RayTracedGI::TryExecuteDX12RayTracedPasses(
 	rtInput.isInterior = (a_cbData.DirLightColorAndInterior.w > 0.5f);
 	rtInput.frameIndex = a_cbData.FrameIndex;
 	rtInput.memoryBudgetMB = settings.RTMemoryBudgetMB;
-	rtInput.worldProxy = a_worldProxy;
+	rtInput.worldProxy = a_worldProxy.valid && !rtInput.isInterior ?
+	                         globals::features::streamLOD.GetRayTracingSceneProxy() :
+	                         a_worldProxy;
 	rtInput.terrainHeightResource12 = hasTerrainShared ? dx12Res->terrainHeightTex.GetResource12() : nullptr;
 	rtInput.terrainHeightWidth = hasTerrainShared ? terrainHDesc.Width : 0u;
 	rtInput.terrainHeightHeight = hasTerrainShared ? terrainHDesc.Height : 0u;

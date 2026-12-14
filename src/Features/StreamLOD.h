@@ -287,8 +287,7 @@ public:
 	/**
 	 * @brief Returns a stable, zero-copy snapshot of StreamLOD's shared WorldSceneProxy.
 	 *
-	 * Consumed by Phase 2A `RadianceCascadesGI` (far-field terrain heightfield, RVT albedo, and
-	 * coarse proxy primitives) and Phase 3 DXR BLAS/TLAS builders (resident Mega-VB/IB mesh refs).
+	 * Provides terrain, albedo and coarse primitives. Only DXR needs the resident mesh list.
 	 */
 	[[nodiscard]] streamlod::WorldSceneProxySnapshot GetWorldSceneProxy() const noexcept
 	{
@@ -297,6 +296,13 @@ public:
 			return {};
 		}
 		return worldSceneProxy_.GetSnapshot();
+	}
+
+	[[nodiscard]] streamlod::WorldSceneProxySnapshot GetRayTracingSceneProxy()
+	{
+		if (!GetWorldSceneProxy().valid)
+			return {};
+		return worldSceneProxy_.GetRayTracingSnapshot(staticObjectManager_);
 	}
 
 	/** @brief Hooks for suppressing vanilla `.btt` distant trees and running StreamLOD's depth prepass. */

@@ -791,11 +791,11 @@ namespace streamlod::adapter
 		snapshot_.treeInstancesSRV = treeCullPipeline.GetInstancesSRV();
 		snapshot_.treeInstanceCount = treeCullPipeline.GetInstanceCount();
 
-		// 3. Refresh DXR Mega-VB/Mega-IB mesh refs only when static residency actually changes.
-		const std::uint64_t staticGeoRev = staticManager.GetGeometryRevision();
-		if (staticGeoRev != lastStaticGeoRev_) {
-			lastStaticGeoRev_ = staticGeoRev;
-			RefreshMeshRefs(staticManager);
+		// Streaming changes residency on most frames during a load. Invalidate
+		// immediately, then let the first DXR consumer collect current buffers.
+		if (staticManager.GetGeometryRevision() != lastStaticGeoRev_) {
+			snapshot_.meshRefs = {};
+			meshRefsCPU_.clear();
 		}
 
 		// 4. Budgeted incremental update of `proxyBoundsSRV` (zero per-frame stall).
@@ -822,6 +822,16 @@ namespace streamlod::adapter
 		snapshot_.valid =
 			(snapshot_.terrainHeightSRV != nullptr) ||
 			(snapshot_.proxyBoundsSRV != nullptr && snapshot_.proxyPrimitiveCount > 0u);
+	}
+
+	WorldSceneProxySnapshot WorldSceneProxy::GetRayTracingSnapshot(const GpuStaticObjectManager& staticManager)
+	{
+		const auto revision = staticManager.GetGeometryRevision();
+		if (snapshot_.valid && revision != lastStaticGeoRev_) {
+			RefreshMeshRefs(staticManager);
+			lastStaticGeoRev_ = revision;
+		}
+		return GetSnapshot();
 	}
 
 	WorldSceneProxySnapshot WorldSceneProxy::GetSnapshot() const noexcept

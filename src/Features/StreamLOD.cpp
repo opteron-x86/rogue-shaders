@@ -5576,10 +5576,12 @@ void StreamLOD::RenderWorldPass(
 			const uint32_t bakesBudget = settings.PrewarmCurrentWorldspace ? std::max(4u, settings.MaxBakesPerFrame) : std::clamp(settings.MaxBakesPerFrame, 1u, 8u);
 			const uint32_t uploadsBudget = settings.PrewarmCurrentWorldspace ? 16u : 8u;
 			impostorBaker_.Tick(device, ctx, globals::state->timer, bakesBudget, uploadsBudget);
+			timings.Mark("LOD.Impostors");
 		}
 		if (IsSurfelModeActive() && surfelBaker_.IsReady()) {
 			const uint32_t surfelUploadsBudget = settings.PrewarmCurrentWorldspace ? 16u : 8u;
 			surfelBaker_.Tick(device, ctx, globals::state->timer, surfelUploadsBudget);
+			timings.Mark("LOD.Surfels");
 		}
 		if (settings.EnableTree3DMeshes && tree3DManager_.IsReady()) {
 			const uint32_t meshUploadsBudget = settings.PrewarmCurrentWorldspace ? 8u : 4u;
@@ -5603,7 +5605,7 @@ void StreamLOD::RenderWorldPass(
 			treeCullPipeline_,
 			surfelBaker_.GetModelMeanAlbedos(),
 			surfelBaker_.GetAlbedoRevision());
-			timings.Mark("LOD.Surfels");
+		timings.Mark("LOD.Proxy");
 	}
 
 	const auto lodVis = streamlod::host::QueryEngineLodVisibility();

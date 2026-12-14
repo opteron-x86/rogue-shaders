@@ -185,6 +185,9 @@ namespace streamlod
 			/** @brief Returns a zero-copy snapshot of the current world scene proxy state. */
 			[[nodiscard]] WorldSceneProxySnapshot GetSnapshot() const noexcept;
 
+			/** @brief Also gather resident mesh references for the DXR build on the render thread. */
+			[[nodiscard]] WorldSceneProxySnapshot GetRayTracingSnapshot(const GpuStaticObjectManager& staticManager);
+
 			/** @brief Returns diagnostic counts and VRAM metrics for the Debug section. */
 			[[nodiscard]] WorldSceneProxyStats GetStats() const noexcept;
 
