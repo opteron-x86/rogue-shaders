@@ -1,4 +1,5 @@
 #include "Deferred.h"
+#include "FrameTrace.h"
 #include "Features/ViewAtmosphere.h"
 
 #include <DDSTextureLoader.h>
@@ -314,7 +315,9 @@ void Deferred::StartDeferred()
 	sceneDepthFinal = false;
 	if (!globals::state->inWorld)
 		return;
+	FrameTrace::Section("ToGBuffer");
 	globals::state->UpdateSharedData(true, false);
+	FrameTrace::Section("SharedData");
 
 	auto shadowState = globals::game::shadowState;
 	auto& renderTargets = shadowState->GetRuntimeData().renderTargets;
@@ -624,7 +627,9 @@ void Deferred::EndDeferred()
 	auto context = globals::d3d::context;
 	context->OMSetRenderTargets(0, nullptr, nullptr);  // Unbind all bound render targets
 
+	FrameTrace::Section("GBuffer");
 	DeferredPasses();  // Perform deferred passes and composite forward buffers
+	FrameTrace::Section("Deferred");
 
 	stateUpdateFlags.set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);  // Run OMSetRenderTargets again
 

@@ -112,7 +112,13 @@ void Profiler::BeginFrame()
 	if (!initialized || !context || frameActive || frameSkipped || !IsActive())
 		return;
 
+#ifdef ENABLE_LOOPBACK_SERVER
+	FrameTrace::Section("ToProfiler");
+#endif
 	CollectResults();
+#ifdef ENABLE_LOOPBACK_SERVER
+	FrameTrace::Section("ReadQueries");
+#endif
 
 	// Reusing a pending slot would discard its results when the GPU lags.
 	if (pendingFrames >= kFrameLatency) {

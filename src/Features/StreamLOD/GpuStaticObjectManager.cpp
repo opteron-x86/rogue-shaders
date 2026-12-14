@@ -5139,6 +5139,12 @@ namespace streamlod::adapter
 
 		const bool isDepthPrepass = (input.passKind == StaticPassKind::DepthPrepass);
 		const bool isDeferredColor = (input.passKind == StaticPassKind::DeferredColor);
+#ifdef ENABLE_LOOPBACK_SERVER
+		const bool traceBuckets = isDeferredColor && FrameTrace::output && FrameTrace::passes;
+		std::uint32_t cutoutSlots = 0u;
+		std::uint32_t fadingSlots = 0u;
+		std::uint32_t arrayReady = 0u;
+#endif
 		const bool occluderOnlyDepth = isDepthPrepass && input.depthOccluderOnly;
 		const float occluderMinRad = std::clamp(input.occluderMinRadius, 64.0f, 4096.0f);
 		const float fadeDur = std::max(0.05f, input.fadeInSeconds);
@@ -5529,6 +5535,13 @@ namespace streamlod::adapter
 				for (std::uint32_t t = 0u; t < kStaticLodTierCount; ++t) {
 					if (wantTier[t] && sub.indexCount[t] > 0u) {
 						dstBucket.push_back((slot << 2u) | t);
+#ifdef ENABLE_LOOPBACK_SERVER
+						if (traceBuckets) {
+							cutoutSlots += alphaTest;
+							fadingSlots += needsDiscardPs && !alphaTest;
+							arrayReady += sub.materialArrayState == 1u;
+						}
+#endif
 					}
 				}
 			}
@@ -5935,6 +5948,14 @@ namespace streamlod::adapter
 			drawBuckets_[0].size() + drawBuckets_[1].size() + drawBuckets_[2].size() + drawBuckets_[3].size());
 		const std::uint32_t compactedDrawsCount = compactedDepthReady ? static_cast<std::uint32_t>(depthCompactGroups.size()) : (batchedColorReady ? static_cast<std::uint32_t>(colorBatchGroups.size()) : 0u);
 		const std::uint32_t totalDraws = compactedDrawsCount + remainingFallbackDraws;
+#ifdef ENABLE_LOOPBACK_SERVER
+		if (traceBuckets) {
+			fmt::format_to(std::back_inserter(FrameTrace::buffer), "B\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+				FrameTrace::submittingFrame, totalCandidateSlots, cutoutSlots, fadingSlots, arrayReady,
+				batchedColorSlots, compactedDrawsCount, totalDraws, enableParentRevision_,
+				input.projScale, input.maxRenderDistance, input.minPixelSize, lastPrimaryCullConfigHash_);
+		}
+#endif
 
 		if (input.passKind != StaticPassKind::Reflections ||
 			lastSubmittedDraws_.load(std::memory_order_relaxed) == 0u) {

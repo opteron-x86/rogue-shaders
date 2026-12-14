@@ -39,6 +39,12 @@ class TraceTest(unittest.TestCase):
         self.assertEqual(fs[0].residency, (4, 8, 23, 18, 2, 3, 11, 0, 0, 0, 10, 1))
         self.assertEqual(fs[1].residency, ())
 
+    def test_static_batches_keep_large_hash_and_only_apply_to_one_frame(self):
+        line = 'B\t1\t38\t4\t7\t10\t8\t2\t32\t5\t93.5\t12000\t1.5\t12446277192145866002\n'
+        fs = list(rs_trace.frames(io.BytesIO((line + sample(1) + sample(2)).encode())))
+        self.assertEqual(fs[0].batches, (38, 4, 7, 10, 8, 2, 32, 5, 93.5, 12000, 1.5, 12446277192145866002))
+        self.assertFalse(fs[1].batches)
+
     def test_invalid_frames_retained_in_export(self):
         lines = 'RS1\t1\n' + sample(1) + sample(2) + sample(3)
         lines += 'P\t1\tA\t1\t2\t3\t4\nR\t1\t-2\nR\t2\t-1\nP\t3\tB'

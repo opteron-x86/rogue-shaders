@@ -1,4 +1,5 @@
 #include "RadianceCascadesGI.h"
+#include "FrameTrace.h"
 #include "RadianceCascadesProxyGrid.h"
 
 #include <algorithm>
@@ -1402,6 +1403,7 @@ RadianceCascadesGI::WorldSceneProxyBindings RadianceCascadesGI::QueryWorldSceneP
 		if (snap.valid && snap.proxyBoundsSRV && snap.proxyPrimitiveCount > 0u &&
 			snap.proxyPrimitives.size() == snap.proxyPrimitiveCount && !DEV_FLAG("rcgi.directProxies")) {
 			if (gridRevision != snap.proxyRevision) {
+				FrameTrace::CpuStages timings;
 				gridRevision = snap.proxyRevision;
 				try {
 					RCGI::ProxyGrid grid;
@@ -1413,6 +1415,7 @@ RadianceCascadesGI::WorldSceneProxyBindings RadianceCascadesGI::QueryWorldSceneP
 					}
 					proxyGrid->Update(grid.words.data(), grid.words.size() * sizeof(uint32_t));
 					gridOverflowTiles = grid.overflowTiles;
+					timings.Mark("GI.ProxyGrid");
 					try {
 						const auto masks = grid.BuildMasks(snap.proxyPrimitives);
 						using Grid = RCGI::ProxyGrid;
@@ -1421,6 +1424,7 @@ RadianceCascadesGI::WorldSceneProxyBindings RadianceCascadesGI::QueryWorldSceneP
 							proxyMasks->CreateSRV();
 						}
 						proxyMasks->Update(masks.data(), masks.size() * sizeof(Grid::Mask));
+						timings.Mark("GI.Masks");
 					} catch (...) {
 						proxyMasks = nullptr;
 						logger::warn("[RadianceCascadesGI] Could not update proxy masks, using full grid lists");

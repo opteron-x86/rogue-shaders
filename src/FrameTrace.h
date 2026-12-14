@@ -74,6 +74,20 @@ namespace FrameTrace
 
 	inline uint64_t submittingFrame{};
 
+	// Frame.* sections are consecutive on the render thread. Other timers
+	// (world loads, GI, etc.) can be nested inside those sections.
+	inline void Section(const char* name)
+	{
+		if (!output || !passes)
+			return;
+		using Clock = std::chrono::steady_clock;
+		const auto now = Clock::now();
+		static auto start = now;
+		const auto ms = std::chrono::duration<double, std::milli>(now - std::exchange(start, now)).count();
+		if (ms >= 0.25)
+			fmt::format_to(std::back_inserter(buffer), "C\t{}\tFrame.{}\t{:.5f}\n", submittingFrame, name, ms);
+	}
+
 	template <typename Stats>
 	void StaticResidency(const Stats& s)
 	{
@@ -86,6 +100,7 @@ namespace FrameTrace
 
 	inline void Frame(uint64_t id, float ms, int queries)
 	{
+		Section("End");
 		submittingFrame = id + 1;
 		FILETIME ft;
 		GetSystemTimeAsFileTime(&ft);
@@ -154,6 +169,8 @@ namespace FrameTrace
 #else
 namespace FrameTrace
 {
+	inline void Section(const char*) noexcept {}
+
 	struct CpuStages
 	{
 		void Mark(const char*) const noexcept {}

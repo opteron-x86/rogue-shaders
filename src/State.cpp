@@ -1,4 +1,5 @@
 #include "State.h"
+#include "FrameTrace.h"
 
 #include <algorithm>
 #include <cmath>
@@ -452,6 +453,7 @@ void State::Reset()
 		improvedSnow->data.b = false;
 
 	activeReflections = false;
+	FrameTrace::Section("Reset");
 }
 
 void State::Setup()

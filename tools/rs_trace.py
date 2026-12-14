@@ -32,6 +32,7 @@ class Frame:
     expected: int = -3
     stages: list = field(default_factory=list)
     residency: tuple = ()
+    batches: tuple = ()
 
     @property
     def valid(self):
@@ -60,6 +61,7 @@ def frames(stream):
     pending = {}
     stages = []
     residency = ()
+    batches = ()
     for line in stream:
         if not line.endswith(b'\n'):
             break
@@ -70,6 +72,8 @@ def frames(stream):
         n = int(cols[1])
         if kind == 'C':
             stages.append((n, cols[2], float(cols[3])))
+        elif kind == 'B':
+            batches = (*map(int, cols[1:10]), *map(float, cols[10:13]), int(cols[13]))
         elif kind == 'L':
             residency = tuple(map(int, cols[1:]))
         elif kind == 'F':
@@ -83,6 +87,9 @@ def frames(stream):
             if residency and residency[0] == n:
                 pending[n].residency = residency[1:]
             residency = ()
+            if batches and batches[0] == n:
+                pending[n].batches = batches[1:]
+            batches = ()
         elif n in pending:
             f = pending[n]
             if kind == 'P':
@@ -134,9 +141,13 @@ def export(path, dest):
         (dest / "passes.csv").open("w", newline="") as b,
         (dest / "cpu_stages.csv").open("w", newline="") as c,
         (dest / "residency.csv").open("w", newline="") as d,
+        (dest / "static_batches.csv").open("w", newline="") as e,
     ):
         fw = csv.writer(a)
         pw = csv.writer(b)
+        bw = csv.writer(e)
+        bw.writerow("frame candidates alpha_test fading_opaque array_ready batched_slots batched_draws "
+                    "draws parent_revision projection max_distance min_pixels cull_hash".split())
         lw = csv.writer(d)
         lw.writerow("frame models submeshes triangles in_range preparing uploading textures "
                     "missing_diffuse failed evicted last_visible visible_valid".split())
@@ -150,6 +161,8 @@ def export(path, dest):
                          f.total, f.completed, f.standalone, f.x, f.y, f.z, f.yaw,
                          f.reuse, f.candidates, f.skipped, f.count, f.expected, int(f.valid)])
             cw.writerows([f.number, label, ms] for label, ms in f.stages)
+            if f.batches:
+                bw.writerow((f.number, *f.batches))
             if f.residency:
                 lw.writerow((f.number, *f.residency))
             if f.valid:

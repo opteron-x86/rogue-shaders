@@ -1,4 +1,5 @@
 #include "Hooks.h"
+#include "FrameTrace.h"
 
 #include "ShaderTools/BSShaderHooks.h"
 #include "ShaderTools/LegacyGraphicsCompatibility.h"
@@ -551,6 +552,7 @@ struct IDXGISwapChain_Present
 	static HRESULT WINAPI thunk(IDXGISwapChain* This, UINT SyncInterval, UINT Flags)
 	{
 		// Nsight Perf passes span one frame's rendering: ended before the overlay and Present, begun after.
+		FrameTrace::Section("ToPresent");
 		NvPerf::OnPresentBegin();
 
 		HRESULT retval = globals::features::hdrDisplay.HandleSwapChainPresent(
@@ -561,6 +563,7 @@ struct IDXGISwapChain_Present
 				return func(swapChain, syncInterval, presentFlags);
 			});
 
+		FrameTrace::Section("Present");
 		globals::state->Reset();
 
 		FrameRecorder::OnPresentEnd();
