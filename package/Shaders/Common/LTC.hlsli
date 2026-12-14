@@ -215,24 +215,22 @@ namespace LTC
 		ClipQuadToHorizon(L, n);
 
 		float sum = 0.0;
-		if (n == 3) {
-			L[0] = SafeNormalize(L[0]);
-			L[1] = SafeNormalize(L[1]);
-			L[2] = SafeNormalize(L[2]);
-			sum = IntegrateEdge(L[0], L[1]) + IntegrateEdge(L[1], L[2]) + IntegrateEdge(L[2], L[0]);
-		} else if (n == 4) {
-			L[0] = SafeNormalize(L[0]);
-			L[1] = SafeNormalize(L[1]);
-			L[2] = SafeNormalize(L[2]);
-			L[3] = SafeNormalize(L[3]);
-			sum = IntegrateEdge(L[0], L[1]) + IntegrateEdge(L[1], L[2]) + IntegrateEdge(L[2], L[3]) + IntegrateEdge(L[3], L[0]);
-		} else if (n == 5) {
-			L[0] = SafeNormalize(L[0]);
-			L[1] = SafeNormalize(L[1]);
-			L[2] = SafeNormalize(L[2]);
-			L[3] = SafeNormalize(L[3]);
-			L[4] = SafeNormalize(L[4]);
-			sum = IntegrateEdge(L[0], L[1]) + IntegrateEdge(L[1], L[2]) + IntegrateEdge(L[2], L[3]) + IntegrateEdge(L[3], L[4]) + IntegrateEdge(L[4], L[0]);
+		if (n >= 3) {
+			float3 v0 = SafeNormalize(L[0]);
+			float3 v1 = SafeNormalize(L[1]);
+			float3 v2 = SafeNormalize(L[2]);
+			sum = IntegrateEdge(v0, v1) + IntegrateEdge(v1, v2);
+			float3 last = v2;
+			if (n >= 4) {
+				last = SafeNormalize(L[3]);
+				sum += IntegrateEdge(v2, last);
+				if (n == 5) {
+					float3 v4 = SafeNormalize(L[4]);
+					sum += IntegrateEdge(last, v4);
+					last = v4;
+				}
+			}
+			sum += IntegrateEdge(last, v0);
 		}
 
 		return twoSided ? abs(sum) : max(0.0, sum);
@@ -584,34 +582,29 @@ namespace LTC
 		float segLenSq = dot(seg, seg);
 		float r = max(tubeRadius, 0.25);
 
-		if (segLenSq < 1e-6) {
-			float dummySinSq = 0.0;
-			return EvaluateSphere(M_inv, 0.5 * (p0 + p1) - P, r, dummySinSq);
-		}
-
-		float invSegLen = rsqrt(segLenSq);
+		float invSegLen = rsqrt(max(segLenSq, 1e-6));
 		float3 T = seg * invSegLen;
 		float tClosest = saturate(dot(P - p0, T) * invSegLen);
 		float3 closestPt = p0 + seg * tClosest;
 		float3 toClosest = closestPt - P;
 		float distSq = dot(toClosest, toClosest);
 
-		if (distSq <= r * r * 1.02) {
+		if (segLenSq >= 1e-6 && distSq <= r * r * 1.02) {
 			// Shading point touches/is inside the tube emitter: evaluate sphere fallback safely
 			float dummySinSq = 0.0;
 			return EvaluateSphere(M_inv, toClosest + float3(0.0, 0.0, 1e-3), r * 0.9, dummySinSq);
 		}
 
-		float invDist = rsqrt(distSq);
+		float invDist = rsqrt(max(distSq, 1e-12));
 		float3 dirToClosest = toClosest * invDist;
 
 		float3 perp = cross(T, dirToClosest);
 		float perpLenSq = dot(perp, perp);
-		if (perpLenSq < 1e-4) {
-			// Viewing nearly along the tube axis: evaluate nearer endcap sphere
+		if (segLenSq < 1e-6 || perpLenSq < 1e-4) {
+			// Share the inlined disk integral between point-sized tubes and end-on views.
 			float3 pNear = (dot(p0 - P, p0 - P) < dot(p1 - P, p1 - P)) ? p0 : p1;
 			float dummySinSq = 0.0;
-			return EvaluateSphere(M_inv, pNear - P, r, dummySinSq);
+			return EvaluateSphere(M_inv, (segLenSq < 1e-6 ? 0.5 * (p0 + p1) : pNear) - P, r, dummySinSq);
 		}
 
 		// Tangent-cone correction so the billboard ribbon matches the exact cylinder silhouette
