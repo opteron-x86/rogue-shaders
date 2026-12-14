@@ -187,6 +187,7 @@ def validate_files(files: Files) -> None:
         f"{PLUGIN}/Translations/en.json", f"{PLUGIN}/Licenses/THIRD_PARTY.md",
         f"{PLUGIN}/Licenses/LICENSE-Perapechka-MIT.txt", f"{PLUGIN}/Licenses/LICENSE-SebH-MIT.txt",
         "Shaders/Lighting.hlsl", "Shaders/DeferredCompositeCS.hlsl", "Shaders/LightLimitFix/LightLimitFix.hlsli",
+        "Shaders/RadianceCascadesGI/PrepareProbes.cs.hlsl",
         "Shaders/RadianceCascadesGI/TraceCascade.cs.hlsl", "Shaders/RadianceCascadesGI/CaptureInterior.cs.hlsl",
         "Shaders/PostProcessing/HistogramAutoExposure/histogram.cs.hlsl", "Shaders/PostProcessing/LUT/LutEval.hlsli",
         "Shaders/PostProcessing/ColorGrading/Include/RenoDX.MIT.LICENSE", "Shaders/ProceduralLightning/LICENSE",
