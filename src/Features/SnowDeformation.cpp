@@ -887,11 +887,14 @@ void SnowDeformation::SetupResources()
 	Util::SetResourceName(linearSampler.get(), "SnowDeformation::LinearSampler");
 
 	ClearField();
+	if (settings.Enabled && !REL::Module::IsVR())
+		EnsureShaders();
 }
 
 void SnowDeformation::ClearShaderCache()
 {
 	EndLandscapeDraw();
+	pendingShaders.Cancel();
 	updateCS = nullptr;
 	copyCS = nullptr;
 	probeCS = nullptr;
@@ -912,33 +915,29 @@ bool SnowDeformation::EnsureShaders()
 {
 	if (shaderCompileFailed)
 		return false;
-	if (updateCS && copyCS && lightingHS && lightingDS && depthHS && depthDS)
-		return true;
+	if (!pendingShaders.Pending()) {
+		if (updateCS && copyCS && lightingHS && lightingDS && depthHS && depthDS)
+			return true;
 
-	const std::vector<std::pair<const char*, const char*>> lightingDefines;
-	const std::vector<std::pair<const char*, const char*>> depthDefines{ { "DEPTH_ONLY", "" } };
-	std::vector<std::pair<const char*, const char*>> updateDefines;
-	updateSkylighting = globals::features::skylighting.loaded;
-	if (updateSkylighting)
-		updateDefines.push_back({ "SKYLIGHTING", "" });
+		const Util::AsyncShaderSet::Defines depthDefines{ { "DEPTH_ONLY", "" } };
+		Util::AsyncShaderSet::Defines updateDefines;
+		updateSkylighting = globals::features::skylighting.loaded;
+		if (updateSkylighting)
+			updateDefines.push_back({ "SKYLIGHTING", "" });
 
-	if (!updateCS)
-		updateCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationUpdateCS.hlsl", updateDefines, "cs_5_0")));
-	if (!copyCS)
-		copyCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationCopyCS.hlsl", {}, "cs_5_0")));
-	if (!lightingHS)
-		lightingHS.attach(static_cast<ID3D11HullShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationHS.hlsl", lightingDefines, "hs_5_0")));
-	if (!lightingDS)
-		lightingDS.attach(static_cast<ID3D11DomainShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationDS.hlsl", lightingDefines, "ds_5_0")));
-	if (!depthHS)
-		depthHS.attach(static_cast<ID3D11HullShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationHS.hlsl", depthDefines, "hs_5_0")));
-	if (!depthDS)
-		depthDS.attach(static_cast<ID3D11DomainShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationDS.hlsl", depthDefines, "ds_5_0")));
-	if (!probeCS)
-		probeCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationProbeCS.hlsl", {}, "cs_5_0")));
-	if (!blanketCS)
-		blanketCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationBlanketCS.hlsl", updateDefines, "cs_5_0")));
+		pendingShaders.Add(updateCS, L"Data\\Shaders\\SnowDeformation\\SnowDeformationUpdateCS.hlsl", updateDefines);
+		pendingShaders.Add(copyCS, L"Data\\Shaders\\SnowDeformation\\SnowDeformationCopyCS.hlsl");
+		pendingShaders.Add(lightingHS, L"Data\\Shaders\\SnowDeformation\\SnowDeformationHS.hlsl");
+		pendingShaders.Add(lightingDS, L"Data\\Shaders\\SnowDeformation\\SnowDeformationDS.hlsl");
+		pendingShaders.Add(depthHS, L"Data\\Shaders\\SnowDeformation\\SnowDeformationHS.hlsl", depthDefines);
+		pendingShaders.Add(depthDS, L"Data\\Shaders\\SnowDeformation\\SnowDeformationDS.hlsl", depthDefines);
+		pendingShaders.Add(probeCS, L"Data\\Shaders\\SnowDeformation\\SnowDeformationProbeCS.hlsl");
+		pendingShaders.Add(blanketCS, L"Data\\Shaders\\SnowDeformation\\SnowDeformationBlanketCS.hlsl", updateDefines);
+	}
 
+	pendingShaders.Publish();
+	if (pendingShaders.Pending())
+		return false;
 	shaderCompileFailed = !(updateCS && copyCS && lightingHS && lightingDS && depthHS && depthDS);
 	if (shaderCompileFailed)
 		logger::error("[SnowDeformation] Shader compilation failed, prints are disabled until the shader cache is cleared");
@@ -2661,7 +2660,7 @@ void SnowDeformation::BeginLandscapeDraw(RE::BSRenderPass* a_pass, DrawKind a_ki
 {
 	if (drawActive)
 		EndLandscapeDraw();
-	if (shaderCompileFailed || !windowValid)
+	if (shaderCompileFailed || pendingShaders.Pending() || !windowValid)
 		return;
 
 	const bool learnLayout = a_kind == DrawKind::Lighting && !lightingLayoutSeen;
@@ -2804,11 +2803,24 @@ const SnowDeformation::DecalShaders* SnowDeformation::DecalShadersFor(ID3D11Vert
 	uint64_t checksum[2] = {};
 	std::memcpy(checksum, source->rawBytecode + 4, sizeof(checksum));
 	const uint64_t key = checksum[0] ^ (checksum[1] * 0x9E3779B97F4A7C15ull);
-	auto found = decalShaders.find(key);
-	if (found != decalShaders.end())
-		return found->second.failed ? nullptr : &found->second;
+	auto [it, inserted] = decalShaders.try_emplace(key);
+	auto& entry = it->second;
+	if (!inserted) {
+		if (entry.failed)
+			return nullptr;
+		if (entry.pending.Pending()) {
+			entry.pending.Publish();
+			if (entry.pending.Pending())
+				return nullptr;
+			if (!entry.hs || !entry.ds) {
+				entry.failed = true;
+				logger::error("[SnowDeformation] Decal displacement shaders failed to compile for vertex shader {:X}", source->id);
+				return nullptr;
+			}
+		}
+		return &entry;
+	}
 
-	auto& entry = decalShaders[key];
 	std::vector<ParsedElement> elements;
 	std::string layout, fields, world;
 	if (!ParseLayout(source->rawBytecode, source->byteCodeSize, elements) || !GenerateDecalLayout(elements, layout, fields, world)) {
@@ -2819,16 +2831,10 @@ const SnowDeformation::DecalShaders* SnowDeformation::DecalShadersFor(ID3D11Vert
 	if (world.empty())
 		world = " ";
 	const std::vector<std::pair<const char*, const char*>> defines{ { "SD_LAYOUT", layout.c_str() }, { "SD_FIELDS", fields.c_str() }, { "SD_WORLD", world.c_str() } };
-	entry.hs.attach(static_cast<ID3D11HullShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationHS.hlsl", defines, "hs_5_0")));
-	entry.ds.attach(static_cast<ID3D11DomainShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationDecalDS.hlsl", defines, "ds_5_0")));
-	entry.failed = !entry.hs || !entry.ds;
-	if (entry.failed) {
-		entry.hs = nullptr;
-		entry.ds = nullptr;
-		logger::error("[SnowDeformation] Decal displacement shaders failed to compile for vertex shader {:X}", source->id);
-		return nullptr;
-	}
-	return &entry;
+	entry.pending.Add(entry.hs, L"Data\\Shaders\\SnowDeformation\\SnowDeformationHS.hlsl", defines);
+	entry.pending.Add(entry.ds, L"Data\\Shaders\\SnowDeformation\\SnowDeformationDecalDS.hlsl", defines);
+	// Use the undisplaced decal until both stages of this layout are ready.
+	return nullptr;
 }
 
 bool SnowDeformation::IsDrawVertexShaderValid() const

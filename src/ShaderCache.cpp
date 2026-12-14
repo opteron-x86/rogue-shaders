@@ -2912,10 +2912,24 @@ namespace SIE
 		StandaloneShaderClass shaderClass,
 		StandaloneShaderReadyCallback onReady)
 	{
-		static constexpr std::array kProfiles{ "vs_5_0", "ps_5_0", "cs_5_0" };
-		static_assert(static_cast<size_t>(StandaloneShaderClass::Compute) + 1 == kProfiles.size());
+		static constexpr std::array kProfiles{ "vs_5_0", "ps_5_0", "cs_5_0", "hs_5_0", "ds_5_0" };
+		static_assert(static_cast<size_t>(StandaloneShaderClass::Domain) + 1 == kProfiles.size());
+
+		// Runtime-generated input layouts can disappear before a worker runs.
+		// Keep the strings at stable addresses even if the pool copies the task.
+		std::shared_ptr<std::vector<std::string>> storage;
+		if (!defines.empty()) {
+			storage = std::make_shared<std::vector<std::string>>();
+			storage->reserve(defines.size() * 2);
+			for (auto& [name, value] : defines) {
+				if (name)
+					name = storage->emplace_back(name).c_str();
+				if (value)
+					value = storage->emplace_back(value).c_str();
+			}
+		}
 		EnqueueShaderWork(
-			[path = std::move(sourcePath), entry = std::move(entryPoint), macroDefines = std::move(defines),
+			[path = std::move(sourcePath), entry = std::move(entryPoint), macroDefines = std::move(defines), keepAlive = std::move(storage),
 				profile = kProfiles[static_cast<size_t>(shaderClass)], readyCb = std::move(onReady)]() {
 				ID3D11DeviceChild* shader = nullptr;
 				try {

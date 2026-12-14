@@ -577,22 +577,21 @@ namespace SIE
 		{
 			Vertex,
 			Pixel,
-			Compute
+			Compute,
+			Hull,
+			Domain
 		};
 
 		/// Same contract as ComputeShaderReadyCallback, but for any shader class;
-		/// the pointer is the matching ID3D11VertexShader / ID3D11PixelShader /
-		/// ID3D11ComputeShader interface.
+		/// the pointer is the matching D3D11 shader interface.
 		using StandaloneShaderReadyCallback = std::function<void(ID3D11DeviceChild*)>;
 
-		/// @brief Compile (or load from the persistent shader store) a standalone vertex/pixel/compute
+		/// @brief Compile (or load from the persistent shader store) a standalone
 		///        shader on the shared compilation pool, off the calling thread.
 		/// @param sourcePath  HLSL source path under Data/Shaders (e.g.
 		///                    Data\\Shaders\\PostProcessing\\Vignette\\vignette.ps.hlsl).
 		/// @param entryPoint  HLSL entry function name.
-		/// @param defines     Preprocessor macro name/value pairs; the caller must
-		///                    keep each string alive until the callback fires
-		///                    (string literals satisfy this).
+		/// @param defines     Preprocessor name/value pairs copied before enqueueing.
 		/// @param shaderClass Which shader stage to compile for.
 		/// @param onReady     Invoked exactly once when the shader is ready.
 		void EnqueueStandaloneShaderCompile(
@@ -607,9 +606,7 @@ namespace SIE
 		/// @param sourcePath  HLSL source path under Data/Shaders (e.g.
 		///                    Data\\Shaders\\PostProcessing\\DoF\\dof.cs.hlsl).
 		/// @param entryPoint  HLSL entry function name.
-		/// @param defines     Preprocessor macro name/value pairs; the caller must
-		///                    keep each string alive until the callback fires
-		///                    (string literals satisfy this).
+		/// @param defines     Preprocessor name/value pairs copied before enqueueing.
 		/// @param onReady     Invoked exactly once when the shader is ready.
 		void EnqueueComputeShaderCompile(
 			std::wstring sourcePath,

@@ -26,7 +26,7 @@ namespace Util
 
 		/**
 		 * @brief Clears a_target and queues its compile; the shader lands at the first Publish after it finishes.
-		 * @param a_defines Name/value pairs that must outlive the compile (string literals do).
+		 * @param a_defines Name/value pairs copied into the queued job.
 		 */
 		template <class T>
 		void Add(winrt::com_ptr<T>& a_target, std::wstring a_path, Defines a_defines = {}, std::string a_entry = "main")
@@ -51,7 +51,9 @@ namespace Util
 		{
 			Vertex,
 			Pixel,
-			Compute
+			Compute,
+			Hull,
+			Domain
 		};
 
 		template <class T>
@@ -61,8 +63,12 @@ namespace Util
 				return Stage::Vertex;
 			else if constexpr (std::is_same_v<T, ID3D11PixelShader>)
 				return Stage::Pixel;
+			else if constexpr (std::is_same_v<T, ID3D11HullShader>)
+				return Stage::Hull;
+			else if constexpr (std::is_same_v<T, ID3D11DomainShader>)
+				return Stage::Domain;
 			else {
-				static_assert(std::is_same_v<T, ID3D11ComputeShader>, "AsyncShaderSet compiles vertex, pixel and compute shaders");
+				static_assert(std::is_same_v<T, ID3D11ComputeShader>, "Unsupported D3D11 shader stage");
 				return Stage::Compute;
 			}
 		}

@@ -7,6 +7,8 @@ namespace Util
 	void AsyncShaderSet::Enqueue(std::wstring a_path, std::string a_entry, Defines a_defines, Stage a_stage, Assign a_assign)
 	{
 		static_assert(static_cast<int>(Stage::Compute) == static_cast<int>(SIE::ShaderCache::StandaloneShaderClass::Compute));
+		static_assert(static_cast<int>(Stage::Hull) == static_cast<int>(SIE::ShaderCache::StandaloneShaderClass::Hull));
+		static_assert(static_cast<int>(Stage::Domain) == static_cast<int>(SIE::ShaderCache::StandaloneShaderClass::Domain));
 		++outstanding;
 		uint32_t generation;
 		{

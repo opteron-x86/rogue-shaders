@@ -2,6 +2,7 @@
 
 #include "Buffer.h"
 #include "Feature.h"
+#include "Utils/AsyncShaderSet.h"
 
 struct SnowDeformation : Feature
 {
@@ -214,6 +215,7 @@ private:
 	{
 		winrt::com_ptr<ID3D11HullShader> hs;
 		winrt::com_ptr<ID3D11DomainShader> ds;
+		Util::AsyncShaderSet pending;
 		bool failed = false;
 	};
 
@@ -467,6 +469,7 @@ private:
 	winrt::com_ptr<ID3D11DomainShader> depthDS;
 	winrt::com_ptr<ID3D11Buffer> sharedSnapshot;
 	winrt::com_ptr<ID3D11Buffer> featureSnapshot;
+	Util::AsyncShaderSet pendingShaders;
 	bool shaderCompileFailed = false;
 	bool updateSkylighting = false;
 	bool snapshotValid = false;
