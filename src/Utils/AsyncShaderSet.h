@@ -40,7 +40,8 @@ namespace Util
 		enum class PublishMode
 		{
 			Immediate,
-			AfterDriverWarmup
+			AfterDriverWarmup,
+			AfterCloudWarmup
 		};
 
 		/** @brief Hands completed shaders to their targets without waiting.

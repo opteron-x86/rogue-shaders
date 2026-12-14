@@ -792,6 +792,8 @@ void PhysicalSky::CompileVolumetricShaders()
 	cloudAmbientValid = false;
 	volMainHistoryValid = false;
 	logger::debug("Queueing volumetric cloud shaders...");
+	ndfManager.CompileShaders(shaders);
+	cirrusMapManager.CompileShaders(shaders);
 	cloudStormManager.CompileShaders(shaders);
 
 	struct ShaderInfo
@@ -860,9 +862,7 @@ void PhysicalSky::CompileVolumetricShaders()
 
 	for (auto& info : shaderInfos)
 		shaders.Add(*info.csPtr, (std::filesystem::path(kShaderDir) / info.filename).wstring(), std::move(info.defines), std::move(info.entry));
-	ndfManager.CompileShaders(shaders);
 	localNdfManager.CompileShaders(shaders);
-	cirrusMapManager.CompileShaders(shaders);
 	midCloudMapManager.CompileShaders(shaders);
 	middleBoundsDirty = true;
 	cloudNoiseGenerator.CompileShaders(shaders);

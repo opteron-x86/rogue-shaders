@@ -144,14 +144,81 @@ namespace
 	}
 }
 
+void WeatherMipChain::Setup(const Texture2D& texture)
+{
+	levels = {};
+	if (!GetModuleHandleW(L"winevulkan.dll"))
+		return;
+
+	auto device = globals::d3d::device;
+	for (uint32_t i = 0; i < kLevels; i += 3) {
+		auto& level = levels[i / 3];
+		D3D11_SHADER_RESOURCE_VIEW_DESC srv{
+			.Format = texture.desc.Format,
+			.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
+			.Texture2D = { .MostDetailedMip = i, .MipLevels = 1 }
+		};
+		HRESULT hr = device->CreateShaderResourceView(texture.resource.get(), &srv, level.source.put());
+		for (uint32_t j = 0; j < 3 && SUCCEEDED(hr); ++j) {
+			D3D11_UNORDERED_ACCESS_VIEW_DESC uav{
+				.Format = texture.desc.Format,
+				.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D,
+				.Texture2D = { .MipSlice = i + j + 1 }
+			};
+			hr = device->CreateUnorderedAccessView(texture.resource.get(), &uav, level.targets[j].put());
+		}
+		if (FAILED(hr)) {
+			logger::warn("Weather mip views unavailable, using GenerateMips");
+			levels = {};
+			return;
+		}
+	}
+}
+
+void WeatherMipChain::Generate(ID3D11DeviceContext* context, ID3D11ShaderResourceView* full, ID3D11ComputeShader* shader) const
+{
+	if (!shader || !levels.back().source) {
+		context->GenerateMips(full);
+		return;
+	}
+
+	// Both callers release u0 after writing the base level. Bind only the
+	// source mip so the next levels of the same texture are writable.
+	winrt::com_ptr<ID3D11ShaderResourceView> saved;
+	winrt::com_ptr<ID3D11UnorderedAccessView> u1, u2;
+	context->CSGetShaderResources(0, 1, saved.put());
+	context->CSGetUnorderedAccessViews(1, 1, u1.put());
+	context->CSGetUnorderedAccessViews(2, 1, u2.put());
+	context->CSSetShader(shader, nullptr, 0);
+	uint32_t dimension = kDimension / 2;
+	for (const auto& level : levels) {
+		auto* source = level.source.get();
+		ID3D11UnorderedAccessView* targets[]{ level.targets[0].get(), level.targets[1].get(), level.targets[2].get() };
+		ID3D11UnorderedAccessView* empty[3]{};
+		context->CSSetShaderResources(0, 1, &source);
+		context->CSSetUnorderedAccessViews(0, 3, targets, nullptr);
+		const auto groups = (dimension + 7) / 8;
+		context->Dispatch(groups, groups, 1);
+		context->CSSetUnorderedAccessViews(0, 3, empty, nullptr);
+		dimension >>= 3;
+	}
+	auto* previous = saved.get();
+	ID3D11UnorderedAccessView* previousTargets[]{ u1.get(), u2.get() };
+	context->CSSetShaderResources(0, 1, &previous);
+	context->CSSetUnorderedAccessViews(1, 2, previousTargets, nullptr);
+	context->CSSetShader(nullptr, nullptr, 0);
+}
+
 void NdfManager::SetupResources()
 {
 	generatorCb = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<NdfGenerationParameters>());
 	noiseCb = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<NdfNoiseParameters>());
 	texHeight = CreateNdfTexture(kNdfDim, DXGI_FORMAT_R16G16B16A16_FLOAT, "PhysicalSky::NdfHeight");
 	texModeling = CreateNdfTexture(kNdfDim, DXGI_FORMAT_R16G16B16A16_FLOAT, "PhysicalSky::NdfModeling");
-	for (auto& texture : noiseTextures)
-		texture = CreateNdfTexture(kNdfDim, DXGI_FORMAT_R16_FLOAT, "PhysicalSky::NdfNoise", true);
+	for (std::size_t i = 0; i < noiseTextures.size(); ++i) {
+		noiseTextures[i] = CreateNdfTexture(kNdfDim, DXGI_FORMAT_R16_FLOAT, "PhysicalSky::NdfNoise", true);
+		mipChains[i].Setup(*noiseTextures[i]);
+	}
 	D3D11_SAMPLER_DESC desc{
 		.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR,
 		.AddressU = D3D11_TEXTURE_ADDRESS_WRAP,
@@ -173,6 +240,8 @@ void NdfManager::CompileShaders(Util::AsyncShaderSet& a_shaders)
 	for (auto& resource : noiseInputResources)
 		resource = nullptr;
 	a_shaders.Add(generatorProgram, L"Data\\Shaders\\PhysicalSky\\NdfGenerate.cs.hlsl");
+	if (GetModuleHandleW(L"winevulkan.dll"))
+		a_shaders.Add(mipProgram, L"Data\\Shaders\\PhysicalSky\\WeatherMip.cs.hlsl");
 	a_shaders.Add(noiseProgram, L"Data\\Shaders\\PhysicalSky\\NdfNoise.cs.hlsl");
 }
 
@@ -508,7 +577,7 @@ bool NdfManager::UpdateNdf(const NdfSettings& settings, TextureManager& textures
 			context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 			context->CSSetConstantBuffers(1, 1, &cb);
 			context->CSSetShader(nullptr, nullptr, 0);
-			context->GenerateMips(noiseTextures[i]->srv.get());
+			mipChains[i].Generate(context, noiseTextures[i]->srv.get(), mipProgram.get());
 			++weatherNoiseRevision;
 			if (i == 2u)
 				++noiseRevision;
@@ -828,8 +897,10 @@ bool MidCloudMapManager::Update(const MidCloudSettings& settings, TextureManager
 void CirrusMapManager::SetupResources()
 {
 	generationCb = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<GenerationParameters>());
-	for (auto& texture : texWeather)
-		texture = CreateNdfTexture(kDimension, DXGI_FORMAT_R16G16_FLOAT, "PhysicalSky::CirrusWeather", true);
+	for (std::size_t i = 0; i < texWeather.size(); ++i) {
+		texWeather[i] = CreateNdfTexture(kDimension, DXGI_FORMAT_R16G16_FLOAT, "PhysicalSky::CirrusWeather", true);
+		mipChains[i].Setup(*texWeather[i]);
+	}
 	D3D11_SAMPLER_DESC desc{
 		.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR,
 		.AddressU = D3D11_TEXTURE_ADDRESS_WRAP,
@@ -849,6 +920,8 @@ void CirrusMapManager::CompileShaders(Util::AsyncShaderSet& a_shaders)
 	outputs = {};
 	for (auto& resource : outputResources)
 		resource = nullptr;
+	if (GetModuleHandleW(L"winevulkan.dll"))
+		a_shaders.Add(mipProgram, L"Data\\Shaders\\PhysicalSky\\WeatherMip.cs.hlsl", { { "CIRRUS_MIPS", "" } });
 	a_shaders.Add(weatherProgram, L"Data\\Shaders\\PhysicalSky\\CirrusGenerate.cs.hlsl", {}, "generateWeather");
 }
 
@@ -954,7 +1027,7 @@ bool CirrusMapManager::Update(const CirrusSettings& settings, TextureManager& te
 		context->ClearUnorderedAccessViewFloat(texWeather[0]->uav.get(), empty);
 		previous = texWeather[0]->srv.get();
 	}
-	context->GenerateMips(previous);
+	mipChains[previous == texWeather[0]->srv.get() ? 0 : 1].Generate(context, previous, mipProgram.get());
 	cb = nullptr;
 	samp = previousSampler.get();
 	context->CSSetConstantBuffers(1, 1, &cb);

@@ -220,6 +220,8 @@ def validate_files(files: Files) -> None:
     required += [f"{PLUGIN}/AreaLights/{n}.json" for n in ("defaults", "native", "rogue-rooms")]
     required += ["Shaders/Water.hlsl", "Shaders/Effect.hlsl", "Shaders/Features/WaterEffects.ini",
                  "Shaders/WaterEffects/WaterOptics.hlsli", "Shaders/WaterEffects/WaterCaustics.hlsli"]
+    if "Shaders/PhysicalSky/NdfNoise.cs.hlsl" in files:
+        required.append("Shaders/PhysicalSky/WeatherMip.cs.hlsl")
     required += ["Shaders/Features/Skin.ini", "Shaders/Features/SubsurfaceScattering.ini",
                  "Shaders/Skin/Skin.hlsli", "Shaders/Skin/skin_detail_n.dds"]
     required += [f"Shaders/SubsurfaceScattering/{n}" for n in (

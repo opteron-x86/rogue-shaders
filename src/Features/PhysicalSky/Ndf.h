@@ -174,9 +174,30 @@ struct NdfTextureSet
 	explicit operator bool() const { return height && modeling; }
 };
 
+// Use a small, precompiled shader for these two fixed-size maps on DXVK.
+// The first GenerateMips for each format otherwise builds a driver pipeline
+// on the command thread when the clouds appear.
+struct WeatherMipChain
+{
+	static constexpr uint32_t kDimension = 512;
+	static constexpr uint32_t kLevels = 9;
+	static_assert((1u << kLevels) == kDimension);
+
+	void Setup(const Texture2D& texture);
+	void Generate(ID3D11DeviceContext* context, ID3D11ShaderResourceView* full, ID3D11ComputeShader* shader) const;
+
+private:
+	struct Level
+	{
+		winrt::com_ptr<ID3D11ShaderResourceView> source;
+		std::array<winrt::com_ptr<ID3D11UnorderedAccessView>, 3> targets;
+	};
+	std::array<Level, kLevels / 3> levels;
+};
+
 struct NdfManager
 {
-	constexpr static uint16_t kNdfDim = 512;
+	constexpr static uint16_t kNdfDim = WeatherMipChain::kDimension;
 	eastl::unique_ptr<Texture2D> texHeight = nullptr;
 	eastl::unique_ptr<Texture2D> texModeling = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> generatorProgram = nullptr;
@@ -223,6 +244,8 @@ private:
 	eastl::unique_ptr<ConstantBuffer> noiseCb;
 	winrt::com_ptr<ID3D11SamplerState> sampler;
 	std::array<eastl::unique_ptr<Texture2D>, 4> noiseTextures;
+	std::array<WeatherMipChain, 4> mipChains;
+	winrt::com_ptr<ID3D11ComputeShader> mipProgram;
 	std::array<NdfNoiseParameters, 4> generatedNoise = {};
 	std::array<bool, 4> noiseValid = {};
 	NdfGenerationParameters generatedData = {};
@@ -435,7 +458,7 @@ struct CirrusMapManager
 	CirrusTextureSet GetTextures() const;
 
 private:
-	static constexpr uint32_t kDimension = 512;
+	static constexpr uint32_t kDimension = WeatherMipChain::kDimension;
 	struct GenerationParameters
 	{
 		std::array<CirrusNoiseLayer, 2> weather;
@@ -449,6 +472,8 @@ private:
 	};
 	static_assert(sizeof(GenerationParameters) == 96);
 	std::array<eastl::unique_ptr<Texture2D>, 2> texWeather;
+	std::array<WeatherMipChain, 2> mipChains;
+	winrt::com_ptr<ID3D11ComputeShader> mipProgram;
 	eastl::unique_ptr<ConstantBuffer> generationCb;
 	winrt::com_ptr<ID3D11ComputeShader> weatherProgram;
 	winrt::com_ptr<ID3D11SamplerState> sampler;

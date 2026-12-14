@@ -1920,7 +1920,8 @@ void PhysicalSky::UpdateShaders()
 		diskPhaseValid = false;
 		atmosphereLutCache.Invalidate();
 	}
-	shaders.Publish();
+	using PublishMode = Util::AsyncShaderSet::PublishMode;
+	shaders.Publish(volumetricShadersQueued ? PublishMode::AfterCloudWarmup : PublishMode::AfterDriverWarmup);
 	if (!baseShadersQueued) {
 		CompileShaders();
 		baseShadersQueued = true;

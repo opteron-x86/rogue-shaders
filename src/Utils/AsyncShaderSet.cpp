@@ -41,9 +41,16 @@ namespace Util
 			// pipeline. First use of cold fog kernels waited up to 56 ms at
 			// Present. Allow that work to overlap other frames. Count from
 			// worker completion so preloaded shaders need no extra frames.
-			if (mode == PublishMode::AfterDriverWarmup && onWine &&
-				std::chrono::steady_clock::now() - shared->lastCompletion < std::chrono::milliseconds(64))
-				return;
+			if (mode != PublishMode::Immediate && onWine) {
+				// A large cloud cubemap shader took another 650 ms on the
+				// driver's workers. Keep drawing the sky without clouds
+				// during that interval. No waits or queries on the render thread.
+				const auto delay = mode == PublishMode::AfterCloudWarmup ?
+				                       std::chrono::milliseconds(1000) :
+				                       std::chrono::milliseconds(64);
+				if (std::chrono::steady_clock::now() - shared->lastCompletion < delay)
+					return;
+			}
 			finished.swap(shared->finished);
 		}
 		assert(finished.size() <= outstanding);
