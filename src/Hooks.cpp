@@ -1,6 +1,9 @@
 #include "Hooks.h"
 #include "FrameTrace.h"
 
+#include <chrono>
+#include <thread>
+
 #include "ShaderTools/BSShaderHooks.h"
 #include "ShaderTools/LegacyGraphicsCompatibility.h"
 #include "Utils/ExternalEmittance.h"
@@ -551,6 +554,13 @@ struct IDXGISwapChain_Present
 {
 	static HRESULT WINAPI thunk(IDXGISwapChain* This, UINT SyncInterval, UINT Flags)
 	{
+		// Uncapped startup can present the same progress overlay over a
+		// thousand times a second while DataLoaded waits for the compilers.
+		// Limit just that wait, leaving gameplay and background jobs alone.
+		const auto* cache = globals::shaderCache;
+		const bool paceOverlay = cache && cache->waitingAtStartup.load(std::memory_order_relaxed) &&
+			!cache->backgroundCompilation.load(std::memory_order_relaxed) && !(Flags & (DXGI_PRESENT_TEST | DXGI_PRESENT_DO_NOT_WAIT));
+		const auto overlayStart = paceOverlay ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 		// Nsight Perf passes span one frame's rendering: ended before the overlay and Present, begun after.
 		FrameTrace::Section("ToPresent");
 		NvPerf::OnPresentBegin();
@@ -572,6 +582,8 @@ struct IDXGISwapChain_Present
 
 		TracyD3D11Collect(globals::state->tracyCtx);
 
+		if (paceOverlay && SUCCEEDED(retval))
+			std::this_thread::sleep_until(overlayStart + std::chrono::microseconds(16667));
 		return retval;
 	}
 	static inline REL::Relocation<decltype(thunk)> func;

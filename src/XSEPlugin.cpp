@@ -142,9 +142,11 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 				auto shaderCache = globals::shaderCache;
 				shaderCache->menuLoaded = true;
 
+				shaderCache->waitingAtStartup.store(!REL::Module::IsVR(), std::memory_order_relaxed);
 				while (shaderCache->IsCompiling() && !shaderCache->backgroundCompilation && !globals::game::quitGame) {
-					std::this_thread::sleep_for(100ms);
+					std::this_thread::sleep_for(25ms);
 				}
+				shaderCache->waitingAtStartup.store(false, std::memory_order_relaxed);
 
 				if (globals::game::quitGame) {
 					logger::info("Game was closed, skipping feature DataLoaded methods");

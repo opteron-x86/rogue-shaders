@@ -2700,29 +2700,17 @@ namespace SIE
 		// Always create or update an hlsl->shader record so failing compiles are
 		// trackable and can be invalidated by the file watcher. This allows
 		// Clear(path) to find failed shaders and mark them for recompilation.
-		std::string lowerFilePath = Util::FixFilePath(pathString);
+		const auto lowerFilePath = Util::FixFilePath(pathString);
+		hlslRecord record{ std::move(key), shader.shaderType.get(), descriptor, shaderClass, SIE::SShaderCache::GetDiskPath(shader, descriptor, shaderClass) };
 		{
 			std::unique_lock lockH{ hlslMapMutex };
-			auto it = hlslToShaderMap.find(lowerFilePath);
-			hlslRecord newRecord{ key, shader.shaderType.get(), descriptor, shaderClass, SIE::SShaderCache::GetDiskPath(shader, descriptor, shaderClass) };
-
-			if (it != hlslToShaderMap.end()) {
-				auto& entries = it->second;
-
-				// Find and remove existing record with the same key
-				auto existingRecord = std::find_if(entries.begin(), entries.end(),
-					[&](const hlslRecord& r) { return r.key == key; });
-
-				if (existingRecord != entries.end()) {
-					entries.erase(existingRecord);  // Remove the old record
-				}
-
-				// Insert the new or updated record
-				entries.insert(newRecord);
-			} else {
-				// Create a new entry in hlslToShaderMap for this file path
-				hlslToShaderMap.emplace(lowerFilePath, std::set<hlslRecord>{ newRecord });
-			}
+			// hlslRecord is ordered by key. Avoid a linear scan of every
+			// existing permutation under the shared file index lock.
+			auto& entries = hlslToShaderMap[lowerFilePath];
+			auto pos = entries.lower_bound(record);
+			if (pos != entries.end() && pos->key == record.key)
+				pos = entries.erase(pos);
+			entries.emplace_hint(pos, std::move(record));
 		}
 
 		return a_blob != nullptr;
@@ -3653,7 +3641,7 @@ namespace SIE
 					compilationPool.detach_task([this, stoken, t = work] { ProcessCompilationSet(stoken, t); });
 				} else {
 					compilationPool.detach_task([this, taskWork = std::move(work)]() mutable {
-						const SKSE::stl::scope_exit releaseSlot([this]() noexcept { compilationSet.ReleaseDispatchSlot(); });
+						const SKSE::stl::scope_exit releaseSlot([this]() noexcept { compilationSet.ReleaseDispatchSlot(true); });
 						taskWork();
 					});
 				}
@@ -3664,7 +3652,7 @@ namespace SIE
 
 	void ShaderCache::ProcessCompilationSet(std::stop_token stoken, SIE::ShaderCompilationTask task)
 	{
-		const SKSE::stl::scope_exit releaseSlot([this]() noexcept { compilationSet.ReleaseDispatchSlot(); });
+		const SKSE::stl::scope_exit releaseSlot([this]() noexcept { compilationSet.ReleaseDispatchSlot(false); });
 
 		if (stoken.stop_requested()) {
 			return;
@@ -3890,20 +3878,25 @@ namespace SIE
 			lastCalculation = lastReset;
 		}
 
-		// A cold composite takes much longer than other standalone shaders.
-		// Overlap it with matrix precompilation, without jumping a live draw.
-		if (demandedTasks.empty() && !criticalAuxTasks.empty()) {
-			auto work = std::move(criticalAuxTasks.front());
-			criticalAuxTasks.pop_front();
+		// A cold permutation queue can take minutes to drain. Let a small
+		// share of the same pool work on feature shaders throughout startup.
+		// With one slot, alternate. Once either queue drains there is no cap.
+		const auto slots = shaderCache.backgroundCompilation ? shaderCache.backgroundCompilationThreadCount : shaderCache.compilationThreadCount;
+		const bool roomForFeature = slots <= 1 ? !lastWasAuxiliary : auxiliaryInFlight < std::max(1u, static_cast<uint32_t>(slots) / 6);
+		const bool takeFeature = !pendingAuxTasks.empty() && (availableTasks.empty() || roomForFeature);
+		if (demandedTasks.empty() && (!criticalAuxTasks.empty() || takeFeature)) {
+			auto& queue = criticalAuxTasks.empty() ? pendingAuxTasks : criticalAuxTasks;
+			auto work = std::move(queue.front());
+			queue.pop_front();
+			++auxiliaryInFlight;
+			lastWasAuxiliary = true;
 			dispatchedTasksInFlight.fetch_add(1, std::memory_order_relaxed);
 			return std::variant<ShaderCompilationTask, std::function<void()>>(std::in_place_index<1>, std::move(work));
 		}
 
 		if (!availableTasks.empty() || !demandedTasks.empty()) {
-			// Startup policy: keep dispatching the hardest queued work first.
-			// This preserves the existing priority score while preventing light tasks
-			// from bypassing queued heavy shaders and stretching the tail.
-			// Shaders the game is already drawing with go first, or they stay black behind the heavy tail.
+			// Within each permutation queue, keep the largest jobs first.
+			lastWasAuxiliary = false;
 			auto& queue = demandedTasks.empty() ? availableTasks : demandedTasks;
 			auto bestIt = std::prev(queue.end());
 			ShaderCompilationTask task = *bestIt;
@@ -3913,26 +3906,22 @@ namespace SIE
 				heavyTasksInFlight.fetch_add(1, std::memory_order_relaxed);
 			}
 
+			task.dispatchId = ++nextDispatchId;
 			tasksInProgress.insert(task);
 			dispatchedTasksInFlight.fetch_add(1, std::memory_order_relaxed);
 			return std::variant<ShaderCompilationTask, std::function<void()>>(std::in_place_index<0>, task);
 		}
 
-		if (!pendingAuxTasks.empty()) {
-			auto work = std::move(pendingAuxTasks.front());
-			pendingAuxTasks.pop_front();
-			dispatchedTasksInFlight.fetch_add(1, std::memory_order_relaxed);
-			return std::variant<ShaderCompilationTask, std::function<void()>>(std::in_place_index<1>, std::move(work));
-		}
-
 		return std::nullopt;
 	}
 
-	void CompilationSet::ReleaseDispatchSlot()
+	void CompilationSet::ReleaseDispatchSlot(bool auxiliary)
 	{
 		{
 			// Unlocked, this could race TryTakeNext()'s predicate check and lose the notify.
 			std::scoped_lock lock(compilationMutex);
+			if (auxiliary)
+				--auxiliaryInFlight;
 			dispatchedTasksInFlight.fetch_sub(1, std::memory_order_relaxed);
 		}
 		conditionVariable.notify_one();
@@ -3952,32 +3941,26 @@ namespace SIE
 		std::unique_lock lock(compilationMutex);
 		if (task.IsPrecompile() && globals::shaderCache->backgroundCompilation)
 			return;
-		auto inProgressIt = tasksInProgress.find(task);
-		auto processedIt = processedTasks.find(task);
-		if (inProgressIt == tasksInProgress.end() && processedIt == processedTasks.end() && !demandedTasks.contains(task) && !globals::shaderCache->GetCompletedShader(task)) {
+		if (tasksInProgress.contains(task) || processedTasks.contains(task) || demandedTasks.contains(task))
+			return;
+
+		// Promote a queued permutation as soon as the renderer requests it.
+		// Do this before constructing its define string or checking timestamps.
+		if (auto pending = availableTasks.find(task); pending != availableTasks.end()) {
+			if (!task.IsPrecompile()) {
+				auto node = availableTasks.extract(pending);
+				node.value().RequireForRendering();
+				demandedTasks.insert(std::move(node));
+			}
+			return;
+		}
+		if (!globals::shaderCache->GetCompletedShader(task)) {
 			LARGE_INTEGER now;
 			QueryPerformanceCounter(&now);
 			auto queuedTask = task;
 			queuedTask.SetEnqueuedQpc(now.QuadPart);
-			bool wasAdded;
-			if (globals::shaderCache->backgroundCompilation) {
-				// Only the game's own draw requests reach Add, so anything queued now is demanded.
-				if (auto queued = availableTasks.extract(queuedTask)) {
-					demandedTasks.insert(std::move(queued));
-					wasAdded = false;
-				} else {
-					wasAdded = demandedTasks.insert(queuedTask).second;
-				}
-			} else {
-				auto [queuedIt, inserted] = availableTasks.insert(queuedTask);
-				wasAdded = inserted;
-				// A draw asked for a queued startup precompile, so keep it if background mode later drops precompiles
-				if (!inserted && !task.IsPrecompile() && queuedIt->IsPrecompile()) {
-					auto node = availableTasks.extract(queuedIt);
-					node.value().RequireForRendering();
-					availableTasks.insert(std::move(node));
-				}
-			}
+			auto& queue = task.IsPrecompile() ? availableTasks : demandedTasks;
+			const bool wasAdded = queue.insert(queuedTask).second;
 			if (wasAdded) {
 				// Increment counters inside the lock so that TryTakeNext, which reads
 				// IsCompiling() after waking up, sees the updated totalTasks and
@@ -4049,7 +4032,12 @@ namespace SIE
 		{
 			std::scoped_lock lock(compilationMutex);
 
-			// Update task counters
+			// A cache clear may retire a job while FXC is running. Never
+			// finish another job for the same descriptor in the new batch.
+			const auto active = tasksInProgress.find(task);
+			if (active == tasksInProgress.end() || active->dispatchId != task.dispatchId)
+				return;
+
 			if (shaderBlob) {
 				logger::debug("Compiling Task succeeded: {}", key);
 				completedTasks++;
@@ -4100,7 +4088,7 @@ namespace SIE
 
 			// Update task tracking
 			processedTasks.insert(task);
-			tasksInProgress.erase(task);
+			tasksInProgress.erase(active);
 		}
 
 		// Log completion outside the lock
@@ -4170,12 +4158,14 @@ namespace SIE
 	{
 		{
 			std::scoped_lock lock(compilationMutex);
-			for (auto* queue : { &availableTasks, &demandedTasks }) {
+			for (auto* queue : { &availableTasks, &demandedTasks, &tasksInProgress }) {
 				for (auto it = queue->begin(); it != queue->end();) {
 					if (it->GetShaderType() != a_type) {
 						++it;
 						continue;
 					}
+					if (queue == &tasksInProgress && it->GetPriority() >= kHeavyPriorityThreshold && heavyTasksInFlight > 0u)
+						--heavyTasksInFlight;
 					if (totalTasks > 0)
 						--totalTasks;
 					const auto weight = static_cast<uint64_t>(it->GetPriority()) + 1;
@@ -4184,7 +4174,6 @@ namespace SIE
 				}
 			}
 			const auto ofType = [a_type](const ShaderCompilationTask& a_task) { return a_task.GetShaderType() == a_type; };
-			std::erase_if(tasksInProgress, ofType);
 			std::erase_if(processedTasks, ofType);
 			if (totalTasks != 0 && completedTasks + failedTasks >= totalTasks && completionTime.load(std::memory_order_relaxed) == 0) {
 				LARGE_INTEGER now;

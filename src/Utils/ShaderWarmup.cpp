@@ -80,6 +80,11 @@ namespace Util
 			queue(L"Data\\Shaders\\LightLimitFix\\ClusterBuildingCS.hlsl");
 			queue(L"Data\\Shaders\\LightLimitFix\\ClusterCullingCS.hlsl");
 		}
+		if (loaded.contains("TerrainBlending")) {
+			queue(L"Data\\Shaders\\Utility.hlsl", { { "RENDER_DEPTH", "" } }, "vs_5_0");
+			queue(L"Data\\Shaders\\Utility.hlsl", { { "RENDER_DEPTH", "" }, { "OFFSET_DEPTH", "" } }, "vs_5_0");
+			queue(L"Data\\Shaders\\TerrainBlending\\DepthBlend.hlsl");
+		}
 		if (loaded.contains("TerrainShadows"))
 			queue(L"Data\\Shaders\\TerrainShadows\\ShadowUpdate.cs.hlsl");
 		if (loaded.contains("Skylighting"))

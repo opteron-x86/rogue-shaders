@@ -210,7 +210,9 @@ namespace SIE
 	private:
 		static int ComputePriority(ShaderClass shaderClass, const RE::BSShader& shader, uint32_t descriptor);
 		int cachedPriority;
+		friend class CompilationSet;
 		int64_t enqueuedQpc = 0;
+		uint64_t dispatchId = 0;
 		bool precompile = false;
 	};
 }
@@ -265,10 +267,8 @@ namespace SIE
 			completionTime.store(0, std::memory_order_relaxed);
 		}
 
-		/** @brief Blocks until a dispatch slot and some work (a queued permutation-matrix
-		 *  task, or -- only once the matrix is empty -- a queued aux closure) are both
-		 *  available, or the stop token is signalled. The matrix always wins admission
-		 *  over aux when both are ready, preserving LPT priority ordering. */
+		/** @brief Wait for work and a slot. Live draws take precedence over
+		 *  composites, feature shaders and startup permutations. */
 		std::optional<std::variant<ShaderCompilationTask, std::function<void()>>> TryTakeNext(ShaderCache& shaderCache, std::stop_token stoken);
 		/** @brief Enqueues a task for compilation. */
 		void Add(const ShaderCompilationTask& task);
@@ -276,7 +276,7 @@ namespace SIE
 		void Complete(const ShaderCompilationTask& task);
 		/** @brief Frees a dispatch slot and wakes TryTakeNext(). Call even on a stale-generation
 		 *  task -- it still held a real slot, and nothing else wakes a waiter blocked on it. */
-		void ReleaseDispatchSlot();
+		void ReleaseDispatchSlot(bool auxiliary);
 		/** @brief Queues a compile closure that isn't a ShaderCompilationTask (currently:
 		 *  standalone compute-shader compiles from PostProcessFeature::CompileComputeShadersAsync)
 		 *  to share the same dispatchedTasksInFlight budget as the main permutation matrix,
@@ -351,12 +351,16 @@ namespace SIE
 	private:
 		/** Tasks awaiting dispatch, ordered by cached priority and task id. */
 		std::set<ShaderCompilationTask, TaskPriorityLess> availableTasks;
-		/** Queued tasks the game asked for during background compilation; dispatched before availableTasks. */
+		/** Queued tasks requested by a draw; dispatched before availableTasks. */
 		std::set<ShaderCompilationTask, TaskPriorityLess> demandedTasks;
 		std::set<ShaderCompilationTask, TaskPriorityLess> tasksInProgress;
 		std::set<ShaderCompilationTask, TaskPriorityLess> processedTasks;  // completed or failed
 		std::deque<std::function<void()>> pendingAuxTasks;                 // see EnqueueAux/TryTakeNext
 		std::deque<std::function<void()>> criticalAuxTasks;
+		// Protected by compilationMutex. In-flight work keeps its slot across a clear.
+		uint32_t auxiliaryInFlight = 0;
+		bool lastWasAuxiliary = false;
+		uint64_t nextDispatchId = 0;
 		std::condition_variable_any conditionVariable;
 	};
 
@@ -707,6 +711,7 @@ namespace SIE
 		void SetBackgroundCompilation(bool value);
 		std::atomic_bool backgroundCompilation{ false };
 		std::atomic<uint32_t> standalonePending{ 0 };  ///< EnqueueStandaloneShaderCompile calls whose callback has not returned.
+		std::atomic_bool waitingAtStartup{ false };
 		bool menuLoaded = false;
 
 		enum class LightingShaderTechniques
