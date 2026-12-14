@@ -277,6 +277,14 @@ bool MeshSimplifier::IsBackendAvailable() noexcept
     return true;
 }
 
+void MeshSimplifier::OptimizeVertexCache(std::span<std::uint32_t> indices, std::size_t vertexCount)
+{
+    if (indices.size() < 6u || indices.size() % 3u != 0u ||
+        std::any_of(indices.begin(), indices.end(), [vertexCount](std::uint32_t i) { return i >= vertexCount; }))
+        return;
+    meshopt_optimizeVertexCache(indices.data(), indices.data(), indices.size(), vertexCount);
+}
+
 SimplifiedSubmesh MeshSimplifier::Simplify(
     std::span<const NifVertex> vertices,
     std::span<const std::uint32_t> indices,

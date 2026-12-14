@@ -410,6 +410,7 @@ namespace streamlod::adapter
 		bool isTruePbr = false;
 		bool usedAuthoredLod = false;
 		bool isDirectionalSnow = false;
+		bool optimizedForVertexCache = false;
 		std::vector<SimplifiedStaticSubmeshAsset> submeshes;
 
 		[[nodiscard]] std::vector<std::uint8_t> Serialize() const;

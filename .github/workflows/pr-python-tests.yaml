@@ -95,6 +95,10 @@ jobs:
                   flags=(-std=c++20 -O2 -UNDEBUG -I src -I "$core/include")
                   c++ "${flags[@]}" tests/DistantDrawOrder.cpp -o "$RUNNER_TEMP/order"
                   "$RUNNER_TEMP/order"
+                  c++ "${flags[@]}" -ffunction-sections -fdata-sections tests/DistantMeshOrder.cpp \
+                    "$core/src/MeshOptimizerImpl.cpp" "$core/src/MeshSimplifier.cpp" \
+                    -Wl,--gc-sections -o "$RUNNER_TEMP/mesh"
+                  "$RUNNER_TEMP/mesh"
                   c++ "${flags[@]}" tests/DetailMapRules.cpp -o "$RUNNER_TEMP/rules"
                   "$RUNNER_TEMP/rules"
                   c++ "${flags[@]}" tests/ShaderPrefetch.cpp -o "$RUNNER_TEMP/prefetch"

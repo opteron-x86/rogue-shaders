@@ -180,7 +180,7 @@ namespace streamlod::adapter
 		{
 			std::uint32_t magic = StaticMeshAssetBlob::kMagic;
 			std::uint32_t version = StaticMeshAssetBlob::kVersion;
-			std::uint32_t flags = 0u;  // bit 0 = isTruePbr, bit 1 = usedAuthoredLod, bit 2 = isDirectionalSnow
+			std::uint32_t flags = 0u;  // PBR, authored LOD, directional snow, vertex cache order
 			std::uint32_t submeshCount = 0u;
 			float sphereCenterX = 0.0f;
 			float sphereCenterY = 0.0f;
@@ -749,7 +749,8 @@ namespace streamlod::adapter
 		hdr.version = kVersion;
 		hdr.flags = (isTruePbr ? 1u : 0u) |
 		            (usedAuthoredLod ? 2u : 0u) |
-		            (isDirectionalSnow ? 4u : 0u);
+		            (isDirectionalSnow ? 4u : 0u) |
+		            (optimizedForVertexCache ? 8u : 0u);
 		hdr.submeshCount = static_cast<std::uint32_t>(submeshes.size());
 		hdr.sphereCenterX = framingSphere.center.x;
 		hdr.sphereCenterY = framingSphere.center.y;
@@ -834,6 +835,7 @@ namespace streamlod::adapter
 		blob.isTruePbr = (hdr.flags & 1u) != 0u;
 		blob.usedAuthoredLod = (hdr.flags & 2u) != 0u;
 		blob.isDirectionalSnow = (hdr.flags & 4u) != 0u;
+		blob.optimizedForVertexCache = (hdr.flags & 8u) != 0u;
 		blob.framingSphere.center = { hdr.sphereCenterX, hdr.sphereCenterY, hdr.sphereCenterZ };
 		blob.framingSphere.radius = hdr.sphereRadius;
 		blob.submeshes.reserve(hdr.submeshCount);
@@ -3617,7 +3619,7 @@ namespace streamlod::adapter
 		// 5. On DDC miss: filter translucent/decal shells, simplify only if requested or oversized,
 		//    merge identical-material submeshes within the NIF (2.5x-3x fewer draw calls!), generate
 		//    shared-vertex border-locked Mid LOD1 + Ultra-Far LOD2 index buffers, pack vertices to
-		//    24-byte PackedStaticVertex, and persist DDC v4 blob.
+		//    24-byte PackedStaticVertex, and persist the optimized tiers.
 		if (!fromCache) {
 			blob.framingSphere = ComputeTightModelSphere(*modelOpt);
 			blob.isTruePbr = isTruePbr;
@@ -4023,14 +4025,26 @@ namespace streamlod::adapter
 				PackStaticVertices(verts, asset.vertices, asset.uvMin, asset.uvRange);
 			}
 
+			if (ranSimplifier) {
+				simplifiedOnCpu_.fetch_add(1u, std::memory_order_relaxed);
+			}
+		}
+
+		// Optimize on the streaming worker after simplification. The ordering
+		// bit also lets us upgrade existing cache hits without rebuilding NIFs
+		// or changing the blob layout for older readers.
+		if (!blob.optimizedForVertexCache) {
+			for (auto& sm : blob.submeshes) {
+				MeshSimplifier::OptimizeVertexCache(sm.indices, sm.vertices.size());
+				MeshSimplifier::OptimizeVertexCache(sm.midIndices, sm.vertices.size());
+				MeshSimplifier::OptimizeVertexCache(sm.ultraFarIndices, sm.vertices.size());
+			}
+			blob.optimizedForVertexCache = true;
 			const auto serialized = blob.Serialize();
 			if (!diskCache_->Put("statics", key, serialized, "s3d")) {
 				if (!warnedDdcWriteFail_.exchange(true, std::memory_order_relaxed)) {
 					logger::warn("[StreamLOD] Failed to persist M3 static mesh DDC blob to '{}'", PathToUtf8(config_.ddcRoot));
 				}
-			}
-			if (ranSimplifier) {
-				simplifiedOnCpu_.fetch_add(1u, std::memory_order_relaxed);
 			}
 		}
 

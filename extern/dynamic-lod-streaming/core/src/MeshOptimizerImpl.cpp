@@ -1,4 +1,4 @@
-// Thin translation unit compiling vendored MIT meshoptimizer's simplifier.cpp cleanly
+// Thin translation unit compiling vendored MIT meshoptimizer sources cleanly
 // under strict warning settings (-Wall -Wextra -Wpedantic -Wconversion -Werror and /W4 /WX),
 // automatically picked up by both CMakeLists.txt and tools/build_local_mo2.py's core/src/*.cpp glob.
 
@@ -18,6 +18,7 @@
 #endif
 
 #include "../third_party/meshoptimizer/simplifier.cpp"
+#include "../third_party/meshoptimizer/vcacheoptimizer.cpp"
 
 #if defined(__clang__)
 #    pragma clang diagnostic pop

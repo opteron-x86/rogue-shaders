@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -30,6 +31,10 @@ class MeshSimplifier
 {
 public:
     [[nodiscard]] static bool IsBackendAvailable() noexcept;
+
+    // Reorder whole triangles within a single opaque or cutout draw. Vertex
+    // numbering, winding, tier membership and the shared vertex buffer stay fixed.
+    static void OptimizeVertexCache(std::span<std::uint32_t> indices, std::size_t vertexCount);
 
     [[nodiscard]] static SimplifiedSubmesh Simplify(
         std::span<const NifVertex> vertices,
