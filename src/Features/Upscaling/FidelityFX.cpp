@@ -4,6 +4,7 @@
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <cstring>
 #include <directx/d3dx12.h>
 #include <format>
 #include <optional>
@@ -1067,7 +1068,9 @@ bool FidelityFX::CreateDX11FSRContext(
 		UnwindFailedDX11Create(fsrInterface, recorder);
 		free(fsrScratchBuffer);
 		fsrScratchBuffer = nullptr;
-		fsrContext[0] = {};
+		// FfxFsr3Context is 2 MiB (FFX_FSR3_CONTEXT_SIZE uint32_t); zero in place so MSVC does not
+		// materialize a 2 MiB temporary on the stack and overflow Skyrim's 1 MiB render-thread stack.
+		std::memset(&fsrContext[0], 0, sizeof(fsrContext[0]));
 		dx11CreateFailure = { true, a_renderWidth, a_renderHeight, a_displayWidth, a_displayHeight, a_reverseZ, hdr };
 		logger::critical("[FidelityFX] Failed to initialize DX11 FSR3 context (FfxErrorCode 0x{:08X}, Display: {}x{}, Render: {}x{}); not retrying this configuration",
 			static_cast<uint32_t>(createResult), a_displayWidth, a_displayHeight, a_renderWidth, a_renderHeight);
