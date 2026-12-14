@@ -86,6 +86,7 @@ Texture2D<float> WorldTerrainHeight : register(t25);
 Texture2D<float4> WorldTerrainAlbedo : register(t26);
 StructuredBuffer<WorldProxyPrimitive> WorldProxyPrimitives : register(t27);
 StructuredBuffer<uint> WorldProxyGrid : register(t4);
+StructuredBuffer<uint4> WorldProxyMasks : register(t5);
 
 // Six signed origin coordinates followed by 32x32, 8x8 and 2x2 tiles and one
 // ranked fallback. Each list has one count and 48 indices (RadianceCascadesProxyGrid.h).
@@ -320,20 +321,47 @@ void TraceWorldFieldInterval(
 		float bestT = tEnd + 1.0;
 		uint bestIndex = 0u;
 		if (WorldProxyPrimitiveCount > 0u) {
+			const float2 midpoint = originAbs.xy + dirWS.xy * (0.5 * (tStart + tEnd));
 			uint list = 0u;
 			uint maxCheck = min(WorldProxyPrimitiveCount, 48u);
 			[branch] if (UseProxyGrid != 0u)
 			{
-				list = ProxyListOffset(originAbs.xy + dirWS.xy * (0.5 * (tStart + tEnd)), tEnd - tStart);
+				list = ProxyListOffset(midpoint, tEnd - tStart);
 				maxCheck = min(maxCheck, WorldProxyGrid[list]);
 			}
 
 			uint i = 0u;
 #if !defined(RCGI_SCALAR_GRID)
+			// Masks cover only fine tiles. At extreme coordinates and for long
+			// intervals use the full list, as the projection error can exceed the pad.
+			[branch] if (UseProxyGrid == 2u && list < 6u + 1024u * 49u && tEnd <= 8192.0 && all(abs(originAbs) <= 4194304.0))
+			{
+				const float2 local = frac(midpoint * (1.0 / 4096.0)) * 8.0 + 4.0;
+				const float2 halfSpan = abs(dirWS.xy) * ((tEnd - tStart) * (0.5 / 512.0));
+				const uint2 lo = min(uint2(max(local - halfSpan, 0.0)), 15u);
+				const uint2 hi = min(uint2(local + halfSpan), 15u);
+				const uint base = ((list - 6u) / 49u) * 32u;
+				uint2 bits = WorldProxyMasks[base + lo.x].xy & WorldProxyMasks[base + hi.x].zw &
+					WorldProxyMasks[base + 16u + lo.y].xy & WorldProxyMasks[base + 16u + hi.y].zw;
+				// The lowest remaining bit is the first sphere in the ranked list.
+				// Do not reorder equal-distance hits, including across the 32-bit split.
+				[loop] while (any(bits)) {
+					const uint rank = bits.x != 0u ? firstbitlow(bits.x) : 32u + firstbitlow(bits.y);
+					bits &= bits - (bits.x != 0u ? uint2(1u, 0u) : uint2(0u, 1u));
+					const uint index = WorldProxyGrid[list + 1u + rank];
+					const float4 sphere = WorldProxyPrimitives[index].centerRadius;
+					const float hitT = RadianceCascades::IntersectSphereInterval(originAbs, dirWS, sphere.xyz, sphere.w, tStart, tEnd);
+					if (hitT > 0.0 && hitT < bestT) {
+						bestT = hitT;
+						bestIndex = index;
+					}
+				}
+				i = maxCheck;
+			}
 			// Overlap four grid and sphere lookups on the far cascades. ProxyGrid::Build
 			// excludes invalid radii. All four spheres use the same ray interval, so the strict
 			// comparison below retains the original nearest hit and breaks ties in list order.
-			[branch] if (UseProxyGrid != 0u && CascadeIndex >= NearFieldCascades)
+			else if (UseProxyGrid != 0u && CascadeIndex >= NearFieldCascades)
 			{
 				[loop] for (; i + 3u < maxCheck; i += 4u)
 				{
@@ -356,7 +384,7 @@ void TraceWorldFieldInterval(
 				}
 			}
 #endif
-			// Finish partial batches here. Near-field continuations and direct lists use
+			// Finish partial batches here. Unmasked near-field rays and direct lists use
 			// this loop for all candidates, including the radius check for external data.
 			[loop] for (; i < maxCheck; ++i)
 			{

@@ -79,7 +79,7 @@ cbuffer RadianceCascadesCB : register(b1)
 	float MultiBounce;       // Effective feedback share of last frame's GI (0 when history is invalid)
 	float MaxHistoryFrames;  // Accumulated-frame cap for the temporal filter (>= 1)
 	uint WriteResolveHistory;
-	uint UseProxyGrid;
+	uint UseProxyGrid;  // 0: direct, 1: ranked lists, 2: lists with conservative XY masks
 
 	float InteriorCacheWeight;
 	uint InteriorTimeMS;

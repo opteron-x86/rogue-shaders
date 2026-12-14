@@ -889,6 +889,9 @@ RWTexture2D<float4> output : register(u0);
 					entries[start + 1 + i] = unsigned(spheres.size());
 				spheres.push_back({ { x, y, 400, 20 }, { 1, 0, 0, 1 } });
 			}
+			Grid built;
+			built.words = entries;
+			const auto masks = Structured(built.BuildMasks(std::span<const Proxy>(spheres)));
 			const auto grid = Structured(entries), bounds = Structured(spheres);
 			cb = {};
 			cb.grid = cb.useProxy = 1;
@@ -896,11 +899,14 @@ RWTexture2D<float4> output : register(u0);
 			cb.primitives = unsigned(spheres.size());
 			context->CSSetShaderResources(27, 1, bounds.srv.GetAddressOf());
 			auto output = Texture(49, 1, rgba);
-			Run(shader, 49, 1, { nullptr, nullptr, nullptr, nullptr, &grid }, { &output });
-			const auto samples = Read<Half4>(output);
-			Check(samples[0] == Half(0, 0, 0, 1), "empty proxy tile");
-			for (unsigned i = 1; i < samples.size(); ++i)
-				Check(samples[i][0] == 0 && samples[i][1] != 0 && samples[i][3] == 0, "missing last proxy or hit beyond end of grid list");
+			for (unsigned mode : { 1u, 2u }) {
+				cb.grid = mode;
+				Run(shader, 49, 1, { nullptr, nullptr, nullptr, nullptr, &grid, mode == 2u ? &masks : nullptr }, { &output });
+				const auto samples = Read<Half4>(output);
+				Check(samples[0] == Half(0, 0, 0, 1), "empty proxy tile");
+				for (unsigned i = 1; i < samples.size(); ++i)
+					Check(samples[i][0] == 0 && samples[i][1] != 0 && samples[i][3] == 0, "missing last proxy or hit beyond end of grid list");
+			}
 		}
 
 		void ExteriorTrace(bool benchmark, bool reverse, unsigned proxyCount, bool partialSky)
@@ -972,6 +978,7 @@ RWTexture2D<float4> output : register(u0);
 			constexpr unsigned centerTile = RCGI::ProxyGrid::kHeader + (16 * 32 + 16) * RCGI::ProxyGrid::kStride;
 			std::printf("%u proxies, %u overflow tiles, center candidates %u\n", proxyCount, grid.overflowTiles, grid.words[centerTile]);
 			auto indices = Structured(grid.words);
+			auto masks = Structured(grid.BuildMasks(std::span<const Proxy>(proxies)));
 			auto bounds = Structured(proxies);
 			constexpr unsigned tdim = 512;
 			cb.terrain[0] = ox - 8192;
@@ -1002,7 +1009,8 @@ RWTexture2D<float4> output : register(u0);
 				const unsigned aw = cb.w * cb.angular, ah = cb.h * cb.angular;
 				auto atlas = Texture(aw, ah, rgba), probes = Texture(cb.w, cb.h, DXGI_FORMAT_R32_FLOAT);
 				auto run = [&](bool grouped) {
-					Run(grouped ? batched : scalar, aw, ah, { &depth, &normals, nullptr, nullptr, &indices, nullptr, nullptr, nullptr, &skylight }, { &atlas, &probes });
+					cb.grid = grouped ? 2u : 1u;
+					Run(grouped ? batched : scalar, aw, ah, { &depth, &normals, nullptr, nullptr, &indices, grouped ? &masks : nullptr, nullptr, nullptr, &skylight }, { &atlas, &probes });
 				};
 				for (unsigned k = 0; k < (benchmark ? 1u : 4u); ++k) {
 					cb.hiz[3] = k * 47 + 23;
@@ -1027,7 +1035,7 @@ RWTexture2D<float4> output : register(u0);
 						cb.hiz[3] = frameIndex[grouped]++;
 						run(grouped);
 					});
-					std::printf("2560x1440 %u proxies C%u, median GPU ms, 11 batches of 24 frames. Scalar %.4f, grouped %.4f (%.1f%% change)\n",
+					std::printf("2560x1440 %u proxies C%u, median GPU ms, 11 batches of 24 frames. Scalar %.4f, masked %.4f (%.1f%% change)\n",
 						proxyCount, level, timings[0], timings[1], 100. * (timings[1] / timings[0] - 1.));
 				}
 			}

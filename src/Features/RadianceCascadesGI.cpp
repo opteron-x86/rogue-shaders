@@ -1279,6 +1279,7 @@ void RadianceCascadesGI::ReleaseWorkingTextures()
 	allocatedProbeWidth = 0u;
 	allocatedProbeHeight = 0u;
 	proxyGrid = nullptr;
+	proxyMasks = nullptr;
 	gridRevision = 0u;
 	gridActiveThisFrame = false;
 	outputReady = false;
@@ -1412,6 +1413,18 @@ RadianceCascadesGI::WorldSceneProxyBindings RadianceCascadesGI::QueryWorldSceneP
 					}
 					proxyGrid->Update(grid.words.data(), grid.words.size() * sizeof(uint32_t));
 					gridOverflowTiles = grid.overflowTiles;
+					try {
+						const auto masks = grid.BuildMasks(snap.proxyPrimitives);
+						using Grid = RCGI::ProxyGrid;
+						if (!proxyMasks) {
+							proxyMasks = eastl::make_unique<StructuredBuffer>(StructuredBufferDesc<Grid::Mask>(Grid::kMasks, false, true), Grid::kMasks, "RadianceCascadesGI::ProxyMasks");
+							proxyMasks->CreateSRV();
+						}
+						proxyMasks->Update(masks.data(), masks.size() * sizeof(Grid::Mask));
+					} catch (...) {
+						proxyMasks = nullptr;
+						logger::warn("[RadianceCascadesGI] Could not update proxy masks, using full grid lists");
+					}
 				} catch (...) {
 					proxyGrid = nullptr;
 					logger::warn("[RadianceCascadesGI] Could not update the spatial index, using the bounded direct proxy list");
@@ -1870,7 +1883,7 @@ void RadianceCascadesGI::DrawRadianceCascades()
 	cbData.EnableDynamicCubemaps = dynCubeReady ? 1u : 0u;
 	cbData.UseWorldSceneProxy = worldProxyActiveThisFrame ? 1u : 0u;
 	cbData.WorldProxyPrimitiveCount = worldProxyCountThisFrame;
-	cbData.UseProxyGrid = gridActiveThisFrame ? 1u : 0u;
+	cbData.UseProxyGrid = gridActiveThisFrame ? (proxyMasks ? 2u : 1u) : 0u;
 	cbData.ResetHistory = resetHistory ? 1u : 0u;
 	cbData.ActiveBackendMode = 0u;
 	cbData.TerrainOriginAndScale = worldProxy.terrainHeightSRV ? worldProxy.terrainOriginAndScale : float4(0, 0, 0, 0);
@@ -2069,7 +2082,7 @@ void RadianceCascadesGI::DrawRadianceCascades()
 					hiZSRV,                                                            // t2 HiZPyramidTexture
 					texRadiancePyramid->srv.get(),                                     // t3 RadiancePyramidTexture
 					gridActiveThisFrame ? proxyGrid->SRV() : nullptr,                  // t4 WorldProxyGrid
-					nullptr,                                                           // t5 reserved
+					gridActiveThisFrame && proxyMasks ? proxyMasks->SRV() : nullptr,  // t5 WorldProxyMasks
 					nullptr,                                                           // t6 reserved
 					nullptr,                                                           // t7 reserved
 					skylightingReady ? skylighting.texProbeArray->srv.get() : nullptr  // t8 SkylightingProbeArray

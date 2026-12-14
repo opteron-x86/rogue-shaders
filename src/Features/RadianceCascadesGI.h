@@ -365,6 +365,7 @@ private:
 	bool worldProxyActiveThisFrame = false;
 	uint32_t worldProxyCountThisFrame = 0u;
 	eastl::unique_ptr<StructuredBuffer> proxyGrid;
+	eastl::unique_ptr<StructuredBuffer> proxyMasks;
 	uint64_t gridRevision = 0u;
 	uint32_t gridOverflowTiles = 0u;
 	bool gridActiveThisFrame = false;
