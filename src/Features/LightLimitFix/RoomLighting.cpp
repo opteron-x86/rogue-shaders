@@ -46,7 +46,7 @@ namespace
 				if (ref->IsDynamicForm() || ref->Is(RE::FormType::ActorCharacter))
 					return false;
 				if (auto* base = ref->GetBaseObject()) {
-					if (const auto* bulb = base->As<RE::TESObjectLIGH>(); bulb && bulb->CanBeCarried())
+					if (const auto* bulb = base->template As<RE::TESObjectLIGH>(); bulb && bulb->CanBeCarried())
 						return false;
 				}
 			}
