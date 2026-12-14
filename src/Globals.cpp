@@ -1,4 +1,7 @@
 #include "Globals.h"
+#ifdef ENABLE_LOOPBACK_SERVER
+#	include "FrameTrace.h"
+#endif
 
 #include "CSEditor/SceneManager/SceneManager.h"
 #include "CSEditor/SceneManager/SceneSettingsManager.h"
@@ -349,7 +352,15 @@ namespace globals
 	{
 		static HRESULT thunk(ID3D11DeviceContext* This, ID3D11Resource* pResource, UINT Subresource, D3D11_MAP MapType, UINT MapFlags, D3D11_MAPPED_SUBRESOURCE* pMappedResource)
 		{
+#ifdef ENABLE_LOOPBACK_SERVER
+			const bool trace = FrameTrace::renderWaits && This == FrameTrace::immediate;
+			const auto start = trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+#endif
 			HRESULT hr = func(This, pResource, Subresource, MapType, MapFlags, pMappedResource);
+#ifdef ENABLE_LOOPBACK_SERVER
+			if (trace)
+				FrameTrace::RecordWait(pResource, "Map", static_cast<UINT>(MapType), MapFlags, start);
+#endif
 			if (hr == S_OK) {
 				if (*globals::game::perFrame.get() == pResource)
 					globals::game::mappedFrameBuffer = pMappedResource;

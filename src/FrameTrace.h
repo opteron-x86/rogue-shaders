@@ -17,6 +17,40 @@ namespace FrameTrace
 	inline std::atomic_uint32_t draws{}, dispatches{};
 	inline ID3D11DeviceContext* immediate{};
 	inline fmt::memory_buffer buffer;
+	inline bool traceWaits{};
+	inline thread_local bool renderWaits{};
+	inline uint64_t submittingFrame{};
+
+	inline void RecordWait(ID3D11DeviceChild* object, const char* operation, UINT mode, UINT flags, std::chrono::steady_clock::time_point start)
+	{
+		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+		if (ms < 0.5 || !output)
+			return;
+
+		char name[128]{};
+		UINT size = sizeof(name) - 1;
+		if (!object || FAILED(object->GetPrivateData(WKPDID_D3DDebugObjectName, &size, name)))
+			name[0] = '\0';
+		for (char& ch : name) {
+			if (ch == '\t' || ch == '\r' || ch == '\n')
+				ch = '_';
+		}
+		fmt::format_to(std::back_inserter(buffer), "C\t{}\t{}.{}.{}.{}\t{:.5f}\n", submittingFrame, operation, mode, flags, name, ms);
+	}
+
+	struct ReadQuery
+	{
+		static HRESULT WINAPI thunk(ID3D11DeviceContext* context, ID3D11Asynchronous* query, void* data, UINT size, UINT flags)
+		{
+			if (!renderWaits || context != immediate)
+				return func(context, query, data, size, flags);
+			const auto start = std::chrono::steady_clock::now();
+			const HRESULT hr = func(context, query, data, size, flags);
+			RecordWait(query, "GetData", size, flags, start);
+			return hr;
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
 
 	template <size_t Slot, typename... Args>
 	struct Command
@@ -59,6 +93,9 @@ namespace FrameTrace
 		buffer.reserve(256 * 1024);
 		passes = setting == "1";
 		if (passes) {
+			traceWaits = GetEnvironmentVariableA("RS_TRACE_WAITS", mode, sizeof(mode)) == 1 && mode[0] == '1';
+			if (traceWaits)
+				stl::detour_vfunc<29, ReadQuery>(immediate);
 			Count<12, UINT, UINT, INT>();  // DrawIndexed
 			Count<13, UINT, UINT>();       // Draw
 			Count<20, UINT, UINT, UINT, INT, UINT>();
@@ -71,8 +108,6 @@ namespace FrameTrace
 		}
 		fmt::format_to(std::back_inserter(buffer), "RS1\t{}\n", setting);
 	}
-
-	inline uint64_t submittingFrame{};
 
 	// Frame.* sections are consecutive on the render thread. Other timers
 	// (world loads, GI, etc.) can be nested inside those sections.
@@ -100,6 +135,7 @@ namespace FrameTrace
 
 	inline void Frame(uint64_t id, float ms, int queries)
 	{
+		renderWaits = traceWaits;
 		Section("End");
 		submittingFrame = id + 1;
 		FILETIME ft;
@@ -125,6 +161,7 @@ namespace FrameTrace
 			if (bytes != buffer.size() || std::fflush(output) || written >= 512ull * 1024 * 1024) {
 				std::fclose(output);
 				output = nullptr;
+				renderWaits = false;
 			}
 			buffer.clear();
 		}

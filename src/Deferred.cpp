@@ -243,6 +243,7 @@ void Deferred::SetupResources()
 
 void Deferred::ReflectionsPrepasses()
 {
+	FrameTrace::Section("ToReflections");
 	ZoneScoped;
 	TracyD3D11Zone(globals::state->tracyCtx, "Reflections Prepass");
 
@@ -264,10 +265,12 @@ void Deferred::ReflectionsPrepasses()
 
 	Feature::ForEachLoadedFeature("ReflectionsPrepass", [](Feature* feature) { feature->ReflectionsPrepass(); }, true);
 	globals::features::viewAtmosphere.RenderReflection();
+	FrameTrace::Section("Reflections");
 }
 
 void Deferred::EarlyPrepasses()
 {
+	FrameTrace::Section("ToEarly");
 	ZoneScoped;
 	TracyD3D11Zone(globals::state->tracyCtx, "Early Prepass");
 
@@ -279,6 +282,7 @@ void Deferred::EarlyPrepasses()
 		return;
 
 	globals::state->UpdateSharedData(false, true);
+	FrameTrace::Section("EarlyShared");
 
 	auto context = globals::d3d::context;
 	context->OMSetRenderTargets(0, nullptr, nullptr);  // Unbind all bound render targets
@@ -289,10 +293,12 @@ void Deferred::EarlyPrepasses()
 	CopyShadowLightData();
 
 	Feature::ForEachLoadedFeature("EarlyPrepass", [](Feature* feature) { feature->EarlyPrepass(); }, true);
+	FrameTrace::Section("Early");
 }
 
 void Deferred::PrepassPasses()
 {
+	FrameTrace::Section("ToPrepass");
 	ZoneScoped;
 	TracyD3D11Zone(globals::state->tracyCtx, "Prepass");
 
@@ -308,6 +314,7 @@ void Deferred::PrepassPasses()
 	Feature::ForEachLoadedFeature("Prepass", [](Feature* feature) { feature->Prepass(); }, true);
 	Feature::ForEachLoadedFeature("PostPrepass", [](Feature* feature) { feature->PostPrepass(); }, true);
 	globals::features::viewAtmosphere.Render();
+	FrameTrace::Section("Prepass");
 }
 
 void Deferred::StartDeferred()
@@ -942,6 +949,7 @@ ID3D11ComputeShader* Deferred::GetComputeMainComposite(bool a_interior)
 
 void Deferred::Hooks::Main_RenderShadowMaps::thunk()
 {
+	FrameTrace::Section("ToShadowMaps");
 	if (globals::features::snowDeformation.loaded)
 		globals::features::snowDeformation.UpdateFieldOnce();
 	func();
@@ -950,6 +958,7 @@ void Deferred::Hooks::Main_RenderShadowMaps::thunk()
 
 void Deferred::Hooks::Main_RenderWorld::thunk(bool a1)
 {
+	FrameTrace::Section("ToWorld");
 	auto* const state = globals::state;
 	state->permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::InWorld);
 	state->inWorld = true;

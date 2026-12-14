@@ -508,7 +508,9 @@ void StreamLOD::Hooks::Main_RenderDepth::thunk(bool a1, bool a2)
 
 	auto& self = globals::features::streamLOD;
 	if (self.loaded && self.settings.Enabled && self.GetEffectiveDepthPrepassMode() > 0u) {
+		FrameTrace::Section("ToLODDepth");
 		self.RenderDepthPrepass(a1, a2);
+		FrameTrace::Section("LODDepth");
 	}
 }
 
