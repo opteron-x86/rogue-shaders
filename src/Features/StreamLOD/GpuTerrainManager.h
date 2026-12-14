@@ -307,18 +307,18 @@ public:
 
 	// M6 Live TerrainShadows heightmap feed (North-at-top R16_UNORM <= 2048px) & M7 Distant Grass SRVs.
 	[[nodiscard]] const WorldTerrainAtlas& GetAtlasMeta() const noexcept { return atlasMeta_; }
-	[[nodiscard]] ID3D11Texture2D* GetTerrainShadowsHeightmap() const noexcept { return texTerrainShadowsHeight_.get(); }
-	[[nodiscard]] ID3D11ShaderResourceView* GetHeightmapSRV() const noexcept { return srvHeightmap_.get(); }
-	[[nodiscard]] ID3D11ShaderResourceView* GetWorldNormalSRV() const noexcept { return srvWorldNormal_.get(); }
-	[[nodiscard]] ID3D11ShaderResourceView* GetVertexColorSRV() const noexcept { return srvVertexColor_.get(); }
-	[[nodiscard]] ID3D11ShaderResourceView* GetQuadPalettesSRV() const noexcept { return srvQuadPalettes_.get(); }
-	[[nodiscard]] ID3D11ShaderResourceView* GetSplatWeightsSRV() const noexcept { return srvSplatWeights_.get(); }
+	[[nodiscard]] ID3D11Texture2D* GetTerrainShadowsHeightmap() const noexcept { return terrain_.texTerrainShadowsHeight_.get(); }
+	[[nodiscard]] ID3D11ShaderResourceView* GetHeightmapSRV() const noexcept { return terrain_.srvHeightmap_.get(); }
+	[[nodiscard]] ID3D11ShaderResourceView* GetWorldNormalSRV() const noexcept { return terrain_.srvWorldNormal_.get(); }
+	[[nodiscard]] ID3D11ShaderResourceView* GetVertexColorSRV() const noexcept { return terrain_.srvVertexColor_.get(); }
+	[[nodiscard]] ID3D11ShaderResourceView* GetQuadPalettesSRV() const noexcept { return terrain_.srvQuadPalettes_.get(); }
+	[[nodiscard]] ID3D11ShaderResourceView* GetSplatWeightsSRV() const noexcept { return terrain_.srvSplatWeights_.get(); }
 	[[nodiscard]] ID3D11ShaderResourceView* GetMacroAlbedoSRV() const noexcept { return macroAtlas_.albedoSRV.get(); }
 	[[nodiscard]] ID3D11ShaderResourceView* GetMacroNormalRoughSRV() const noexcept { return macroAtlas_.normalRoughSRV.get(); }
 	[[nodiscard]] bool IsMacroAtlasReadyForSampling() const noexcept { return macroAtlas_.IsReadyForSampling(); }
 	[[nodiscard]] ID3D11ShaderResourceView* GetProxyAlbedoSRV() const noexcept
 	{
-		return macroAtlas_.IsReadyForSampling() ? macroAtlas_.albedoSRV.get() : srvVertexColor_.get();
+		return macroAtlas_.IsReadyForSampling() ? macroAtlas_.albedoSRV.get() : terrain_.srvVertexColor_.get();
 	}
 
 private:
@@ -360,11 +360,44 @@ private:
 		DistantTextureCache::Pending rmaosDds;
 	};
 
+	// Owned by one atlas job until its generation is accepted by the renderer.
+	// Preparing the mip pyramid and immutable resources needs no immediate context.
+	struct AtlasResources
+	{
+		bool Prepare(ID3D11Device* device, const WorldTerrainAtlas& atlas, std::stop_token stop = {});
+		void BuildTileHeightBounds(const WorldTerrainAtlas& atlas);
+
+		// Worldspace GPU terrain atlas textures
+		winrt::com_ptr<ID3D11Texture2D> texHeightmap_;
+		winrt::com_ptr<ID3D11ShaderResourceView> srvHeightmap_;
+		float heightmapMaxMip_ = 0.0f;
+		winrt::com_ptr<ID3D11Texture2D> texWorldNormal_;
+		winrt::com_ptr<ID3D11ShaderResourceView> srvWorldNormal_;
+		winrt::com_ptr<ID3D11Texture2D> texVertexColor_;
+		winrt::com_ptr<ID3D11ShaderResourceView> srvVertexColor_;
+		winrt::com_ptr<ID3D11Texture2D> texSplatWeights_;
+		winrt::com_ptr<ID3D11ShaderResourceView> srvSplatWeights_;
+		winrt::com_ptr<ID3D11Texture2D> texQuadPalettes_;
+		winrt::com_ptr<ID3D11ShaderResourceView> srvQuadPalettes_;
+		winrt::com_ptr<ID3D11Texture2D> texDistantLift_;
+		winrt::com_ptr<ID3D11ShaderResourceView> srvDistantLift_;
+		winrt::com_ptr<ID3D11Texture2D> texTerrainShadowsHeight_; // North-at-top R16_UNORM (<= 2048px) for live TerrainShadows
+		std::vector<std::uint8_t> landCellMask_;                  // Compact per-cell LAND validity mask for O(1) coverage queries
+
+		// Per-tile (2x2 cells) min/max height bounds for tight 3D clipmap sector frustum culling
+		std::uint32_t boundsGridW_ = 0u;
+		std::uint32_t boundsGridH_ = 0u;
+		std::uint32_t boundsCellsPerTile_ = 2u;
+		std::vector<float> boundsMinZ_;
+		std::vector<float> boundsMaxZ_;
+	};
+
 	struct ReadyAtlasPayload
 	{
 		std::uint64_t generation = 0u;
 		WorldTerrainAtlas atlas;
 		bool fromCache = false;
+		AtlasResources prepared{};
 	};
 
 	struct RvtPhysicalSlice
@@ -509,7 +542,6 @@ private:
 		ID3D11DeviceContext* ctx,
 		const WorldTerrainAtlas& atlas);
 	void ReleaseMacroAtlas();
-	void BuildTileHeightBounds(const WorldTerrainAtlas& atlas);
 	void QueryWorldHeightBounds(
 		float minX,
 		float minY,
@@ -517,7 +549,7 @@ private:
 		float maxY,
 		float& outMinZ,
 		float& outMaxZ) const noexcept;
-	bool UploadWorldspaceAtlas(ID3D11Device* device, ID3D11DeviceContext* ctx, WorldTerrainAtlas&& atlas, bool fromCache);
+	bool UploadWorldspaceAtlas(ID3D11Device* device, ID3D11DeviceContext* ctx, ReadyAtlasPayload&& payload);
 	void ResetRvtPoolVirtualState(ID3D11DeviceContext* ctx, RvtPool& pool);
 
 	void DrainReadyMaterialUploads(ID3D11Device* device, std::uint32_t maxUploads);
@@ -599,30 +631,8 @@ private:
 	// CPU copy of active worldspace atlas metadata + quad palettes (height/normal/vclr arrays released after GPU upload)
 	WorldTerrainAtlas atlasMeta_{};
 
-	// Worldspace GPU terrain atlas textures
-	winrt::com_ptr<ID3D11Texture2D> texHeightmap_;
-	winrt::com_ptr<ID3D11ShaderResourceView> srvHeightmap_;
-	float heightmapMaxMip_ = 0.0f;
-	winrt::com_ptr<ID3D11Texture2D> texWorldNormal_;
-	winrt::com_ptr<ID3D11ShaderResourceView> srvWorldNormal_;
-	winrt::com_ptr<ID3D11Texture2D> texVertexColor_;
-	winrt::com_ptr<ID3D11ShaderResourceView> srvVertexColor_;
-	winrt::com_ptr<ID3D11Texture2D> texSplatWeights_;
-	winrt::com_ptr<ID3D11ShaderResourceView> srvSplatWeights_;
-	winrt::com_ptr<ID3D11Texture2D> texQuadPalettes_;
-	winrt::com_ptr<ID3D11ShaderResourceView> srvQuadPalettes_;
-	winrt::com_ptr<ID3D11Texture2D> texDistantLift_;
-	winrt::com_ptr<ID3D11ShaderResourceView> srvDistantLift_;
-	winrt::com_ptr<ID3D11Texture2D> texTerrainShadowsHeight_; // North-at-top R16_UNORM (<= 2048px) for live TerrainShadows
-	std::vector<std::uint8_t> landCellMask_;                  // Compact per-cell LAND validity mask for O(1) coverage queries
+	AtlasResources terrain_;
 	std::atomic<std::uint64_t> atlasUploadGeneration_{ 0u };
-
-	// Per-tile (2x2 cells) min/max height bounds for tight 3D clipmap sector frustum culling
-	std::uint32_t boundsGridW_ = 0u;
-	std::uint32_t boundsGridH_ = 0u;
-	std::uint32_t boundsCellsPerTile_ = 2u;
-	std::vector<float> boundsMinZ_;
-	std::vector<float> boundsMaxZ_;
 
 	// Sector-bucketed R32_UINT clipmap geometry (1 full center + 4 parity-offset hollow rings)
 	ClipmapRingMesh fullGridMesh_{};
