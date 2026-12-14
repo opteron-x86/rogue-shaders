@@ -369,6 +369,7 @@ private:
 	struct WorldDataBundle
 	{
 		streamlod::WorldIndex index;
+		std::vector<streamlod::adapter::StaticModelInfo> staticModels;
 		std::shared_ptr<const streamlod::VirtualFileSystem> vfs;
 		std::shared_ptr<const streamlod::TruePbrCatalog> pbrCatalog;
 		std::shared_ptr<const streamlod::BosSwapCatalog> bosCatalog;
@@ -482,7 +483,8 @@ private:
 
 	void StartAsyncWorldDiscovery(bool forceRescan = false);
 	void PollWorldDataAndActivateWorldspace(ID3D11Device* device, ID3D11DeviceContext* ctx);
-	void ActivateWorldspace(ID3D11Device* device, ID3D11DeviceContext* ctx, streamlod::WorldspaceId worldspaceId);
+	void ActivateWorldspace(ID3D11Device* device, ID3D11DeviceContext* ctx, streamlod::WorldspaceId worldspaceId,
+		const std::shared_ptr<WorldDataBundle>& bundle);
 	void UpdateEnableParentBitset(ID3D11DeviceContext* ctx, bool forceUpdate);
 	struct CellAttachState
 	{
@@ -638,6 +640,7 @@ private:
 	// Background world-index discovery state
 	std::mutex worldDataMutex_;
 	std::shared_ptr<WorldDataBundle> worldData_;
+	bool worldDataChanged_ = false;  // Protected by worldDataMutex_
 	std::jthread scanThread_;
 	std::atomic<bool> scanInProgress_{ false };
 	std::string scanStatus_{ "Waiting for DataLoaded" };

@@ -25,6 +25,7 @@
 #include "NamedLodMeshIndex.h"
 #include "DistantTextureCache.h"
 #include "StaticDrawOrder.h"
+#include "StaticModelInfo.h"
 #include "streamlod/BsaArchive.h"
 #include "streamlod/DiskCache.h"
 #include "streamlod/MeshSimplifier.h"
@@ -129,7 +130,7 @@ namespace streamlod::adapter
 	STATIC_ASSERT_ALIGNAS_16(GpuStaticCullParamsCB);
 
 	// Constant buffer bound per (submesh, tier) draw slot in `StaticObject3D.hlsl` (`cbuffer StaticDrawParams : register(b1)`).
-	// 100% static per submesh draw; packed at 256-byte (16 float4) stride in `submeshDrawParamsBuf_` for zero-Map D3D11.1 binding.
+	// 100% static per submesh draw; packed at 256-byte (16 float4) stride in the draw parameter pages for zero-Map D3D11.1 binding.
 	struct alignas(16) StaticDrawParamsCB
 	{
 		std::uint32_t instanceOffset = 0u;  // Start offset for this tier inside StaticVisibleIndices (strictly forward)
@@ -193,7 +194,7 @@ namespace streamlod::adapter
 		std::uint32_t workerThreads = 4u;              // Async background worker thread pool size (1..8)
 		float targetTriangleRatio = 1.0f;              // Near LOD0 triangle budget (0.10..1.0)
 		std::uint32_t maxSubmeshTriangles = 16384u;    // Cap extreme >16k-tri hero submeshes beyond active 5x5 grid
-		float minStaticSpan = 128.0f;                  // Minimum model bounding span (units)
+		float minStaticSpan = StaticModelInfo::defaultMinSpan;  // Minimum model bounding span (units)
 		std::uint32_t maxTextureDim = 512u;            // Mip-clamp diffuse/normal/RMAOS/glow textures to cap VRAM
 		bool preferAuthoredLodMesh = false;            // Full geometry default; toggleable in UI for lower VRAM
 		float farLodDistance = 22000.0f;               // Distance beyond which Mid LOD1 index buffer is used (0 = disabled)
@@ -443,6 +444,7 @@ namespace streamlod::adapter
 			std::shared_ptr<const VirtualFileSystem> vfs,
 			std::shared_ptr<const TruePbrCatalog> pbrCatalog,
 			const WorldIndex& worldIndex,
+			std::span<const StaticModelInfo> modelInfo,
 			WorldspaceId worldspaceId,
 			const StaticObjectConfig& config,
 			const BosWorldspaceEvaluator* bosEval = nullptr,
@@ -845,6 +847,7 @@ namespace streamlod::adapter
 			const std::unordered_map<FormId, IndexedTextureSet>& textureSets,
 			std::span<const GpuStaticInstanceData> instances,
 			std::vector<StaticEnableParentLink> enableParentLinks,
+			std::span<const StaticModelInfo> modelInfo,
 			const StaticObjectConfig& config,
 			std::shared_ptr<const RuleCatalog> ruleCatalog = nullptr,
 			std::string worldspaceEditorId = {});
@@ -935,11 +938,12 @@ namespace streamlod::adapter
 		std::uint32_t bucketCapacity_ = 0u;
 		std::uint32_t visiblePoolCapacity_ = 0u;
 		std::uint32_t submeshArgsCapacity_ = 0u;
-		std::uint32_t submeshDrawParamsCapacity_ = 0u;
 		std::uint32_t activeSubmeshCount_ = 0u;
 		bool bucketsDirty_ = false;
 		bool submeshDescsDirty_ = false;
-		bool submeshDrawParamsDirty_ = false;
+		bool drawParamsAppendSupported_ = false;
+		// Use the fast binding path only after every page is current.
+		std::size_t uploadedDrawSlots_ = 0;
 		bool activeSubmeshesDirty_ = false;
 
 		// Complete worldspace variant table + lightweight sorted cell->variant spatial index
@@ -983,7 +987,15 @@ namespace streamlod::adapter
 		std::unique_ptr<Buffer> submeshDescsBuf_;
 		std::unique_ptr<Buffer> indirectArgsBuf_;
 		std::vector<StaticDrawParamsSlot> submeshDrawParamsCPU_;
-		winrt::com_ptr<ID3D11Buffer> submeshDrawParamsBuf_;
+		static constexpr std::size_t kDrawPageSlots = 2048;
+		struct DrawPage
+		{
+			winrt::com_ptr<ID3D11Buffer> buffer;
+			std::size_t uploaded = 0;
+		};
+		std::vector<DrawPage> drawPages_;
+		void InvalidateDrawPages();
+		void InvalidateSubmesh(std::uint32_t slot);
 
 		std::unique_ptr<ConstantBuffer> staticCullParamsCB_;
 		std::unique_ptr<ConstantBuffer> staticDrawParamsCB_;

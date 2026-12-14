@@ -3221,6 +3221,7 @@ void StreamLOD::StartAsyncWorldDiscovery(bool forceRescan)
 				streamlod::BosSwapCatalog::LoadFromVfs(*vfs, slots));
 			auto seasonCatalog = std::make_shared<streamlod::SeasonSwapCatalog>(
 				streamlod::SeasonSwapCatalog::LoadFromVfs(*vfs, slots));
+			bundle->staticModels = streamlod::adapter::ClassifyStaticModels(bundle->index.models, bundle->index.staticExtras);
 
 			const auto t1 = std::chrono::steady_clock::now();
 			bundle->vfs = std::move(vfs);
@@ -3244,15 +3245,19 @@ void StreamLOD::StartAsyncWorldDiscovery(bool forceRescan)
 			bundle->seasonHasSnowPlugin = bundle->seasonCatalog->HasSnowOverSkyrimPlugin();
 			bundle->loadMilliseconds = std::chrono::duration<double, std::milli>(t1 - t0).count();
 
+			// Release the old index outside the render thread's snapshot lock.
+			std::shared_ptr<WorldDataBundle> previous;
 			{
 				std::scoped_lock lk(worldDataMutex_);
+				previous = std::move(worldData_);
 				worldData_ = bundle;
+				worldDataChanged_ = true;
 				scanStatus_ = std::format("Ready ({} worldspaces, {} models, {} GRAS)",
 					bundle->index.worldspaces.size(),
 					bundle->index.models.size(),
 					bundle->index.grassForms.size());
 			}
-			activeWorldspaceId_ = streamlod::kInvalidFormId;  // Trigger activation on next exterior frame
+			previous.reset();
 
 			logger::info(
 				"[StreamLOD] World discovery complete ({}, {:.1f} ms): {} plugins, {} BSAs, {} PBR rules, {} BOS files ({} rules), {} JSON rules, {} Season files ({} rules), {} worldspaces, {} models, {} GRAS",
@@ -3495,23 +3500,29 @@ void StreamLOD::PollWorldDataAndActivateWorldspace(ID3D11Device* device, ID3D11D
 	if (currentWs == streamlod::kInvalidFormId) {
 		return;
 	}
-	std::shared_ptr<WorldDataBundle> bundleSnap;
+	std::shared_ptr<WorldDataBundle> bundle;
 	{
 		std::scoped_lock lk(worldDataMutex_);
-		bundleSnap = worldData_;
+		bundle = worldData_;
+		// Only the render thread owns the active world. Keep this snapshot
+		// through activation, even when a rescan completes in the meantime.
+		if (worldDataChanged_) {
+			worldspaceDirty_ = true;
+			worldDataChanged_ = false;
+		}
 	}
-	if (bundleSnap && bundleSnap->seasonCatalog &&
-		cachedSeasonConfigSource_ != bundleSnap->seasonCatalog.get()) {
-		cachedSeasonConfig_ = bundleSnap->seasonCatalog->Config();
-		cachedSeasonConfigSource_ = bundleSnap->seasonCatalog.get();
+	if (bundle && bundle->seasonCatalog &&
+		cachedSeasonConfigSource_ != bundle->seasonCatalog.get()) {
+		cachedSeasonConfig_ = bundle->seasonCatalog->Config();
+		cachedSeasonConfigSource_ = bundle->seasonCatalog.get();
 	}
 
 	const streamlod::Season desiredSeason = ComputeDesiredSeason();
 	if (currentWs == activeWorldspaceId_ && desiredSeason != activeSeason_) {
 		const bool hasSeasonEffect =
-			bundleSnap && bundleSnap->seasonCatalog &&
-			(bundleSnap->seasonCatalog->RuleCount() > 0u ||
-				bundleSnap->seasonCatalog->HasSnowOverSkyrimPlugin());
+			bundle && bundle->seasonCatalog &&
+			(bundle->seasonCatalog->RuleCount() > 0u ||
+				bundle->seasonCatalog->HasSnowOverSkyrimPlugin());
 		if (hasSeasonEffect) {
 			worldspaceDirty_ = true;
 		} else {
@@ -3554,11 +3565,6 @@ void StreamLOD::PollWorldDataAndActivateWorldspace(ID3D11Device* device, ID3D11D
 		return;
 	}
 
-	std::shared_ptr<WorldDataBundle> bundle;
-	{
-		std::scoped_lock lk(worldDataMutex_);
-		bundle = worldData_;
-	}
 	if (!bundle) {
 		return;
 	}
@@ -3650,6 +3656,7 @@ void StreamLOD::PollWorldDataAndActivateWorldspace(ID3D11Device* device, ID3D11D
 				bundle->vfs,
 				bundle->pbrCatalog,
 				bundle->index,
+				bundle->staticModels,
 				activeWorldspaceId_,
 				BuildStaticObjectConfig(),
 				bosEval.Empty() ? nullptr : &bosEval,
@@ -3669,20 +3676,16 @@ void StreamLOD::PollWorldDataAndActivateWorldspace(ID3D11Device* device, ID3D11D
 	tree3DConfigDirty_ = false;
 	terrainConfigDirty_ = false;
 	staticConfigDirty_ = false;
-	ActivateWorldspace(device, ctx, currentWs);
+	ActivateWorldspace(device, ctx, currentWs, bundle);
 }
 
 void StreamLOD::ActivateWorldspace(
 	ID3D11Device* device,
 	ID3D11DeviceContext* ctx,
-	streamlod::WorldspaceId worldspaceId)
+	streamlod::WorldspaceId worldspaceId,
+	const std::shared_ptr<WorldDataBundle>& bundle)
 {
 	FrameTrace::CpuStages timings;
-	std::shared_ptr<WorldDataBundle> bundle;
-	{
-		std::scoped_lock lk(worldDataMutex_);
-		bundle = worldData_;
-	}
 	if (!bundle || !device || !ctx) {
 		return;
 	}
@@ -3957,6 +3960,7 @@ void StreamLOD::ActivateWorldspace(
 		bundle->vfs,
 		bundle->pbrCatalog,
 		bundle->index,
+		bundle->staticModels,
 		worldspaceId,
 		BuildStaticObjectConfig(),
 		bosEval.Empty() ? nullptr : &bosEval,
@@ -3969,7 +3973,6 @@ void StreamLOD::ActivateWorldspace(
 
 	// Collect M7 building/structure XY footprints from genuine architecture/fort/bridge/wall statics
 	// so GPU procedural grass never pokes through buildings without carving dead zones around boulders!
-	std::vector<std::optional<bool>> isBuilding(bundle->index.models.size());
 	activeBuildingFootprints_.clear();
 	activeBuildingFootprints_.reserve(std::min<size_t>(ws->staticPlacements.size() / 6u, 16384u));
 	for (const streamlod::WorldPlacement& pl : ws->staticPlacements) {
@@ -3977,31 +3980,9 @@ void StreamLOD::ActivateWorldspace(
 			continue;
 		if ((pl.flags & static_cast<uint16_t>(streamlod::PlacementFlags::InitiallyDisabled)) != 0u)
 			continue;
-		if (pl.modelIndex >= bundle->index.models.size())
+		if (pl.modelIndex >= bundle->staticModels.size() || !bundle->staticModels[pl.modelIndex].building)
 			continue;
 		const auto& bm = bundle->index.models[pl.modelIndex];
-		if (!bm.localBounds.IsValid() || bm.modelPath.empty())
-			continue;
-		if (bm.kind != streamlod::BaseFormKind::Static && bm.kind != streamlod::BaseFormKind::Door)
-			continue;
-
-		auto& building = isBuilding[pl.modelIndex];
-		if (!building.has_value()) {
-			const auto& mp = bm.modelPath;
-			building = mp.find("\\architecture\\") != std::string::npos ||
-			           mp.find("\\dungeons\\") != std::string::npos ||
-			           mp.find("bridge") != std::string::npos ||
-			           mp.find("farmhouse") != std::string::npos ||
-			           mp.find("fort") != std::string::npos ||
-			           mp.find("wall") != std::string::npos ||
-			           mp.find("tower") != std::string::npos ||
-			           mp.find("house") != std::string::npos ||
-			           mp.find("dock") != std::string::npos ||
-			           mp.find("pier") != std::string::npos ||
-			           mp.find("road") != std::string::npos;
-		}
-		if (!*building)
-			continue;
 		const float sc = std::max(pl.scale, 0.1f);
 		const float extX = (bm.localBounds.max.x - bm.localBounds.min.x) * 0.5f * sc;
 		const float extY = (bm.localBounds.max.y - bm.localBounds.min.y) * 0.5f * sc;

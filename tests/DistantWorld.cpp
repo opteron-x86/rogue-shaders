@@ -1,6 +1,8 @@
 // Host-side coverage for world activation. Link the Dynamic LOD core
 // SeasonSwapCatalog, BosSwapCatalog and StaticObjectTypes, discarding unused sections.
 #include "Features/StreamLOD/SeasonalModels.h"
+#include "Features/StreamLOD/StaticModelInfo.h"
+#include "streamlod/RuleCatalog.h"
 #include "streamlod/BosSwapCatalog.h"
 #include "streamlod/PathPatterns.h"
 
@@ -77,6 +79,44 @@ int main()
 		assert(summer.Resolve(6) == 4);
 		assert(disabled.Resolve(6) == 6);
 		assert(neutral.Resolve(6) == 6);
+	}
+
+	// Model metadata is read after seasonal swaps. Classify the target
+	// independently and keep world-specific rule decisions live.
+	const std::vector<StaticModelExtra> extras{ { .hasDistantLodFlag = true }, { .isDirectionalSnow = true } };
+	models[0].kind = BaseFormKind::Static;
+	models[0].modelPath = "meshes\\architecture\\castle.nif";
+	models[0].localBounds.min = { -300, 0, -200 };
+	models[0].localBounds.max = { 0, 400, 200 };
+	models[1].kind = BaseFormKind::Door;
+	models[1].modelPath = "meshes\\dungeons\\SNOWTower.nif";
+	models[1].localBounds.min = { -4, -4, -4 };
+	models[1].localBounds.max = { 4, 4, 4 };
+	models[2].kind = BaseFormKind::MovableStatic;
+	models[2].modelPath = "meshes\\dungeons\\Brazier.nif";
+	const auto classified = adapter::ClassifyStaticModels(models, extras);
+	assert(classified.size() == models.size());
+	const auto& original = classified[0];
+	const auto& swapped = classified[*winter.Resolve(0)];
+	assert(original.building && !original.door && !original.excludeWinterSnow);
+	assert(original.radius == Length(models[0].localBounds.Extents()));
+	assert(original.cornerReach == std::sqrt(290000.0f));
+	assert((original.flags & static_cast<std::uint32_t>(InstanceFlags::HasDistantLod)) != 0);
+	assert(swapped.building && swapped.door && swapped.excludeWinterSnow);
+	assert(swapped.radius == 32.0f && swapped.cornerReach == 32.0f);
+	assert((swapped.flags & static_cast<std::uint32_t>(InstanceFlags::DirectionalSnow)) != 0);
+	assert(!classified[2].building && classified[2].radius == 128.0f && classified[2].excludeWinterSnow);
+
+	ResolvedRule exclude{}, include{};
+	exclude.exclude = true;
+	include.forceInclude = true;
+	for (std::size_t i = 0; i < extras.size(); ++i) {
+		for (float limit : { 0.0f, 128.0f, 1024.0f }) {
+			for (const ResolvedRule* rule : { static_cast<ResolvedRule*>(nullptr), &exclude, &include }) {
+				assert(classified[i].Qualifies(models[i], extras[i], limit, rule) ==
+				       IsQualifyingStaticModel(models[i], extras[i], limit, rule));
+			}
+		}
 	}
 
 	StaticModelExtra extra{};

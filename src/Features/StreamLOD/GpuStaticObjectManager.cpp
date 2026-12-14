@@ -969,6 +969,7 @@ namespace streamlod::adapter
 		constantBufferOffsettingSupported_ =
 			SUCCEEDED(device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &d3d11Opts, sizeof(d3d11Opts))) &&
 			(d3d11Opts.ConstantBufferOffsetting != FALSE);
+		drawParamsAppendSupported_ = constantBufferOffsettingSupported_ && d3d11Opts.MapNoOverwriteOnDynamicConstantBuffer;
 		warnedDrawParamsBufFail_ = false;
 
 		staticCullParamsCB_ = std::make_unique<ConstantBuffer>(
@@ -1236,6 +1237,7 @@ namespace streamlod::adapter
 		bucketsCPU_.clear();
 		submeshDescsCPU_.clear();
 		submeshDrawParamsCPU_.clear();
+		uploadedDrawSlots_ = 0;
 		enableParentLinks_.clear();
 		visibilityBitsCPU_.clear();
 		bucketZeroStreak_.clear();
@@ -1250,7 +1252,7 @@ namespace streamlod::adapter
 		totalVisibleBuf_.reset();
 		submeshDescsBuf_.reset();
 		indirectArgsBuf_.reset();
-		submeshDrawParamsBuf_ = nullptr;
+		drawPages_.clear();
 		visibilityBitsBuf_.reset();
 
 		staticCullParamsCB_.reset();
@@ -1294,13 +1296,12 @@ namespace streamlod::adapter
 		bucketCapacity_ = 0u;
 		visiblePoolCapacity_ = 0u;
 		submeshArgsCapacity_ = 0u;
-		submeshDrawParamsCapacity_ = 0u;
 		activeSubmeshCount_ = 0u;
 		tickFrame_ = 0u;
 		lastSpatialScanFrame_ = 0u;
 		hasScannedCamera_ = false;
 		hasMoreInRangeToLoad_ = false;
-		submeshDrawParamsDirty_ = false;
+		drawParamsAppendSupported_ = false;
 		activeSubmeshesDirty_ = false;
 		constantBufferOffsettingSupported_ = false;
 		warnedDrawParamsBufFail_ = false;
@@ -1783,39 +1784,44 @@ namespace streamlod::adapter
 		if (!constantBufferOffsettingSupported_ || !device || neededDrawSlots == 0u) {
 			return false;
 		}
-		if (neededDrawSlots <= submeshDrawParamsCapacity_ && submeshDrawParamsBuf_) {
-			return true;
-		}
+		const std::size_t needed = (neededDrawSlots + kDrawPageSlots - 1) / kDrawPageSlots;
+		while (drawPages_.size() < needed) {
+			D3D11_BUFFER_DESC bd{};
+			bd.ByteWidth = static_cast<UINT>(kDrawPageSlots * sizeof(StaticDrawParamsSlot));
+			bd.Usage = D3D11_USAGE_DYNAMIC;
+			bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+			bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
 
-		const std::uint32_t minCap = ((neededDrawSlots + 127u) / 128u) * 128u;
-		const std::uint32_t grownCap = (submeshDrawParamsCapacity_ > 0u) ? (((submeshDrawParamsCapacity_ + submeshDrawParamsCapacity_ / 2u) + 127u) / 128u) * 128u : 256u;
-		const std::uint32_t newCap = std::max<std::uint32_t>(minCap, grownCap);
-
-		D3D11_BUFFER_DESC bd{};
-		bd.ByteWidth = newCap * static_cast<UINT>(sizeof(StaticDrawParamsSlot));
-		bd.Usage = D3D11_USAGE_DYNAMIC;
-		bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-		bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-
-		winrt::com_ptr<ID3D11Buffer> newBuf;
-		if (FAILED(device->CreateBuffer(&bd, nullptr, newBuf.put())) || !newBuf) {
-			if (!warnedDrawParamsBufFail_) {
-				warnedDrawParamsBufFail_ = true;
-				logger::warn(
-					"[StreamLOD] Failed to allocate D3D11.1 StaticDrawParams table ({} slots, {} KB); falling back to per-draw CB",
-					newCap,
-					(newCap * sizeof(StaticDrawParamsSlot)) / 1024u);
+			DrawPage page;
+			if (FAILED(device->CreateBuffer(&bd, nullptr, page.buffer.put())) || !page.buffer) {
+				if (!warnedDrawParamsBufFail_) {
+					warnedDrawParamsBufFail_ = true;
+					logger::warn("[StreamLOD] Failed to allocate StaticDrawParams page, falling back to per-draw CB");
+				}
+				return false;
 			}
-			submeshDrawParamsBuf_ = nullptr;
-			submeshDrawParamsCapacity_ = 0u;
-			return false;
+			Util::SetResourceName(page.buffer.get(), "StreamLOD::StaticSubmeshDrawParamsTable");
+			drawPages_.push_back(std::move(page));
 		}
-
-		Util::SetResourceName(newBuf.get(), "StreamLOD::StaticSubmeshDrawParamsTable");
-		submeshDrawParamsBuf_ = std::move(newBuf);
-		submeshDrawParamsCapacity_ = newCap;
-		submeshDrawParamsDirty_ = true;
 		return true;
+	}
+
+	void GpuStaticObjectManager::InvalidateDrawPages()
+	{
+		uploadedDrawSlots_ = 0;
+		for (auto& page : drawPages_)
+			page.uploaded = 0;
+	}
+
+	void GpuStaticObjectManager::InvalidateSubmesh(std::uint32_t slot)
+	{
+		// Discard both sides of a swap removal, including a popped tail.
+		// The GPU can still be reading those slots when the CPU reuses them.
+		const std::size_t first = slot * kStaticLodTierCount;
+		const std::size_t last = (first + kStaticLodTierCount - 1) / kDrawPageSlots;
+		for (std::size_t p = first / kDrawPageSlots; p <= last && p < drawPages_.size(); ++p)
+			drawPages_[p].uploaded = 0;
+		uploadedDrawSlots_ = 0;
 	}
 
 	void GpuStaticObjectManager::UploadBucketsBuffer(ID3D11DeviceContext* ctx)
@@ -1847,16 +1853,32 @@ namespace streamlod::adapter
 
 	void GpuStaticObjectManager::UploadSubmeshDrawParamsBuffer(ID3D11DeviceContext* ctx)
 	{
-		if (!submeshDrawParamsDirty_ || !ctx || !submeshDrawParamsBuf_ || submeshDrawParamsCPU_.empty()) {
+		const auto count = submeshDrawParamsCPU_.size();
+		if (count == uploadedDrawSlots_ || !count || !ctx || count > drawPages_.size() * kDrawPageSlots)
 			return;
+
+		// Bounded pages avoid recreating and recopying the whole table when
+		// streaming crosses a capacity boundary. Only append to unused slots.
+		for (std::size_t base = 0; base < count; base += kDrawPageSlots) {
+			auto& page = drawPages_[base / kDrawPageSlots];
+			const auto end = std::min(kDrawPageSlots, count - base);
+			if (page.uploaded == end)
+				continue;
+			std::size_t first = drawParamsAppendSupported_ && page.uploaded < end ? page.uploaded : 0;
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			if (first && FAILED(ctx->Map(page.buffer.get(), 0u, D3D11_MAP_WRITE_NO_OVERWRITE, 0u, &mapped))) {
+				drawParamsAppendSupported_ = false;
+				first = 0;
+			}
+			if (!first && FAILED(ctx->Map(page.buffer.get(), 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped)))
+				return;
+
+			std::memcpy(static_cast<std::byte*>(mapped.pData) + first * sizeof(StaticDrawParamsSlot),
+				submeshDrawParamsCPU_.data() + base + first, (end - first) * sizeof(StaticDrawParamsSlot));
+			ctx->Unmap(page.buffer.get(), 0u);
+			page.uploaded = end;
 		}
-		D3D11_MAPPED_SUBRESOURCE mapped{};
-		if (SUCCEEDED(ctx->Map(submeshDrawParamsBuf_.get(), 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped)) && mapped.pData) {
-			const std::size_t copySlots = std::min<std::size_t>(submeshDrawParamsCPU_.size(), submeshDrawParamsCapacity_);
-			std::memcpy(mapped.pData, submeshDrawParamsCPU_.data(), copySlots * sizeof(StaticDrawParamsSlot));
-			ctx->Unmap(submeshDrawParamsBuf_.get(), 0u);
-			submeshDrawParamsDirty_ = false;
-		}
+		uploadedDrawSlots_ = count;
 	}
 
 	// ============================================================================
@@ -1868,6 +1890,7 @@ namespace streamlod::adapter
 		std::shared_ptr<const VirtualFileSystem> vfs,
 		std::shared_ptr<const TruePbrCatalog> pbrCatalog,
 		const WorldIndex& worldIndex,
+		std::span<const StaticModelInfo> modelInfo,
 		WorldspaceId worldspaceId,
 		const StaticObjectConfig& config,
 		const BosWorldspaceEvaluator* bosEval,
@@ -1901,6 +1924,7 @@ namespace streamlod::adapter
 		residentSubmeshes_.clear();
 		submeshDescsCPU_.clear();
 		submeshDrawParamsCPU_.clear();
+		InvalidateDrawPages();
 		enableParentLinks_.clear();
 		lastVisibleInstances_.store(0u, std::memory_order_relaxed);
 		visibleReadbackValid_.store(false, std::memory_order_relaxed);
@@ -1909,6 +1933,8 @@ namespace streamlod::adapter
 		lastSubmittedDraws_.store(0u, std::memory_order_relaxed);
 
 		const WorldspaceSection* ws = worldspaceOverride ? worldspaceOverride : worldIndex.FindWorldspace(worldspaceId);
+		if (modelInfo.size() != worldIndex.models.size())
+			return false;
 		if (!ws || ws->staticPlacements.empty()) {
 			logger::info("[StreamLOD] Worldspace 0x{:08X} has no indexed M3 static objects", worldspaceId);
 			return false;
@@ -1926,32 +1952,6 @@ namespace streamlod::adapter
 		std::uint32_t seasonRemovedStatics = 0u;
 		std::uint32_t winterDynamicSnowStatics = 0u;
 		SeasonalModels seasonalModels(worldIndex.models, seasonCatalog, activeSeason, effectiveSeasonWs);
-
-		std::vector<std::optional<bool>> winterExcluded(applyWinterDynamicSnow ? worldIndex.models.size() : 0);
-		auto isWinterSnowExcludedMesh = [&](std::uint32_t index) {
-			auto& cached = winterExcluded[index];
-			if (cached.has_value())
-				return *cached;
-			const auto& modelPath = worldIndex.models[index].modelPath;
-			std::string lo(modelPath.size(), '\0');
-			for (std::size_t i = 0u; i < modelPath.size(); ++i) {
-				const char c = modelPath[i];
-				lo[i] = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
-			}
-			cached = lo.find("campfire") != std::string::npos ||
-			       lo.find("woodfires") != std::string::npos ||
-			       lo.find("burning") != std::string::npos ||
-			       lo.find("fire") != std::string::npos ||
-			       lo.find("flame") != std::string::npos ||
-			       lo.find("brazier") != std::string::npos ||
-			       lo.find("water") != std::string::npos ||
-			       lo.find("ice") != std::string::npos ||
-			       lo.find("glacier") != std::string::npos ||
-			       lo.find("snow") != std::string::npos ||
-			       lo.find("banner") != std::string::npos ||
-			       lo.find("sign") != std::string::npos;
-			return *cached;
-		};
 
 		std::vector<GpuStaticInstanceData> instances;
 		instances.reserve(ws->staticPlacements.size());
@@ -1989,37 +1989,18 @@ namespace streamlod::adapter
 				(pl.flags & static_cast<std::uint16_t>(PlacementFlags::InitiallyDisabled)) != 0u;
 			const bool isPersistent =
 				(pl.flags & static_cast<std::uint16_t>(PlacementFlags::Persistent)) != 0u;
-			const bool isDoor =
-				(pl.flags & static_cast<std::uint16_t>(PlacementFlags::IsDoor)) != 0u ||
-				(pl.modelIndex < worldIndex.models.size() &&
-					worldIndex.models[pl.modelIndex].kind == BaseFormKind::Door);
 			if (initDisabled && pl.enableParentFormId == kInvalidFormId && !isPersistent) {
 				continue;
 			}
-			if (pl.modelIndex >= worldIndex.models.size()) {
+			if (pl.modelIndex >= modelInfo.size()) {
 				continue;
 			}
-
-			const IndexedBaseModel& model = worldIndex.models[pl.modelIndex];
-			const StaticModelExtra* extra = worldIndex.FindStaticExtra(pl.modelIndex);
-
-			float boundRadius = 128.0f;
-			if (model.localBounds.IsValid()) {
-				boundRadius = std::max(32.0f, Length(model.localBounds.Extents()));
-			}
-
-			std::uint32_t instFlags = InstanceFlags::Active | InstanceFlags::IsStaticMesh;
-			if (extra) {
-				if (extra->isDirectionalSnow) {
-					instFlags |= InstanceFlags::DirectionalSnow;
-				}
-				if (extra->hasDistantLodFlag) {
-					instFlags |= InstanceFlags::HasDistantLod;
-				}
-			}
+			const auto& info = modelInfo[pl.modelIndex];
+			const bool isDoor = info.door || (pl.flags & static_cast<std::uint16_t>(PlacementFlags::IsDoor)) != 0u;
+			std::uint32_t instFlags = info.flags;
 			if (applyWinterDynamicSnow && !seasonalSwapped &&
 				(instFlags & static_cast<std::uint32_t>(InstanceFlags::DirectionalSnow)) == 0u &&
-				!isDoor && !isWinterSnowExcludedMesh(pl.modelIndex)) {
+				!isDoor && !info.excludeWinterSnow) {
 				instFlags |= InstanceFlags::DirectionalSnow;
 				++winterDynamicSnowStatics;
 			}
@@ -2050,7 +2031,7 @@ namespace streamlod::adapter
 			gpu.rotXyzAndRadius[0] = pl.rotation.x;
 			gpu.rotXyzAndRadius[1] = pl.rotation.y;
 			gpu.rotXyzAndRadius[2] = pl.rotation.z;
-			gpu.rotXyzAndRadius[3] = boundRadius;
+			gpu.rotXyzAndRadius[3] = info.radius;
 
 			gpu.meta[0] = pl.modelIndex;
 			gpu.meta[1] = instFlags;
@@ -2086,6 +2067,7 @@ namespace streamlod::adapter
 			worldIndex.textureSets,
 			instances,
 			std::move(epLinks),
+			modelInfo,
 			config,
 			std::move(ruleCatalog),
 			ws->editorId);
@@ -2110,6 +2092,7 @@ namespace streamlod::adapter
 			textureSets,
 			instances,
 			{},
+			ClassifyStaticModels(allModels, staticExtras),
 			config,
 			nullptr,
 			{});
@@ -2124,6 +2107,7 @@ namespace streamlod::adapter
 		const std::unordered_map<FormId, IndexedTextureSet>& textureSets,
 		std::span<const GpuStaticInstanceData> instances,
 		std::vector<StaticEnableParentLink> enableParentLinks,
+		std::span<const StaticModelInfo> modelInfo,
 		const StaticObjectConfig& config,
 		std::shared_ptr<const RuleCatalog> ruleCatalog,
 		std::string worldspaceEditorId)
@@ -2163,19 +2147,23 @@ namespace streamlod::adapter
 		const std::uint64_t newGen = generation_.fetch_add(1u, std::memory_order_acq_rel) + 1u;
 
 		// Count placements and scale-weighted max radius per modelIndex across all active instances.
-		std::unordered_map<std::uint32_t, std::uint32_t> modelCounts;
-		std::unordered_map<std::uint32_t, float> modelMaxRadius;
+		struct ModelTally
+		{
+			std::uint32_t count = 0;
+			float maxRadius = 0.0f;
+		};
+		std::unordered_map<std::uint32_t, ModelTally> modelCounts;
 		modelCounts.reserve(2048u);
-		modelMaxRadius.reserve(2048u);
 
 		for (const GpuStaticInstanceData& inst : instances) {
 			const std::uint32_t mIdx = inst.meta[0];
 			if (mIdx >= allModels.size()) {
 				continue;
 			}
-			++modelCounts[mIdx];
+			auto& tally = modelCounts[mIdx];
+			++tally.count;
 			const float scaledRad = std::max(inst.rotXyzAndRadius[3] * std::max(inst.posAndScale[3], 0.01f), 32.0f);
-			auto& curMax = modelMaxRadius[mIdx];
+			auto& curMax = tally.maxRadius;
 			if (scaledRad > curMax) {
 				curMax = scaledRad;
 			}
@@ -2200,7 +2188,8 @@ namespace streamlod::adapter
 
 		static const StaticModelExtra kEmptyExtra{};
 
-		for (const auto& [mIdx, cnt] : modelCounts) {
+		for (const auto& [mIdx, tally] : modelCounts) {
+			const auto cnt = tally.count;
 			const IndexedBaseModel& m = allModels[mIdx];
 			if (m.modelPath.empty()) {
 				continue;
@@ -2220,11 +2209,11 @@ namespace streamlod::adapter
 					rulePtr = &resolvedRule;
 				}
 			}
-			if (!IsQualifyingStaticModel(m, extra, config_.minStaticSpan, rulePtr)) {
+			if (!modelInfo[mIdx].Qualifies(m, extra, config_.minStaticSpan, rulePtr)) {
 				continue;
 			}
 
-			float rad = modelMaxRadius[mIdx];
+			float rad = tally.maxRadius;
 			if (m.localBounds.IsValid()) {
 				rad = std::max(rad, Length(m.localBounds.Extents()));
 			}
@@ -2233,8 +2222,8 @@ namespace streamlod::adapter
 			std::string namedLodMeshPath;
 			if (config_.preferAuthoredLodMesh && extra.lodMeshPath.empty() && namedLodIndex_)
 				namedLodMeshPath = namedLodIndex_->Find(m.modelPath);
-			const std::string varKey = BuildStaticVariantKey(m.modelPath, extra, config_.preferAuthoredLodMesh, namedLodMeshPath);
-			auto [it, inserted] = keyToVariantId.emplace(varKey, static_cast<std::uint32_t>(variants_.size()));
+			std::string varKey = BuildStaticVariantKey(m.modelPath, extra, config_.preferAuthoredLodMesh, namedLodMeshPath);
+			auto [it, inserted] = keyToVariantId.emplace(std::move(varKey), static_cast<std::uint32_t>(variants_.size()));
 			if (inserted) {
 				StaticVariantRecord vr{};
 				vr.variantId = it->second;
@@ -2293,17 +2282,6 @@ namespace streamlod::adapter
 		// Build lightweight cache-friendly spatial index: sorted (cellY, cellX) -> contiguous variantId slice,
 		// tight per-variant 2x2-cell spatial clusters for zero-lag CPU frustum/active-cell/tier/pixel-size
 		// culling, and conservative per-variant world-space AABB + max world reach across all placements.
-		std::vector<float> modelLocalCornerReach(allModels.size(), 32.0f);
-		for (std::size_t mIdx = 0u; mIdx < allModels.size(); ++mIdx) {
-			const IndexedBaseModel& bm = allModels[mIdx];
-			if (bm.localBounds.IsValid()) {
-				const float mx = std::max(std::abs(bm.localBounds.min.x), std::abs(bm.localBounds.max.x));
-				const float my = std::max(std::abs(bm.localBounds.min.y), std::abs(bm.localBounds.max.y));
-				const float mz = std::max(std::abs(bm.localBounds.min.z), std::abs(bm.localBounds.max.z));
-				modelLocalCornerReach[mIdx] = std::max(32.0f, std::sqrt(mx * mx + my * my + mz * mz));
-			}
-		}
-
 		struct ClusterSample
 		{
 			std::uint64_t sortKey = 0u;
@@ -2333,7 +2311,7 @@ namespace streamlod::adapter
 			if (scale > vr.maxInstanceScale) {
 				vr.maxInstanceScale = scale;
 			}
-			const float localReach = std::max(modelLocalCornerReach[mIdx], std::max(inst.rotXyzAndRadius[3], 32.0f));
+			const float localReach = std::max(modelInfo[mIdx].cornerReach, std::max(inst.rotXyzAndRadius[3], 32.0f));
 			const float instReach = localReach * scale;
 			if (instReach > vr.maxWorldReach) {
 				vr.maxWorldReach = instReach;
@@ -2522,7 +2500,7 @@ namespace streamlod::adapter
 		lastCamCellY_ = 0;
 		lastScanMaxRenderDist_ = 0.0f;
 		submeshDescsDirty_ = true;
-		submeshDrawParamsDirty_ = true;
+		InvalidateDrawPages();
 		activeSubmeshesDirty_ = true;
 		enableParentLinks_ = std::move(enableParentLinks);
 		enableParentPollCursor_ = 0u;
@@ -2933,7 +2911,7 @@ namespace streamlod::adapter
 			freeVisibleSpans_.push_back({ runningOffset, visiblePoolCapacity_ - runningOffset });
 		}
 		bucketsDirty_ = true;
-		submeshDrawParamsDirty_ = true;
+		InvalidateDrawPages();
 	}
 
 	bool GpuStaticObjectManager::AllocateVisibleRange(
@@ -3021,7 +2999,9 @@ namespace streamlod::adapter
 			}
 
 			const std::uint32_t lastSlot = static_cast<std::uint32_t>(residentSubmeshes_.size() - 1u);
+			InvalidateSubmesh(lastSlot);
 			if (slot != lastSlot) {
+				InvalidateSubmesh(slot);
 				residentSubmeshes_[slot] = std::move(residentSubmeshes_[lastSlot]);
 				const std::uint32_t dstBase = slot * kStaticLodTierCount;
 				const std::uint32_t srcBase = lastSlot * kStaticLodTierCount;
@@ -3112,7 +3092,6 @@ namespace streamlod::adapter
 		}
 
 		submeshDescsDirty_ = true;
-		submeshDrawParamsDirty_ = true;
 		activeSubmeshesDirty_ = true;
 	}
 
@@ -4627,7 +4606,6 @@ namespace streamlod::adapter
 
 		bucketsDirty_ = true;
 		submeshDescsDirty_ = true;
-		submeshDrawParamsDirty_ = true;
 		activeSubmeshesDirty_ = true;
 		residentModels_.fetch_add(1u, std::memory_order_relaxed);
 		geometryRevision_.fetch_add(1u, std::memory_order_release);
@@ -4764,9 +4742,7 @@ namespace streamlod::adapter
 		if (submeshDescsDirty_) {
 			UploadSubmeshDescsBuffer(ctx);
 		}
-		if (submeshDrawParamsDirty_) {
-			UploadSubmeshDrawParamsBuffer(ctx);
-		}
+		UploadSubmeshDrawParamsBuffer(ctx);
 		if (activeSubmeshesDirty_) {
 			RebuildActiveSubmeshList();
 		}
@@ -5199,9 +5175,7 @@ namespace streamlod::adapter
 		if (activeSubmeshesDirty_) {
 			RebuildActiveSubmeshList();
 		}
-		if (submeshDrawParamsDirty_) {
-			UploadSubmeshDrawParamsBuffer(ctx);
-		}
+		UploadSubmeshDrawParamsBuffer(ctx);
 
 		const bool isDepthPrepass = (input.passKind == StaticPassKind::DepthPrepass);
 		const bool isDeferredColor = (input.passKind == StaticPassKind::DeferredColor);
@@ -6143,9 +6117,9 @@ namespace streamlod::adapter
 		winrt::com_ptr<ID3D11DeviceContext1> ctx1;
 		const bool useOffsetCB =
 			constantBufferOffsettingSupported_ &&
-			submeshDrawParamsBuf_ != nullptr &&
+			!drawPages_.empty() &&
 			submeshDrawParamsCPU_.size() >= residentSubmeshes_.size() * kStaticLodTierCount &&
-			submeshDrawParamsCapacity_ >= submeshDrawParamsCPU_.size() &&
+			uploadedDrawSlots_ == submeshDrawParamsCPU_.size() &&
 			SUCCEEDED(ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), ctx1.put_void())) &&
 			ctx1 != nullptr;
 
@@ -6229,7 +6203,6 @@ namespace streamlod::adapter
 		ctx->PSSetSamplers(0, isDepthPrepass ? 1u : 2u, samplers);
 
 		ID3D11Buffer* indirectArgs = indirectArgsBuf_->resource.get();
-		ID3D11Buffer* drawParamsTableBuf = submeshDrawParamsBuf_.get();
 		ID3D11ShaderResourceView* fallbackDiffuse = fallbackDiffuseSRV_.get();
 		ID3D11ShaderResourceView* fallbackNormal = fallbackFlatNormalSRV_.get();
 		ID3D11ShaderResourceView* fallbackBlack = fallbackBlackSRV_.get();
@@ -6411,7 +6384,8 @@ namespace streamlod::adapter
 				}
 
 				if (useOffsetCB) {
-					const UINT firstConst = static_cast<UINT>(drawSlot * kSlotConstCount);
+					ID3D11Buffer* drawParamsTableBuf = drawPages_[drawSlot / kDrawPageSlots].buffer.get();
+					const UINT firstConst = static_cast<UINT>((drawSlot % kDrawPageSlots) * kSlotConstCount);
 					ctx1->VSSetConstantBuffers1(1u, 1u, &drawParamsTableBuf, &firstConst, &kSlotConstCount);
 					if (!isDepthPrepass || !wantNullPs) {
 						ctx1->PSSetConstantBuffers1(1u, 1u, &drawParamsTableBuf, &firstConst, &kSlotConstCount);
