@@ -5841,6 +5841,8 @@ void StreamLOD::RenderWorldPass(
 			sc.ultraFarLodDistance = effectiveStaticUltraFarLodDist;
 			sc.landmarkMaxRenderDistance = baseStaticMaxDist;
 			sc.landmarkMinPixelSize = landmarkMinPixelSize;
+			if (isPrimaryView && settings.EnableAdaptiveLOD && settings.EnableZeroInstanceDrawSkip)
+				sc.fullDetailPixels = std::clamp(settings.StaticMinPixelSize, 0.0f, 24.0f);
 			sc.landmarkFarLodDistance = baseStaticFarLodDist;
 			sc.landmarkUltraFarLodDistance = baseStaticUltraFarLodDist;
 			sc.forceFarLod = !isPrimaryView;

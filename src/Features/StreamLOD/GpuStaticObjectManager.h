@@ -120,7 +120,7 @@ namespace streamlod::adapter
 		float ultraFarLodDistSq = 0.0f;  // Tier 2 (Ultra-Far LOD2) distance^2 (0 = disabled)
 
 		float tierCrossFadeHalf[4]{ 0.0f, 0.0f, 0.0f, 0.0f };          // x=midHalfBand, y=farHalfBand, z=midDist, w=farDist
-		float landmarkCullParams[4]{ 0.0f, 0.0f, 0.0f, 0.0f };         // x=landmarkMaxDistSq, y=landmarkMinPixelSize, z/w=reserved
+		float landmarkCullParams[4]{ 0.0f, 0.0f, 0.0f, 0.0f };         // x=landmarkMaxDistSq, y=landmarkMinPixelSize, zw=full-detail distance squared and pixels
 		float landmarkTierCrossFadeHalf[4]{ 0.0f, 0.0f, 0.0f, 0.0f };  // x=lmMidHalf, y=lmFarHalf, z=lmMidDist, w=lmFarDist
 	};
 	static_assert(sizeof(GpuStaticCullParamsCB) == 240);
@@ -227,6 +227,7 @@ namespace streamlod::adapter
 		float landmarkMinPixelSize = -1.0f;         // <0 => inherit minPixelSize
 		float landmarkFarLodDistance = -1.0f;       // <0 => inherit farLodDistance
 		float landmarkUltraFarLodDistance = -1.0f;  // <0 => inherit ultraFarLodDistance
+		float fullDetailPixels = -1.0f;            // <0 => no adaptive visibility history
 		bool forceFarLod = false;                   // Force all visible instances to coarsest tier (Tier 2, e.g., water reflections)
 	};
 
@@ -674,6 +675,7 @@ namespace streamlod::adapter
 			bool written = false;
 			std::uint32_t counterCount = 0u;
 			std::uint64_t cullConfigHash = 0u;
+			std::uint64_t fullDetailHash = 0u;
 			Vec3 camPos{ 0.0f, 0.0f, 0.0f };
 			FrustumPlanes frustum{};
 			ActiveCellGrid activeCells{};
@@ -987,10 +989,13 @@ namespace streamlod::adapter
 		std::array<winrt::com_ptr<ID3D11Buffer>, kReadbackRingSize> bucketReadbackStaging_{};
 		std::array<BucketReadbackMeta, kReadbackRingSize> bucketReadbackMeta_{};
 		std::vector<std::uint8_t> bucketZeroStreak_;
+		std::vector<std::uint8_t> fullDetailZeroStreak_;
 		std::vector<std::uint64_t> bucketLastVisibleFrame_;
 		std::uint32_t readbackRingIdx_ = 0u;
 		std::uint64_t lastPrimaryCullConfigHash_ = 0u;
 		std::uint64_t lastReadbackConfigHash_ = 0u;
+		std::uint64_t primaryFullDetailHash_ = 0u;
+		std::uint64_t readbackFullDetailHash_ = 0u;
 		Vec3 lastReadbackCamPos_{ 0.0f, 0.0f, 0.0f };
 		FrustumPlanes lastReadbackFrustum_{};
 		ActiveCellGrid lastReadbackActiveCells_{};

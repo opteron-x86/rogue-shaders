@@ -70,7 +70,7 @@ cbuffer StaticCullParams : register(b0)
 	float UltraFarLodDistSq; // Tier 2 (Ultra-Far LOD2) distance^2 (0 = disabled)
 
 	float4 TierCrossFadeHalf;         // x = midHalfBand, y = farHalfBand, z = midDist, w = farDist
-	float4 LandmarkCullParams;        // x = landmarkMaxDistSq, y = landmarkMinPixelSize, z/w = reserved
+	float4 LandmarkCullParams;        // x = landmarkMaxDistSq, y = landmarkMinPixelSize, zw = full-detail history limits (distance squared, pixels)
 	float4 LandmarkTierCrossFadeHalf; // x = lmMidHalfBand, y = lmFarHalfBand, z = lmMidDist, w = lmFarDist
 };
 
@@ -111,6 +111,13 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtid : SV_GroupIndex)
 	GroupMemoryBarrierWithGroupSync();
 
 	const uint idx = tid.x;
+	// The first 3N words remain the exact counts consumed by indirect
+	// rendering. The following N track instances cut ONLY by adaptive LOD.
+	// The final word identifies this layout to the asynchronous reader.
+	const bool trackHistory = LandmarkCullParams.z > 0.0f;
+	if (idx == 0u && trackHistory)
+		StaticModelCounts.Store(4u * BucketCount * 4u, 1u);
+	bool historyOnly = false;
 	bool visible = (idx < InstanceCount) && (BucketCount > 0u) && (ModelCount > 0u);
 
 	GpuStaticInstanceData inst = (GpuStaticInstanceData)0;
@@ -178,7 +185,8 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtid : SV_GroupIndex)
 		distSq = dot(dv, dv);
 		const float effMaxDistSq = isLandmark ? LandmarkCullParams.x : MaxDistSq;
 		if (distSq > effMaxDistSq || distSq < MinDistSq) {
-			visible = false;
+			historyOnly = trackHistory && !isLandmark && distSq >= MinDistSq && distSq <= LandmarkCullParams.z;
+			visible = historyOnly;
 		}
 	}
 
@@ -205,7 +213,8 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtid : SV_GroupIndex)
 		projPx = (boundRadius / dist) * ProjScale;
 		const float effMinPixelSize = isLandmark ? LandmarkCullParams.y : MinPixelSize;
 		if (effMinPixelSize > 0.0f && projPx < effMinPixelSize) {
-			visible = false;
+			historyOnly = trackHistory && !isLandmark && projPx >= LandmarkCullParams.w;
+			visible = historyOnly;
 		}
 	}
 
@@ -275,6 +284,13 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtid : SV_GroupIndex)
 		}
 	}
 #endif
+
+	// Apply the same frustum, cell, visibility-bit and Hi-Z tests to
+	// full-detail candidates. Never add a history-only instance to a draw.
+	if (visible && historyOnly) {
+		StaticModelCounts.InterlockedOr((3u * BucketCount + bucketIdx) * 4u, 1u);
+		visible = false;
+	}
 
 	// 6. Compact surviving static instance into its per-model 3-tier indirect bucket,
 	//    coalescing absent Mid/Ultra-Far tiers identically to CPU Render() to eliminate split draws,

@@ -526,7 +526,7 @@ namespace streamlod::adapter
 
 		[[nodiscard]] std::uint64_t HashStaticCullConfig(
 			const StaticCullDispatchInput& input,
-			std::uint64_t enableParentRevision) noexcept
+			std::uint64_t enableParentRevision, bool fullDetail = false) noexcept
 		{
 			std::uint64_t h = 14695981039346656037ull;
 			const auto mixU64 = [&h](std::uint64_t v) noexcept {
@@ -546,16 +546,20 @@ namespace streamlod::adapter
 				(input.forceFarLod ? 8ull : 0ull) |
 				(input.reverseZ ? 16ull : 0ull);
 			mixU64(flags);
-			mixFloat(std::max(1.0f, input.maxRenderDistance));
+			mixFloat(std::max(1.0f, fullDetail ? input.landmarkMaxRenderDistance : input.maxRenderDistance));
 			mixFloat(std::max(0.0f, input.minRenderDistance));
-			mixFloat(std::max(0.0f, input.farLodDistance));
-			mixFloat(std::max(0.0f, input.ultraFarLodDistance));
+			// The full-detail history only certifies a whole model is empty.
+			// Changing a tier split cannot make an empty model visible.
+			if (!fullDetail) {
+				mixFloat(std::max(0.0f, input.farLodDistance));
+				mixFloat(std::max(0.0f, input.ultraFarLodDistance));
+			}
 			mixFloat(input.landmarkMaxRenderDistance);
 			mixFloat(input.landmarkMinPixelSize);
 			mixFloat(input.landmarkFarLodDistance);
 			mixFloat(input.landmarkUltraFarLodDistance);
 			mixFloat(std::max(1.0f, input.projScale));
-			mixFloat(std::max(0.0f, input.minPixelSize));
+			mixFloat(std::max(0.0f, fullDetail ? input.fullDetailPixels : input.minPixelSize));
 			mixFloat(std::max(0.0f, input.occlusionBias));
 			mixU64(enableParentRevision);
 			return h;
@@ -1226,6 +1230,7 @@ namespace streamlod::adapter
 		enableParentLinks_.clear();
 		visibilityBitsCPU_.clear();
 		bucketZeroStreak_.clear();
+		fullDetailZeroStreak_.clear();
 		bucketLastVisibleFrame_.clear();
 
 		instancesBuf_.reset();
@@ -1252,6 +1257,7 @@ namespace streamlod::adapter
 		readbackRingIdx_ = 0u;
 		lastPrimaryCullConfigHash_ = 0u;
 		lastReadbackConfigHash_ = 0u;
+		primaryFullDetailHash_ = readbackFullDetailHash_ = 0u;
 		hasPrevCullPose_ = false;
 		rapidMotionUntilFrame_ = 0u;
 		bucketZeroCacheValid_ = false;
@@ -1564,8 +1570,11 @@ namespace streamlod::adapter
 			//    bucketIndex * 3 + 0 = Near LOD0, +1 = Mid LOD1, +2 = Ultra-Far LOD2.
 			{
 				const std::uint32_t counterCount = bucketCount * kStaticLodTierCount;
+				// One additional flag per model and a layout marker. The indirect
+				// draw kernels only consume the original three counts per model.
+				const std::uint32_t bufferWords = counterCount + bucketCount + 1u;
 				D3D11_BUFFER_DESC bd{};
-				bd.ByteWidth = counterCount * static_cast<UINT>(sizeof(std::uint32_t));
+				bd.ByteWidth = bufferWords * static_cast<UINT>(sizeof(std::uint32_t));
 				bd.Usage = D3D11_USAGE_DEFAULT;
 				bd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
 				bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
@@ -1575,7 +1584,7 @@ namespace streamlod::adapter
 				sd.Format = DXGI_FORMAT_R32_TYPELESS;
 				sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
 				sd.BufferEx.FirstElement = 0u;
-				sd.BufferEx.NumElements = counterCount;
+				sd.BufferEx.NumElements = bufferWords;
 				sd.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
 				modelCountsBuf_->CreateSRV(sd);
 
@@ -1583,14 +1592,14 @@ namespace streamlod::adapter
 				ud.Format = DXGI_FORMAT_R32_TYPELESS;
 				ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
 				ud.Buffer.FirstElement = 0u;
-				ud.Buffer.NumElements = counterCount;
+				ud.Buffer.NumElements = bufferWords;
 				ud.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
 				modelCountsBuf_->CreateUAV(ud);
 
 				// 4b. 3-slot staging ring for zero-stall per-bucket 3-tier visibility count readback
 				//     (only bucketCount * 3 * 4 bytes = ~12 KB at 1024 models) to eliminate empty indirect draws.
 				D3D11_BUFFER_DESC sbd{};
-				sbd.ByteWidth = counterCount * static_cast<UINT>(sizeof(std::uint32_t));
+				sbd.ByteWidth = bufferWords * static_cast<UINT>(sizeof(std::uint32_t));
 				sbd.Usage = D3D11_USAGE_STAGING;
 				sbd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
 				for (std::uint32_t i = 0u; i < kReadbackRingSize; ++i) {
@@ -1601,6 +1610,7 @@ namespace streamlod::adapter
 					}
 				}
 				bucketZeroStreak_.assign(counterCount, 0u);
+				fullDetailZeroStreak_.assign(bucketCount, 0u);
 				bucketLastVisibleFrame_.assign(counterCount, 0u);
 				bucketZeroCacheValid_ = false;
 			}
@@ -2500,6 +2510,7 @@ namespace streamlod::adapter
 		readbackRingIdx_ = 0u;
 		lastPrimaryCullConfigHash_ = 0u;
 		lastReadbackConfigHash_ = 0u;
+		primaryFullDetailHash_ = readbackFullDetailHash_ = 0u;
 		hasPrevCullPose_ = false;
 		rapidMotionUntilFrame_ = 0u;
 		bucketZeroCacheValid_ = false;
@@ -3029,6 +3040,8 @@ namespace streamlod::adapter
 		// 3. Recycle pooled bucketIndex and 3-tier visible-indices slot range.
 		if (victim.bucketIndex < bucketCapacity_) {
 			freeBuckets_.push_back(victim.bucketIndex);
+			if (victim.bucketIndex < fullDetailZeroStreak_.size())
+				fullDetailZeroStreak_[victim.bucketIndex] = 0u;
 			const std::uint32_t cBase = victim.bucketIndex * kStaticLodTierCount;
 			if (cBase + (kStaticLodTierCount - 1u) < bucketZeroStreak_.size()) {
 				for (std::uint32_t t = 0u; t < kStaticLodTierCount; ++t) {
@@ -4558,6 +4571,8 @@ namespace streamlod::adapter
 		variant.hasUltraFarLod = anyUltraFarLod;
 		variant.submeshSlots = std::move(newSlots);
 		residentVariantIds_.push_back(job.variantId);
+		if (bucketIndex < fullDetailZeroStreak_.size())
+			fullDetailZeroStreak_[bucketIndex] = 0u;
 		const std::uint32_t zeroBase = bucketIndex * kStaticLodTierCount;
 		if (zeroBase + (kStaticLodTierCount - 1u) < bucketZeroStreak_.size()) {
 			for (std::uint32_t t = 0u; t < kStaticLodTierCount; ++t) {
@@ -4887,35 +4902,43 @@ namespace streamlod::adapter
 				&mapped);
 			if (SUCCEEDED(hr) && mapped.pData) {
 				const auto* counts = static_cast<const std::uint32_t*>(mapped.pData);
-				if (readMeta.cullConfigHash != cullConfigHash ||
+				// Unmodified shaders do not write the marker. In that case
+				// keep the exact configuration check and discard adaptive history.
+				const bool fullDetail = primaryFullDetailHash_ != 0u &&
+					readMeta.fullDetailHash == primaryFullDetailHash_ &&
+					counts[counterCount + bucketCapacity_] == 1u &&
+					fullDetailZeroStreak_.size() == bucketCapacity_;
+				if ((!fullDetail && readMeta.cullConfigHash != cullConfigHash) ||
 					!ActiveCellsEqual(readMeta.activeCells, input.activeCells) ||
 					renderFrame_ < rapidMotionUntilFrame_) {
 					std::fill(bucketZeroStreak_.begin(), bucketZeroStreak_.end(), 0u);
 					bucketZeroCacheValid_ = false;
 				} else {
-					const bool streakReset =
-						!bucketZeroCacheValid_ ||
-						lastReadbackConfigHash_ != readMeta.cullConfigHash ||
-						!ActiveCellsEqual(lastReadbackActiveCells_, readMeta.activeCells);
-					if (streakReset) {
-						for (std::uint32_t i = 0u; i < counterCount; ++i) {
-							if (counts[i] > 0u) {
-								bucketZeroStreak_[i] = 0u;
-								bucketLastVisibleFrame_[i] = renderFrame_;
-							} else {
-								bucketZeroStreak_[i] = 1u;
-							}
-						}
-					} else {
-						for (std::uint32_t i = 0u; i < counterCount; ++i) {
-							if (counts[i] > 0u) {
-								bucketZeroStreak_[i] = 0u;
-								bucketLastVisibleFrame_[i] = renderFrame_;
-							} else if (bucketZeroStreak_[i] < 255u) {
-								++bucketZeroStreak_[i];
-							}
+					const bool reset = !bucketZeroCacheValid_ || !ActiveCellsEqual(lastReadbackActiveCells_, readMeta.activeCells);
+					const bool resetTiers = reset || lastReadbackConfigHash_ != readMeta.cullConfigHash;
+					for (std::uint32_t i = 0u; i < counterCount; ++i) {
+						if (counts[i] > 0u) {
+							bucketZeroStreak_[i] = 0u;
+							bucketLastVisibleFrame_[i] = renderFrame_;
+						} else if (resetTiers) {
+							bucketZeroStreak_[i] = 1u;
+						} else if (bucketZeroStreak_[i] < 255u) {
+							++bucketZeroStreak_[i];
 						}
 					}
+					if (fullDetail) {
+						// Six observations must be empty at every tier and at the
+						// original range and pixel threshold before a model can skip.
+						const bool restart = reset || readbackFullDetailHash_ != readMeta.fullDetailHash;
+						static_assert(kStaticLodTierCount == 3u);
+						for (std::uint32_t i = 0u; i < bucketCapacity_; ++i) {
+							const auto* tiers = counts + i * kStaticLodTierCount;
+							auto& zeros = fullDetailZeroStreak_[i];
+							const bool empty = (tiers[0] | tiers[1] | tiers[2] | counts[counterCount + i]) == 0u;
+							zeros = static_cast<std::uint8_t>(!empty ? 0u : restart ? 1u : std::min(255u, zeros + 1u));
+						}
+					}
+					readbackFullDetailHash_ = fullDetail ? readMeta.fullDetailHash : 0u;
 					lastReadbackConfigHash_ = readMeta.cullConfigHash;
 					lastReadbackCamPos_ = readMeta.camPos;
 					lastReadbackFrustum_ = readMeta.frustum;
@@ -4939,6 +4962,7 @@ namespace streamlod::adapter
 			writeMeta.written = true;
 			writeMeta.counterCount = counterCount;
 			writeMeta.cullConfigHash = cullConfigHash;
+			writeMeta.fullDetailHash = primaryFullDetailHash_;
 			writeMeta.camPos = camPos;
 			writeMeta.frustum = input.frustum;
 			writeMeta.activeCells = input.activeCells;
@@ -5041,8 +5065,10 @@ namespace streamlod::adapter
 		cb.tierCrossFadeHalf[3] = ultraFarDist;
 		cb.landmarkCullParams[0] = lmMaxDist * lmMaxDist;
 		cb.landmarkCullParams[1] = lmMinPixelSize;
-		cb.landmarkCullParams[2] = 0.0f;
-		cb.landmarkCullParams[3] = 0.0f;
+		const bool trackFullDetail = input.updateReadback && input.fullDetailPixels >= 0.0f &&
+			input.fullDetailPixels <= cb.minPixelSize && input.landmarkMaxRenderDistance >= maxDist;
+		cb.landmarkCullParams[2] = trackFullDetail ? lmMaxDist * lmMaxDist : 0.0f;
+		cb.landmarkCullParams[3] = trackFullDetail ? input.fullDetailPixels : 0.0f;
 		cb.landmarkTierCrossFadeHalf[0] = lmMidHalfBand;
 		cb.landmarkTierCrossFadeHalf[1] = lmFarHalfBand;
 		cb.landmarkTierCrossFadeHalf[2] = lmFarDist;
@@ -5086,6 +5112,7 @@ namespace streamlod::adapter
 			const Vec3 camPos = hasInputCamPos ? input.cameraPos : lastCameraPos_;
 			const std::uint64_t cullConfigHash = HashStaticCullConfig(input, enableParentRevision_);
 			lastPrimaryCullConfigHash_ = cullConfigHash;
+			primaryFullDetailHash_ = trackFullDetail ? HashStaticCullConfig(input, enableParentRevision_, true) : 0u;
 			UpdateVisibilityReadback(ctx, input, camPos, cullConfigHash);
 		}
 
@@ -5115,6 +5142,7 @@ namespace streamlod::adapter
 		std::uint32_t cutoutSlots = 0u;
 		std::uint32_t fadingSlots = 0u;
 		std::uint32_t arrayReady = 0u;
+		std::uint32_t emptyModels = 0u;
 #endif
 		const bool occluderOnlyDepth = isDepthPrepass && input.depthOccluderOnly;
 		const float occluderMinRad = std::clamp(input.occluderMinRadius, 64.0f, 4096.0f);
@@ -5188,6 +5216,9 @@ namespace streamlod::adapter
 		// pose (pos <= 48u & rotation <= 1.8 deg), active cell grid, and cull config match the
 		// completed 2-frame-old readback snapshot; fast turns fall back immediately to zero-lag
 		// exact per-cluster frustum + active-cell + 3-tier + minPixelSize culling.
+		const bool exactConfig = lastReadbackConfigHash_ != 0u && lastReadbackConfigHash_ == lastPrimaryCullConfigHash_;
+		const bool fullDetailConfig = readbackFullDetailHash_ != 0u && readbackFullDetailHash_ == primaryFullDetailHash_ &&
+			fullDetailZeroStreak_.size() == bucketCapacity_;
 		const bool allowAsyncZeroSkip =
 			input.enableZeroInstanceSkip &&
 			(input.passKind != StaticPassKind::Reflections) &&
@@ -5195,8 +5226,7 @@ namespace streamlod::adapter
 			hasValidCamPos &&
 			bucketZeroCacheValid_ &&
 			(renderFrame_ >= rapidMotionUntilFrame_) &&
-			(lastReadbackConfigHash_ != 0u) &&
-			(lastReadbackConfigHash_ == lastPrimaryCullConfigHash_) &&
+			(exactConfig || fullDetailConfig) &&
 			(bucketZeroStreak_.size() >= static_cast<std::size_t>(bucketCapacity_) * kStaticLodTierCount) &&
 			(bucketLastVisibleFrame_.size() >= static_cast<std::size_t>(bucketCapacity_) * kStaticLodTierCount) &&
 			ActiveCellsEqual(input.activeCells, lastReadbackActiveCells_) &&
@@ -5228,6 +5258,19 @@ namespace streamlod::adapter
 			}
 			const bool inCurrentScan = !hasScannedCamera_ || (v.lastNearFrame == lastSpatialScanFrame_);
 			if (!inCurrentScan) {
+				continue;
+			}
+
+			// Full-detail emptiness applies to the model as a whole, so
+			// avoid scanning its clusters even when tier boundaries move.
+			const bool canSkip = allowAsyncZeroSkip && v.bucketIndex < bucketCapacity_ &&
+				renderFrame_ >= v.uploadRenderFrame + kUploadZeroSkipGraceFrames;
+			if (canSkip && fullDetailConfig && fullDetailZeroStreak_[v.bucketIndex] >= kMinZeroStreakToSkip) {
+#ifdef ENABLE_LOOPBACK_SERVER
+				// Model rejection precedes cluster tests. The exact number of
+				// avoided draws is unknown, so count models separately.
+				++emptyModels;
+#endif
 				continue;
 			}
 
@@ -5449,9 +5492,7 @@ namespace streamlod::adapter
 			}
 
 			// Camera-coherent async GPU readback zero-instance skip (6-frame grace hysteresis window).
-			if (allowAsyncZeroSkip &&
-				v.bucketIndex < bucketCapacity_ &&
-				renderFrame_ >= (v.uploadRenderFrame + kUploadZeroSkipGraceFrames)) {
+			if (canSkip && exactConfig) {
 				const std::uint32_t cBase = v.bucketIndex * kStaticLodTierCount;
 				const std::uint32_t subCount = static_cast<std::uint32_t>(v.submeshSlots.size());
 				for (std::uint32_t t = 0u; t < kStaticLodTierCount; ++t) {
@@ -5527,7 +5568,7 @@ namespace streamlod::adapter
 			// Report the first reason the current color pass could not use visibility history.
 			const auto reason = [&]() {
 				if (allowAsyncZeroSkip)
-					return "ready";
+					return exactConfig ? "ready" : "model";
 				if (!input.enableZeroInstanceSkip)
 					return "disabled";
 				if (input.anyActiveCellFading)
@@ -5538,7 +5579,7 @@ namespace streamlod::adapter
 					return "rapid";
 				if (!bucketZeroCacheValid_)
 					return "unavailable";
-				if (!lastReadbackConfigHash_ || lastReadbackConfigHash_ != lastPrimaryCullConfigHash_)
+				if (!exactConfig && !fullDetailConfig)
 					return "config";
 				if (!ActiveCellsEqual(input.activeCells, lastReadbackActiveCells_))
 					return "grid";
@@ -5921,10 +5962,10 @@ namespace streamlod::adapter
 		const std::uint32_t totalDraws = compactedDrawsCount + remainingFallbackDraws;
 #ifdef ENABLE_LOOPBACK_SERVER
 		if (traceBuckets) {
-			fmt::format_to(std::back_inserter(FrameTrace::buffer), "B\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+			fmt::format_to(std::back_inserter(FrameTrace::buffer), "B\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
 				FrameTrace::submittingFrame, totalCandidateSlots, cutoutSlots, fadingSlots, arrayReady,
 				batchedColorSlots, compactedDrawsCount, totalDraws, enableParentRevision_,
-				input.projScale, input.maxRenderDistance, input.minPixelSize, lastPrimaryCullConfigHash_);
+				input.projScale, input.maxRenderDistance, input.minPixelSize, lastPrimaryCullConfigHash_, emptyModels);
 		}
 #endif
 
