@@ -336,12 +336,11 @@ bool GpuDistantVfxManager::BeginWorldspace(
 	std::shared_ptr<const VirtualFileSystem> vfs,
 	const WorldIndex& worldIndex,
 	WorldspaceId worldspaceId,
+	SeasonalModels& seasonalModels,
+	std::span<const WorldPlacement> hybridFires,
 	std::shared_ptr<const RuleCatalog> ruleCatalog,
 	const WorldspaceSection* worldspaceOverride,
-	const BosWorldspaceEvaluator* bosEval,
-	const SeasonSwapCatalog* seasonCatalog,
-	Season activeSeason,
-	std::string_view seasonWorldspaceEdid)
+	const BosWorldspaceEvaluator* bosEval)
 {
 	StopWorker();
 	residentSubmeshes_.clear();
@@ -367,18 +366,12 @@ bool GpuDistantVfxManager::BeginWorldspace(
 	}
 
 	const WorldspaceSection* ws = worldspaceOverride ? worldspaceOverride : worldIndex.FindWorldspace(worldspaceId);
-	if (!ws || (ws->vfxPlacements.empty() && ws->staticPlacements.empty())) {
+	if (!ws || (ws->vfxPlacements.empty() && hybridFires.empty())) {
 		return false;
 	}
 
 	vfs_ = std::move(vfs);
 
-	const std::string_view effectiveSeasonWs = !seasonWorldspaceEdid.empty()
-		? seasonWorldspaceEdid
-		: std::string_view(ws->editorId);
-	SeasonalModels seasonalModels(worldIndex.models, seasonCatalog, activeSeason, effectiveSeasonWs);
-
-	// Group active VFX placements by unique modelPath so each VFX model owns a contiguous instance range.
 	struct PendingPlacement
 	{
 		WorldPlacement pl;
@@ -388,55 +381,9 @@ bool GpuDistantVfxManager::BeginWorldspace(
 	std::unordered_map<std::string, ResolvedRule> ruleByPath;
 	std::unordered_map<std::string, bool> hybridPathFlag;
 
-	auto isHybridFireVfxPath = [](std::string_view modelPath) {
-		std::string lo(modelPath.size(), '\0');
-		for (std::size_t i = 0u; i < modelPath.size(); ++i) {
-			const char c = modelPath[i];
-			lo[i] = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
-		}
-		if (lo.find("off.nif") != std::string::npos || lo.find("unlit") != std::string::npos) {
-			return false;
-		}
-		const bool burningCampfire =
-			(lo.find("campfire") != std::string::npos ||
-			 lo.find("bonfire") != std::string::npos ||
-			 lo.find("brazier") != std::string::npos) &&
-			(lo.find("burning") != std::string::npos || lo.find("lit") != std::string::npos);
-		return burningCampfire ||
-		       lo.find("slighthousefire") != std::string::npos ||
-		       lo.find("giantflame") != std::string::npos;
-	};
-
-	std::vector<std::optional<bool>> hybridFire(worldIndex.models.size());
-	auto considerPlacement = [&](const WorldPlacement& rawPl, bool fromStaticPool) {
-		WorldPlacement pl = rawPl;
-		if ((pl.flags & static_cast<std::uint16_t>(PlacementFlags::Deleted)) != 0u) return;
-		if (IsParkedOutOfWorldPlacement(*ws, pl.position)) return;
-		if (bosEval && !bosEval->Empty() && pl.modelIndex < worldIndex.models.size()) {
-			const FormId origBaseId = worldIndex.models[pl.modelIndex].baseFormId;
-			if (bosEval->Apply(pl, origBaseId, nullptr) == BosPlacementOutcome::Removed) {
-				return;
-			}
-		}
-		const auto target = seasonalModels.Resolve(pl.modelIndex);
-		if (!target)
-			return;
-		pl.modelIndex = *target;
-		if ((pl.flags & static_cast<std::uint16_t>(PlacementFlags::Deleted)) != 0u) return;
-		const bool initDisabled = (pl.flags & static_cast<std::uint16_t>(PlacementFlags::InitiallyDisabled)) != 0u;
-		const bool isPersistent = (pl.flags & static_cast<std::uint16_t>(PlacementFlags::Persistent)) != 0u;
-		if (initDisabled && pl.enableParentFormId == kInvalidFormId && !isPersistent) return;
-		if (pl.modelIndex >= worldIndex.models.size()) return;
-
+	auto addPlacement = [&](const WorldPlacement& pl, bool fromStaticPool) {
 		const IndexedBaseModel& bm = worldIndex.models[pl.modelIndex];
 		if (bm.modelPath.empty()) return;
-		if (fromStaticPool) {
-			auto& fire = hybridFire[pl.modelIndex];
-			if (!fire.has_value())
-				fire = isHybridFireVfxPath(bm.modelPath);
-			if (!*fire)
-				return;
-		}
 
 		ResolvedRule r{};
 		if (ruleCatalog && !ruleCatalog->Empty()) {
@@ -464,15 +411,33 @@ bool GpuDistantVfxManager::BeginWorldspace(
 		}
 	};
 
-	for (const WorldPlacement& pl : ws->vfxPlacements) {
-		considerPlacement(pl, false);
+	for (const WorldPlacement& rawPl : ws->vfxPlacements) {
+		WorldPlacement pl = rawPl;
+		if ((pl.flags & static_cast<std::uint16_t>(PlacementFlags::Deleted)) != 0u) continue;
+		if (IsParkedOutOfWorldPlacement(*ws, pl.position)) continue;
+		if (bosEval && !bosEval->Empty() && pl.modelIndex < worldIndex.models.size()) {
+			const FormId origBaseId = worldIndex.models[pl.modelIndex].baseFormId;
+			if (bosEval->Apply(pl, origBaseId, nullptr) == BosPlacementOutcome::Removed) {
+				continue;
+			}
+		}
+		const auto target = seasonalModels.Resolve(pl.modelIndex);
+		if (!target)
+			continue;
+		pl.modelIndex = *target;
+		if ((pl.flags & static_cast<std::uint16_t>(PlacementFlags::Deleted)) != 0u) continue;
+		const bool initDisabled = (pl.flags & static_cast<std::uint16_t>(PlacementFlags::InitiallyDisabled)) != 0u;
+		const bool isPersistent = (pl.flags & static_cast<std::uint16_t>(PlacementFlags::Persistent)) != 0u;
+		if (initDisabled && pl.enableParentFormId == kInvalidFormId && !isPersistent) continue;
+		if (pl.modelIndex >= worldIndex.models.size()) continue;
+
+		addPlacement(pl, false);
 	}
 
-	// Also pick up hybrid burning campfire/bonfire/lighthouse NIFs from `staticPlacements` (post BOS/Seasons)
-	// so their opaque wood logs & stones render in StaticObject3D while their BSEffectShader flames render here!
-	for (const WorldPlacement& pl : ws->staticPlacements) {
-		considerPlacement(pl, true);
-	}
+	// Static placement processing already resolved BOS, Seasons and enable
+	// flags. Reuse just the fire-bearing meshes in the original order.
+	for (const auto& pl : hybridFires)
+		addPlacement(pl, true);
 
 	if (byPath.empty()) {
 		return false;

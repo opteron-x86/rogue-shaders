@@ -27,6 +27,8 @@
 
 namespace streamlod::adapter
 {
+class SeasonalModels;
+
 // Byte-for-byte match with `DistantVfxVertex` in `DistantVfx.hlsl` (28 bytes).
 struct DistantVfxVertex
 {
@@ -115,12 +117,11 @@ public:
 		std::shared_ptr<const VirtualFileSystem> vfs,
 		const WorldIndex& worldIndex,
 		WorldspaceId worldspaceId,
+		SeasonalModels& seasonalModels,
+		std::span<const WorldPlacement> hybridFires,
 		std::shared_ptr<const RuleCatalog> ruleCatalog = nullptr,
 		const WorldspaceSection* worldspaceOverride = nullptr,
-		const BosWorldspaceEvaluator* bosEval = nullptr,
-		const SeasonSwapCatalog* seasonCatalog = nullptr,
-		Season activeSeason = Season::Default,
-		std::string_view seasonWorldspaceEdid = {});
+		const BosWorldspaceEvaluator* bosEval = nullptr);
 
 	// Drains budgeted ready VFX mesh uploads and polls live EnableParent/disabled bits.
 	bool Tick(ID3D11Device* device, ID3D11DeviceContext* ctx, float currentTimer, std::uint32_t maxUploads = 4u);

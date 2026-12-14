@@ -38,6 +38,8 @@
 
 namespace streamlod::adapter
 {
+	class SeasonalModels;
+
 	// Compact 24-byte GPU static vertex (50% VRAM & vertex-pull bandwidth reduction vs. 48-byte NifVertex).
 	// Byte layout MUST match `PackedStaticVertex` in `adapter/Shaders/StreamLOD/StaticObject3D.hlsl`.
 	struct PackedStaticVertex
@@ -447,13 +449,12 @@ namespace streamlod::adapter
 			std::span<const StaticModelInfo> modelInfo,
 			WorldspaceId worldspaceId,
 			const StaticObjectConfig& config,
+			SeasonalModels& seasonalModels,
 			const BosWorldspaceEvaluator* bosEval = nullptr,
 			BosApplyStats* outBosStats = nullptr,
 			std::shared_ptr<const RuleCatalog> ruleCatalog = nullptr,
 			const WorldspaceSection* worldspaceOverride = nullptr,
-			const SeasonSwapCatalog* seasonCatalog = nullptr,
-			Season activeSeason = Season::Default,
-			std::string_view seasonWorldspaceEdid = {});
+			std::vector<WorldPlacement>* hybridFires = nullptr);
 
 		// Alternative overload accepting pre-built GpuStaticInstanceData directly (no internal EnableParent polling).
 		bool BeginWorldspaceInstances(

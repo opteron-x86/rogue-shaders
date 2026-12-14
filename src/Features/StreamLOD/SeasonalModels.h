@@ -22,6 +22,14 @@ namespace streamlod::adapter
 			models_(models), catalog_(catalog), season_(season), world_(world),
 			results_(catalog && season != Season::Default && catalog->RuleCount() ? models.size() : 0) {}
 
+		[[nodiscard]] Season GetSeason() const { return season_; }
+
+		[[nodiscard]] bool ApplyWinterSnow() const
+		{
+			return season_ == Season::Winter && catalog_ && catalog_->HasSnowOverSkyrimPlugin() &&
+			       catalog_->Config().IsWorldspaceEnabledForSeason(Season::Winter, world_);
+		}
+
 		// nullopt means remove the placement. An unresolved target keeps
 		// the input model, as does a world without seasonal swaps.
 		std::optional<std::uint32_t> Resolve(std::uint32_t index)

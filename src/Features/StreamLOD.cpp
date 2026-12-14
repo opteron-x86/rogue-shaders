@@ -3651,6 +3651,11 @@ void StreamLOD::PollWorldDataAndActivateWorldspace(ID3D11Device* device, ID3D11D
 					resolvedBosEditorIds_,
 					bundle->index.models);
 			}
+			const std::string_view seasonWs = activeLandWorldspaceEdid_.empty() && wsPtr ?
+			                                      std::string_view(wsPtr->editorId) :
+			                                      std::string_view(activeLandWorldspaceEdid_);
+			streamlod::adapter::SeasonalModels seasonalModels(bundle->index.models,
+				settings.EnableSeasonsOfSkyrim ? bundle->seasonCatalog.get() : nullptr, activeSeason_, seasonWs);
 			(void)staticObjectManager_.BeginWorldspace(
 				device,
 				bundle->vfs,
@@ -3659,13 +3664,11 @@ void StreamLOD::PollWorldDataAndActivateWorldspace(ID3D11Device* device, ID3D11D
 				bundle->staticModels,
 				activeWorldspaceId_,
 				BuildStaticObjectConfig(),
+				seasonalModels,
 				bosEval.Empty() ? nullptr : &bosEval,
 				&activeStaticBosStats_,
 				settings.EnableRulesEngine ? bundle->ruleCatalog : nullptr,
-				wsPtr,
-				settings.EnableSeasonsOfSkyrim ? bundle->seasonCatalog.get() : nullptr,
-				activeSeason_,
-				activeLandWorldspaceEdid_);
+				wsPtr);
 		}
 		return;
 	}
@@ -3770,7 +3773,9 @@ void StreamLOD::ActivateWorldspace(
 			bundle->index.models);
 	}
 
-	streamlod::adapter::SeasonalModels treeModels(bundle->index.models,
+	// Tree, static and VFX placements resolve against the same immutable
+	// world index. Share one model cache until this activation finishes.
+	streamlod::adapter::SeasonalModels seasonalModels(bundle->index.models,
 		settings.EnableSeasonsOfSkyrim ? bundle->seasonCatalog.get() : nullptr, activeSeason_, activeLandWorldspaceEdid_);
 
 	timings.Mark("World.Setup");
@@ -3797,7 +3802,7 @@ void StreamLOD::ActivateWorldspace(
 					continue;
 				}
 			}
-			const auto target = treeModels.Resolve(pl.modelIndex);
+			const auto target = seasonalModels.Resolve(pl.modelIndex);
 			if (!target) {
 				++seasonTreeRemoved;
 				continue;
@@ -3955,6 +3960,7 @@ void StreamLOD::ActivateWorldspace(
 	// 3. Milestone 3/5A/6 — Async GPU-Instanced Static Object LOD streaming (+ animated windmills/waterwheels, doors, rules, parent compositing & Seasons)
 	const std::shared_ptr<const streamlod::RuleCatalog> activeRules =
 		settings.EnableRulesEngine ? bundle->ruleCatalog : nullptr;
+	std::vector<streamlod::WorldPlacement> hybridFires;
 	(void)staticObjectManager_.BeginWorldspace(
 		device,
 		bundle->vfs,
@@ -3963,13 +3969,12 @@ void StreamLOD::ActivateWorldspace(
 		bundle->staticModels,
 		worldspaceId,
 		BuildStaticObjectConfig(),
+		seasonalModels,
 		bosEval.Empty() ? nullptr : &bosEval,
 		&activeStaticBosStats_,
 		activeRules,
 		ws,
-		settings.EnableSeasonsOfSkyrim ? bundle->seasonCatalog.get() : nullptr,
-		activeSeason_,
-		activeLandWorldspaceEdid_);
+		&hybridFires);
 
 	// Collect M7 building/structure XY footprints from genuine architecture/fort/bridge/wall statics
 	// so GPU procedural grass never pokes through buildings without carving dead zones around boulders!
@@ -4006,12 +4011,11 @@ void StreamLOD::ActivateWorldspace(
 		bundle->vfs,
 		bundle->index,
 		worldspaceId,
+		seasonalModels,
+		hybridFires,
 		activeRules,
 		ws,
-		bosEval.Empty() ? nullptr : &bosEval,
-		settings.EnableSeasonsOfSkyrim ? bundle->seasonCatalog.get() : nullptr,
-		activeSeason_,
-		activeLandWorldspaceEdid_);
+		bosEval.Empty() ? nullptr : &bosEval);
 
 	timings.Mark("World.Effects");
 	// 6. Phase 2A — Shared World Scene Proxy spatial index (mountains, static architecture, tree canopies)

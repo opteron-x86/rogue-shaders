@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace streamlod::adapter
@@ -26,6 +27,7 @@ namespace streamlod::adapter
 		bool building = false;
 		bool excludeWinterSnow = false;
 		bool qualifies = false;
+		bool hybridFire = false;
 
 		[[nodiscard]] bool Qualifies(const IndexedBaseModel& model, const StaticModelExtra& extra,
 			float minSpan, const ResolvedRule* rule) const
@@ -78,6 +80,14 @@ namespace streamlod::adapter
 				if (c >= 'A' && c <= 'Z')
 					c = static_cast<char>(c - 'A' + 'a');
 			}
+			// Only flame-bearing meshes also need distant VFX. Test the
+			// resolved path once, including for modded BOS/season swaps.
+			auto has = [&lower](std::string_view s) { return lower.find(s) != std::string::npos; };
+			info.hybridFire = !has("off.nif") && !has("unlit") &&
+			                  (((has("campfire") || has("bonfire") || has("brazier")) &&
+			                       (has("burning") || has("lit"))) ||
+			                      has("slighthousefire") || has("giantflame"));
+
 			for (auto part : { "burning", "fire", "flame", "brazier", "water", "ice", "glacier", "snow", "banner", "sign" }) {
 				if (lower.find(part) != std::string::npos) {
 					info.excludeWinterSnow = true;

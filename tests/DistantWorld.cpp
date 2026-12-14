@@ -94,8 +94,16 @@ int main()
 	models[1].localBounds.max = { 4, 4, 4 };
 	models[2].kind = BaseFormKind::MovableStatic;
 	models[2].modelPath = "meshes\\dungeons\\Brazier.nif";
+	models[3].modelPath = "meshes\\fx\\CampfireBurning.nif";
+	models[4].modelPath = "meshes\\fx\\BrazierUnlit.nif";
+	models[5].modelPath = "meshes\\fx\\BrazierLit.nif";
+	models[6].modelPath = "meshes\\fx\\GiantFlameOff.nif";
+	models[7].modelPath = "meshes\\fx\\GiantFlame.nif";
 	const auto classified = adapter::ClassifyStaticModels(models, extras);
 	assert(classified.size() == models.size());
+	assert(!classified[2].hybridFire && classified[3].hybridFire);
+	assert(!classified[4].hybridFire && classified[5].hybridFire);
+	assert(!classified[6].hybridFire && classified[7].hybridFire);
 	const auto& original = classified[0];
 	const auto& swapped = classified[*winter.Resolve(0)];
 	assert(original.building && !original.door && !original.excludeWinterSnow);

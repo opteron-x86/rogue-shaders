@@ -1893,13 +1893,12 @@ namespace streamlod::adapter
 		std::span<const StaticModelInfo> modelInfo,
 		WorldspaceId worldspaceId,
 		const StaticObjectConfig& config,
+		SeasonalModels& seasonalModels,
 		const BosWorldspaceEvaluator* bosEval,
 		BosApplyStats* outBosStats,
 		std::shared_ptr<const RuleCatalog> ruleCatalog,
 		const WorldspaceSection* worldspaceOverride,
-		const SeasonSwapCatalog* seasonCatalog,
-		Season activeSeason,
-		std::string_view seasonWorldspaceEdid)
+		std::vector<WorldPlacement>* hybridFires)
 	{
 		StopWorkers();
 		instanceCount_ = 0u;
@@ -1941,17 +1940,10 @@ namespace streamlod::adapter
 		}
 
 		// Optional M6 Seasons of Skyrim static form/EDID swap lookup table + Winter dynamic snow.
-		const std::string_view effectiveSeasonWs =
-			!seasonWorldspaceEdid.empty() ? seasonWorldspaceEdid : std::string_view(ws->editorId);
-		const bool applyWinterDynamicSnow =
-			activeSeason == Season::Winter &&
-			seasonCatalog &&
-			seasonCatalog->HasSnowOverSkyrimPlugin() &&
-			seasonCatalog->Config().IsWorldspaceEnabledForSeason(Season::Winter, effectiveSeasonWs);
+		const bool applyWinterDynamicSnow = seasonalModels.ApplyWinterSnow();
 		std::uint32_t seasonSwappedStatics = 0u;
 		std::uint32_t seasonRemovedStatics = 0u;
 		std::uint32_t winterDynamicSnowStatics = 0u;
-		SeasonalModels seasonalModels(worldIndex.models, seasonCatalog, activeSeason, effectiveSeasonWs);
 
 		std::vector<GpuStaticInstanceData> instances;
 		instances.reserve(ws->staticPlacements.size());
@@ -1996,6 +1988,8 @@ namespace streamlod::adapter
 				continue;
 			}
 			const auto& info = modelInfo[pl.modelIndex];
+			if (hybridFires && info.hybridFire)
+				hybridFires->push_back(pl);
 			const bool isDoor = info.door || (pl.flags & static_cast<std::uint16_t>(PlacementFlags::IsDoor)) != 0u;
 			std::uint32_t instFlags = info.flags;
 			if (applyWinterDynamicSnow && !seasonalSwapped &&
@@ -2048,7 +2042,7 @@ namespace streamlod::adapter
 		if (seasonSwappedStatics > 0u || seasonRemovedStatics > 0u || winterDynamicSnowStatics > 0u) {
 			logger::info(
 				"[StreamLOD] M6 Seasons ({}): static objects swapped={}, removed={}, winterDynamicSnow={}",
-				SeasonDisplayName(activeSeason),
+				SeasonDisplayName(seasonalModels.GetSeason()),
 				seasonSwappedStatics,
 				seasonRemovedStatics,
 				winterDynamicSnowStatics);
