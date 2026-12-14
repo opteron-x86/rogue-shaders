@@ -296,9 +296,9 @@ void CODBloom::ScanDirtFiles()
 		std::error_code ec;
 		for (const auto& entry : std::filesystem::directory_iterator(packRoot / folder, ec)) {
 			std::error_code typeEc;
-			const auto name = entry.path().filename();
-			if (entry.is_regular_file(typeEc) && !Util::PathHelpers::IsHiddenLibraryEntry(name) && IsSupportedDirtExtension(GetLowercaseExtension(name)))
-				packFiles.push_back(Util::PathHelpers::ToGenericUtf8(folder / name));
+			const auto fileName = entry.path().filename();
+			if (entry.is_regular_file(typeEc) && !Util::PathHelpers::IsHiddenLibraryEntry(fileName) && IsSupportedDirtExtension(GetLowercaseExtension(fileName)))
+				packFiles.push_back(Util::PathHelpers::ToGenericUtf8(folder / fileName));
 		}
 	}
 	std::ranges::sort(packFiles);

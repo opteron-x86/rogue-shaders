@@ -1367,7 +1367,7 @@ void ColorGrading::EnsureScopeResources(uint sourceWidth, uint sourceHeight)
 	if (!scopeCB)
 		scopeCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<ScopeCB>(), "ColorGrading::ScopeCB");
 
-	const auto makeTexture = [](uint width, uint height, DXGI_FORMAT format, const char* name) {
+	const auto makeTexture = [](uint width, uint height, DXGI_FORMAT format, const char* debugName) {
 		D3D11_TEXTURE2D_DESC desc = {
 			.Width = width,
 			.Height = height,
@@ -1378,7 +1378,7 @@ void ColorGrading::EnsureScopeResources(uint sourceWidth, uint sourceHeight)
 			.Usage = D3D11_USAGE_DEFAULT,
 			.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
 		};
-		auto texture = eastl::make_unique<Texture2D>(desc, name);
+		auto texture = eastl::make_unique<Texture2D>(desc, debugName);
 		texture->CreateSRV({ .Format = format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = { .MostDetailedMip = 0, .MipLevels = 1 } });
 		texture->CreateUAV({ .Format = format, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D, .Texture2D = { .MipSlice = 0 } });
 		return texture;
