@@ -20,6 +20,7 @@
 
 #include "GpuCullPipeline.h"
 #include "HostBridge.h"
+#include "Utils/ReadbackEvent.h"
 #include "DistantTextureCache.h"
 #include "streamlod/BsaArchive.h"
 #include "streamlod/DiskCache.h"
@@ -423,6 +424,7 @@ namespace streamlod::adapter
 		std::vector<std::uint8_t> bucketZeroStreak_;
 		std::vector<std::uint64_t> bucketLastVisibleFrame_;
 		std::vector<std::uint64_t> bucketUploadRenderFrame_;
+		std::array<Util::ReadbackEvent, kReadbackRingSize> visibilityCopied_{};
 		std::uint32_t readbackRingIdx_ = 0u;
 		std::uint64_t lastPrimaryConfigHash_ = 0u;
 		std::uint64_t lastReadbackConfigHash_ = 0u;

@@ -658,6 +658,7 @@ bool GpuDistantGrassManager::CreateProceduralBuffers(ID3D11Device* device)
 				rbd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
 				if (SUCCEEDED(device->CreateBuffer(&rbd, nullptr, countReadbackBufs_[i].put())) && countReadbackBufs_[i]) {
 					Util::SetResourceName(countReadbackBufs_[i].get(), "StreamLOD::DistantGrassCountReadback");
+					countCopied_[i].Create(device);
 				}
 			}
 		}
@@ -751,6 +752,7 @@ void GpuDistantGrassManager::Release()
 	instanceCountUAV_ = nullptr;
 	indirectArgsBuf_.reset();
 	renderedBladesBuf_.reset();
+	countCopied_ = {};
 	for (auto& rb : countReadbackBufs_) {
 		rb = nullptr;
 	}
@@ -2293,7 +2295,7 @@ bool GpuDistantGrassManager::GenerateAndRender(
 	if (countReadbackBufs_[0] && countReadbackBufs_[1]) {
 		const std::uint32_t writeIdx = readbackWriteIdx_ & 1u;
 		const std::uint32_t readIdx = writeIdx ^ 1u;
-		if (readbackPrimed_) {
+		if (readbackPrimed_ && countCopied_[readIdx].Ready(ctx)) {
 			D3D11_MAPPED_SUBRESOURCE mapped{};
 			if (SUCCEEDED(ctx->Map(countReadbackBufs_[readIdx].get(), 0u, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped)) && mapped.pData) {
 				std::uint32_t emitted = 0u;
@@ -2304,6 +2306,7 @@ bool GpuDistantGrassManager::GenerateAndRender(
 		}
 		D3D11_BOX srcBox{ 4u, 0u, 0u, 8u, 1u, 1u };
 		ctx->CopySubresourceRegion(countReadbackBufs_[writeIdx].get(), 0u, 0u, 0u, 0u, indirectArgsBuf_->resource.get(), 0u, &srcBox);
+		countCopied_[writeIdx].Signal(ctx);
 		readbackWriteIdx_ = readIdx;
 		readbackPrimed_ = true;
 	}

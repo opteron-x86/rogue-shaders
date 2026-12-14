@@ -320,15 +320,11 @@ namespace streamlod::adapter
 		}
 	}
 
-	void WorldSceneProxy::BeginWorldspace(
-		WorldspaceId worldspaceId,
+	WorldSceneProxy::SpatialIndex WorldSceneProxy::BuildIndex(
 		const WorldIndex& worldIndex,
 		const WorldspaceSection& ws,
 		std::span<const GpuInstanceData> treeInstances)
 	{
-		ResetWorldspace();
-		worldspaceId_ = worldspaceId;
-
 		struct TaggedItem
 		{
 			std::uint64_t tileKey = 0u;
@@ -516,25 +512,35 @@ namespace streamlod::adapter
 			return a.tileKey < b.tileKey;
 		});
 
-		indexedItems_.clear();
-		indexedItems_.reserve(tagged.size());
-		spatialTiles_.clear();
-		spatialTiles_.reserve(tagged.size() / 8u + 32u);
+		SpatialIndex index;
+		index.items.reserve(tagged.size());
+		index.tiles.reserve(tagged.size() / 8u + 32u);
 
 		std::size_t idx = 0u;
 		while (idx < tagged.size()) {
 			const std::uint64_t key = tagged[idx].tileKey;
-			const std::uint32_t first = static_cast<std::uint32_t>(indexedItems_.size());
+			const std::uint32_t first = static_cast<std::uint32_t>(index.items.size());
 			while (idx < tagged.size() && tagged[idx].tileKey == key) {
-				indexedItems_.push_back(tagged[idx].item);
+				index.items.push_back(tagged[idx].item);
 				++idx;
 			}
-			const std::uint32_t count = static_cast<std::uint32_t>(indexedItems_.size()) - first;
-			spatialTiles_.push_back({ key, first, count });
+			const std::uint32_t count = static_cast<std::uint32_t>(index.items.size()) - first;
+			index.tiles.push_back({ key, first, count });
 		}
 
-		totalIndexedStatics_ = staticCount;
-		totalIndexedTreeClusters_ = treeClusterCount;
+		index.staticCount = staticCount;
+		index.treeClusterCount = treeClusterCount;
+		return index;
+	}
+
+	void WorldSceneProxy::BeginWorldspace(WorldspaceId worldspaceId, SpatialIndex index)
+	{
+		ResetWorldspace();
+		worldspaceId_ = worldspaceId;
+		indexedItems_ = std::move(index.items);
+		spatialTiles_ = std::move(index.tiles);
+		totalIndexedStatics_ = index.staticCount;
+		totalIndexedTreeClusters_ = index.treeClusterCount;
 		proxyDirty_ = true;
 		hasLastBuildCam_ = false;
 		snapshot_.worldspaceId = worldspaceId_;

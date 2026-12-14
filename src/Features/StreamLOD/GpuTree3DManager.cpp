@@ -243,6 +243,7 @@ namespace streamlod::adapter
 		compactGroupRangesScratch_.clear();
 		fallbackDepthOrderScratch_.clear();
 		for (std::uint32_t i = 0u; i < kReadbackRingSize; ++i) {
+			visibilityCopied_[i] = {};
 			bucketReadbackStaging_[i] = nullptr;
 			bucketReadbackMeta_[i] = {};
 		}
@@ -446,6 +447,7 @@ namespace streamlod::adapter
 					bucketReadbackMeta_[i] = {};
 					if (SUCCEEDED(device->CreateBuffer(&sbd, nullptr, bucketReadbackStaging_[i].put())) && bucketReadbackStaging_[i]) {
 						Util::SetResourceName(bucketReadbackStaging_[i].get(), "StreamLOD::Tree3DBucketReadbackStaging");
+						visibilityCopied_[i].Create(device);
 					}
 				}
 				bucketZeroStreak_.assign(bucketCount, 0u);
@@ -1463,7 +1465,7 @@ namespace streamlod::adapter
 
 		const std::uint32_t readSlot = (readbackRingIdx_ + 1u) % kReadbackRingSize;
 		auto& readMeta = bucketReadbackMeta_[readSlot];
-		if (readMeta.written && bucketReadbackStaging_[readSlot] &&
+		if (readMeta.written && visibilityCopied_[readSlot].Ready(ctx) && bucketReadbackStaging_[readSlot] &&
 			readMeta.bucketCount == bucketCapacity_ &&
 			bucketZeroStreak_.size() == bucketCapacity_ &&
 			bucketLastVisibleFrame_.size() == bucketCapacity_) {
@@ -1515,6 +1517,10 @@ namespace streamlod::adapter
 				readMeta.written = false;
 			}
 		}
+		// Missed the two-frame window. Old zero counts cannot prove
+		// anything about the next frame. Restart conservatively.
+		if (readMeta.written)
+			bucketZeroCacheValid_ = false;
 
 		const std::uint32_t writeSlot = readbackRingIdx_;
 		if (bucketReadbackStaging_[writeSlot]) {
@@ -1527,6 +1533,7 @@ namespace streamlod::adapter
 			writeMeta.frustum = rbCtx.frustum;
 			writeMeta.activeCells = rbCtx.activeCells;
 		}
+		visibilityCopied_[writeSlot].Signal(ctx);
 		readbackRingIdx_ = (readbackRingIdx_ + 1u) % kReadbackRingSize;
 	}
 
@@ -1582,7 +1589,6 @@ namespace streamlod::adapter
 		const bool allowAsyncZeroSkip =
 			input.enableZeroInstanceSkip &&
 			input.isPrimaryView &&
-			!input.anyActiveCellFading &&
 			bucketZeroCacheValid_ &&
 			(renderFrame_ >= rapidMotionUntilFrame_) &&
 			(lastReadbackConfigHash_ != 0u) &&

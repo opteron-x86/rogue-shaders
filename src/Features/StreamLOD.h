@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "Utils/ReadbackEvent.h"
 #include "StreamLOD/GpuCullPipeline.h"
 #include "StreamLOD/GpuDistantGrassManager.h"
 #include "StreamLOD/GpuDistantLightManager.h"
@@ -405,6 +406,7 @@ private:
 	struct VisReadbackSlot
 	{
 		winrt::com_ptr<ID3D11Buffer> staging;
+		Util::ReadbackEvent copied;
 		uint32_t submitFrame = UINT32_MAX;
 		uint32_t bucketCount = 0u;
 		bool hasImpostors = false;

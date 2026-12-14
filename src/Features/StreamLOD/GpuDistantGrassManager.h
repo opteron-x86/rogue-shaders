@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "HostBridge.h"
+#include "Utils/ReadbackEvent.h"
 #include "streamlod/BsaArchive.h"
 #include "streamlod/FoliageAlpha.h"
 #include "streamlod/NifLoader.h"
@@ -456,6 +457,7 @@ private:
 	std::unique_ptr<Buffer> indirectArgsBuf_;
 	winrt::com_ptr<ID3D11UnorderedAccessView> instanceCountUAV_;
 	std::array<winrt::com_ptr<ID3D11Buffer>, 2> countReadbackBufs_;
+	std::array<Util::ReadbackEvent, 2> countCopied_{};
 	std::uint32_t readbackWriteIdx_ = 0u;
 	bool readbackPrimed_ = false;
 

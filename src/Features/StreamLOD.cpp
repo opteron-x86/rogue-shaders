@@ -17,6 +17,7 @@
 #include <cstring>
 #include <format>
 #include <fstream>
+#include <future>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
@@ -3922,6 +3923,15 @@ void StreamLOD::ActivateWorldspace(
 	}
 
 	timings.Mark("World.Trees");
+
+	// Overlap the CPU proxy index with static object setup in large spaces.
+	// Only read immutable inputs. The future joins before the optional
+	// composited section or the tree span can go out of scope.
+	const bool largeWorld = ws->staticPlacements.size() + activeTreeInstances_.size() >= 32768u;
+	const auto policy = largeWorld ? (std::launch::async | std::launch::deferred) : std::launch::deferred;
+	auto proxyIndex = std::async(policy, [bundle, ws, trees = std::span<const streamlod::GpuInstanceData>(activeTreeInstances_)] {
+		return streamlod::adapter::WorldSceneProxy::BuildIndex(bundle->index, *ws, trees);
+	});
 	// 2. Milestone 2/6 — Async WorldTerrainAtlas DDC load / stitch (w/ parent-child compositing + Seasons)
 	{
 		auto indexRef = std::shared_ptr<const streamlod::WorldIndex>(bundle, &bundle->index);
@@ -4024,7 +4034,7 @@ void StreamLOD::ActivateWorldspace(
 
 	timings.Mark("World.Effects");
 	// 6. Phase 2A — Shared World Scene Proxy spatial index (mountains, static architecture, tree canopies)
-	worldSceneProxy_.BeginWorldspace(worldspaceId, bundle->index, *ws, activeTreeInstances_);
+	worldSceneProxy_.BeginWorldspace(worldspaceId, proxyIndex.get());
 
 	logger::info(
 		"[StreamLOD] Activated worldspace '{}' (0x{:08X}, parentComp={}, landWs='{}', season={}): "
@@ -4503,6 +4513,7 @@ bool StreamLOD::CreateVisibilityReadbackResources(ID3D11Device* device)
 			!visReadbackSlots_[i].staging) {
 			allOk = false;
 		} else {
+			visReadbackSlots_[i].copied.Create(device);
 			Util::SetResourceName(visReadbackSlots_[i].staging.get(), "StreamLOD::VisReadbackStaging%u", i);
 		}
 	}
@@ -4524,8 +4535,8 @@ void StreamLOD::PollVisibilityReadbacks(ID3D11DeviceContext* ctx, uint32_t curre
 		if (!slot.pending || !slot.staging) {
 			continue;
 		}
-		// Wait at least 2 frames before polling so the GPU copy is already complete (0 stall).
-		if (currentFrame < slot.submitFrame || (currentFrame - slot.submitFrame) < 2u) {
+		// A two-frame gap alone does not guarantee that the copy is complete.
+		if (currentFrame < slot.submitFrame || (currentFrame - slot.submitFrame) < 2u || !slot.copied.Ready(ctx)) {
 			continue;
 		}
 
@@ -4634,6 +4645,7 @@ void StreamLOD::SubmitVisibilityReadback(
 		return;
 	}
 
+	target->copied.Signal(ctx);
 	target->submitFrame = currentFrame;
 	target->bucketCount = copiedBuckets;
 	target->hasImpostors = drawImpostors;
@@ -5688,6 +5700,10 @@ void StreamLOD::RenderWorldPass(
 	// intentionally excludes the newly-attached border cell so Skyrim's live BSFadeNode meshes render
 	// unoccluded in Main_RenderWorld, while DeferredColor keeps Dynamic LOD visible behind them.
 	// Re-run the ~0.06ms GPU cull in DeferredColor ONLY during that handoff window (0 cost when steady).
+	// During handoff the depth mask hides cells still visible to color.
+	// Only feed the color mask to history in that case. Otherwise the two
+	// passes invalidate each other and both queue redundant staging copies.
+	const bool trackPrimaryCull = isPrimaryView && !(isDepthPrepass && fadeState.anyObjectInAttachHandoff);
 	const bool reuseTreePrepassCull =
 		hasPrepassDepthThisFrame &&
 		prepassCullValid_ &&
@@ -5852,7 +5868,7 @@ void StreamLOD::RenderWorldPass(
 			sc.enableFrustumCull = settings.EnableFrustumCulling;
 			sc.enableActiveCellCull = settings.EnableActiveCellCulling;
 			sc.reverseZ = reverseZ;
-			sc.updateReadback = isPrimaryView;
+			sc.updateReadback = trackPrimaryCull;
 
 			if (isPrimaryView)
 				globals::profiler->BeginPass("StreamLOD::StaticCull");
@@ -5861,7 +5877,7 @@ void StreamLOD::RenderWorldPass(
 				globals::profiler->EndPass();
 
 			if (isDepthPrepass && staticsCulled) {
-				prepassStaticCullValid_ = true;
+				prepassStaticCullValid_ = trackPrimaryCull;
 				prepassHasStatics_ = true;
 			}
 		}
@@ -5946,7 +5962,7 @@ void StreamLOD::RenderWorldPass(
 				treesCulled = treeCullPipeline_.DispatchCull(ctx, cullInput);
 				if (treesCulled && has3DResident) {
 					(void)tree3DManager_.FinalizeIndirectArgs(ctx);
-					if (isPrimaryView) {
+					if (trackPrimaryCull) {
 						streamlod::adapter::Tree3DReadbackContext rbCtx{};
 						rbCtx.cameraPos = { cam->world.translate.x, cam->world.translate.y, cam->world.translate.z };
 						rbCtx.frustum = frustum;
@@ -5963,12 +5979,12 @@ void StreamLOD::RenderWorldPass(
 					globals::profiler->EndPass();
 			}
 
-			if (treesCulled && isPrimaryView) {
+			if (treesCulled && trackPrimaryCull) {
 				SubmitVisibilityReadback(ctx, currentFrame, has3DResident, hasFarTreePass, isDepthPrepass);
 			}
 
 			if (isDepthPrepass && treesCulled) {
-				prepassCullValid_ = true;
+				prepassCullValid_ = trackPrimaryCull;
 				prepassHas3D_ = has3DResident;
 				prepassDrawImpostors_ = drawImpostors;
 				prepassDrawSurfels_ = drawSurfels;
@@ -6171,7 +6187,7 @@ void StreamLOD::RenderWorldPass(
 				sr.activeCells = isPrimaryView ? cullGrid : liveGrid;
 				sr.enableActiveCellCull = settings.EnableActiveCellCulling;
 				sr.enableOpaqueDepthCompaction = settings.EnableOpaqueDepthCompaction;
-				sr.enableZeroInstanceSkip = settings.EnableZeroInstanceDrawSkip;
+				sr.enableZeroInstanceSkip = settings.EnableZeroInstanceDrawSkip && trackPrimaryCull;
 				sr.enableMaterialArrayBatching = settings.EnableMaterialArrayBatching;
 				const bool staticRendered = staticObjectManager_.Render(ctx, sr);
 				if (isDepthPrepass && !staticRendered) {
@@ -6225,7 +6241,7 @@ void StreamLOD::RenderWorldPass(
 				tr.max3DDistance = (crossFadeEnd > 1.0f) ? crossFadeEnd : settings.MaxRenderDistance;
 				tr.skipFoliageSubmeshes = isHybridSurfelMode && drawSurfels;
 				tr.enableOpaqueDepthCompaction = settings.EnableOpaqueDepthCompaction;
-				tr.enableZeroInstanceSkip = settings.EnableZeroInstanceDrawSkip;
+				tr.enableZeroInstanceSkip = settings.EnableZeroInstanceDrawSkip && trackPrimaryCull;
 				(void)tree3DManager_.Render(ctx, tr);
 				if (isPrimaryView) {
 					globals::profiler->EndPass();

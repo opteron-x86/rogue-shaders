@@ -149,16 +149,6 @@ namespace streamlod
 			void ResetWorldspace();
 
 			/**
-	 * @brief Indexes coarse static architecture/mountain proxies and clustered tree canopies
-	 *        into a 2x2-cell spatial tile table for fast camera-centered incremental queries.
-	 */
-			void BeginWorldspace(
-				WorldspaceId worldspaceId,
-				const WorldIndex& worldIndex,
-				const WorldspaceSection& ws,
-				std::span<const GpuInstanceData> treeInstances);
-
-			/**
 	 * @brief Incrementally updates terrain SRVs, coarse proxy buffer, and DXR mesh references.
 	 *
 	 * Rebuilds `proxyBoundsBuf_` only when the worldspace changes, the camera moves beyond
@@ -214,6 +204,23 @@ namespace streamlod
 				std::uint32_t itemCount = 0u;
 			};
 
+		public:
+			struct SpatialIndex
+			{
+				std::vector<IndexedProxyItem> items;
+				std::vector<SpatialTileSpan> tiles;
+				std::uint32_t staticCount = 0u;
+				std::uint32_t treeClusterCount = 0u;
+			};
+
+			/** @brief Indexes architecture and tree canopies without accessing any render state. */
+			[[nodiscard]] static SpatialIndex BuildIndex(
+				const WorldIndex& worldIndex,
+				const WorldspaceSection& ws,
+				std::span<const GpuInstanceData> treeInstances);
+			void BeginWorldspace(WorldspaceId worldspaceId, SpatialIndex index);
+
+		private:
 			bool EnsureProxyBuffer(ID3D11Device* device, std::uint32_t capacity);
 			void RebuildProxyPrimitives(
 				ID3D11Device* device,

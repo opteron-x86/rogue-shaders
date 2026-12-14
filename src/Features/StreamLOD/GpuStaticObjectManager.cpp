@@ -1057,6 +1057,7 @@ namespace streamlod::adapter
 		}
 
 		for (std::uint32_t i = 0u; i < kReadbackRingSize; ++i) {
+			visibilityCopied_[i].Create(device);
 			if (!readbackStaging_[i]) {
 				D3D11_BUFFER_DESC sbd{};
 				sbd.ByteWidth = sizeof(std::uint32_t);
@@ -1251,6 +1252,7 @@ namespace streamlod::adapter
 		for (std::uint32_t i = 0u; i < kReadbackRingSize; ++i) {
 			readbackStaging_[i] = nullptr;
 			readbackWritten_[i] = false;
+			visibilityCopied_[i] = {};
 			bucketReadbackStaging_[i] = nullptr;
 			bucketReadbackMeta_[i] = {};
 		}
@@ -4849,9 +4851,11 @@ namespace streamlod::adapter
 			return;
 		}
 
-		// Read slot written 2 frames ago using DO_NOT_WAIT (zero GPU pipeline stall).
+		// Both copies share one completion event. Map(DO_NOT_WAIT) alone may
+		// still wait for the driver to process earlier commands on some backends.
 		const std::uint32_t readSlot = (readbackRingIdx_ + 1u) % kReadbackRingSize;
-		if (readbackWritten_[readSlot] && readbackStaging_[readSlot]) {
+		const bool completed = visibilityCopied_[readSlot].Ready(ctx);
+		if (readbackWritten_[readSlot] && completed && readbackStaging_[readSlot]) {
 			D3D11_MAPPED_SUBRESOURCE mapped{};
 			const HRESULT hr = ctx->Map(
 				readbackStaging_[readSlot].get(),
@@ -4890,7 +4894,7 @@ namespace streamlod::adapter
 		// Read per-bucket 3-tier Near/Mid/Ultra-Far counts (~12 KB at 1024 models) using DO_NOT_WAIT.
 		const std::uint32_t counterCount = bucketCapacity_ * kStaticLodTierCount;
 		auto& readMeta = bucketReadbackMeta_[readSlot];
-		if (readMeta.written && bucketReadbackStaging_[readSlot] && counterCount > 0u &&
+		if (readMeta.written && completed && bucketReadbackStaging_[readSlot] && counterCount > 0u &&
 			readMeta.counterCount == counterCount && bucketZeroStreak_.size() == counterCount &&
 			bucketLastVisibleFrame_.size() == counterCount) {
 			D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -4949,6 +4953,10 @@ namespace streamlod::adapter
 				readMeta.written = false;
 			}
 		}
+		// Missed the two-frame window. Old zero counts cannot prove
+		// anything about the next frame. Restart conservatively.
+		if (readMeta.written)
+			bucketZeroCacheValid_ = false;
 
 		// Copy current frame's 4-byte total visible counter & per-bucket Near/Far counts into the active staging slot.
 		const std::uint32_t writeSlot = readbackRingIdx_;
@@ -4967,6 +4975,7 @@ namespace streamlod::adapter
 			writeMeta.frustum = input.frustum;
 			writeMeta.activeCells = input.activeCells;
 		}
+		visibilityCopied_[writeSlot].Signal(ctx);
 		readbackRingIdx_ = (readbackRingIdx_ + 1u) % kReadbackRingSize;
 	}
 
@@ -5192,11 +5201,12 @@ namespace streamlod::adapter
 		const Vec3 camPos = callerProvidedCamPos ? input.cameraPos : lastCameraPos_;
 		const bool hasValidCamPos = callerProvidedCamPos || hasScannedCamera_;
 
+		// The pass grid already omits cells whose objects are fading in
+		// color. Opacity affects rasterization, never the GPU instance count.
 		const bool doActiveCellCull =
 			input.enableActiveCellCull &&
 			input.activeCells.valid &&
 			input.activeCells.gridLength > 0u &&
-			!input.anyActiveCellFading &&
 			hasScannedCamera_;
 		const std::int32_t activeGridMinX = input.activeCells.originCellX;
 		const std::int32_t activeGridMinY = input.activeCells.originCellY;
@@ -5222,7 +5232,6 @@ namespace streamlod::adapter
 		const bool allowAsyncZeroSkip =
 			input.enableZeroInstanceSkip &&
 			(input.passKind != StaticPassKind::Reflections) &&
-			!input.anyActiveCellFading &&
 			hasValidCamPos &&
 			bucketZeroCacheValid_ &&
 			(renderFrame_ >= rapidMotionUntilFrame_) &&
@@ -5567,8 +5576,11 @@ namespace streamlod::adapter
 			FrameTrace::staticSkipped = emptyDrawsSkipped;
 			// Report the first reason the current color pass could not use visibility history.
 			const auto reason = [&]() {
-				if (allowAsyncZeroSkip)
+				if (allowAsyncZeroSkip) {
+					if (input.anyActiveCellFading)
+						return exactConfig ? "fade-ready" : "fade-model";
 					return exactConfig ? "ready" : "model";
+				}
 				if (!input.enableZeroInstanceSkip)
 					return "disabled";
 				if (input.anyActiveCellFading)
