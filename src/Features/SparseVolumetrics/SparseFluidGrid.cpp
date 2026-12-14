@@ -1,4 +1,5 @@
 #include "SparseFluidGrid.h"
+#include "Utils/ShaderTrace.h"
 
 #include "DX12/DX12Bridge.h"
 #include "DX12/DX12ShaderCache.h"
@@ -867,7 +868,7 @@ std::string SparseFluidGrid::DescribeDX11CompileFailure(
 
 	winrt::com_ptr<ID3DBlob> codeBlob;
 	winrt::com_ptr<ID3DBlob> errBlob;
-	const HRESULT hr = D3DCompileFromFile(
+	const HRESULT hr = ShaderTrace::Compile<D3DCompileFromFile>("FXC.SparseFluid",
 		a_path,
 		macros.data(),
 		&include,

@@ -1,4 +1,5 @@
 #include "D3D.h"
+#include "Utils/ShaderTrace.h"
 
 #include "Deferred.h"
 #include "Feature.h"
@@ -458,7 +459,7 @@ namespace Util
 #ifdef ENABLE_LOOPBACK_SERVER
 		const auto compileStart = std::chrono::steady_clock::now();
 #endif
-		const auto compileResult = D3DCompileFromFile(FilePath, macros.data(), &include, Program, ProgramType, flags, 0, shaderBlob.put(), shaderErrors.put());
+		const auto compileResult = ShaderTrace::Compile<D3DCompileFromFile>("FXC.Standalone", FilePath, macros.data(), &include, Program, ProgramType, flags, 0, shaderBlob.put(), shaderErrors.put());
 #ifdef ENABLE_LOOPBACK_SERVER
 		// Standalone source compiles can happen outside both the shader queue and the named render pass.
 		const auto compileMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compileStart).count();

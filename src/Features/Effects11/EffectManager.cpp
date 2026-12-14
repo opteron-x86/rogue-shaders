@@ -1,4 +1,5 @@
 #include "EffectManager.h"
+#include "Utils/ShaderTrace.h"
 
 #include "D3D11StateBackup.h"
 #include "ENBHelper.h"
@@ -706,7 +707,7 @@ void EffectManager::CreateStandardDepthShader()
 		return;
 
 	winrt::com_ptr<ID3DBlob> csBlob, errorBlob;
-	HRESULT hr = D3DCompile(computeShaderSource.data(), computeShaderSource.size(), "StandardDepthCS.hlsl", nullptr, nullptr,
+	HRESULT hr = ShaderTrace::Compile<D3DCompile>("FXC.Effects11", computeShaderSource.data(), computeShaderSource.size(), "StandardDepthCS.hlsl", nullptr, nullptr,
 		"main", "cs_5_0", 0, 0, csBlob.put(), errorBlob.put());
 
 	if (FAILED(hr)) {
@@ -827,7 +828,7 @@ void EffectManager::CreateQuadGeometry()
 
 	winrt::com_ptr<ID3DBlob> vertexShaderBlob;
 	winrt::com_ptr<ID3DBlob> errorBlob;
-	HRESULT hr = D3DCompile(vertexShaderSource.data(), vertexShaderSource.size(), "QuadVS.hlsl", nullptr, nullptr,
+	HRESULT hr = ShaderTrace::Compile<D3DCompile>("FXC.Effects11", vertexShaderSource.data(), vertexShaderSource.size(), "QuadVS.hlsl", nullptr, nullptr,
 		"main", "vs_4_0", 0, 0, vertexShaderBlob.put(), errorBlob.put());
 
 	if (FAILED(hr)) {
@@ -883,7 +884,7 @@ void EffectManager::CreateCopyShaders()
 		return;
 
 	winrt::com_ptr<ID3DBlob> vsBlob, errorBlob;
-	HRESULT hr = D3DCompile(vertexShaderSource.data(), vertexShaderSource.size(), "QuadVS.hlsl", nullptr, nullptr,
+	HRESULT hr = ShaderTrace::Compile<D3DCompile>("FXC.Effects11", vertexShaderSource.data(), vertexShaderSource.size(), "QuadVS.hlsl", nullptr, nullptr,
 		"main", "vs_4_0", 0, 0, vsBlob.put(), errorBlob.put());
 
 	if (FAILED(hr)) {
@@ -906,7 +907,7 @@ void EffectManager::CreateCopyShaders()
 
 	winrt::com_ptr<ID3DBlob> psBlob;
 	errorBlob = nullptr;  // Holds any vertex shader warnings, and put() requires an empty pointer
-	hr = D3DCompile(pixelShaderSource.data(), pixelShaderSource.size(), "CopyPS.hlsl", nullptr, nullptr,
+	hr = ShaderTrace::Compile<D3DCompile>("FXC.Effects11", pixelShaderSource.data(), pixelShaderSource.size(), "CopyPS.hlsl", nullptr, nullptr,
 		"main", "ps_5_0", 0, 0, psBlob.put(), errorBlob.put());
 
 	if (FAILED(hr)) {
@@ -926,7 +927,7 @@ void EffectManager::CreateCopyShaders()
 	// Optional: without it PublishAdaptedLuminance falls back to a neutral value
 	const D3D_SHADER_MACRO broadcastDefines[] = { { "BROADCAST_FIRST_TEXEL", "" }, { nullptr, nullptr } };
 	winrt::com_ptr<ID3DBlob> broadcastBlob;
-	if (SUCCEEDED(D3DCompile(pixelShaderSource.data(), pixelShaderSource.size(), "CopyPS.hlsl", broadcastDefines, nullptr,
+	if (SUCCEEDED(ShaderTrace::Compile<D3DCompile>("FXC.Effects11", pixelShaderSource.data(), pixelShaderSource.size(), "CopyPS.hlsl", broadcastDefines, nullptr,
 			"main", "ps_5_0", 0, 0, broadcastBlob.put(), nullptr)) &&
 		SUCCEEDED(globals::d3d::device->CreatePixelShader(broadcastBlob->GetBufferPointer(), broadcastBlob->GetBufferSize(), nullptr, broadcastPixelShader.put())))
 		Util::SetResourceName(broadcastPixelShader.get(), "EffectManager::BroadcastPS");
@@ -948,7 +949,7 @@ float4 main(PS_INPUT input) : SV_TARGET
 }
 )";
 	winrt::com_ptr<ID3DBlob> adaptationBlob;
-	if (SUCCEEDED(D3DCompile(kAdaptationCopySource.data(), kAdaptationCopySource.size(), "AdaptationCopyPS.hlsl", nullptr, nullptr,
+	if (SUCCEEDED(ShaderTrace::Compile<D3DCompile>("FXC.Effects11", kAdaptationCopySource.data(), kAdaptationCopySource.size(), "AdaptationCopyPS.hlsl", nullptr, nullptr,
 			"main", "ps_5_0", 0, 0, adaptationBlob.put(), nullptr)) &&
 		SUCCEEDED(globals::d3d::device->CreatePixelShader(adaptationBlob->GetBufferPointer(), adaptationBlob->GetBufferSize(), nullptr, adaptationCopyPixelShader.put())))
 		Util::SetResourceName(adaptationCopyPixelShader.get(), "EffectManager::AdaptationCopyPS");
@@ -973,7 +974,7 @@ void EffectManager::CreateColorCorrectionShader()
 		return;
 
 	winrt::com_ptr<ID3DBlob> csBlob, errorBlob;
-	HRESULT hr = D3DCompile(computeShaderSource.data(), computeShaderSource.size(), "ColorCorrectionCS.hlsl", nullptr, nullptr,
+	HRESULT hr = ShaderTrace::Compile<D3DCompile>("FXC.Effects11", computeShaderSource.data(), computeShaderSource.size(), "ColorCorrectionCS.hlsl", nullptr, nullptr,
 		"main", "cs_5_0", 0, 0, csBlob.put(), errorBlob.put());
 
 	if (FAILED(hr)) {

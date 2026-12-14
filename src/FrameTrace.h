@@ -2,6 +2,7 @@
 
 #ifdef ENABLE_LOOPBACK_SERVER
 #	include "ShaderCache.h"
+#	include "Utils/ShaderTrace.h"
 #	include <cstdio>
 
 // Opt-in developer capture. Only the render thread writes the stream.
@@ -133,8 +134,14 @@ namespace FrameTrace
 				s.skippedOrFailed, s.evictedModels, s.lastVisibleInstances, s.visibleReadbackValid ? 1 : 0);
 	}
 
+	inline void RecordCompile(const char* stage, double ms)
+	{
+		fmt::format_to(std::back_inserter(buffer), "C\t{}\t{}\t{:.5f}\n", submittingFrame, stage, ms);
+	}
+
 	inline void Frame(uint64_t id, float ms, int queries)
 	{
+		ShaderTrace::record = passes ? RecordCompile : nullptr;
 		renderWaits = traceWaits;
 		Section("End");
 		submittingFrame = id + 1;
@@ -161,6 +168,7 @@ namespace FrameTrace
 			if (bytes != buffer.size() || std::fflush(output) || written >= 512ull * 1024 * 1024) {
 				std::fclose(output);
 				output = nullptr;
+				ShaderTrace::record = nullptr;
 				renderWaits = false;
 			}
 			buffer.clear();

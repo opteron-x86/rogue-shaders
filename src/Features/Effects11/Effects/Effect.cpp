@@ -1,4 +1,5 @@
 #include "Effect.h"
+#include "Utils/ShaderTrace.h"
 #include <d3dcompiler.h>
 #include <fstream>
 #include <sstream>
@@ -397,7 +398,7 @@ bool Effect::LoadFXFile()
 
 	auto compile = [&](const std::string& source, ID3DInclude* include) -> bool {
 		winrt::com_ptr<ID3DBlob> compiled, err;
-		HRESULT hr = D3DCompile(source.c_str(), source.size(), filePathStr.c_str(),
+		HRESULT hr = ShaderTrace::Compile<D3DCompile>("FXC.Effects11", source.c_str(), source.size(), filePathStr.c_str(),
 			nullptr, include, nullptr, "fx_5_0", 0, 0, compiled.put(), err.put());
 		if (FAILED(hr)) {
 			if (err) {
@@ -466,7 +467,7 @@ bool Effect::LoadFXFile()
 	if (!compiled) {
 		ENBExtender::PresetInclude includeHandler(enbseriesPath, uiDefines, iniPathStr, iniSection);
 		winrt::com_ptr<ID3DBlob> compiledShader, errorBlob;
-		HRESULT hr = D3DCompile(sourceCode.c_str(), sourceCode.size(), filePathStr.c_str(),
+		HRESULT hr = ShaderTrace::Compile<D3DCompile>("FXC.Effects11", sourceCode.c_str(), sourceCode.size(), filePathStr.c_str(),
 			nullptr, &includeHandler, nullptr, "fx_5_0", 0, 0, compiledShader.put(), errorBlob.put());
 		if (FAILED(hr)) {
 			std::string errorMsg = "Compilation failed";

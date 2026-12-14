@@ -1,4 +1,5 @@
 #include "ShaderCache.h"
+#include "Utils/ShaderTrace.h"
 #include "Globals.h"
 #include "ShaderFileWatcher.h"
 #include "Util.h"
@@ -1890,9 +1891,9 @@ namespace SIE
 			const bool fromSnapshot = !shared.source.empty();
 			const HRESULT compileResult = shared.compileFailed ? E_FAIL :
 			                              dedupeHit            ? S_OK :
-			                              fromSnapshot         ? D3DCompile(shared.source.data(), shared.source.size(), pathString.c_str(), nullptr, nullptr, "main",
+			                              fromSnapshot         ? ShaderTrace::Compile<D3DCompile>("FXC.Replacement", shared.source.data(), shared.source.size(), pathString.c_str(), nullptr, nullptr, "main",
 																	 GetShaderProfile(shaderClass), flags, 0, shaderBlob.put(), errorBlob.put()) :
-			                                                     D3DCompileFromFile(path.c_str(), defines.data(), &includeHandler, "main",
+			                                                     ShaderTrace::Compile<D3DCompileFromFile>("FXC.Replacement", path.c_str(), defines.data(), &includeHandler, "main",
 																	 GetShaderProfile(shaderClass), flags, 0, shaderBlob.put(), errorBlob.put());
 			const auto& capturedIncludes = fromSnapshot ? preprocessHandler.includes : includeHandler.includes;
 			// If the include handler captured any includes, register them so the watcher

@@ -99,6 +99,10 @@ jobs:
                   "$RUNNER_TEMP/rules"
                   c++ "${flags[@]}" tests/ShaderPrefetch.cpp -o "$RUNNER_TEMP/prefetch"
                   "$RUNNER_TEMP/prefetch" "$RUNNER_TEMP"
+                  for mode in -UENABLE_LOOPBACK_SERVER -DENABLE_LOOPBACK_SERVER; do
+                      c++ "${flags[@]}" "$mode" -pthread tests/ShaderTrace.cpp -o "$RUNNER_TEMP/trace"
+                      "$RUNNER_TEMP/trace"
+                  done
                   c++ "${flags[@]}" tests/DistantPlacements.cpp -o "$RUNNER_TEMP/placements"
                   "$RUNNER_TEMP/placements"
                   c++ "${flags[@]}" tests/DistantFrustum.cpp "$core/src/Types.cpp" -o "$RUNNER_TEMP/frustum"

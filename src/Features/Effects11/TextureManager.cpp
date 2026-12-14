@@ -1,4 +1,5 @@
 #include "TextureManager.h"
+#include "Utils/ShaderTrace.h"
 
 #include <d3dcompiler.h>
 
@@ -186,7 +187,7 @@ void TextureManager::CreateDownsampleResources()
 	winrt::com_ptr<ID3DBlob> vertexShaderBlob;
 	winrt::com_ptr<ID3DBlob> vertexErrorBlob;
 
-	HRESULT vsResult = D3DCompile(
+	HRESULT vsResult = ShaderTrace::Compile<D3DCompile>("FXC.Effects11",
 		vertexShaderSource.data(),
 		vertexShaderSource.size(),
 		"QuadVS.hlsl",
@@ -222,7 +223,7 @@ void TextureManager::CreateDownsampleResources()
 	winrt::com_ptr<ID3DBlob> pixelShaderBlob;
 	winrt::com_ptr<ID3DBlob> errorBlob;
 
-	HRESULT result = D3DCompile(
+	HRESULT result = ShaderTrace::Compile<D3DCompile>("FXC.Effects11",
 		pixelShaderSource.data(),
 		pixelShaderSource.size(),
 		"DownsamplePS.hlsl",
