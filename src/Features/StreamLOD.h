@@ -498,9 +498,12 @@ private:
 	static TreePlacements PrepareTrees(const streamlod::WorldIndex& index,
 		const streamlod::WorldspaceSection& world, const streamlod::BosWorldspaceEvaluator& bosEval,
 		streamlod::adapter::SeasonalModels& seasonalModels);
+	static void CollectBuildingFootprints(const WorldDataBundle& source, const streamlod::WorldspaceSection& world,
+		std::vector<streamlod::adapter::GrassBuildingFootprint>& out);
 	struct PreparedScene
 	{
 		TreePlacements trees;
+		std::vector<streamlod::adapter::GrassBuildingFootprint> footprints;
 		std::shared_ptr<streamlod::adapter::GpuStaticObjectManager::PreparedWorld> statics;
 		streamlod::adapter::WorldSceneProxy::SpatialIndex proxy;
 	};

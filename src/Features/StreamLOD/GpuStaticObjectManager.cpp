@@ -1507,29 +1507,15 @@ namespace streamlod::adapter
 		bucketCapacity_ = 0u;
 
 		try {
-			// 1. Flat 64-byte static instance StructuredBuffer (IMMUTABLE/DEFAULT SRV)
-			//    Convert Euler XYZ radians -> exact unit quaternion (qx, qy, qz, qw) once on CPU
-			//    so GPU CullStatics & VS run 6-FMA quaternion rotation with zero per-vertex sincos().
+			// 1. BuildIndex has already packed each rotation for CullStatics and the VS.
 			{
-				std::vector<GpuStaticInstanceData> gpuInstances(instances.begin(), instances.end());
-				for (GpuStaticInstanceData& gi : gpuInstances) {
-					const auto q = EulerXyzToQuat(
-						gi.rotXyzAndRadius[0],
-						gi.rotXyzAndRadius[1],
-						gi.rotXyzAndRadius[2]);
-					gi.rotXyzAndRadius[0] = q[0];
-					gi.rotXyzAndRadius[1] = q[1];
-					gi.rotXyzAndRadius[2] = q[2];
-					gi.rotXyzAndRadius[3] = q[3];
-				}
-
 				D3D11_BUFFER_DESC bd{};
 				bd.ByteWidth = instCount * static_cast<UINT>(sizeof(GpuStaticInstanceData));
 				bd.Usage = D3D11_USAGE_DEFAULT;
 				bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 				bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
 				bd.StructureByteStride = sizeof(GpuStaticInstanceData);
-				D3D11_SUBRESOURCE_DATA initData{ gpuInstances.data(), 0u, 0u };
+				D3D11_SUBRESOURCE_DATA initData{ instances.data(), 0u, 0u };
 				instancesBuf_ = std::make_unique<Buffer>(bd, &initData, "StreamLOD::StaticInstances");
 
 				D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
@@ -1896,8 +1882,7 @@ namespace streamlod::adapter
 		std::vector<SpatialCellEntry> spatialCells;
 		std::vector<std::uint32_t> cellVariantIds;
 
-		void BuildIndex(std::span<const GpuStaticInstanceData> instances,
-			const std::vector<IndexedBaseModel>& allModels, const std::vector<StaticModelExtra>& staticExtras,
+		void BuildIndex(const std::vector<IndexedBaseModel>& allModels, const std::vector<StaticModelExtra>& staticExtras,
 			std::span<const StaticModelInfo> modelInfo, const StaticObjectConfig& config,
 			const RuleCatalog* rules, const NamedLods& namedLods, std::string_view worldspaceEditorId);
 	};
@@ -1919,11 +1904,11 @@ namespace streamlod::adapter
 		return namedLodIndex_;
 	}
 
-	void GpuStaticObjectManager::PreparedWorld::BuildIndex(std::span<const GpuStaticInstanceData> instances,
-		const std::vector<IndexedBaseModel>& allModels, const std::vector<StaticModelExtra>& staticExtras,
+	void GpuStaticObjectManager::PreparedWorld::BuildIndex(const std::vector<IndexedBaseModel>& allModels, const std::vector<StaticModelExtra>& staticExtras,
 		std::span<const StaticModelInfo> modelInfo, const StaticObjectConfig& config,
 		const RuleCatalog* rules, const NamedLods& namedLods, std::string_view worldspaceEditorId)
 	{
+		auto& instances = placements;
 		// Count placements and scale-weighted max radius per modelIndex across all active instances.
 		struct ModelTally
 		{
@@ -2194,6 +2179,17 @@ namespace streamlod::adapter
 			cell.variantCount = static_cast<std::uint32_t>(cellVariantIds.size()) - firstVar;
 			spatialCells.push_back(cell);
 		}
+
+		for (auto& v : variants)
+			v.isLandmark = IsLandmarkStaticModel(v.modelPath, v.extra, v.maxBoundRadius, v.ruleForceInclude);
+
+		// CPU bounds and reference transforms above need the original Euler
+		// angles and radius. The GPU needs only the quaternion from here on.
+		for (auto& instance : instances) {
+			auto& rot = instance.rotXyzAndRadius;
+			const auto q = EulerXyzToQuat(rot[0], rot[1], rot[2]);
+			std::copy(q.begin(), q.end(), std::begin(rot));
+		}
 	}
 
 	std::shared_ptr<GpuStaticObjectManager::PreparedWorld> GpuStaticObjectManager::PrepareWorldspace(
@@ -2312,7 +2308,7 @@ namespace streamlod::adapter
 		}
 
 		if (!instances.empty())
-			prepared->BuildIndex(instances, worldIndex.models, worldIndex.staticExtras, modelInfo,
+			prepared->BuildIndex(worldIndex.models, worldIndex.staticExtras, modelInfo,
 				config, rules, namedLods, world.editorId);
 		return prepared;
 	}
@@ -2383,7 +2379,7 @@ namespace streamlod::adapter
 			*hybridFires = std::move(prepared->hybridFires);
 
 		return BeginWorldspaceCommon(device, std::move(vfs), std::move(pbrCatalog), worldIndex.models.size(),
-			worldIndex.textureSets, prepared->placements, *prepared, config, std::move(ruleCatalog));
+			worldIndex.textureSets, *prepared, config, std::move(ruleCatalog));
 	}
 
 	bool GpuStaticObjectManager::BeginWorldspaceInstances(
@@ -2399,10 +2395,11 @@ namespace streamlod::adapter
 		if (!device || !vfs || allModels.empty() || instances.empty())
 			return false;
 		PreparedWorld prepared;
-		prepared.BuildIndex(instances, allModels, staticExtras, ClassifyStaticModels(allModels, staticExtras),
+		prepared.placements.assign(instances.begin(), instances.end());
+		prepared.BuildIndex(allModels, staticExtras, ClassifyStaticModels(allModels, staticExtras),
 			config, nullptr, NamedLodsFor(*vfs, config), {});
 		return BeginWorldspaceCommon(device, std::move(vfs), std::move(pbrCatalog),
-			allModels.size(), textureSets, instances, prepared, config, nullptr);
+			allModels.size(), textureSets, prepared, config, nullptr);
 	}
 
 	bool GpuStaticObjectManager::BeginWorldspaceCommon(
@@ -2411,11 +2408,11 @@ namespace streamlod::adapter
 		std::shared_ptr<const TruePbrCatalog> pbrCatalog,
 		std::size_t modelCount,
 		const std::unordered_map<FormId, IndexedTextureSet>& textureSets,
-		std::span<const GpuStaticInstanceData> instances,
 		PreparedWorld& prepared,
 		const StaticObjectConfig& config,
 		std::shared_ptr<const RuleCatalog> ruleCatalog)
 	{
+		const auto& instances = prepared.placements;
 		if (instances.empty() || prepared.variants.empty())
 			return false;
 
@@ -2469,7 +2466,6 @@ namespace streamlod::adapter
 				v.maxInstanceScale = std::max(v.maxInstanceScale, 1.0f);
 			}
 			v.minBoundRadius = std::max(1.0f, v.approxBoundRadius * v.minInstanceScale);
-			v.isLandmark = IsLandmarkStaticModel(v.modelPath, v.extra, v.maxBoundRadius, v.ruleForceInclude);
 			v.isOccluder = v.ruleIsOccluder.has_value() ? *v.ruleIsOccluder : (v.maxBoundRadius >= config_.occluderMinRadius);
 			const std::uint32_t tierSlots = v.desiredCapacity * kStaticLodTierCount;
 			totalAllSlots += tierSlots;

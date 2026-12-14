@@ -3494,6 +3494,34 @@ void StreamLOD::SyncTerrainShadowsAndGrassAfterAtlasReady(ID3D11Device* device)
 	}
 }
 
+// Keep procedural grass out of building footprints. These use the
+// indexed architecture bounds in both the live and staged scene paths.
+void StreamLOD::CollectBuildingFootprints(const WorldDataBundle& source, const streamlod::WorldspaceSection& world,
+	std::vector<streamlod::adapter::GrassBuildingFootprint>& out)
+{
+	out.clear();
+	out.reserve(std::min<size_t>(world.staticPlacements.size() / 6u, 16384u));
+	for (const streamlod::WorldPlacement& pl : world.staticPlacements) {
+		if ((pl.flags & static_cast<uint16_t>(streamlod::PlacementFlags::Deleted)) != 0u)
+			continue;
+		if ((pl.flags & static_cast<uint16_t>(streamlod::PlacementFlags::InitiallyDisabled)) != 0u)
+			continue;
+		if (pl.modelIndex >= source.staticModels.size() || !source.staticModels[pl.modelIndex].building)
+			continue;
+		const auto& bm = source.index.models[pl.modelIndex];
+		const float sc = std::max(pl.scale, 0.1f);
+		const float extX = (bm.localBounds.max.x - bm.localBounds.min.x) * 0.5f * sc;
+		const float extY = (bm.localBounds.max.y - bm.localBounds.min.y) * 0.5f * sc;
+		const float rXY = std::sqrt(extX * extX + extY * extY);
+		if (rXY < 192.0f || rXY > 2500.0f)
+			continue;
+		out.push_back({ pl.position.x - rXY,
+			pl.position.y - rXY,
+			pl.position.x + rXY,
+			pl.position.y + rXY });
+	}
+}
+
 StreamLOD::TreePlacements StreamLOD::PrepareTrees(const streamlod::WorldIndex& index,
 	const streamlod::WorldspaceSection& world, const streamlod::BosWorldspaceEvaluator& bosEval,
 	streamlod::adapter::SeasonalModels& seasonalModels)
@@ -3648,6 +3676,7 @@ bool StreamLOD::PrepareScene(const std::shared_ptr<WorldDataBundle>& bundle,
 			scene->statics = streamlod::adapter::GpuStaticObjectManager::PrepareWorldspace(
 				source.index, *ws, source.staticModels, config, models,
 				bos.Empty() ? nullptr : &bos, key.rules ? source.ruleCatalog.get() : nullptr, named);
+			CollectBuildingFootprints(source, *ws, scene->footprints);
 			scene->proxy = streamlod::adapter::WorldSceneProxy::BuildIndex(source.index, *ws, scene->trees.instances);
 			return scene;
 		});
@@ -4050,29 +4079,10 @@ void StreamLOD::ActivateWorldspace(
 		&hybridFires,
 		prepared ? std::move(prepared->statics) : nullptr);
 
-	// Collect M7 building/structure XY footprints from genuine architecture/fort/bridge/wall statics
-	// so GPU procedural grass never pokes through buildings without carving dead zones around boulders!
-	activeBuildingFootprints_.clear();
-	activeBuildingFootprints_.reserve(std::min<size_t>(ws->staticPlacements.size() / 6u, 16384u));
-	for (const streamlod::WorldPlacement& pl : ws->staticPlacements) {
-		if ((pl.flags & static_cast<uint16_t>(streamlod::PlacementFlags::Deleted)) != 0u)
-			continue;
-		if ((pl.flags & static_cast<uint16_t>(streamlod::PlacementFlags::InitiallyDisabled)) != 0u)
-			continue;
-		if (pl.modelIndex >= bundle->staticModels.size() || !bundle->staticModels[pl.modelIndex].building)
-			continue;
-		const auto& bm = bundle->index.models[pl.modelIndex];
-		const float sc = std::max(pl.scale, 0.1f);
-		const float extX = (bm.localBounds.max.x - bm.localBounds.min.x) * 0.5f * sc;
-		const float extY = (bm.localBounds.max.y - bm.localBounds.min.y) * 0.5f * sc;
-		const float rXY = std::sqrt(extX * extX + extY * extY);
-		if (rXY < 192.0f || rXY > 2500.0f)
-			continue;
-		activeBuildingFootprints_.push_back({ pl.position.x - rXY,
-			pl.position.y - rXY,
-			pl.position.x + rXY,
-			pl.position.y + rXY });
-	}
+	if (prepared)
+		activeBuildingFootprints_ = std::move(prepared->footprints);
+	else
+		CollectBuildingFootprints(*bundle, *ws, activeBuildingFootprints_);
 
 	timings.Mark("World.Statics");
 	// 4. Milestone 5A — Distant Point-Light Glow Sprites ("Fake Lights", parent-composited inside walled cities)

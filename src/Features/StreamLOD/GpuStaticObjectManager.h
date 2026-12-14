@@ -855,7 +855,6 @@ namespace streamlod::adapter
 			std::shared_ptr<const TruePbrCatalog> pbrCatalog,
 			std::size_t modelCount,
 			const std::unordered_map<FormId, IndexedTextureSet>& textureSets,
-			std::span<const GpuStaticInstanceData> instances,
 			PreparedWorld& prepared,
 			const StaticObjectConfig& config,
 			std::shared_ptr<const RuleCatalog> ruleCatalog);
