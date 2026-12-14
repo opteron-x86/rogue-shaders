@@ -102,7 +102,8 @@ void NeuralRadianceCache::SaveSettings(json& o_json)
 
 void NeuralRadianceCache::SetupResources()
 {
-	nrc::OnlineNRC::GetSingleton()->Initialize();
+	if (IsActive())
+		nrc::OnlineNRC::GetSingleton()->Initialize();
 }
 
 void NeuralRadianceCache::Reset()

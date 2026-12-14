@@ -2,6 +2,7 @@
 
 #include "Buffer.h"
 #include "GIBackend.h"
+#include "Utils/AsyncShaderSet.h"
 
 struct ScreenSpaceGI : Feature, IGIBackend
 {
@@ -45,6 +46,7 @@ public:
 	virtual void ClearShaderCache() override;
 	/** @brief Compiles all SSGI compute shaders with current resolution and feature defines. */
 	void CompileComputeShaders();
+	void PublishShaders();
 	/** @brief Checks whether all required compute shaders and the noise texture loaded successfully. */
 	bool ShadersOK() const;
 
@@ -65,6 +67,7 @@ public:
 
 	//////////////////////////////////////////////////////////////////////////////////
 
+	Util::AsyncShaderSet pendingShaders;
 	bool recompileFlag = false;
 	uint outputAoIdx = 0;
 	uint outputIlIdx = 0;

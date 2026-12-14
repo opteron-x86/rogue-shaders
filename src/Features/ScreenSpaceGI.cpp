@@ -643,11 +643,19 @@ void ScreenSpaceGI::SetupResources()
 		Util::SetResourceName(pointClampSampler.get(), "SSGI::PointClampSampler");
 	}
 
-	CompileComputeShaders();
+	ClearShaderCache();
+}
+
+void ScreenSpaceGI::PublishShaders()
+{
+	if (settings.Enabled && recompileFlag)
+		ClearShaderCache();
+	pendingShaders.Publish();
 }
 
 void ScreenSpaceGI::ClearShaderCache()
 {
+	pendingShaders.Cancel();
 	queuedResetHistory = true;
 	static const std::vector<winrt::com_ptr<ID3D11ComputeShader>*> shaderPtrs = {
 		&prefilterDepthsCompute, &prefilterRadianceCompute, &prefilterNormalCompute, &radianceDisoccCompute, &giCompute, &blurCompute, &upsampleCompute
@@ -656,7 +664,9 @@ void ScreenSpaceGI::ClearShaderCache()
 	for (auto shader : shaderPtrs)
 		*shader = nullptr;
 
-	CompileComputeShaders();
+	recompileFlag = true;
+	if (settings.Enabled)
+		CompileComputeShaders();
 }
 
 void ScreenSpaceGI::CompileComputeShaders()
@@ -694,8 +704,7 @@ void ScreenSpaceGI::CompileComputeShaders()
 
 	for (auto& info : shaderInfos) {
 		auto path = std::filesystem::path("Data\\Shaders\\ScreenSpaceGI") / info.filename;
-		if (auto rawPtr = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(path.c_str(), info.defines, "cs_5_0")))
-			info.programPtr->attach(rawPtr);
+		pendingShaders.Add(*info.programPtr, path.wstring(), std::move(info.defines));
 	}
 
 	recompileFlag = false;
@@ -822,9 +831,6 @@ void ScreenSpaceGI::DrawSSGI()
 	}
 
 	//////////////////////////////////////////////////////
-
-	if (recompileFlag)
-		ClearShaderCache();
 
 	UpdateSB();
 

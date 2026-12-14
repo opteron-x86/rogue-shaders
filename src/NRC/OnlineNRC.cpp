@@ -774,7 +774,7 @@ namespace nrc
 			return false;
 		}
 
-		if (auto* bridge = DX12Bridge::GetSingleton(); bridge && !bridge->IsReady()) {
+		if (auto* bridge = DX12Bridge::GetSingleton(); !d3d11CompileAttempted && bridge && !bridge->IsReady()) {
 			bridge->InitializeFromD3D11(device, context);
 		}
 
@@ -793,6 +793,7 @@ namespace nrc
 			dx12State.reset();
 		}
 
+		pendingD3D11.Cancel();
 		d3d11SampleTrainCS = nullptr;
 		d3d11OptimizeCS = nullptr;
 		d3d11InferCS = nullptr;
@@ -860,6 +861,7 @@ namespace nrc
 	{
 		std::scoped_lock lock(stateMutex);
 
+		pendingD3D11.Cancel();
 		d3d11SampleTrainCS = nullptr;
 		d3d11OptimizeCS = nullptr;
 		d3d11InferCS = nullptr;
@@ -873,7 +875,9 @@ namespace nrc
 			queuedResetDX12.store(true, std::memory_order_release);
 		}
 
-		CompileD3D11Shaders();
+		// An inactive cache should not recreate the training pipeline.
+		initialized.store(false, std::memory_order_release);
+		outputReady.store(false, std::memory_order_release);
 		RefreshCapabilities();
 	}
 
@@ -942,29 +946,21 @@ namespace nrc
 
 	bool OnlineNRC::CompileD3D11Shaders()
 	{
-		if (d3d11ShadersCompiled && d3d11SampleTrainCS && d3d11OptimizeCS && d3d11InferCS && d3d11CopyDepthCS) {
-			return true;
+		if (!d3d11CompileAttempted) {
+			pendingD3D11.Add(d3d11SampleTrainCS, L"Data\\Shaders\\NeuralRadianceCache\\NRCSampleTrain_SM50.cs.hlsl");
+			pendingD3D11.Add(d3d11OptimizeCS, L"Data\\Shaders\\NeuralRadianceCache\\NRCOptimize_SM50.cs.hlsl");
+			pendingD3D11.Add(d3d11InferCS, L"Data\\Shaders\\NeuralRadianceCache\\NRCInfer_SM50.cs.hlsl");
+			pendingD3D11.Add(d3d11CopyDepthCS, L"Data\\Shaders\\NeuralRadianceCache\\NRCInfer_SM50.cs.hlsl", {}, "CopyDepthR32F");
+			d3d11CompileAttempted = true;
 		}
-		if (d3d11CompileAttempted) {
-			return d3d11ShadersCompiled;
+		if (pendingD3D11.Pending()) {
+			pendingD3D11.Publish();
+			if (pendingD3D11.Pending())
+				return false;
+			d3d11ShadersCompiled = d3d11SampleTrainCS && d3d11OptimizeCS && d3d11InferCS && d3d11CopyDepthCS;
+			if (!d3d11ShadersCompiled)
+				logger::error("[OnlineNRC] Failed to prepare the SM 5.0 training and inference shaders");
 		}
-		d3d11CompileAttempted = true;
-
-		auto compileCS = [](const wchar_t* a_path, const char* a_entry, const char* a_debugName, winrt::com_ptr<ID3D11ComputeShader>& a_out) {
-			if (auto* raw = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(a_path, {}, "cs_5_0", a_entry))) {
-				a_out.attach(raw);
-				Util::SetResourceName(a_out.get(), "%s", a_debugName);
-			} else {
-				logger::error("[OnlineNRC] Failed to compile SM 5.0 compute shader '{}' (entry: {})", Util::WStringToString(a_path), a_entry);
-			}
-		};
-
-		compileCS(L"Data\\Shaders\\NeuralRadianceCache\\NRCSampleTrain_SM50.cs.hlsl", "main", "OnlineNRC::SampleTrain_SM50_CS", d3d11SampleTrainCS);
-		compileCS(L"Data\\Shaders\\NeuralRadianceCache\\NRCOptimize_SM50.cs.hlsl", "main", "OnlineNRC::Optimize_SM50_CS", d3d11OptimizeCS);
-		compileCS(L"Data\\Shaders\\NeuralRadianceCache\\NRCInfer_SM50.cs.hlsl", "main", "OnlineNRC::Infer_SM50_CS", d3d11InferCS);
-		compileCS(L"Data\\Shaders\\NeuralRadianceCache\\NRCInfer_SM50.cs.hlsl", "CopyDepthR32F", "OnlineNRC::CopyDepthR32F_SM50_CS", d3d11CopyDepthCS);
-
-		d3d11ShadersCompiled = (d3d11SampleTrainCS != nullptr && d3d11OptimizeCS != nullptr && d3d11InferCS != nullptr && d3d11CopyDepthCS != nullptr);
 		return d3d11ShadersCompiled;
 	}
 

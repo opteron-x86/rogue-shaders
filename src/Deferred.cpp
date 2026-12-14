@@ -381,6 +381,8 @@ GIOutputs Deferred::DispatchActiveGI()
 	// Publish before choosing a backend. No draw will run while the set is incomplete.
 	if (rcgi.loaded)
 		rcgi.PublishShaders();
+	if (ssgi.loaded)
+		ssgi.PublishShaders();
 	auto* activeGI = GetActiveGIBackend();
 
 	if (activeGI) {

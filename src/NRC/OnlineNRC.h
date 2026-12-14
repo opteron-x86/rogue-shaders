@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Utils/AsyncShaderSet.h"
+
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -150,7 +152,7 @@ namespace nrc
 		/** @brief Returns the process-wide OnlineNRC singleton. */
 		static OnlineNRC* GetSingleton();
 
-		/** @brief Initializes D3D11 resources, shaders, and probes DX12Bridge/DXC capabilities. */
+		/** @brief Queues shader preparation and returns true once all D3D11 resources are ready. */
 		bool Initialize();
 
 		/** @brief Releases all D3D11 and DX12 resources safely. */
@@ -233,6 +235,7 @@ namespace nrc
 		mutable std::mutex telemetryMutex;
 
 		std::atomic<bool> initialized{ false };
+		Util::AsyncShaderSet pendingD3D11;
 		bool d3d11ShadersCompiled = false;
 		bool d3d11CompileAttempted = false;
 		std::atomic<bool> queuedResetD3D11{ true };
