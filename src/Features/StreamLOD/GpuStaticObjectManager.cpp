@@ -4,6 +4,7 @@
 #include "GpuStaticObjectManager.h"
 #include "BoxFrustum.h"
 #include "SeasonalModels.h"
+#include "PlacementSort.h"
 #include "ShaderPrograms.h"
 
 #include <algorithm>
@@ -2369,14 +2370,18 @@ namespace streamlod::adapter
 			cs.cy = static_cast<std::int16_t>(std::clamp(cy, -32767, 32767));
 			clusterSamples.push_back(cs);
 		}
-		std::sort(cellVarPairs.begin(), cellVarPairs.end());
+		SortPlacements(cellVarPairs, std::less<>{},
+			[](const auto& p) { return static_cast<std::uint32_t>(p.first >> 32u); },
+			[](const auto& p) { return static_cast<std::uint32_t>(p.first); },
+			[](const auto& p) { return p.second; });
 		cellVarPairs.erase(std::unique(cellVarPairs.begin(), cellVarPairs.end()), cellVarPairs.end());
 
 		// Merge per-variant 2x2-cell samples into contiguous VariantCluster spans.
-		std::sort(
-			clusterSamples.begin(),
-			clusterSamples.end(),
-			[](const ClusterSample& a, const ClusterSample& b) { return a.sortKey < b.sortKey; });
+		SortPlacements(clusterSamples,
+			[](const ClusterSample& a, const ClusterSample& b) { return a.sortKey < b.sortKey; },
+			[](const auto& p) { return static_cast<std::uint32_t>(p.sortKey >> 32u); },
+			[](const auto& p) { return static_cast<std::uint32_t>(p.sortKey >> 16u) & 0xFFFFu; },
+			[](const auto& p) { return static_cast<std::uint32_t>(p.sortKey) & 0xFFFFu; });
 		variantClusters_.clear();
 		variantClusters_.reserve(std::min<std::size_t>(clusterSamples.size(), variants_.size() * 16u + 256u));
 		std::size_t cIdx = 0u;
