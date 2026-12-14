@@ -548,9 +548,8 @@ void Deferred::DeferredPasses()
 		context->CSSetUnorderedAccessViews(0, ARRAYSIZE(uavs), uavs, nullptr);
 
 		auto shader = GetComputeMainComposite(interior);
-		context->CSSetShader(shader, nullptr, 0);
-
-		{
+		if (shader) {
+			context->CSSetShader(shader, nullptr, 0);
 			TracyD3D11Zone(globals::state->tracyCtx, "Deferred Composite - Dispatch");
 			globals::profiler->BeginPass("DeferredComposite");
 			context->Dispatch(dispatchCount.x, dispatchCount.y, 1);
@@ -794,9 +793,10 @@ ID3D11ShaderResourceView* Deferred::GetDirectionalShadowMap() const
 
 void Deferred::ClearShaderCache()
 {
-	compositeWarmup.Cancel();
-	mainCompositeCS = nullptr;
-	mainCompositeInteriorCS = nullptr;
+	compositeWarmup.Clear();
+	composites = {};
+	if (std::exchange(compositesRequested, false) && !globals::game::quitGame)
+		PrepareComposites();
 	UniversalDenoiser::GetSingleton()->ClearShaderCache();
 }
 
@@ -848,9 +848,9 @@ namespace
 {
 	constexpr auto kCompositePath = L"Data\\Shaders\\DeferredCompositeCS.hlsl";
 
-	Util::AsyncShaderSet::Defines CompositeDefines(bool a_interior)
+	Util::ShaderWarmup::Defines CompositeDefines(bool a_interior)
 	{
-		Util::AsyncShaderSet::Defines defines;
+		Util::ShaderWarmup::Defines defines;
 		if (a_interior)
 			defines.push_back({ "INTERIOR", nullptr });
 
@@ -903,27 +903,31 @@ namespace
 	}
 }
 
+void Deferred::PrepareComposites()
+{
+	if (!globals::shaderCache->IsEnabled())
+		return;
+	compositesRequested = true;
+	compositeWarmup.Queue(kCompositePath, CompositeDefines(false), "cs_5_0", true);
+	compositeWarmup.Queue(kCompositePath, CompositeDefines(true), "cs_5_0", true);
+}
+
 ID3D11ComputeShader* Deferred::GetComputeMainComposite(bool a_interior)
 {
-	auto& current = a_interior ? mainCompositeInteriorCS : mainCompositeCS;
-	if (current)
-		return current.get();
-
-	// The render thread owns the pointers. Discard stale work on a settings
-	// change, and preserve the synchronous path for an immediate cell switch.
-	compositeWarmup.Publish();
-	if (current) {
-		logger::debug("Using precompiled {} deferred composite", a_interior ? "interior" : "exterior");
-		return current.get();
+	auto& current = composites[a_interior ? 1 : 0];
+	if (!current) {
+		if (!compositesRequested)
+			PrepareComposites();
+		const auto start = std::chrono::steady_clock::now();
+		current.emplace().attach(static_cast<ID3D11ComputeShader*>(compositeWarmup.Require(kCompositePath, CompositeDefines(a_interior), "cs_5_0")));
+		const auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+		const auto* name = a_interior ? "interior" : "exterior";
+		if (*current)
+			logger::info("Acquired {} deferred composite in {:.2f} ms", name, elapsed);
+		else
+			logger::error("Failed to acquire {} deferred composite. Reload shaders to retry.", name);
 	}
-	if (compositeWarmup.Pending())
-		compositeWarmup.Cancel();
-
-	current.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(kCompositePath, CompositeDefines(a_interior), "cs_5_0")));
-	auto& other = a_interior ? mainCompositeCS : mainCompositeInteriorCS;
-	if (current && !other)
-		compositeWarmup.Add(other, kCompositePath, CompositeDefines(!a_interior));
-	return current.get();
+	return current->get();
 }
 
 void Deferred::Hooks::Main_RenderShadowMaps::thunk()

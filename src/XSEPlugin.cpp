@@ -115,6 +115,10 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 				// Now validate disk cache after features have had a chance to modify their state
 				shaderCache->ValidateDiskCache();
 
+				// The full feature set and cache keys are known before D3D creation.
+				// Start both world composites while Skyrim loads its data.
+				globals::deferred->PrepareComposites();
+
 				if (shaderCache->UseFileWatcher())
 					shaderCache->StartFileWatcher();
 			}

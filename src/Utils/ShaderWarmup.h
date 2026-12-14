@@ -1,0 +1,34 @@
+#pragma once
+
+#include <memory>
+#include <vector>
+
+#include "AsyncShaderSet.h"
+
+namespace Util
+{
+	/**
+	 * @brief Prepares the exact permutations required by a render pass.
+	 * The owner calls Queue, Require and Clear on the render thread. Workers
+	 * only own individual requests, never the renderer or its shader slots.
+	 */
+	class ShaderWarmup
+	{
+	public:
+		using Defines = AsyncShaderSet::Defines;
+
+		/** Define names and values must be string literals. */
+		void Queue(const wchar_t* a_path, Defines a_defines, const char* a_profile, bool a_critical = false);
+
+		/** Returns one owned reference, matching CompileShader. An immediate
+		 * draw can start queued work itself, or join an already running compile. */
+		ID3D11DeviceChild* Require(const wchar_t* a_path, const Defines& a_defines, const char* a_profile);
+
+		void Clear() { requests.clear(); }
+
+	private:
+		struct Request;
+		std::vector<std::shared_ptr<Request>> requests;
+		Request* Find(const wchar_t* a_path, const Defines& a_defines, const char* a_profile) const;
+	};
+}

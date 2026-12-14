@@ -263,11 +263,12 @@ namespace Util
 		}
 	}
 
-	ID3D11DeviceChild* CompileShader(const wchar_t* FilePath, const std::vector<std::pair<const char*, const char*>>& Defines, const char* ProgramType, const char* Program, ID3DBlob** OutBlob)
+	// When the caller passes no device, return only bytecode. The macro,
+	// failure and persistent cache keys must match ordinary draws exactly.
+	static ID3D11DeviceChild* CompileShaderImpl(ID3D11Device* device, const wchar_t* FilePath, const std::vector<std::pair<const char*, const char*>>& Defines, const char* ProgramType, const char* Program, ID3DBlob** OutBlob)
 	{
 		if (OutBlob)
 			*OutBlob = nullptr;
-		auto device = globals::d3d::device;
 
 		CustomInclude include;
 
@@ -360,6 +361,10 @@ namespace Util
 			storeKey = GetStoreKey(FilePath, macros.data(), &include, Program, ProgramType, flags);
 
 		if (const auto cachedBlob = storeKey ? SIE::SShaderCache::ReadContentStore(*storeKey) : nullptr) {
+			if (!device) {
+				cachedBlob.copy_to(OutBlob);
+				return nullptr;
+			}
 			ID3D11DeviceChild* shader = nullptr;
 			if (SUCCEEDED(CreateShaderObject(device, ProgramType, cachedBlob.get(), &shader))) {
 				Util::SetResourceName(shader, "%s:%s", str.c_str(), Program);
@@ -393,11 +398,39 @@ namespace Util
 		if (storeKey)
 			SIE::SShaderCache::WriteContentStore(*storeKey, shaderBlob.get());
 
+		if (!device) {
+			shaderBlob.copy_to(OutBlob);
+			return nullptr;
+		}
 		ID3D11DeviceChild* shader = nullptr;
 		DX::ThrowIfFailed(CreateShaderObject(device, ProgramType, shaderBlob.get(), &shader));
 		Util::SetResourceName(shader, "%s:%s", str.c_str(), Program);
 		if (OutBlob && shader)
 			shaderBlob.copy_to(OutBlob);
+		return shader;
+	}
+
+	ID3D11DeviceChild* CompileShader(const wchar_t* FilePath, const std::vector<std::pair<const char*, const char*>>& Defines, const char* ProgramType, const char* Program, ID3DBlob** OutBlob)
+	{
+		if (OutBlob)
+			*OutBlob = nullptr;
+		auto* device = globals::d3d::device;
+		return device ? CompileShaderImpl(device, FilePath, Defines, ProgramType, Program, OutBlob) : nullptr;
+	}
+
+	winrt::com_ptr<ID3DBlob> PrecompileShader(const wchar_t* path, const std::vector<std::pair<const char*, const char*>>& defines, const char* profile)
+	{
+		winrt::com_ptr<ID3DBlob> bytecode;
+		CompileShaderImpl(nullptr, path, defines, profile, "main", bytecode.put());
+		return bytecode;
+	}
+
+	ID3D11DeviceChild* CreatePreparedShader(const wchar_t* path, const char* profile, ID3DBlob* bytecode)
+	{
+		ID3D11DeviceChild* shader = nullptr;
+		if (!bytecode || !globals::d3d::device || FAILED(CreateShaderObject(globals::d3d::device, profile, bytecode, &shader)))
+			return nullptr;
+		Util::SetResourceName(shader, "%s:main", Util::WStringToString(path).c_str());
 		return shader;
 	}
 

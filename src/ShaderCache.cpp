@@ -2892,6 +2892,19 @@ namespace SIE
 		isDump = value;
 	}
 
+	void ShaderCache::EnqueueShaderWork(std::function<void()> work, bool critical)
+	{
+		standalonePending.fetch_add(1, std::memory_order_relaxed);
+		compilationSet.EnqueueAux(
+			[this, work = std::move(work)]() {
+				const SKSE::stl::scope_exit done([this]() noexcept {
+					standalonePending.fetch_sub(1, std::memory_order_relaxed);
+				});
+				work();
+			},
+			critical);
+	}
+
 	void ShaderCache::EnqueueStandaloneShaderCompile(
 		std::wstring sourcePath,
 		std::string entryPoint,
@@ -2901,12 +2914,17 @@ namespace SIE
 	{
 		static constexpr std::array kProfiles{ "vs_5_0", "ps_5_0", "cs_5_0" };
 		static_assert(static_cast<size_t>(StandaloneShaderClass::Compute) + 1 == kProfiles.size());
-		standalonePending.fetch_add(1, std::memory_order_relaxed);
-		compilationSet.EnqueueAux(
-			[this, path = std::move(sourcePath), entry = std::move(entryPoint), macroDefines = std::move(defines),
+		EnqueueShaderWork(
+			[path = std::move(sourcePath), entry = std::move(entryPoint), macroDefines = std::move(defines),
 				profile = kProfiles[static_cast<size_t>(shaderClass)], readyCb = std::move(onReady)]() {
-				readyCb(globals::d3d::device && globals::state ? Util::CompileShader(path.c_str(), macroDefines, profile, entry.c_str()) : nullptr);
-				standalonePending.fetch_sub(1, std::memory_order_relaxed);
+				ID3D11DeviceChild* shader = nullptr;
+				try {
+					if (globals::d3d::device && globals::state)
+						shader = Util::CompileShader(path.c_str(), macroDefines, profile, entry.c_str());
+				} catch (...) {
+					logger::error("Could not create standalone shader {}:{}", Util::WStringToString(path), entry);
+				}
+				readyCb(shader);
 			});
 	}
 
@@ -3842,7 +3860,7 @@ namespace SIE
 		std::unique_lock lock(compilationMutex);
 		if (!conditionVariable.wait(
 				lock, stoken,
-				[this, &shaderCache]() { return (!availableTasks.empty() || !demandedTasks.empty() || !pendingAuxTasks.empty()) &&
+				[this, &shaderCache]() { return (!availableTasks.empty() || !demandedTasks.empty() || !criticalAuxTasks.empty() || !pendingAuxTasks.empty()) &&
 			                                    // Count matrix and auxiliary tasks; ReleaseDispatchSlot()
 			                                    // decrements under this mutex before notifying the waiter.
 			                                    static_cast<int32_t>(dispatchedTasksInFlight.load(std::memory_order_relaxed)) <
@@ -3858,8 +3876,15 @@ namespace SIE
 			lastCalculation = lastReset;
 		}
 
-		// Matrix tasks are checked before aux so queued shader work always wins
-		// admission over standalone compute-shader work when both are ready.
+		// A cold composite takes much longer than other standalone shaders.
+		// Overlap it with matrix precompilation, without jumping a live draw.
+		if (demandedTasks.empty() && !criticalAuxTasks.empty()) {
+			auto work = std::move(criticalAuxTasks.front());
+			criticalAuxTasks.pop_front();
+			dispatchedTasksInFlight.fetch_add(1, std::memory_order_relaxed);
+			return std::variant<ShaderCompilationTask, std::function<void()>>(std::in_place_index<1>, std::move(work));
+		}
+
 		if (!availableTasks.empty() || !demandedTasks.empty()) {
 			// Startup policy: keep dispatching the hardest queued work first.
 			// This preserves the existing priority score while preventing light tasks
@@ -3899,11 +3924,11 @@ namespace SIE
 		conditionVariable.notify_one();
 	}
 
-	void CompilationSet::EnqueueAux(std::function<void()> work)
+	void CompilationSet::EnqueueAux(std::function<void()> work, bool critical)
 	{
 		{
 			std::scoped_lock lock(compilationMutex);
-			pendingAuxTasks.push_back(std::move(work));
+			(critical ? criticalAuxTasks : pendingAuxTasks).push_back(std::move(work));
 		}
 		conditionVariable.notify_one();
 	}

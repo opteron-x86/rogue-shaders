@@ -5,7 +5,7 @@
 #include "Buffer.h"
 #include "GIBackend.h"
 #include "RE/B/BSShadowDirectionalLight.h"
-#include "Utils/AsyncShaderSet.h"
+#include "Utils/ShaderWarmup.h"
 #include "Utils/VersionedRelocation.h"
 
 #define ALBEDO RE::RENDER_TARGETS::kINDIRECT
@@ -36,6 +36,7 @@ public:
 
 	/** @brief Creates render targets, samplers, and the directional shadow structured buffer. */
 	void SetupResources();
+	void PrepareComposites();
 
 	/** @brief Runs feature reflection prepasses with render targets unbound. */
 	void ReflectionsPrepasses();
@@ -104,11 +105,12 @@ public:
 	ID3D11SamplerState* pointSampler = nullptr;
 
 private:
-	~Deferred() { compositeWarmup.Cancel(); }
+	~Deferred() = default;
 
-	winrt::com_ptr<ID3D11ComputeShader> mainCompositeCS;
-	winrt::com_ptr<ID3D11ComputeShader> mainCompositeInteriorCS;
-	Util::AsyncShaderSet compositeWarmup;
+	// Empty until first use. A failed acquisition stays null until a reload.
+	std::array<std::optional<winrt::com_ptr<ID3D11ComputeShader>>, 2> composites;
+	Util::ShaderWarmup compositeWarmup;
+	bool compositesRequested = false;
 
 	winrt::com_ptr<ID3D11ShaderResourceView> directionalShadowMap;
 	uint32_t directionalShadowMapFrame = UINT32_MAX;

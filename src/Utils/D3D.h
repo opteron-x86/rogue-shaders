@@ -131,6 +131,12 @@ namespace Util
 	 */
 	ID3D11DeviceChild* CompileShader(const wchar_t* FilePath, const std::vector<std::pair<const char*, const char*>>& Defines, const char* ProgramType, const char* Program = "main", ID3DBlob** OutBlob = nullptr);
 
+	/** @brief Prepare bytecode for a mandatory shader before a D3D device exists. */
+	winrt::com_ptr<ID3DBlob> PrecompileShader(const wchar_t* path, const std::vector<std::pair<const char*, const char*>>& defines, const char* profile);
+
+	/** @brief Create a shader from a successful PrecompileShader call. Returns null on device rejection. */
+	ID3D11DeviceChild* CreatePreparedShader(const wchar_t* path, const char* profile, ID3DBlob* bytecode);
+
 	/**
 	 * @brief Allow previously failed CompileShader requests to compile again.
 	 */

@@ -281,7 +281,7 @@ namespace SIE
 		 *  standalone compute-shader compiles from PostProcessFeature::CompileComputeShadersAsync)
 		 *  to share the same dispatchedTasksInFlight budget as the main permutation matrix,
 		 *  instead of being submitted to compilationPool independently of it. Wakes TryTakeNext(). */
-		void EnqueueAux(std::function<void()> work);
+		void EnqueueAux(std::function<void()> work, bool critical = false);
 		/** @brief Resets all task queues and counters for a fresh compilation pass. */
 		void Clear();
 		/** @brief Drops queued and finished tasks of one shader type, keeping every other type's work and counters. */
@@ -356,6 +356,7 @@ namespace SIE
 		std::set<ShaderCompilationTask, TaskPriorityLess> tasksInProgress;
 		std::set<ShaderCompilationTask, TaskPriorityLess> processedTasks;  // completed or failed
 		std::deque<std::function<void()>> pendingAuxTasks;                 // see EnqueueAux/TryTakeNext
+		std::deque<std::function<void()>> criticalAuxTasks;
 		std::condition_variable_any conditionVariable;
 	};
 
@@ -559,6 +560,10 @@ namespace SIE
 		bool HasPixelShaders(RE::BSShader::Type type, std::span<const uint32_t> descriptors);
 		RE::BSGraphics::ComputeShader* GetComputeShader(const RE::BSShader& shader,
 			uint32_t descriptor);
+
+		/// Queue on the bounded shader pool. Reserve critical admission for the
+		/// mandatory composites needed by the first world frame.
+		void EnqueueShaderWork(std::function<void()> work, bool critical = false);
 
 		/// Callback fired once a standalone compute shader finishes compiling or
 		/// loads from disk. Runs on a compilation-pool worker thread; the pointer

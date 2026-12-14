@@ -17,6 +17,11 @@ namespace Util
 	class AsyncShaderSet
 	{
 	public:
+		AsyncShaderSet() = default;
+		AsyncShaderSet(const AsyncShaderSet&) = delete;
+		AsyncShaderSet& operator=(const AsyncShaderSet&) = delete;
+		~AsyncShaderSet() { Cancel(); }
+
 		using Defines = std::vector<std::pair<const char*, const char*>>;
 
 		/**

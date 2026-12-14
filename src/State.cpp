@@ -456,6 +456,8 @@ void State::Reset()
 
 void State::Setup()
 {
+	// Overlap the two slowest standalone compiles with feature setup.
+	globals::deferred->PrepareComposites();
 	globals::features::truePBR.SetupResources();
 	SetupResources();
 	globals::hiZPyramid->SetupResources();
