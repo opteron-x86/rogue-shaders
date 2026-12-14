@@ -1,4 +1,5 @@
 #include "GpuDistantGrassManager.h"
+#include "ShaderPrograms.h"
 
 #include <DirectXTex.h>
 
@@ -792,7 +793,7 @@ ID3D11ComputeShader* GpuDistantGrassManager::GetGenerateCS()
 {
 	if (!generateCS_) {
 		generateCS_ = static_cast<ID3D11ComputeShader*>(
-			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\GenerateDistantGrass.cs.hlsl", {}, "cs_5_0"));
+			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\GenerateDistantGrass.cs.hlsl", {}, "cs_5_0"));
 		if (!generateCS_) {
 			logger::error("[StreamLOD] M7 Failed to compile GenerateDistantGrass.cs.hlsl (procedural)");
 		}
@@ -805,7 +806,7 @@ ID3D11ComputeShader* GpuDistantGrassManager::GetCullCachedCS()
 	if (!cullCachedCS_) {
 		const std::vector<std::pair<const char*, const char*>> defines{ { "CULL_CACHED_BLADES", "1" } };
 		cullCachedCS_ = static_cast<ID3D11ComputeShader*>(
-			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\GenerateDistantGrass.cs.hlsl", defines, "cs_5_0"));
+			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\GenerateDistantGrass.cs.hlsl", defines, "cs_5_0"));
 		if (!cullCachedCS_) {
 			logger::error("[StreamLOD] M7 Failed to compile GenerateDistantGrass.cs.hlsl (CULL_CACHED_BLADES)");
 		}
@@ -819,7 +820,7 @@ ID3D11VertexShader* GpuDistantGrassManager::GetGrassVS()
 		std::vector<std::pair<const char*, const char*>> defines;
 		host::AppendHostShaderDefines(defines, false, false);
 		grassVS_ = static_cast<ID3D11VertexShader*>(
-			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\DistantGrass.hlsl", defines, "vs_5_0"));
+			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\DistantGrass.hlsl", defines, "vs_5_0"));
 		if (!grassVS_) {
 			logger::error("[StreamLOD] M7 Failed to compile DistantGrass.hlsl (vs_5_0)");
 		}
@@ -838,7 +839,7 @@ ID3D11PixelShader* GpuDistantGrassManager::GetGrassPS(bool deferredPass, bool re
 		std::vector<std::pair<const char*, const char*>> defines;
 		host::AppendHostShaderDefines(defines, deferredPass, reverseZ);
 		slot = static_cast<ID3D11PixelShader*>(
-			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\DistantGrass.hlsl", defines, "ps_5_0"));
+			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\DistantGrass.hlsl", defines, "ps_5_0"));
 		if (!slot) {
 			logger::error(
 				"[StreamLOD] M7 Failed to compile DistantGrass.hlsl (ps_5_0, deferred={}, reverseZ={})",
@@ -854,7 +855,7 @@ ID3D11VertexShader* GpuDistantGrassManager::GetBakeVS()
 	if (!bakeVS_) {
 		const std::vector<std::pair<const char*, const char*>> defines{ { "VSHADER", "1" } };
 		bakeVS_ = static_cast<ID3D11VertexShader*>(
-			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\BakeGrassCard.hlsl", defines, "vs_5_0"));
+			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\BakeGrassCard.hlsl", defines, "vs_5_0"));
 		if (!bakeVS_) {
 			logger::error("[StreamLOD] M7 Failed to compile BakeGrassCard.hlsl (vs_5_0)");
 		}
@@ -867,7 +868,7 @@ ID3D11PixelShader* GpuDistantGrassManager::GetBakePS()
 	if (!bakePS_) {
 		const std::vector<std::pair<const char*, const char*>> defines{ { "PSHADER", "1" } };
 		bakePS_ = static_cast<ID3D11PixelShader*>(
-			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\BakeGrassCard.hlsl", defines, "ps_5_0"));
+			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\BakeGrassCard.hlsl", defines, "ps_5_0"));
 		if (!bakePS_) {
 			logger::error("[StreamLOD] M7 Failed to compile BakeGrassCard.hlsl (ps_5_0)");
 		}
@@ -880,7 +881,7 @@ ID3D11ComputeShader* GpuDistantGrassManager::GetBakeMipCS()
 	if (!bakeMipCS_) {
 		const std::vector<std::pair<const char*, const char*>> defines{ { "CSHADER", "1" } };
 		bakeMipCS_ = static_cast<ID3D11ComputeShader*>(
-			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\BakeGrassCard.hlsl", defines, "cs_5_0"));
+			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\BakeGrassCard.hlsl", defines, "cs_5_0"));
 		if (!bakeMipCS_) {
 			logger::error("[StreamLOD] M7 Failed to compile BakeGrassCard.hlsl (cs_5_0)");
 		}

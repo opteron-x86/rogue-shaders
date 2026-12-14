@@ -521,6 +521,8 @@ private:
 		       settings.TreeFarLodMode == static_cast<uint32_t>(TreeLodVisualMode::HybridMeshPlusSurfels);
 	}
 
+	std::array<bool, 13> preparedPasses_{};
+	void PrepareShaders();
 	void ApplyAutotestSettings(const json& mergedJson);
 	void TickAutotest();
 	void FinishAutotest(const std::string& status, const std::string& error);

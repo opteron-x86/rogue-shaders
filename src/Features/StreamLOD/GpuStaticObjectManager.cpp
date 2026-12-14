@@ -2,6 +2,7 @@
 #	include "FrameTrace.h"
 #endif
 #include "GpuStaticObjectManager.h"
+#include "ShaderPrograms.h"
 
 #include <DirectXTex.h>
 
@@ -1395,7 +1396,7 @@ namespace streamlod::adapter
 				defines.push_back({ "STREAMLOD_REVERSE_Z", "1" });
 			}
 			slot = static_cast<ID3D11ComputeShader*>(
-				Util::CompileShader(L"Data\\Shaders\\StreamLOD\\CullStatics.cs.hlsl", defines, "cs_5_0"));
+				streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\CullStatics.cs.hlsl", defines, "cs_5_0"));
 			if (!slot) {
 				logger::error("[StreamLOD] Failed to compile CullStatics.cs.hlsl (reverseZ={})", reverseZ);
 			}
@@ -1407,7 +1408,7 @@ namespace streamlod::adapter
 	{
 		if (!finalizeCS_) {
 			finalizeCS_ = static_cast<ID3D11ComputeShader*>(
-				Util::CompileShader(L"Data\\Shaders\\StreamLOD\\FinalizeMesh3DArgs.cs.hlsl", {}, "cs_5_0"));
+				streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\FinalizeMesh3DArgs.cs.hlsl", {}, "cs_5_0"));
 			if (!finalizeCS_) {
 				logger::error("[StreamLOD] Failed to compile FinalizeMesh3DArgs.cs.hlsl for M3 statics");
 			}
@@ -1460,7 +1461,7 @@ namespace streamlod::adapter
 		}
 		if (!*slotPtr) {
 			*slotPtr = static_cast<ID3D11VertexShader*>(
-				Util::CompileShader(L"Data\\Shaders\\StreamLOD\\StaticObject3D.hlsl", defines, "vs_5_0"));
+				streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\StaticObject3D.hlsl", defines, "vs_5_0"));
 			if (!*slotPtr) {
 				logger::error("[StreamLOD] Failed to compile StaticObject3D.hlsl ({} vs_5_0)", label);
 			}
@@ -1481,7 +1482,7 @@ namespace streamlod::adapter
 			defines.push_back({ "STATIC_NO_DISCARD", "1" });
 			defines.push_back({ "BATCHED_ARRAY", "1" });
 			slot = static_cast<ID3D11PixelShader*>(
-				Util::CompileShader(L"Data\\Shaders\\StreamLOD\\StaticObject3D.hlsl", defines, "ps_5_0"));
+				streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\StaticObject3D.hlsl", defines, "ps_5_0"));
 			if (!slot) {
 				logger::error("[StreamLOD] Failed to compile StaticObject3D.hlsl (batched ps_5_0, deferred={}, reverseZ={})",
 					deferredPass, reverseZ);
@@ -1504,7 +1505,7 @@ namespace streamlod::adapter
 				defines.push_back({ "STATIC_NO_DISCARD", "1" });
 			}
 			slot = static_cast<ID3D11PixelShader*>(
-				Util::CompileShader(L"Data\\Shaders\\StreamLOD\\StaticObject3D.hlsl", defines, "ps_5_0"));
+				streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\StaticObject3D.hlsl", defines, "ps_5_0"));
 			if (!slot) {
 				logger::error("[StreamLOD] Failed to compile StaticObject3D.hlsl (ps_5_0, deferred={}, reverseZ={}, opaque={})",
 					deferredPass, reverseZ, opaqueNoDiscard);
@@ -1526,7 +1527,7 @@ namespace streamlod::adapter
 				defines.push_back({ "STREAMLOD_REVERSE_Z", "1" });
 			}
 			staticPSDepth_ = static_cast<ID3D11PixelShader*>(
-				Util::CompileShader(L"Data\\Shaders\\StreamLOD\\StaticObject3D.hlsl", defines, "ps_5_0"));
+				streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\StaticObject3D.hlsl", defines, "ps_5_0"));
 			if (!staticPSDepth_) {
 				logger::error("[StreamLOD] Failed to compile StaticObject3D.hlsl (DEPTH_ONLY ps_5_0, reverseZ={})", reverseZ);
 			}

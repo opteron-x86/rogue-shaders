@@ -1,4 +1,5 @@
 #include "GpuDistantLightManager.h"
+#include "ShaderPrograms.h"
 
 #include <algorithm>
 #include <bit>
@@ -126,7 +127,7 @@ ID3D11VertexShader* GpuDistantLightManager::GetLightVS(bool reverseZ)
 		std::vector<std::pair<const char*, const char*>> defines{ { "VSHADER", "" } };
 		host::AppendHostShaderDefines(defines, false, reverseZ);
 		lightVS_ = static_cast<ID3D11VertexShader*>(
-			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\DistantLights.hlsl", defines, "vs_5_0"));
+			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\DistantLights.hlsl", defines, "vs_5_0"));
 	}
 	return lightVS_;
 }
@@ -141,7 +142,7 @@ ID3D11PixelShader* GpuDistantLightManager::GetLightPS(bool reverseZ)
 		std::vector<std::pair<const char*, const char*>> defines{ { "PSHADER", "" } };
 		host::AppendHostShaderDefines(defines, false, reverseZ);
 		lightPS_ = static_cast<ID3D11PixelShader*>(
-			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\DistantLights.hlsl", defines, "ps_5_0"));
+			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\DistantLights.hlsl", defines, "ps_5_0"));
 	}
 	return lightPS_;
 }

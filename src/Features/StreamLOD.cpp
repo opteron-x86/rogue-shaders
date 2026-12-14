@@ -1,4 +1,6 @@
 #include "StreamLOD.h"
+#include "FrameTrace.h"
+#include "StreamLOD/ShaderPrograms.h"
 
 #include "Features/RemoteControl/DevFlags.h"
 #include "Menu.h"
@@ -2830,6 +2832,123 @@ float StreamLOD::GetLastFrameGpuTimeMs() const
 	return totalMs;
 }
 
+void StreamLOD::PrepareShaders()
+{
+	if (!settings.Enabled || !globals::d3d::device || globals::game::quitGame)
+		return;
+
+	// New passes can be enabled from the live menu, presets or remote tools.
+	// Avoid any allocations or queue lookups in unchanged frames.
+	const std::array<bool, 13> requested{
+		settings.EnableTerrainLOD, settings.EnableTerrainRvt, settings.EnableStaticObjectLOD,
+		settings.EnableTreeImpostors, IsSurfelModeActive(), settings.EnableTree3DMeshes,
+		settings.EnableTestScene, settings.EnableDistantLights, settings.EnableDistantVfx,
+		settings.EnableDistantGrassLOD, settings.EnableReflectionsPass,
+		settings.RenderTree3DInReflections, settings.RenderStaticsInReflections
+	};
+	if (requested == preparedPasses_)
+		return;
+	preparedPasses_ = requested;
+
+	// Request the variants before world discovery and streaming. The same
+	// key includes the ordered host defines, depth mode and shader stage.
+	using Defines = Util::ShaderWarmup::Defines;
+	auto& programs = streamlod::host::ShaderPrograms();
+	const bool reverseZ = streamlod::host::IsReverseZActive();
+	const bool reflections = settings.EnableReflectionsPass;
+	const auto host = [reverseZ](bool deferred, Defines defines = {}) {
+		streamlod::host::AppendHostShaderDefines(defines, deferred, reverseZ);
+		return defines;
+	};
+	Defines depth{ { "DEPTH_ONLY", "1" } };
+	Defines cull;
+	if (reverseZ) {
+		depth.emplace_back("STREAMLOD_REVERSE_Z", "1");
+		cull.emplace_back("STREAMLOD_REVERSE_Z", "1");
+	}
+	const auto surface = [&](const wchar_t* path, bool forward) {
+		programs.Queue(path, host(true), "ps_5_0");
+		if (forward && reflections)
+			programs.Queue(path, host(false), "ps_5_0");
+		programs.Queue(path, depth, "ps_5_0");
+		programs.Queue(path, {}, "vs_5_0");
+	};
+
+	if (settings.EnableTerrainLOD) {
+		surface(L"Data\\Shaders\\StreamLOD\\TerrainClipmap.hlsl", true);
+		if (settings.EnableTerrainRvt) {
+			programs.Queue(L"Data\\Shaders\\StreamLOD\\TerrainRvtBake.hlsl", {}, "vs_5_0");
+			programs.Queue(L"Data\\Shaders\\StreamLOD\\TerrainRvtBake.hlsl", {}, "ps_5_0");
+		}
+	}
+	if (settings.EnableStaticObjectLOD) {
+		constexpr auto path = L"Data\\Shaders\\StreamLOD\\StaticObject3D.hlsl";
+		for (bool deferred : { true, false }) {
+			if (!deferred && !(reflections && settings.RenderStaticsInReflections))
+				continue;
+			Defines vs;
+			if (deferred)
+				vs.emplace_back("DEFERRED", "1");
+			auto ps = host(deferred);
+			programs.Queue(path, vs, "vs_5_0");
+			programs.Queue(path, ps, "ps_5_0");
+			ps.emplace_back("STATIC_NO_DISCARD", "1");
+			programs.Queue(path, ps, "ps_5_0");
+			ps.emplace_back("BATCHED_ARRAY", "1");
+			vs.emplace_back("BATCHED_ARRAY", "1");
+			vs.emplace_back("STATIC_NO_DISCARD", "1");
+			programs.Queue(path, ps, "ps_5_0");
+			programs.Queue(path, vs, "vs_5_0");
+		}
+		for (const char* macro : { "DEPTH_ONLY", "DEPTH_NULL_VS", "DEPTH_COMPACTED_VS" })
+			programs.Queue(path, { { macro, "1" } }, "vs_5_0");
+		programs.Queue(path, depth, "ps_5_0");
+		programs.Queue(L"Data\\Shaders\\StreamLOD\\CullStatics.cs.hlsl", cull, "cs_5_0");
+	}
+	if (settings.EnableTreeImpostors) {
+		surface(L"Data\\Shaders\\StreamLOD\\TreeImpostor.hlsl", true);
+		if (IsSurfelModeActive())
+			surface(L"Data\\Shaders\\StreamLOD\\GaussianSurfel.hlsl", true);
+		programs.Queue(L"Data\\Shaders\\StreamLOD\\BakeImpostor.hlsl", {}, "vs_5_0");
+		programs.Queue(L"Data\\Shaders\\StreamLOD\\BakeImpostor.hlsl", {}, "ps_5_0");
+	}
+	if (settings.EnableTree3DMeshes) {
+		constexpr auto path = L"Data\\Shaders\\StreamLOD\\Tree3D.hlsl";
+		surface(path, settings.RenderTree3DInReflections);
+		Defines compact{ { "DEPTH_COMPACTED", "1" }, { "DEPTH_ONLY", "1" } };
+		programs.Queue(path, compact, "vs_5_0");
+		programs.Queue(path, compact, "ps_5_0");
+		compact.back().first = "DEPTH_NULL_VS";
+		programs.Queue(path, compact, "vs_5_0");
+	}
+	if (settings.EnableTreeImpostors || settings.EnableTree3DMeshes || settings.EnableTestScene)
+		programs.Queue(L"Data\\Shaders\\StreamLOD\\CullInstances.cs.hlsl", cull, "cs_5_0");
+	if (settings.EnableTree3DMeshes || settings.EnableStaticObjectLOD) {
+		programs.Queue(L"Data\\Shaders\\StreamLOD\\FinalizeMesh3DArgs.cs.hlsl", {}, "cs_5_0");
+		programs.Queue(L"Data\\Shaders\\StreamLOD\\CompactMeshTasks.cs.hlsl", {}, "cs_5_0");
+		programs.Queue(L"Data\\Shaders\\StreamLOD\\CompactMeshChunks.cs.hlsl", {}, "cs_5_0");
+	}
+	const auto billboard = [&](const wchar_t* path) {
+		programs.Queue(path, host(false, { { "VSHADER", "" } }), "vs_5_0");
+		programs.Queue(path, host(false, { { "PSHADER", "" } }), "ps_5_0");
+	};
+	if (settings.EnableDistantLights)
+		billboard(L"Data\\Shaders\\StreamLOD\\DistantLights.hlsl");
+	if (settings.EnableDistantVfx)
+		billboard(L"Data\\Shaders\\StreamLOD\\DistantVfx.hlsl");
+	if (settings.EnableDistantGrassLOD) {
+		Defines vs;
+		streamlod::host::AppendHostShaderDefines(vs, false, false);
+		programs.Queue(L"Data\\Shaders\\StreamLOD\\DistantGrass.hlsl", vs, "vs_5_0");
+		programs.Queue(L"Data\\Shaders\\StreamLOD\\DistantGrass.hlsl", host(true), "ps_5_0");
+		programs.Queue(L"Data\\Shaders\\StreamLOD\\GenerateDistantGrass.cs.hlsl", {}, "cs_5_0");
+		programs.Queue(L"Data\\Shaders\\StreamLOD\\GenerateDistantGrass.cs.hlsl", { { "CULL_CACHED_BLADES", "1" } }, "cs_5_0");
+		programs.Queue(L"Data\\Shaders\\StreamLOD\\BakeGrassCard.hlsl", { { "VSHADER", "1" } }, "vs_5_0");
+		programs.Queue(L"Data\\Shaders\\StreamLOD\\BakeGrassCard.hlsl", { { "PSHADER", "1" } }, "ps_5_0");
+		programs.Queue(L"Data\\Shaders\\StreamLOD\\BakeGrassCard.hlsl", { { "CSHADER", "1" } }, "cs_5_0");
+	}
+}
+
 void StreamLOD::SetupResources()
 {
 	auto* device = globals::d3d::device;
@@ -2842,6 +2961,7 @@ void StreamLOD::SetupResources()
 		ApplyQualityPreset(streamlod::QualityPreset::Auto);
 	}
 
+	PrepareShaders();
 	renderParamsCB_ = std::make_unique<ConstantBuffer>(
 		ConstantBufferDesc<RenderParamsCB>(),
 		"StreamLOD::RenderParamsCB");
@@ -2907,6 +3027,9 @@ void StreamLOD::Reset()
 	}
 	lastLinearLightingState_ = curLinearLighting ? 1 : 0;
 #endif
+
+	if (resourcesReady_)
+		PrepareShaders();
 
 	// HiZPyramid resizes automatically on resolution change.
 	prepassCullValid_ = false;
@@ -2985,6 +3108,10 @@ void StreamLOD::ClearShaderCache()
 	releasePtr(surfelPSDeferred_);
 	releasePtr(surfelPSForward_);
 	releasePtr(surfelPSDepth_);
+	streamlod::host::ShaderPrograms().Clear();
+	preparedPasses_ = {};
+	if (resourcesReady_)
+		PrepareShaders();
 }
 
 void StreamLOD::PostPostLoad()
@@ -4586,7 +4713,7 @@ ID3D11VertexShader* StreamLOD::GetTestVS()
 {
 	if (!testVS_) {
 		testVS_ = static_cast<ID3D11VertexShader*>(
-			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\StreamLODTest.hlsl", {}, "vs_5_0"));
+			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\StreamLODTest.hlsl", {}, "vs_5_0"));
 	}
 	return testVS_;
 }
@@ -4602,7 +4729,7 @@ ID3D11PixelShader* StreamLOD::GetTestPS(bool deferredPass, bool reverseZ)
 		std::vector<std::pair<const char*, const char*>> defines;
 		streamlod::host::AppendHostShaderDefines(defines, deferredPass, reverseZ);
 		slot = static_cast<ID3D11PixelShader*>(
-			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\StreamLODTest.hlsl", defines, "ps_5_0"));
+			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\StreamLODTest.hlsl", defines, "ps_5_0"));
 	}
 	return slot;
 }
@@ -4611,7 +4738,7 @@ ID3D11VertexShader* StreamLOD::GetTreeImpostorVS()
 {
 	if (!treeVS_) {
 		treeVS_ = static_cast<ID3D11VertexShader*>(
-			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\TreeImpostor.hlsl", {}, "vs_5_0"));
+			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\TreeImpostor.hlsl", {}, "vs_5_0"));
 	}
 	return treeVS_;
 }
@@ -4627,7 +4754,7 @@ ID3D11PixelShader* StreamLOD::GetTreeImpostorPS(bool deferredPass, bool reverseZ
 		std::vector<std::pair<const char*, const char*>> defines;
 		streamlod::host::AppendHostShaderDefines(defines, deferredPass, reverseZ);
 		slot = static_cast<ID3D11PixelShader*>(
-			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\TreeImpostor.hlsl", defines, "ps_5_0"));
+			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\TreeImpostor.hlsl", defines, "ps_5_0"));
 	}
 	return slot;
 }
@@ -4645,7 +4772,7 @@ ID3D11PixelShader* StreamLOD::GetTreeImpostorDepthPS(bool reverseZ)
 			defines.push_back({ "STREAMLOD_REVERSE_Z", "1" });
 		}
 		treePSDepth_ = static_cast<ID3D11PixelShader*>(
-			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\TreeImpostor.hlsl", defines, "ps_5_0"));
+			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\TreeImpostor.hlsl", defines, "ps_5_0"));
 	}
 	return treePSDepth_;
 }
@@ -4654,7 +4781,7 @@ ID3D11VertexShader* StreamLOD::GetTree3DVS()
 {
 	if (!tree3DVS_) {
 		tree3DVS_ = static_cast<ID3D11VertexShader*>(
-			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\Tree3D.hlsl", {}, "vs_5_0"));
+			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\Tree3D.hlsl", {}, "vs_5_0"));
 	}
 	return tree3DVS_;
 }
@@ -4670,7 +4797,7 @@ ID3D11PixelShader* StreamLOD::GetTree3DPS(bool deferredPass, bool reverseZ)
 		std::vector<std::pair<const char*, const char*>> defines;
 		streamlod::host::AppendHostShaderDefines(defines, deferredPass, reverseZ);
 		slot = static_cast<ID3D11PixelShader*>(
-			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\Tree3D.hlsl", defines, "ps_5_0"));
+			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\Tree3D.hlsl", defines, "ps_5_0"));
 	}
 	return slot;
 }
@@ -4688,7 +4815,7 @@ ID3D11PixelShader* StreamLOD::GetTree3DDepthPS(bool reverseZ)
 			defines.push_back({ "STREAMLOD_REVERSE_Z", "1" });
 		}
 		tree3DPSDepth_ = static_cast<ID3D11PixelShader*>(
-			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\Tree3D.hlsl", defines, "ps_5_0"));
+			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\Tree3D.hlsl", defines, "ps_5_0"));
 	}
 	return tree3DPSDepth_;
 }
@@ -4697,7 +4824,7 @@ ID3D11VertexShader* StreamLOD::GetGaussianSurfelVS()
 {
 	if (!surfelVS_) {
 		surfelVS_ = static_cast<ID3D11VertexShader*>(
-			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\GaussianSurfel.hlsl", {}, "vs_5_0"));
+			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\GaussianSurfel.hlsl", {}, "vs_5_0"));
 	}
 	return surfelVS_;
 }
@@ -4713,7 +4840,7 @@ ID3D11PixelShader* StreamLOD::GetGaussianSurfelPS(bool deferredPass, bool revers
 		std::vector<std::pair<const char*, const char*>> defines;
 		streamlod::host::AppendHostShaderDefines(defines, deferredPass, reverseZ);
 		slot = static_cast<ID3D11PixelShader*>(
-			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\GaussianSurfel.hlsl", defines, "ps_5_0"));
+			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\GaussianSurfel.hlsl", defines, "ps_5_0"));
 	}
 	return slot;
 }
@@ -4731,7 +4858,7 @@ ID3D11PixelShader* StreamLOD::GetGaussianSurfelDepthPS(bool reverseZ)
 			defines.push_back({ "STREAMLOD_REVERSE_Z", "1" });
 		}
 		surfelPSDepth_ = static_cast<ID3D11PixelShader*>(
-			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\GaussianSurfel.hlsl", defines, "ps_5_0"));
+			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\GaussianSurfel.hlsl", defines, "ps_5_0"));
 	}
 	return surfelPSDepth_;
 }

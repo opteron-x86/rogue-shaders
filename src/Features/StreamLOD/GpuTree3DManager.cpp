@@ -1,4 +1,5 @@
 #include "GpuTree3DManager.h"
+#include "ShaderPrograms.h"
 
 #include <DirectXTex.h>
 
@@ -369,7 +370,7 @@ namespace streamlod::adapter
 	{
 		if (!finalizeCS_) {
 			finalizeCS_ = static_cast<ID3D11ComputeShader*>(
-				Util::CompileShader(L"Data\\Shaders\\StreamLOD\\FinalizeMesh3DArgs.cs.hlsl", {}, "cs_5_0"));
+				streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\FinalizeMesh3DArgs.cs.hlsl", {}, "cs_5_0"));
 			if (!finalizeCS_) {
 				logger::error("[StreamLOD] Failed to compile FinalizeMesh3DArgs.cs.hlsl");
 			}
@@ -385,7 +386,7 @@ namespace streamlod::adapter
 				{ "DEPTH_NULL_VS", "1" }
 			};
 			compactedDepthNullVS_ = static_cast<ID3D11VertexShader*>(
-				Util::CompileShader(L"Data\\Shaders\\StreamLOD\\Tree3D.hlsl", defines, "vs_5_0"));
+				streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\Tree3D.hlsl", defines, "vs_5_0"));
 			if (!compactedDepthNullVS_) {
 				logger::error("[StreamLOD] Failed to compile Tree3D.hlsl (DEPTH_COMPACTED DEPTH_NULL_VS vs_5_0)");
 			}
@@ -401,7 +402,7 @@ namespace streamlod::adapter
 				{ "DEPTH_ONLY", "1" }
 			};
 			compactedDepthDitherVS_ = static_cast<ID3D11VertexShader*>(
-				Util::CompileShader(L"Data\\Shaders\\StreamLOD\\Tree3D.hlsl", defines, "vs_5_0"));
+				streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\Tree3D.hlsl", defines, "vs_5_0"));
 			if (!compactedDepthDitherVS_) {
 				logger::error("[StreamLOD] Failed to compile Tree3D.hlsl (DEPTH_COMPACTED DEPTH_ONLY vs_5_0)");
 			}
@@ -417,7 +418,7 @@ namespace streamlod::adapter
 				{ "DEPTH_ONLY", "1" }
 			};
 			compactedDepthDitherPS_ = static_cast<ID3D11PixelShader*>(
-				Util::CompileShader(L"Data\\Shaders\\StreamLOD\\Tree3D.hlsl", defines, "ps_5_0"));
+				streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\Tree3D.hlsl", defines, "ps_5_0"));
 			if (!compactedDepthDitherPS_) {
 				logger::error("[StreamLOD] Failed to compile Tree3D.hlsl (DEPTH_COMPACTED DEPTH_ONLY ps_5_0)");
 			}

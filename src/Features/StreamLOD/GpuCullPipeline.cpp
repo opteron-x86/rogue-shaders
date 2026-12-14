@@ -1,4 +1,5 @@
 #include "GpuCullPipeline.h"
+#include "ShaderPrograms.h"
 
 #include <algorithm>
 #include <cstring>
@@ -69,7 +70,7 @@ namespace streamlod::adapter
 				defines.push_back({ "STREAMLOD_REVERSE_Z", "1" });
 			}
 			slot = static_cast<ID3D11ComputeShader*>(
-				Util::CompileShader(L"Data\\Shaders\\StreamLOD\\CullInstances.cs.hlsl", defines, "cs_5_0"));
+				streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\CullInstances.cs.hlsl", defines, "cs_5_0"));
 			if (!slot) {
 				logger::error("[StreamLOD] Failed to compile CullInstances.cs.hlsl (reverseZ={})", reverseZ);
 			}
@@ -398,7 +399,7 @@ namespace streamlod::adapter
 	{
 		if (!tasksCS_) {
 			tasksCS_ = static_cast<ID3D11ComputeShader*>(
-				Util::CompileShader(L"Data\\Shaders\\StreamLOD\\CompactMeshTasks.cs.hlsl", {}, "cs_5_0"));
+				streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\CompactMeshTasks.cs.hlsl", {}, "cs_5_0"));
 			if (!tasksCS_) {
 				logger::error("[StreamLOD] Failed to compile CompactMeshTasks.cs.hlsl");
 			}
@@ -410,7 +411,7 @@ namespace streamlod::adapter
 	{
 		if (!chunksCS_) {
 			chunksCS_ = static_cast<ID3D11ComputeShader*>(
-				Util::CompileShader(L"Data\\Shaders\\StreamLOD\\CompactMeshChunks.cs.hlsl", {}, "cs_5_0"));
+				streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\CompactMeshChunks.cs.hlsl", {}, "cs_5_0"));
 			if (!chunksCS_) {
 				logger::error("[StreamLOD] Failed to compile CompactMeshChunks.cs.hlsl");
 			}

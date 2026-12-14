@@ -1,4 +1,5 @@
 #include "GpuDistantVfxManager.h"
+#include "ShaderPrograms.h"
 
 #include <DirectXTex.h>
 
@@ -308,7 +309,7 @@ ID3D11VertexShader* GpuDistantVfxManager::GetVfxVS(bool reverseZ)
 		std::vector<std::pair<const char*, const char*>> defines{ { "VSHADER", "" } };
 		host::AppendHostShaderDefines(defines, false, reverseZ);
 		vfxVS_ = static_cast<ID3D11VertexShader*>(
-			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\DistantVfx.hlsl", defines, "vs_5_0"));
+			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\DistantVfx.hlsl", defines, "vs_5_0"));
 	}
 	return vfxVS_;
 }
@@ -323,7 +324,7 @@ ID3D11PixelShader* GpuDistantVfxManager::GetVfxPS(bool reverseZ)
 		std::vector<std::pair<const char*, const char*>> defines{ { "PSHADER", "" } };
 		host::AppendHostShaderDefines(defines, false, reverseZ);
 		vfxPS_ = static_cast<ID3D11PixelShader*>(
-			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\DistantVfx.hlsl", defines, "ps_5_0"));
+			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\DistantVfx.hlsl", defines, "ps_5_0"));
 	}
 	return vfxPS_;
 }

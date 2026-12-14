@@ -1,4 +1,5 @@
 #include "GpuImpostorBaker.h"
+#include "ShaderPrograms.h"
 
 #include <DirectXTex.h>
 
@@ -925,7 +926,7 @@ ID3D11VertexShader* GpuImpostorBaker::GetBakeVS()
 {
 	if (!bakeVS_) {
 		bakeVS_ = static_cast<ID3D11VertexShader*>(
-			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\BakeImpostor.hlsl", {}, "vs_5_0"));
+			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\BakeImpostor.hlsl", {}, "vs_5_0"));
 	}
 	return bakeVS_;
 }
@@ -934,7 +935,7 @@ ID3D11PixelShader* GpuImpostorBaker::GetBakePS()
 {
 	if (!bakePS_) {
 		bakePS_ = static_cast<ID3D11PixelShader*>(
-			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\BakeImpostor.hlsl", {}, "ps_5_0"));
+			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\BakeImpostor.hlsl", {}, "ps_5_0"));
 	}
 	return bakePS_;
 }

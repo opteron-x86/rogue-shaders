@@ -1,4 +1,5 @@
 #include "GpuTerrainManager.h"
+#include "ShaderPrograms.h"
 
 #include <DirectXTex.h>
 
@@ -814,7 +815,7 @@ ID3D11VertexShader* GpuTerrainManager::GetClipmapVS()
 {
 	if (!clipmapVS_) {
 		clipmapVS_ = static_cast<ID3D11VertexShader*>(
-			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\TerrainClipmap.hlsl", {}, "vs_5_0"));
+			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\TerrainClipmap.hlsl", {}, "vs_5_0"));
 		if (!clipmapVS_) {
 			logger::error("[StreamLOD] M2 Failed to compile TerrainClipmap.hlsl VS");
 		}
@@ -833,7 +834,7 @@ ID3D11PixelShader* GpuTerrainManager::GetClipmapPS(bool deferredPass, bool rever
 		std::vector<std::pair<const char*, const char*>> defines;
 		streamlod::host::AppendHostShaderDefines(defines, deferredPass, reverseZ);
 		slot = static_cast<ID3D11PixelShader*>(
-			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\TerrainClipmap.hlsl", defines, "ps_5_0"));
+			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\TerrainClipmap.hlsl", defines, "ps_5_0"));
 		if (!slot) {
 			logger::error("[StreamLOD] M2 Failed to compile TerrainClipmap.hlsl PS (deferred={}, reverseZ={})", deferredPass, reverseZ);
 		}
@@ -854,7 +855,7 @@ ID3D11PixelShader* GpuTerrainManager::GetClipmapDepthPS(bool reverseZ)
 			defines.push_back({ "STREAMLOD_REVERSE_Z", "1" });
 		}
 		clipmapPSDepth_ = static_cast<ID3D11PixelShader*>(
-			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\TerrainClipmap.hlsl", defines, "ps_5_0"));
+			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\TerrainClipmap.hlsl", defines, "ps_5_0"));
 		if (!clipmapPSDepth_) {
 			logger::error("[StreamLOD] M2 Failed to compile TerrainClipmap.hlsl DEPTH_ONLY PS");
 		}
@@ -866,7 +867,7 @@ ID3D11VertexShader* GpuTerrainManager::GetRvtBakeVS()
 {
 	if (!rvtBakeVS_) {
 		rvtBakeVS_ = static_cast<ID3D11VertexShader*>(
-			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\TerrainRvtBake.hlsl", {}, "vs_5_0"));
+			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\TerrainRvtBake.hlsl", {}, "vs_5_0"));
 		if (!rvtBakeVS_) {
 			logger::error("[StreamLOD] M2 Failed to compile TerrainRvtBake.hlsl VS");
 		}
@@ -878,7 +879,7 @@ ID3D11PixelShader* GpuTerrainManager::GetRvtBakePS()
 {
 	if (!rvtBakePS_) {
 		rvtBakePS_ = static_cast<ID3D11PixelShader*>(
-			Util::CompileShader(L"Data\\Shaders\\StreamLOD\\TerrainRvtBake.hlsl", {}, "ps_5_0"));
+			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\TerrainRvtBake.hlsl", {}, "ps_5_0"));
 		if (!rvtBakePS_) {
 			logger::error("[StreamLOD] M2 Failed to compile TerrainRvtBake.hlsl PS");
 		}
