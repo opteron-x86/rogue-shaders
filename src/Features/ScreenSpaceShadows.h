@@ -1,6 +1,9 @@
 #pragma once
 
+#include <map>
+
 #include "Buffer.h"
+#include "Utils/AsyncShaderSet.h"
 
 struct ScreenSpaceShadows : Feature
 {
@@ -60,7 +63,10 @@ public:
 	ID3D11SamplerState* pointBorderSampler = nullptr;
 
 	ConstantBuffer* raymarchCB = nullptr;
-	ID3D11ComputeShader* raymarchCS = nullptr;
+	// DRS frequently revisits the same 8-sample buckets. Map nodes remain
+	// stable while another variant is waiting to be published.
+	std::map<uint, winrt::com_ptr<ID3D11ComputeShader>> raymarchShaders;
+	Util::AsyncShaderSet pendingShaders;
 
 	Texture2D* screenSpaceShadowsTexture = nullptr;
 
@@ -76,10 +82,9 @@ public:
 	void InvalidateRaymarchShaders();
 	/** @brief Calculates the resolution-scaled and quantized sample count for the raymarch shader. */
 	uint GetScaledSampleCount();
-	uint lastCompiledSampleCount = 0;
 	/**
-	 * @brief Returns the compiled raymarch compute shader, recompiling if the sample count changed.
-	 * @return The compiled ID3D11ComputeShader, or nullptr on failure.
+	 * @brief Requests the current ray length, using the closest ready variant during compilation.
+	 * @return A borrowed shader, or nullptr before the first variant is ready.
 	 */
 	ID3D11ComputeShader* GetComputeRaymarch();
 
