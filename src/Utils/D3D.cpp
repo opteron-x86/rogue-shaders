@@ -13,11 +13,14 @@
 #include "Utils/CompileDedupe.h"
 #include "Utils/Format.h"
 #include "Utils/Logging.h"
+#include "Utils/ShaderPrefetch.h"
+#include "Utils/ShaderWarmup.h"
 #include <DDSTextureLoader.h>
 #include <DirectXTex.h>
 #include <d3dcompiler.h>
 #include <fstream>
 #include <mutex>
+#include <unordered_map>
 #include <optional>
 #include <unordered_set>
 
@@ -182,14 +185,36 @@ namespace Util
 	// Per-frame getters would otherwise retry a failed compile every frame.
 	namespace
 	{
-		std::mutex shaderCompileFailuresMutex;
+		std::mutex shaderRequestMutex;
 		std::unordered_set<std::string> shaderCompileFailures;
+
+		struct PrefetchedShader
+		{
+			ShaderPrefetch::Sources sources;
+			winrt::com_ptr<ID3DBlob> blob;
+		};
+
+		std::unordered_map<std::string, PrefetchedShader> prefetched;
+		std::uint64_t prefetchGeneration = 0;
+
+		struct PrefetchInclude final : CustomInclude
+		{
+			ShaderPrefetch::Sources* sources = nullptr;
+			HRESULT Open(D3D_INCLUDE_TYPE type, LPCSTR name, LPCVOID parent, LPCVOID* data, UINT* bytes) override
+			{
+				if (sources)
+					sources->Track(std::filesystem::path(L"Data\\Shaders") / name);
+				return CustomInclude::Open(type, name, parent, data, bytes);
+			}
+		};
 	}
 
 	void ClearShaderCompileFailures()
 	{
-		std::lock_guard lock(shaderCompileFailuresMutex);
+		std::lock_guard lock(shaderRequestMutex);
 		shaderCompileFailures.clear();
+		prefetched.clear();
+		++prefetchGeneration;
 	}
 
 	// CompileShader's shaders share the main cache's persistent store, which survives cache invalidation.
@@ -283,12 +308,12 @@ namespace Util
 
 	// When the caller passes no device, return only bytecode. The macro,
 	// failure and persistent cache keys must match ordinary draws exactly.
-	static ID3D11DeviceChild* CompileShaderImpl(ID3D11Device* device, const wchar_t* FilePath, const std::vector<std::pair<const char*, const char*>>& Defines, const char* ProgramType, const char* Program, ID3DBlob** OutBlob)
+	static ID3D11DeviceChild* CompileShaderImpl(ID3D11Device* device, const wchar_t* FilePath, const std::vector<std::pair<const char*, const char*>>& Defines, const char* ProgramType, const char* Program, ID3DBlob** OutBlob, bool prefetch = false)
 	{
 		if (OutBlob)
 			*OutBlob = nullptr;
 
-		CustomInclude include;
+		PrefetchInclude include;
 
 		// Build defines (aka convert vector->D3DCONSTANT array)
 		std::vector<D3D_SHADER_MACRO> macros;
@@ -358,15 +383,49 @@ namespace Util
 		winrt::com_ptr<ID3DBlob> shaderBlob;
 		winrt::com_ptr<ID3DBlob> shaderErrors;
 
-		const auto failureKey = std::format("{}|{}|{}|{}|{}", str, ProgramType, Program, flags, DefinesToString(macros));
+		const auto key = ShaderPrefetch::Key(str, ProgramType, Program, flags, macros);
+		const bool useStore = globals::state->enableContentStore.load(std::memory_order_relaxed) && IsCacheableTarget(ProgramType);
+		PrefetchedShader prepared;
+		std::uint64_t generation;
 		{
-			std::lock_guard lock(shaderCompileFailuresMutex);
-			if (shaderCompileFailures.contains(failureKey))
+			std::lock_guard lock(shaderRequestMutex);
+			generation = prefetchGeneration;
+			if (shaderCompileFailures.contains(key))
 				return nullptr;
+			if (device && useStore) {
+				if (auto node = prefetched.extract(key))
+					prepared = std::move(node.mapped());
+			}
 		}
+		// Take a ready result once. Never wait for a worker, and never do
+		// file I/O or create a driver object under the cache mutex.
+		if (prepared.blob && prepared.sources.Unchanged()) {
+			ID3D11DeviceChild* shader = nullptr;
+			if (SUCCEEDED(CreateShaderObject(device, ProgramType, prepared.blob.get(), &shader)) && shader) {
+				Util::SetResourceName(shader, "%s:%s", str.c_str(), Program);
+				if (OutBlob)
+					prepared.blob.copy_to(OutBlob);
+				return shader;
+			}
+		}
+		if (prefetch && useStore) {
+			include.sources = &prepared.sources;
+			include.sources->Track(FilePath);
+		}
+		const auto publish = [&](const winrt::com_ptr<ID3DBlob>& blob) {
+			if (OutBlob)
+				blob.copy_to(OutBlob);
+			if (include.sources) {
+				prepared.blob = blob;
+				std::lock_guard lock(shaderRequestMutex);
+				if (generation == prefetchGeneration)
+					prefetched.insert_or_assign(key, std::move(prepared));
+			}
+		};
 		const auto recordFailure = [&]() {
-			std::lock_guard lock(shaderCompileFailuresMutex);
-			shaderCompileFailures.insert(failureKey);
+			std::lock_guard lock(shaderRequestMutex);
+			if (generation == prefetchGeneration && !prefetch)
+				shaderCompileFailures.insert(key);
 		};
 
 		if (!std::filesystem::exists(FilePath)) {
@@ -375,12 +434,12 @@ namespace Util
 			return nullptr;
 		}
 		std::optional<Util::ContentHash::Hash128> storeKey;
-		if (globals::state->enableContentStore.load(std::memory_order_relaxed) && IsCacheableTarget(ProgramType))
+		if (useStore)
 			storeKey = GetStoreKey(FilePath, macros.data(), &include, Program, ProgramType, flags);
 
 		if (const auto cachedBlob = storeKey ? SIE::SShaderCache::ReadContentStore(*storeKey) : nullptr) {
 			if (!device) {
-				cachedBlob.copy_to(OutBlob);
+				publish(cachedBlob);
 				return nullptr;
 			}
 			ID3D11DeviceChild* shader = nullptr;
@@ -417,7 +476,7 @@ namespace Util
 			SIE::SShaderCache::WriteContentStore(*storeKey, shaderBlob.get());
 
 		if (!device) {
-			shaderBlob.copy_to(OutBlob);
+			publish(shaderBlob);
 			return nullptr;
 		}
 		ID3D11DeviceChild* shader = nullptr;
@@ -434,6 +493,11 @@ namespace Util
 			*OutBlob = nullptr;
 		auto* device = globals::d3d::device;
 		return device ? CompileShaderImpl(device, FilePath, Defines, ProgramType, Program, OutBlob) : nullptr;
+	}
+
+	void PrefetchShader(const wchar_t* path, const AsyncShaderSet::Defines& defines, const char* profile, const char* entry)
+	{
+		CompileShaderImpl(nullptr, path, defines, profile, entry, nullptr, true);
 	}
 
 	winrt::com_ptr<ID3DBlob> PrecompileShader(const wchar_t* path, const std::vector<std::pair<const char*, const char*>>& defines, const char* profile, const char* entry)

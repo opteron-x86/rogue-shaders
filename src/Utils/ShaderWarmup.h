@@ -7,6 +7,9 @@
 
 namespace Util
 {
+	/** Prepare a one-use bytecode hint for a subsequent CompileShader call. */
+	void PrefetchShader(const wchar_t* path, const AsyncShaderSet::Defines& defines, const char* profile, const char* entry);
+
 	/** Fill the content store during game data load, before device creation. */
 	void WarmFirstFrameShaders();
 

@@ -18,10 +18,8 @@ namespace Util
 			!globals::state->enableContentStore.load(std::memory_order_relaxed))
 			return;
 
-		// Hints for expensive first uses in SetupResources and on entering a
-		// cell. Only the bytecode store is shared. The actual render pass
-		// still validates the source, entry, feature defines and compiler
-		// options, so changed settings simply select a different key.
+		// Workers prepare bytecode for expensive first uses. The consumer
+		// still checks sources, defines, entry point and compiler options.
 		std::unordered_set<std::string> loaded;
 		for (auto* feature : Feature::GetFeatureList()) {
 			if (feature->loaded)
@@ -35,7 +33,7 @@ namespace Util
 			globals::shaderCache->EnqueueShaderWork([path, defines = std::move(defines), profile, entry]() {
 				try {
 					if (std::filesystem::exists(path))
-						(void)PrecompileShader(path, defines, profile, entry);
+						PrefetchShader(path, defines, profile, entry);
 				} catch (...) {
 					logger::warn("Could not precompile {}:{}", WStringToString(path), entry);
 				}
@@ -43,6 +41,10 @@ namespace Util
 		};
 
 		const auto terrain = loaded.contains("TerrainBlending") ? Defines{ { "TERRAIN_BLENDING", nullptr } } : Defines{};
+		if (loaded.contains("PostProcessing")) {
+			queue(L"Data\\Shaders\\PostProcessing\\fullscreen.hlsli", {}, "vs_5_0", "FullscreenTriangleVS");
+			queue(L"Data\\Shaders\\PostProcessing\\copy.ps.hlsl", {}, "ps_5_0");
+		}
 		if (loaded.contains("ProceduralLightning")) {
 			queue(L"Data\\Shaders\\ProceduralLightning\\BoltVS.hlsl", {}, "vs_5_0");
 			queue(L"Data\\Shaders\\ProceduralLightning\\BoltPS.hlsl", terrain, "ps_5_0");
@@ -72,8 +74,10 @@ namespace Util
 			queue(L"Data\\Shaders\\Common\\Glints\\noisegen.cs.hlsl");
 		if (loaded.contains("TreeWind"))
 			queue(L"Data\\Shaders\\TreeWind\\WindFieldUpdateCS.hlsl");
-		if (loaded.contains("GrassOptimizations"))
+		if (loaded.contains("GrassOptimizations")) {
 			queue(L"Data\\Shaders\\GrassOptimizations\\GrassCullingCS.hlsl");
+			queue(L"Data\\Shaders\\GrassOptimizations\\DetectComplexCS.hlsl");
+		}
 		if (loaded.contains("GrassCollision"))
 			queue(L"Data\\Shaders\\GrassCollision\\CollisionUpdateCS.hlsl");
 		if (loaded.contains("LightLimitFix")) {
@@ -84,6 +88,7 @@ namespace Util
 			queue(L"Data\\Shaders\\Utility.hlsl", { { "RENDER_DEPTH", "" } }, "vs_5_0");
 			queue(L"Data\\Shaders\\Utility.hlsl", { { "RENDER_DEPTH", "" }, { "OFFSET_DEPTH", "" } }, "vs_5_0");
 			queue(L"Data\\Shaders\\TerrainBlending\\DepthBlend.hlsl");
+			queue(L"Data\\Shaders\\TerrainBlending\\DepthBlend.hlsl", { { "NO_DEPTH16", "" } });
 		}
 		if (loaded.contains("TerrainShadows"))
 			queue(L"Data\\Shaders\\TerrainShadows\\ShadowUpdate.cs.hlsl");
