@@ -9,6 +9,7 @@
 #include "streamlod/BsaArchive.h"
 #include "streamlod/NifLoader.h"
 #include "streamlod/PbrCatalog.h"
+#include "streamlod/PathPatterns.h"
 #include "streamlod/RuleCatalog.h"
 #include "streamlod/WorldIndex.h"
 
@@ -156,12 +157,10 @@ namespace
         "debug"
     };
 
-    for (const std::string_view pat : kAlwaysExcludedSubstrings)
+    static constexpr detail::PathPatterns kAlwaysExcludedSubstringsIndex(kAlwaysExcludedSubstrings);
+    if (kAlwaysExcludedSubstringsIndex.Contains(lowerPath))
     {
-        if (ContainsLower(lowerPath, pat))
-        {
-            return true;
-        }
+        return true;
     }
 
     // Engine marker filenames (e.g. markercocheading.nif, markerroad01.nif)
@@ -254,12 +253,10 @@ namespace
             "smoke"
         };
 
-        for (const std::string_view pat : kSoftExcludedSubstrings)
+        static constexpr detail::PathPatterns kSoftExcludedSubstringsIndex(kSoftExcludedSubstrings);
+        if (kSoftExcludedSubstringsIndex.Contains(lowerPath))
         {
-            if (ContainsLower(lowerPath, pat))
-            {
-                return true;
-            }
+            return true;
         }
     }
 
@@ -654,7 +651,6 @@ bool IsLandmarkStaticModel(
     }
 
     const std::string lowerPath = ToLowerNormalizedPath(modelPath);
-    const std::string_view file = FilenameOfLower(lowerPath);
 
     // Never treat small ground clutter, loose rocks, furniture, plants, or debris as landmarks
     // (unless they already crossed the >= 650u world radius threshold above).
@@ -688,12 +684,10 @@ bool IsLandmarkStaticModel(
     {
         return false;
     }
-    for (const std::string_view pat : kNonLandmarkSubstrings)
+    static constexpr detail::PathPatterns kNonLandmarkSubstringsIndex(kNonLandmarkSubstrings);
+    if (kNonLandmarkSubstringsIndex.Contains(lowerPath))
     {
-        if (ContainsLower(lowerPath, pat))
-        {
-            return false;
-        }
+        return false;
     }
 
     // Iconic named landmarks and their modular exterior kits (catches smaller modular walls/arches/towers
@@ -746,12 +740,10 @@ bool IsLandmarkStaticModel(
         "westernwatchtower",
         "whitewatch"
     };
-    for (const std::string_view pat : kIconicLandmarkSubstrings)
+    static constexpr detail::PathPatterns kIconicLandmarkSubstringsIndex(kIconicLandmarkSubstrings);
+    if (kIconicLandmarkSubstringsIndex.Contains(lowerPath))
     {
-        if (ContainsLower(lowerPath, pat))
-        {
-            return true;
-        }
+        return true;
     }
 
     // General skyline architectural structures (castles, palaces, keeps, towers, temples, statues,
@@ -792,12 +784,10 @@ bool IsLandmarkStaticModel(
             "windmill",
             "bridge"
         };
-        for (const std::string_view tok : kMajorStructureTokens)
+        static constexpr detail::PathPatterns kMajorStructureTokensIndex(kMajorStructureTokens);
+        if (kMajorStructureTokensIndex.Contains(lowerPath))
         {
-            if (ContainsLower(file, tok) || ContainsLower(lowerPath, tok))
-            {
-                return true;
-            }
+            return true;
         }
     }
 
@@ -856,12 +846,10 @@ bool IsQualifyingVfxModel(
         "fxripple",
         "fxglow"
     };
-    for (const std::string_view pat : kVfxExcluded)
+    static constexpr detail::PathPatterns kVfxExcludedIndex(kVfxExcluded);
+    if (kVfxExcludedIndex.Contains(lowerPath))
     {
-        if (ContainsLower(lowerPath, pat))
-        {
-            return false;
-        }
+        return false;
     }
 
     if (rule && rule->forceInclude.value_or(false))

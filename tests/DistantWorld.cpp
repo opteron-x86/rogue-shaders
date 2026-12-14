@@ -1,6 +1,8 @@
 // Host-side coverage for world activation. Link the Dynamic LOD core
-// SeasonSwapCatalog and StaticObjectTypes, with unused sections discarded.
+// SeasonSwapCatalog, BosSwapCatalog and StaticObjectTypes, discarding unused sections.
 #include "Features/StreamLOD/SeasonalModels.h"
+#include "streamlod/BosSwapCatalog.h"
+#include "streamlod/PathPatterns.h"
 
 #include <cassert>
 #include <cmath>
@@ -16,6 +18,45 @@ int main()
 		models[n].baseFormId = 0x120u + n;
 		models[n].editorId = editors[n];
 	}
+	// Every suffix and collision must agree with the original literal scans.
+	static constexpr std::string_view rules[]{ "meshes\\effects\\", "_lod", "cobweb", "portal", "fxfire", "aab", "baC" };
+	static constexpr detail::PathPatterns index(rules);
+	static constexpr std::string_view shortRules[]{ "ab", "portal" };
+	static constexpr detail::PathPatterns fallback(shortRules);
+	for (auto rule : rules) {
+		for (std::size_t len = 0; len <= rule.size(); ++len) {
+			for (std::size_t offset = 0; offset <= len; ++offset) {
+				const auto partial = std::string(rule.substr(offset, len - offset));
+				for (const auto& path : { partial, "x" + partial, partial + "x", "foo" + partial + ".nif" }) {
+					bool match = false;
+					for (auto item : rules)
+						match |= path.find(item) != std::string::npos;
+					assert(index.Contains(path) == match);
+					assert(fallback.Contains(path) == (path.find("ab") != std::string::npos || path.find("portal") != std::string::npos));
+				}
+			}
+		}
+	}
+	assert(!index.Contains("bb2"));
+	BosSwapCatalog swaps;
+	swaps.ParseIniDocument("[Forms]\nWarmPine|SnowPine\n[References]\n0x13ff|NONE\n"
+	                       "[Transforms]\n0x124|posR(1,2,3)\n0x3000|posR(4,5,6)\n", {});
+	const auto eval = swaps.BuildWorldspaceEvaluator(60, "Tamriel", { { "warmpine", 0x120 }, { "snowpine", 0x121 } }, models);
+	BosApplyStats stats{};
+	const auto apply = [&](FormId base, FormId ref, BosPlacementOutcome outcome) {
+		WorldPlacement placement{};
+		placement.refFormId = ref;
+		assert(eval.Apply(placement, base, &stats) == outcome);
+		return placement;
+	};
+	assert(apply(0x120, 1, BosPlacementOutcome::Modified).modelIndex == 1);
+	apply(0x120, 0x13ff, BosPlacementOutcome::Removed);
+	assert(apply(0x124, 0x3000, BosPlacementOutcome::Modified).position.x == 5.f);
+	assert(apply(0x125, 0x3000, BosPlacementOutcome::Modified).position.y == 5.f);
+	apply(0x1120, 0x23ff, BosPlacementOutcome::Unchanged);  // Colliding filter bits.
+	apply(0x126, 1, BosPlacementOutcome::Unchanged);
+	assert(stats.swappedModelCount == 1 && stats.removedCount == 1 && stats.transformedCount == 2);
+
 	SeasonSwapCatalog catalog;
 	catalog.ParseIni("[Winter]\nWarmPine|sNowPiNe\nOldShrub|0x124\nBroken|NothingHere\nSign|NONE\n"
 	                 "Small|0x9999\n[Summer]\nSign|WinterShrub\n");

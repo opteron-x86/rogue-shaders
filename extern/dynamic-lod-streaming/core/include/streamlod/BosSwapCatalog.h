@@ -144,6 +144,22 @@ private:
         BaseFormKind kind = BaseFormKind::Tree;
     };
 
+    // Most placements have no matching rule. Reject these without touching
+    // the rule maps or the larger model index. Collisions still use the
+    // exact lookups below, including per-reference overrides.
+    static constexpr std::uint32_t sourceBits = 4096u;
+    std::array<std::uint64_t, sourceBits / 64u> sources_{};
+
+    void MarkSource(FormId id) noexcept
+    {
+        sources_[(id % sourceBits) / 64u] |= std::uint64_t{1} << (id % 64u);
+    }
+
+    [[nodiscard]] bool MightMatch(FormId id) const noexcept
+    {
+        return (sources_[(id % sourceBits) / 64u] & (std::uint64_t{1} << (id % 64u))) != 0u;
+    }
+
     std::unordered_map<FormId, std::vector<CompiledRule>> formRules_;
     std::unordered_map<FormId, std::vector<CompiledRule>> refRules_;
     std::unordered_map<FormId, std::vector<CompiledRule>> transformRules_;

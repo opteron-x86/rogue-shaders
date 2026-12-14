@@ -765,6 +765,7 @@ BosWorldspaceEvaluator BosSwapCatalog::BuildWorldspaceEvaluator(
             continue;
         }
 
+        eval.MarkSource(srcId);
         switch (rule.section)
         {
         case BosSectionKind::Forms:
@@ -790,6 +791,11 @@ BosPlacementOutcome BosWorldspaceEvaluator::Apply(
     FormId origBaseFormId,
     BosApplyStats* stats) const noexcept
 {
+    if (!MightMatch(origBaseFormId) && !MightMatch(placement.refFormId))
+    {
+        return BosPlacementOutcome::Unchanged;
+    }
+
     bool anySwappedModel = false;
     bool anyTransformed = false;
     bool removed = false;
