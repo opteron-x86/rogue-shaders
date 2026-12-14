@@ -83,7 +83,8 @@ cbuffer RadianceCascadesCB : register(b1)
 
 	float InteriorCacheWeight;
 	uint InteriorTimeMS;
-	uint2 InteriorPadding;
+	uint TraceProbeTiles;
+	uint InteriorPadding;
 };
 
 SamplerState SamplerPointClamp : register(s0);

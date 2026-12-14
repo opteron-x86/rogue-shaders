@@ -88,7 +88,7 @@ namespace
 		float bounce = 0, maxFrames = 10;
 		unsigned writeHistory = 0, grid = 0;
 		float cacheWeight = 0.65f;
-		unsigned timeMS = 1, reserved[2]{};
+		unsigned timeMS = 1, traceProbeTiles = 0, reserved = 0;
 
 		void Size(unsigned width, unsigned height)
 		{
@@ -1058,11 +1058,16 @@ RWTexture2D<float4> output : register(u0);
 				const unsigned aw = cb.w * cb.angular, ah = cb.h * cb.angular;
 				auto atlas = Texture(aw, ah, rgba), probes = Texture(cb.w, cb.h, DXGI_FORMAT_R32_FLOAT);
 				auto origins = Texture(cb.w, cb.h, DXGI_FORMAT_R32G32B32A32_FLOAT);
-				auto run = [&](bool grouped, bool reuse = false) {
+				auto run = [&](bool grouped, bool reuse = false, bool tiled = false) {
+					cb.traceProbeTiles = tiled;
 					cb.grid = grouped ? 2u : 1u;
 					if (reuse) {
 						Run(prepare, cb.w, cb.h, { &depth, &normals }, { &origins, &probes });
-						Run(cached, aw, ah, { &depth, &normals, &hiz, &radiance, &indices, &masks, &origins, nullptr, &skylight }, { &atlas });
+						const unsigned groupsX = tiled ? cb.angular * cb.angular : (aw + 7) / 8;
+						const unsigned groupsY = tiled ? (cb.w + 7) / 8 : (ah + 7) / 8;
+						const unsigned groupsZ = tiled ? (cb.h + 7) / 8 : 1;
+						Run(cached, groupsX * 8, groupsY * 8, { &depth, &normals, &hiz, &radiance, &indices, &masks, &origins, nullptr, &skylight },
+							{ &atlas }, 8, groupsZ);
 						return;
 					}
 					Run(grouped ? batched : scalar, aw, ah, { &depth, &normals, &hiz, &radiance, &indices, grouped ? &masks : nullptr, nullptr, nullptr, &skylight }, { &atlas, &probes });
@@ -1086,6 +1091,10 @@ RWTexture2D<float4> output : register(u0);
 					run(true, true);
 					Check(Read<Half4>(atlas) == expected, "reused origins changed radiance or visibility");
 					Check(Read<float>(probes) == probeValues, "reused origins changed probe depth");
+					const float untouched[4]{ -1.0f, -1.0f, -1.0f, -1.0f };
+					context->ClearUnorderedAccessViewFloat(atlas.uav.Get(), untouched);
+					run(true, true, true);
+					Check(Read<Half4>(atlas) == expected, "tiled trace changed radiance or visibility");
 					pixels += aw * ah;
 				}
 				if (benchmark) {
@@ -1093,7 +1102,7 @@ RWTexture2D<float4> output : register(u0);
 					std::array<unsigned, 2> frameIndex{};
 					const auto timings = ComparePasses([&](bool grouped) {
 						cb.hiz[3] = frameIndex[grouped]++;
-						run(true, grouped);
+						run(true, grouped, grouped && level < cb.nearCount);
 					});
 					std::printf("2560x1440 %u proxies C%u, median GPU ms, 11 batches of 24 frames. Per ray %.4f, per probe %.4f (%.1f%% change)\n",
 						proxyCount, level, timings[0], timings[1], 100. * (timings[1] / timings[0] - 1.));

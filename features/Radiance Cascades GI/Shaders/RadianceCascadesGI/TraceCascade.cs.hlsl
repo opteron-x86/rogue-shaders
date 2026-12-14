@@ -466,14 +466,26 @@ float EvaluateSkyVisibility(float3 originWS, float3 dirWS)
 	return skyVis;
 }
 
-[numthreads(8, 8, 1)] void main(uint2 dtid : SV_DispatchThreadID) {
-	const uint2 atlasExtent = ProbeGridDim * AngularRes;
-	if (any(dtid >= atlasExtent))
-		return;
-
-	// Direction-first indexing: contiguous spatial probe tiles per octahedral direction.
-	const uint2 dirCoord = dtid / ProbeGridDim;
-	const uint2 probeCoord = dtid - dirCoord * ProbeGridDim;
+[numthreads(8, 8, 1)] void main(uint2 dtid : SV_DispatchThreadID, uint3 group : SV_GroupID, uint2 lane : SV_GroupThreadID) {
+	uint2 dirCoord, probeCoord;
+#if defined(RCGI_CACHED_ORIGIN)
+	// Walk all directions of an 8x8 probe tile together. Each group shares
+	// one direction and nearby groups reuse the same origins and depth.
+	[branch] if (TraceProbeTiles != 0u) {
+		dirCoord = uint2(group.x & (AngularRes - 1u), group.x >> firstbitlow(AngularRes));
+		probeCoord = group.yz * 8u + lane;
+		if (any(probeCoord >= ProbeGridDim))
+			return;
+		dtid = dirCoord * ProbeGridDim + probeCoord;
+	} else
+#endif
+	{
+		// Direct trace and small or distant grids use contiguous atlas rows.
+		if (any(dtid >= ProbeGridDim * AngularRes))
+			return;
+		dirCoord = dtid / ProbeGridDim;
+		probeCoord = dtid - dirCoord * ProbeGridDim;
+	}
 
 #if !defined(RCGI_CACHED_ORIGIN) || defined(ADAPTIVE_VRS)
 	const uint probeSpacing = max(BaseProbeSpacing, 1u) << CascadeIndex;

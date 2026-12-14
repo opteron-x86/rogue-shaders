@@ -81,7 +81,8 @@ cbuffer RadianceCascadesCB : register(b1)
 
 	float InteriorCacheWeight;
 	uint InteriorTimeMS;
-	uint2 InteriorPadding;
+	uint TraceProbeTiles;
+	uint InteriorPadding;
 };
 
 // Mirrors SharedDataCB::CameraData (offset 33 * 16 = 528 bytes) in src/SharedData.h.

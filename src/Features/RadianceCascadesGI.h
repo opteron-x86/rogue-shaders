@@ -264,7 +264,8 @@ public:
 
 		float InteriorCacheWeight;  // 16B (row 20)
 		uint InteriorTimeMS;
-		DirectX::XMUINT2 Padding;
+		uint TraceProbeTiles;
+		uint Padding;
 	};
 	STATIC_ASSERT_ALIGNAS_16(RadianceCascadesCB);
 	static_assert(sizeof(RadianceCascadesCB) == 336);

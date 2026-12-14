@@ -3,6 +3,7 @@
 #include "RadianceCascadesProxyGrid.h"
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -2070,6 +2071,15 @@ void RadianceCascadesGI::DrawRadianceCascades()
 			cbData.NextProbeGridDim = DirectX::XMUINT2{ nextDims.probeW, nextDims.probeH };
 			cbData.AngularRes = currDims.angularRes;
 			cbData.NextAngularRes = nextDims.angularRes;
+
+			// Limit padding at tile edges to 12.5%. Far cascades benefit more
+			// from contiguous writes than from grouping screen-space samples.
+			static_assert(std::has_single_bit(kBaseAngularRes));
+			static_assert((kBaseAngularRes << (kMaxCascades - 1u)) < 256u);
+			const auto tilesX = (currDims.probeW + 7u) / 8u;
+			const auto tilesY = (currDims.probeH + 7u) / 8u;
+			cbData.TraceProbeTiles = useOrigins && cascadeIdx < nearCascades && currDims.probeW >= 64u && currDims.probeH >= 32u &&
+				tilesX * tilesY * 64u * 8u <= currDims.probeW * currDims.probeH * 9u;
 			cascadeCB->Update(cbData);
 
 			const bool isOutermost = (cascadeIdx == cascadeCount - 1u);
@@ -2138,7 +2148,7 @@ void RadianceCascadesGI::DrawRadianceCascades()
 					context->CSSetShaderResources(0, 2, traceSRVs.data());
 					context->CSSetUnorderedAccessViews(0, 2, outputs, nullptr);
 					context->CSSetShader(prepareProbesCS.get(), nullptr, 0);
-					context->Dispatch((currDims.probeW + 7u) / 8u, (currDims.probeH + 7u) / 8u, 1u);
+					context->Dispatch(tilesX, tilesY, 1u);
 					context->CSSetUnorderedAccessViews(0, 2, nullUAVs, nullptr);
 				}
 
@@ -2156,7 +2166,10 @@ void RadianceCascadesGI::DrawRadianceCascades()
 				context->CSSetUnorderedAccessViews(0, static_cast<UINT>(traceUAVs.size()), traceUAVs.data(), nullptr);
 				context->CSSetShader(useOrigins ? traceCachedCS.get() : traceCascadeCS.get(), nullptr, 0);
 
-				context->Dispatch((currDims.atlasW + 7u) / 8u, (currDims.atlasH + 7u) / 8u, 1u);
+				if (cbData.TraceProbeTiles)
+					context->Dispatch(currDims.angularRes * currDims.angularRes, tilesX, tilesY);
+				else
+					context->Dispatch((currDims.atlasW + 7u) / 8u, (currDims.atlasH + 7u) / 8u, 1u);
 				resetViews();
 				globals::profiler->EndPass();
 			}
