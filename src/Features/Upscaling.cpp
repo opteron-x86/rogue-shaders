@@ -3,6 +3,7 @@
 #include "../DX12/DX12Bridge.h"
 #include "../I18n/I18n.h"
 #include "Deferred.h"
+#include "FrameTrace.h"
 #include "HDRDisplay.h"
 #include "Hooks.h"
 #include "Menu.h"
@@ -1658,6 +1659,7 @@ Upscaling::BlurResources Upscaling::GetBlurResources() const
 void Upscaling::Upscale()
 {
 	ZoneScoped;
+	FrameTrace::CpuStages timings;
 	auto upscaleMethod = GetUpscaleMethod();
 
 	auto state = globals::state;
@@ -1668,12 +1670,14 @@ void Upscaling::Upscale()
 
 	auto& main = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN];
 	auto& motionVector = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMOTION_VECTOR];
+	timings.Mark("Upscale.Setup");
 
 	if (upscaleMethod == UpscaleMethod::kFSR) {
 		fidelityFX.PrepareForEncode(main.texture, motionVector.texture);
 	}
 
 	{
+		timings.Mark("Upscale.Prepare");
 		globals::profiler->BeginPass("Upscaling::EncodeTextures");
 		state->BeginPerfEvent("Encode Upscaling Textures");
 		TracyD3D11Zone(globals::state->tracyCtx, "Encode Upscaling Textures");
@@ -1687,7 +1691,9 @@ void Upscaling::Upscale()
 		uint32_t renderHeight = (uint32_t)renderSize.y;
 
 		ID3D11UnorderedAccessView* sharedDepthUAV = (upscaleMethod == UpscaleMethod::kFSR) ? fidelityFX.GetSharedDepthUAV() : nullptr;
+		timings.Mark("Upscale.Bindings");
 		auto* encodeCS = GetEncodeTexturesCS(sharedDepthUAV != nullptr);
+		timings.Mark("Upscale.Shader");
 		const bool wroteFSRDepth = (upscaleMethod == UpscaleMethod::kFSR) && (sharedDepthUAV != nullptr) && (encodeCS == encodeTexturesFSRDepthCS.get());
 
 		ID3D11ShaderResourceView* views[4] = { temporalAAMask.SRV, normals.SRV, motionVector.SRV, depth.depthSRV };
@@ -1697,6 +1703,7 @@ void Upscaling::Upscale()
 		UpscalingDataCB upscalingData;
 		upscalingData.trueSamplingDim = float2((float)renderWidth, (float)renderHeight);
 		upscalingDataCB->Update(upscalingData);
+		timings.Mark("Upscale.Update");
 		auto upscalingBuffer = upscalingDataCB->CB();
 		context->CSSetConstantBuffers(0, 1, &upscalingBuffer);
 
@@ -1711,6 +1718,7 @@ void Upscaling::Upscale()
 		context->CSSetUnorderedAccessViews(0, ARRAYSIZE(uavs), uavs, nullptr);
 
 		context->Dispatch((renderWidth + 7) / 8, (renderHeight + 7) / 8, 1);
+		timings.Mark("Upscale.Dispatch");
 
 		if (upscaleMethod == UpscaleMethod::kFSR)
 			fidelityFX.MarkDepthCopiedInEncode(wroteFSRDepth);
@@ -1732,6 +1740,7 @@ void Upscaling::Upscale()
 	}
 
 	{
+		timings.Mark("Upscale.Finish");
 		globals::profiler->BeginPass("Upscaling::Upscale");
 		state->BeginPerfEvent("Upscaling");
 		TracyD3D11Zone(globals::state->tracyCtx, "Upscaling Dispatch");
@@ -1740,6 +1749,7 @@ void Upscaling::Upscale()
 			streamline.Upscale(main.texture, reactiveMaskTexture->resource.get(), transparencyCompositionMaskTexture->resource.get(), motionVectorCopyTexture->resource.get());
 		} else if (upscaleMethod == UpscaleMethod::kFSR) {
 			fidelityFX.Upscale(main.texture, reactiveMaskTexture->resource.get(), transparencyCompositionMaskTexture->resource.get(), motionVector.texture, settings.sharpnessFSR);
+			timings.Mark("Upscale.FSR");
 		}
 
 		state->EndPerfEvent();

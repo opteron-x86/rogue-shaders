@@ -1,7 +1,8 @@
 #pragma once
 
-#include "ShaderCache.h"
-#include <cstdio>
+#ifdef ENABLE_LOOPBACK_SERVER
+#	include "ShaderCache.h"
+#	include <cstdio>
 
 // Opt-in developer capture. Only the render thread writes the stream.
 // D3D results arrive several frames late, so the submitted frame ID is
@@ -71,8 +72,11 @@ namespace FrameTrace
 		fmt::format_to(std::back_inserter(buffer), "RS1\t{}\n", setting);
 	}
 
+	inline uint64_t submittingFrame{};
+
 	inline void Frame(uint64_t id, float ms, int queries)
 	{
+		submittingFrame = id + 1;
 		FILETIME ft;
 		GetSystemTimeAsFileTime(&ft);
 		const auto us = (((uint64_t(ft.dwHighDateTime) << 32) | ft.dwLowDateTime) - 116444736000000000ULL) / 10;
@@ -114,3 +118,35 @@ namespace FrameTrace
 			fmt::format_to(std::back_inserter(buffer), "R\t{}\t{}\n", id, count);
 	}
 }
+
+namespace FrameTrace
+{
+	// Report slow sections of the submitting thread, including work done
+	// before the GPU profiler starts its first pass. C records precede F.
+	class CpuStages
+	{
+		using Clock = std::chrono::steady_clock;
+		bool active = output && passes;
+		Clock::time_point start = active ? Clock::now() : Clock::time_point{};
+
+	public:
+		void Mark(const char* label)
+		{
+			if (!active)
+				return;
+			const auto now = Clock::now();
+			const auto ms = std::chrono::duration<double, std::milli>(now - std::exchange(start, now)).count();
+			if (ms >= 0.25)
+				fmt::format_to(std::back_inserter(buffer), "C\t{}\t{}\t{:.5f}\n", submittingFrame, label, ms);
+		}
+	};
+}
+#else
+namespace FrameTrace
+{
+	struct CpuStages
+	{
+		void Mark(const char*) const noexcept {}
+	};
+}
+#endif

@@ -24,6 +24,15 @@ class TraceTest(unittest.TestCase):
         self.assertEqual(fs[0].reuse, 'ready')
         self.assertEqual(fs[0].skipped, 6)
 
+    def test_cpu_stages_precede_frame_and_survive_unresolved_queries(self):
+        lines = 'C\t1\tLOD.Trees\t1.234\nC\t1\tLOD.Trees\t2.345\n' + sample(1) + sample(2)
+        lines += 'C\t3\tExtra\t7\n'
+        fs = list(rs_trace.frames(io.BytesIO(lines.encode())))
+        self.assertEqual(len(fs), 2)
+        self.assertFalse(fs[0].valid)
+        self.assertEqual(fs[0].stages, [('LOD.Trees', 1.234), ('LOD.Trees', 2.345)])
+        self.assertFalse(fs[1].stages)
+
     def test_invalid_frames_retained_in_export(self):
         lines = 'RS1\t1\n' + sample(1) + sample(2) + sample(3)
         lines += 'P\t1\tA\t1\t2\t3\t4\nR\t1\t-2\nR\t2\t-1\nP\t3\tB'

@@ -30,6 +30,7 @@ class Frame:
     passes: dict = field(default_factory=dict)
     count: int = 0
     expected: int = -3
+    stages: list = field(default_factory=list)
 
     @property
     def valid(self):
@@ -56,6 +57,7 @@ def add(table, name, row):
 def frames(stream):
     """Join delayed query records by ID. Yield unresolved frames too, with valid=False."""
     pending = {}
+    stages = []
     for line in stream:
         if not line.endswith(b'\n'):
             break
@@ -64,12 +66,16 @@ def frames(stream):
         if kind == 'RS1':
             continue
         n = int(cols[1])
-        if kind == 'F':
+        if kind == 'C':
+            stages.append((n, cols[2], float(cols[3])))
+        elif kind == 'F':
             # RS has six query slots. Allow extra slack for skipped frames.
             while pending and n - next(iter(pending)) > 64:
                 yield pending.pop(next(iter(pending)))
             pending[n] = Frame(n, int(cols[2]), float(cols[3]), float(cols[4]),
                                *map(int, cols[5:11]), *map(float, cols[11:15]), *([cols[15], int(cols[16]), int(cols[17])] if len(cols)>15 else []))
+            pending[n].stages = [(label, ms) for frame, label, ms in stages if frame == n]
+            stages.clear()
         elif n in pending:
             f = pending[n]
             if kind == 'P':
@@ -113,15 +119,18 @@ def recent(path, seconds):
 
 
 def export(path, dest):
-    """Stream to bounded-memory CSV files, one frame and one pass table."""
+    """Stream frame, pass and CPU stage tables to CSV files."""
     dest.mkdir(parents=True, exist_ok=True)
     with (
         path.open("rb") as fp,
         (dest / "frames.csv").open("w", newline="") as a,
         (dest / "passes.csv").open("w", newline="") as b,
+        (dest / "cpu_stages.csv").open("w", newline="") as c,
     ):
         fw = csv.writer(a)
         pw = csv.writer(b)
+        cw = csv.writer(c)
+        cw.writerow("frame stage wall_ms".split())
         fw.writerow('frame unix_us frame_ms present_ms draws dispatches queries total completed standalone '
                     'x y z yaw_radians static_history candidates skipped timed expected valid'.split())
         pw.writerow('frame pass gpu_ms cpu_ms draws dispatches'.split())
@@ -129,6 +138,7 @@ def export(path, dest):
             fw.writerow([f.number, f.us, f.ms, f.present, f.draws, f.dispatches, f.queries,
                          f.total, f.completed, f.standalone, f.x, f.y, f.z, f.yaw,
                          f.reuse, f.candidates, f.skipped, f.count, f.expected, int(f.valid)])
+            cw.writerows([f.number, label, ms] for label, ms in f.stages)
             if f.valid:
                 pw.writerows([f.number, name, *row] for name, row in f.passes.items())
 

@@ -3673,6 +3673,7 @@ void StreamLOD::ActivateWorldspace(
 	ID3D11DeviceContext* ctx,
 	streamlod::WorldspaceId worldspaceId)
 {
+	FrameTrace::CpuStages timings;
 	std::shared_ptr<WorldDataBundle> bundle;
 	{
 		std::scoped_lock lk(worldDataMutex_);
@@ -3781,6 +3782,7 @@ void StreamLOD::ActivateWorldspace(
 		}
 	}
 
+	timings.Mark("World.Setup");
 	// 1. Milestone 1a / 1b — Trees (Impostors + Near-Ring 3D Meshes)
 	std::vector<streamlod::GpuInstanceData> instances;
 	std::unordered_map<uint32_t, uint32_t> modelPlacementCounts;
@@ -3947,6 +3949,7 @@ void StreamLOD::ActivateWorldspace(
 		}
 	}
 
+	timings.Mark("World.Trees");
 	// 2. Milestone 2/6 — Async WorldTerrainAtlas DDC load / stitch (w/ parent-child compositing + Seasons)
 	{
 		auto indexRef = std::shared_ptr<const streamlod::WorldIndex>(bundle, &bundle->index);
@@ -3963,6 +3966,7 @@ void StreamLOD::ActivateWorldspace(
 			activeLandWorldspaceEdid_);
 	}
 
+	timings.Mark("World.Terrain");
 	// 3. Milestone 3/5A/6 — Async GPU-Instanced Static Object LOD streaming (+ animated windmills/waterwheels, doors, rules, parent compositing & Seasons)
 	const std::shared_ptr<const streamlod::RuleCatalog> activeRules =
 		settings.EnableRulesEngine ? bundle->ruleCatalog : nullptr;
@@ -4026,9 +4030,11 @@ void StreamLOD::ActivateWorldspace(
 			pl.position.y + rXY });
 	}
 
+	timings.Mark("World.Statics");
 	// 4. Milestone 5A — Distant Point-Light Glow Sprites ("Fake Lights", parent-composited inside walled cities)
 	(void)distantLightManager_.BeginWorldspace(device, bundle->index, worldspaceId, ws);
 
+	timings.Mark("World.Lights");
 	// 5. Milestone 5B — Distant VFX Streaming (Waterfalls, Rapids, Campfires, Smoke Plumes, parent-composited)
 	(void)distantVfxManager_.BeginWorldspace(
 		device,
@@ -4042,6 +4048,7 @@ void StreamLOD::ActivateWorldspace(
 		activeSeason_,
 		activeLandWorldspaceEdid_);
 
+	timings.Mark("World.Effects");
 	// 6. Phase 2A — Shared World Scene Proxy spatial index (mountains, static architecture, tree canopies)
 	worldSceneProxy_.BeginWorldspace(worldspaceId, bundle->index, *ws, activeTreeInstances_);
 
@@ -4072,6 +4079,7 @@ void StreamLOD::ActivateWorldspace(
 		activeStaticBosStats_.removedCount,
 		activeStaticBosStats_.swappedModelCount,
 		activeStaticBosStats_.transformedCount);
+	timings.Mark("World.Proxy");
 }
 
 void StreamLOD::BuildActiveCellFadeState(
@@ -5468,6 +5476,7 @@ void StreamLOD::RenderWorldPass(
 	bool* outHas3D,
 	bool* outDrawImpostors)
 {
+	FrameTrace::CpuStages timings;
 	if (!cellFadeCB_ || !terrainCellFadeCB_ || !renderParamsCB_) {
 		return;
 	}
@@ -5509,6 +5518,7 @@ void StreamLOD::RenderWorldPass(
 			lastGrassDraws_ = 0u;
 		}
 		PollVisibilityReadbacks(ctx, currentFrame);
+		timings.Mark("LOD.Readback");
 	}
 
 	const uint32_t depthPrepassMode = GetEffectiveDepthPrepassMode();
@@ -5540,15 +5550,18 @@ void StreamLOD::RenderWorldPass(
 			const auto tickFrustum = streamlod::host::ComputeWorldCameraFrustum(*cam, 256.0f);
 			terrainManager_.Tick(device, ctx, { p.x, p.y, p.z }, settings.TerrainRvtBakesPerFrame, &tickFrustum);
 			SyncTerrainShadowsAndGrassAfterAtlasReady(device);
+			timings.Mark("LOD.Terrain");
 		}
 		if (settings.EnableDistantGrassLOD && distantGrassManager_.IsReady()) {
 			distantGrassManager_.Tick(device, ctx, 4u);
+			timings.Mark("LOD.Grass");
 		}
 		if ((settings.EnableStaticObjectLOD || autotest_.phase == AutotestPhase::WaitResident) && staticObjectManager_.IsReady()) {
 			const uint32_t staticUploadsBudget = settings.PrewarmCurrentWorldspace ? 8u : 4u;
 			const auto& p = cam->world.translate;
 			const float staticDist = (settings.StaticMaxDistance <= 0.0f) ? settings.MaxRenderDistance : std::min(settings.StaticMaxDistance, settings.MaxRenderDistance);
 			(void)staticObjectManager_.Tick(device, ctx, { p.x, p.y, p.z }, staticDist, globals::state->timer, staticUploadsBudget);
+			timings.Mark("LOD.Statics");
 		}
 		{
 			const auto sStats = staticObjectManager_.GetStats();
@@ -5571,8 +5584,10 @@ void StreamLOD::RenderWorldPass(
 		if (settings.EnableTree3DMeshes && tree3DManager_.IsReady()) {
 			const uint32_t meshUploadsBudget = settings.PrewarmCurrentWorldspace ? 8u : 4u;
 			tree3DManager_.Tick(device, ctx, globals::state->timer, meshUploadsBudget);
+			timings.Mark("LOD.Trees");
 		}
 		UpdateEnableParentBitset(ctx, false);
+		timings.Mark("LOD.Parents");
 
 		const auto& camP = cam->world.translate;
 		worldProxyExteriorActive_ = settings.Enabled && settings.EnableWorldSceneProxy;
@@ -5588,6 +5603,7 @@ void StreamLOD::RenderWorldPass(
 			treeCullPipeline_,
 			surfelBaker_.GetModelMeanAlbedos(),
 			surfelBaker_.GetAlbedoRevision());
+			timings.Mark("LOD.Surfels");
 	}
 
 	const auto lodVis = streamlod::host::QueryEngineLodVisibility();
