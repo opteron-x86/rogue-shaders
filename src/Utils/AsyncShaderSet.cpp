@@ -25,16 +25,25 @@ namespace Util
 					return;
 				}
 				state->finished.push_back({ std::move(assign), a_shader });
+				state->lastCompletion = std::chrono::steady_clock::now();
 			});
 	}
 
-	void AsyncShaderSet::Publish()
+	void AsyncShaderSet::Publish(PublishMode mode)
 	{
 		if (!outstanding)
 			return;
+		static const bool onWine = GetModuleHandleW(L"winevulkan.dll") != nullptr;
 		std::vector<Finished> finished;
 		{
 			std::scoped_lock lock(shared->mutex);
+			// Under DXVK the shader object can arrive before its Vulkan
+			// pipeline. First use of cold fog kernels waited up to 56 ms at
+			// Present. Allow that work to overlap other frames. Count from
+			// worker completion so preloaded shaders need no extra frames.
+			if (mode == PublishMode::AfterDriverWarmup && onWine &&
+				std::chrono::steady_clock::now() - shared->lastCompletion < std::chrono::milliseconds(64))
+				return;
 			finished.swap(shared->finished);
 		}
 		assert(finished.size() <= outstanding);

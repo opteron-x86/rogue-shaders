@@ -609,7 +609,7 @@ bool ViewAtmosphere::CompositeEnabled()
 	// between the two calls to CompositeEnabled.
 	if (publishFrame != globals::state->frameCount) {
 		publishFrame = globals::state->frameCount;
-		pendingShaders.Publish();
+		pendingShaders.Publish(Util::AsyncShaderSet::PublishMode::AfterDriverWarmup);
 	}
 	RequestMediumShaders();
 	if (sky.loaded && sky.cbData.enabled && settings.enabled)

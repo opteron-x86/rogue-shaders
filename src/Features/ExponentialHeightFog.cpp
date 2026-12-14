@@ -526,7 +526,7 @@ void ExponentialHeightFog::Prepass()
 
 	// Request both grids on the same frame. Leave analytic height fog
 	// active until the participating grids can all be dispatched.
-	pendingShaders.Publish();
+	pendingShaders.Publish(Util::AsyncShaderSet::PublishMode::AfterDriverWarmup);
 	const bool nearReady = PrepareVolumeShaders(nearShaders, false, nearGroupReduce);
 	const bool farReady = !farGridEnabled || PrepareVolumeShaders(farShaders, true, farGroupReduce);
 	if (!nearReady || !farReady) {

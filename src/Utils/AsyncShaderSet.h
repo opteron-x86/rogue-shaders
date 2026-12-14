@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -36,8 +37,15 @@ namespace Util
 				[&a_target](ID3D11DeviceChild* a_shader) { a_target.attach(static_cast<T*>(a_shader)); });
 		}
 
-		/** @brief Hands every finished shader to its target. */
-		void Publish();
+		enum class PublishMode
+		{
+			Immediate,
+			AfterDriverWarmup
+		};
+
+		/** @brief Hands completed shaders to their targets without waiting.
+		 * Optional effects with a fallback can allow for deferred DXVK compilation. */
+		void Publish(PublishMode mode = PublishMode::Immediate);
 
 		/** @brief True while a queued compile has not been published. */
 		bool Pending() const { return outstanding != 0; }
@@ -87,6 +95,7 @@ namespace Util
 			std::mutex mutex;
 			uint32_t generation = 0;
 			std::vector<Finished> finished;
+			std::chrono::steady_clock::time_point lastCompletion{};
 		};
 
 		void Enqueue(std::wstring a_path, std::string a_entry, Defines a_defines, Stage a_stage, Assign a_assign);
