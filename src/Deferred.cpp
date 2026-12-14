@@ -372,10 +372,13 @@ IGIBackend* GetActiveGIBackend()
 GIOutputs Deferred::DispatchActiveGI()
 {
 	GIOutputs outputs{};
-	auto* activeGI = GetActiveGIBackend();
 	auto& rtgi = globals::features::rayTracedGI;
 	auto& ssgi = globals::features::screenSpaceGI;
 	auto& rcgi = globals::features::radianceCascadesGI;
+	// Publish before choosing a backend. No draw will run while the set is incomplete.
+	if (rcgi.loaded)
+		rcgi.PublishShaders();
+	auto* activeGI = GetActiveGIBackend();
 
 	if (activeGI) {
 		if (rtgi.loaded && activeGI != &rtgi)

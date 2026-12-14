@@ -8,6 +8,7 @@
 #include "Buffer.h"
 #include "GIBackend.h"
 #include "RadianceCascadesHistory.h"
+#include "Utils/AsyncShaderSet.h"
 
 /**
  * @brief Direction-first 3D Hybrid Radiance Cascades Global Illumination feature.
@@ -68,6 +69,7 @@ public:
 	void CompileComputeShaders();
 	/** @brief Returns true when every required DX11 SM 5.0 compute shader compiled successfully. */
 	bool ShadersOK() const;
+	void PublishShaders() { pendingShaders.Publish(); }
 
 	/** @brief Executes the full Radiance Cascades GI pipeline for the current frame. */
 	void DrawRadianceCascades();
@@ -267,7 +269,7 @@ public:
 	STATIC_ASSERT_ALIGNAS_16(RadianceCascadesCB);
 	static_assert(sizeof(RadianceCascadesCB) == 336);
 
-	bool recompileFlag = false;
+	Util::AsyncShaderSet pendingShaders;
 	// Whether the DX11 and DX12 trace shaders were compiled with ADAPTIVE_VRS (dev flag rcgi.vrsTrace)
 	// and with Adaptive VRS's FP16 fast path enabled, so toggling either triggers a recompile.
 	bool vrsTraceCompiled = false;

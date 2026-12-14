@@ -529,7 +529,6 @@ RadianceCascadesGI::~RadianceCascadesGI()
 void RadianceCascadesGI::RestoreDefaultSettings()
 {
 	settings = {};
-	recompileFlag = true;
 	queuedResetHistory = true;
 	outputReady = false;
 }
@@ -538,7 +537,7 @@ void RadianceCascadesGI::DrawSettings()
 {
 	static bool showAdvanced = false;
 
-	if (!ShadersOK())
+	if (!pendingShaders.Pending() && !ShadersOK())
 		Util::Text::Error("%s", T(TKEY("shader_compile_error"), "Compute shaders failed to compile!"));
 
 	if (settings.Enabled && globals::features::screenSpaceGI.loaded && globals::features::screenSpaceGI.settings.Enabled) {
@@ -970,7 +969,7 @@ bool RadianceCascadesGI::EnsureCascadeAtlases(uint32_t a_fullW, uint32_t a_fullH
 	}
 	const auto c0Dims = ComputeCascadeDims(0u, a_fullW, a_fullH);
 
-	const bool reduce = reduceCascadeCS && mergeReducedCS && !DEV_FLAG("rcgi.directMerge");
+	const bool reduce = (pendingShaders.Pending() || (reduceCascadeCS && mergeReducedCS)) && !DEV_FLAG("rcgi.directMerge");
 	if (texCascadeTrace && texCascadeMerged && texCascadeAux &&
 		texProbeDepth[0] && texProbeDepth[1] && useReducedMerge == reduce &&
 		allocatedAtlasWidth == reqAtlasW && allocatedAtlasHeight == reqAtlasH &&
@@ -1327,9 +1326,10 @@ void RadianceCascadesGI::SetupResources()
 		Util::SetResourceName(skyWrapLinearSampler.get(), "RadianceCascadesGI::SkyWrapLinearSampler");
 	}
 
-	// Choose the merge layout before allocating the atlas, including on first load.
+	// Allocate the preferred layout during startup. EnsureCascadeAtlases
+	// checks it again after publication in case an optional shader failed.
 	CompileComputeShaders();
-	if (renderer && IsGIActive()) {
+	if (renderer && loaded && settings.Enabled && !REL::Module::IsVR()) {
 		auto mainTex = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN];
 		if (mainTex.texture) {
 			D3D11_TEXTURE2D_DESC mainDesc{};
@@ -1343,20 +1343,7 @@ void RadianceCascadesGI::ClearShaderCache()
 {
 	queuedResetHistory = true;
 	outputReady = false;
-	prepareRadianceCS = nullptr;
-	captureInteriorCS = nullptr;
-	interiorEnvironmentCS = nullptr;
-	mergeInteriorCS = nullptr;
 	interiorAllocationFailed = false;
-	traceCascadeCS = nullptr;
-	mergeCascadeCS = nullptr;
-	reduceCascadeCS = nullptr;
-	mergeReducedCS = nullptr;
-	mergeEmptyCS = nullptr;
-	resolveDiffuseCS = nullptr;
-	bilateralDiffuseCS = nullptr;
-	resolveGICS = nullptr;
-	bilateralFilterCS = nullptr;
 	ReleaseDX12Resources(true);
 	CompileComputeShaders();
 }
@@ -1379,31 +1366,25 @@ void RadianceCascadesGI::CompileComputeShaders()
 			traceDefines.push_back({ "ADAPTIVE_VRS_DISABLE_FP16", "" });
 	}
 
-	auto compile = [](const wchar_t* a_relPath, const std::vector<std::pair<const char*, const char*>>& a_defines, winrt::com_ptr<ID3D11ComputeShader>& a_out) {
-		if (auto* raw = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(a_relPath, a_defines, "cs_5_0")))
-			a_out.attach(raw);
-	};
-
-	compile(L"Data\\Shaders\\RadianceCascadesGI\\PrepareRadiance.cs.hlsl", {}, prepareRadianceCS);
-	compile(L"Data\\Shaders\\RadianceCascadesGI\\CaptureInterior.cs.hlsl", {}, captureInteriorCS);
-	compile(L"Data\\Shaders\\RadianceCascadesGI\\InteriorEnvironment.cs.hlsl", traceDefines, interiorEnvironmentCS);
-	compile(L"Data\\Shaders\\RadianceCascadesGI\\MergeInterior.cs.hlsl", {}, mergeInteriorCS);
-	compile(L"Data\\Shaders\\RadianceCascadesGI\\TraceCascade.cs.hlsl", traceDefines, traceCascadeCS);
-	compile(L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl", {}, mergeCascadeCS);
-	compile(L"Data\\Shaders\\RadianceCascadesGI\\ReduceCascade.cs.hlsl", {}, reduceCascadeCS);
-	compile(L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl", { { "RCGI_REDUCED_INPUT", "1" } }, mergeReducedCS);
-	compile(L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl", { { "RCGI_REDUCED_INPUT", "1" }, { "RCGI_EMPTY_INTERVAL", "1" } }, mergeEmptyCS);
-	compile(L"Data\\Shaders\\RadianceCascadesGI\\ResolveGI.cs.hlsl", { { "RCGI_DIFFUSE_ONLY", "1" } }, resolveDiffuseCS);
-	compile(L"Data\\Shaders\\RadianceCascadesGI\\BilateralFilter.cs.hlsl", { { "RCGI_DIFFUSE_ONLY", "1" } }, bilateralDiffuseCS);
-	compile(L"Data\\Shaders\\RadianceCascadesGI\\ResolveGI.cs.hlsl", {}, resolveGICS);
-	compile(L"Data\\Shaders\\RadianceCascadesGI\\BilateralFilter.cs.hlsl", {}, bilateralFilterCS);
-
-	recompileFlag = false;
+	pendingShaders.Cancel();
+	pendingShaders.Add(prepareRadianceCS, L"Data\\Shaders\\RadianceCascadesGI\\PrepareRadiance.cs.hlsl");
+	pendingShaders.Add(captureInteriorCS, L"Data\\Shaders\\RadianceCascadesGI\\CaptureInterior.cs.hlsl");
+	pendingShaders.Add(interiorEnvironmentCS, L"Data\\Shaders\\RadianceCascadesGI\\InteriorEnvironment.cs.hlsl", traceDefines);
+	pendingShaders.Add(mergeInteriorCS, L"Data\\Shaders\\RadianceCascadesGI\\MergeInterior.cs.hlsl");
+	pendingShaders.Add(traceCascadeCS, L"Data\\Shaders\\RadianceCascadesGI\\TraceCascade.cs.hlsl", traceDefines);
+	pendingShaders.Add(mergeCascadeCS, L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl");
+	pendingShaders.Add(reduceCascadeCS, L"Data\\Shaders\\RadianceCascadesGI\\ReduceCascade.cs.hlsl");
+	pendingShaders.Add(mergeReducedCS, L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl", { { "RCGI_REDUCED_INPUT", "1" } });
+	pendingShaders.Add(mergeEmptyCS, L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl", { { "RCGI_REDUCED_INPUT", "1" }, { "RCGI_EMPTY_INTERVAL", "1" } });
+	pendingShaders.Add(resolveDiffuseCS, L"Data\\Shaders\\RadianceCascadesGI\\ResolveGI.cs.hlsl", { { "RCGI_DIFFUSE_ONLY", "1" } });
+	pendingShaders.Add(bilateralDiffuseCS, L"Data\\Shaders\\RadianceCascadesGI\\BilateralFilter.cs.hlsl", { { "RCGI_DIFFUSE_ONLY", "1" } });
+	pendingShaders.Add(resolveGICS, L"Data\\Shaders\\RadianceCascadesGI\\ResolveGI.cs.hlsl");
+	pendingShaders.Add(bilateralFilterCS, L"Data\\Shaders\\RadianceCascadesGI\\BilateralFilter.cs.hlsl");
 }
 
 bool RadianceCascadesGI::ShadersOK() const
 {
-	return prepareRadianceCS && traceCascadeCS && mergeCascadeCS &&
+	return !pendingShaders.Pending() && prepareRadianceCS && traceCascadeCS && mergeCascadeCS &&
 	       (settings.EnableSpecularGI ? (resolveGICS && bilateralFilterCS) : (resolveDiffuseCS && bilateralDiffuseCS));
 }
 
@@ -1697,7 +1678,7 @@ void RadianceCascadesGI::ClearInactiveOutputs()
 	worldProxyActiveThisFrame = false;
 	worldProxyCountThisFrame = 0u;
 
-	if (texAo[0])
+	if (texAo[0] && (!settings.Enabled || !pendingShaders.Pending()))
 		ReleaseWorkingTextures();
 }
 
@@ -1733,8 +1714,6 @@ void RadianceCascadesGI::DrawRadianceCascades()
 	const bool wantVrsTrace = globals::features::adaptiveVRS.loaded && DEV_FLAG("rcgi.vrsTrace");
 	const bool wantVrsFp16 = !wantVrsTrace || globals::features::adaptiveVRS.settings.EnableFP16FastPath;
 	if (vrsTraceCompiled != wantVrsTrace || vrsTraceFp16Compiled != wantVrsFp16)
-		recompileFlag = true;
-	if (recompileFlag)
 		ClearShaderCache();
 
 	if (!IsGIActive() || globals::state->IsFlatWorldMapOpen()) {
