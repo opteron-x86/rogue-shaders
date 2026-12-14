@@ -106,6 +106,9 @@ public:
 	/** @brief Queries and caches available DX12 upscaler provider versions via ffx::Query(GetVersions). */
 	void QueryDX12UpscaleVersions();
 
+	/** @brief Prepare translation-layer FSR 4 pipelines on the shader pool without touching the live FSR history. */
+	void QueuePipelineWarmup();
+
 	/** @brief Probes DX12 upscaler provider versions eagerly; actual FSR context creation is deferred to PrepareForEncode()/Upscale() once real dynamic render resolution is known. */
 	void CreateFSRResources();
 

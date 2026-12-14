@@ -1299,6 +1299,8 @@ void Upscaling::SetupResources()
 	}
 
 	fidelityFX.QueryDX12UpscaleVersions();
+	if (GetUpscaleMethod() == UpscaleMethod::kFSR)
+		fidelityFX.QueuePipelineWarmup();
 
 	CheckResources(GetUpscaleMethod());
 

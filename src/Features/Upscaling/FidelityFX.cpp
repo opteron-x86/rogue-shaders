@@ -10,6 +10,7 @@
 #include <optional>
 
 #include "../../DX12/DX12Bridge.h"
+#include "../../ShaderCache.h"
 #include "../../State.h"
 #include "../../Utils/FileSystem.h"
 #include "../HDRDisplay.h"
@@ -506,6 +507,76 @@ namespace
 		// Releases every resource registered to the effect context, then the backend's device references.
 		a_interface.fpDestroyBackendContext(&a_interface, effectContextId);
 	}
+	// Under vkd3d-proton the ML backend can compile its pipelines inside the
+	// first dispatch. Record one small dispatch on a private context and list.
+	// The list is never submitted. No game resources, fences or temporal state
+	// are accessed here, and the list is released before its context.
+	bool PrepareMLPipelines(ID3D12Device* device, uint64_t version, bool reverseZ, float sharpness, UINT width, UINT height)
+	{
+		constexpr UINT side = 256;
+		ffxCreateContextDescUpscale create{};
+		create.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
+		create.maxRenderSize = { width, height };
+		create.maxUpscaleSize = { width, height };
+		create.flags = FFX_UPSCALE_ENABLE_AUTO_EXPOSURE | FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE;
+		if (reverseZ)
+			create.flags |= FFX_UPSCALE_ENABLE_DEPTH_INVERTED;
+
+		ffx::Context context = nullptr;
+		ffxReturnCode_t rc = FFX_API_RETURN_ERROR;
+		if (!CreateDX12UpscaleContextChain(device, create, version != 0, version, context, rc))
+			return false;
+		const SKSE::stl::scope_exit destroy([&]() noexcept { SafeFfxDestroyContext(&context, &rc); });
+
+		auto texture = [device](DXGI_FORMAT format, bool output = false) {
+			winrt::com_ptr<ID3D12Resource> resource;
+			const CD3DX12_HEAP_PROPERTIES heap(D3D12_HEAP_TYPE_DEFAULT);
+			const auto desc = CD3DX12_RESOURCE_DESC::Tex2D(format, side, side, 1, 1, 1, 0,
+				output ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE);
+			const auto state = output ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+			if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(resource.put()))))
+				resource = nullptr;
+			return resource;
+		};
+		auto color = texture(DXGI_FORMAT_R16G16B16A16_FLOAT);
+		auto depth = texture(DXGI_FORMAT_R32_FLOAT);
+		auto motion = texture(DXGI_FORMAT_R16G16_FLOAT);
+		auto reactive = texture(DXGI_FORMAT_R8_UNORM);
+		auto transparency = texture(DXGI_FORMAT_R8_UNORM);
+		auto output = texture(DXGI_FORMAT_R16G16B16A16_FLOAT, true);
+		if (!color || !depth || !motion || !reactive || !transparency || !output)
+			return false;
+
+		winrt::com_ptr<ID3D12CommandAllocator> allocator;
+		winrt::com_ptr<ID3D12GraphicsCommandList> list;
+		if (FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(allocator.put()))) ||
+			FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.get(), nullptr, IID_PPV_ARGS(list.put()))))
+			return false;
+
+		ffx::DispatchDescUpscale dispatch{};
+		dispatch.commandList = list.get();
+		dispatch.color = ffxApiGetUpscaleResourceDX12(color.get(), FFX_API_RESOURCE_STATE_COMPUTE_READ);
+		dispatch.depth = ffxApiGetUpscaleResourceDX12(depth.get(), FFX_API_RESOURCE_STATE_COMPUTE_READ);
+		dispatch.motionVectors = ffxApiGetUpscaleResourceDX12(motion.get(), FFX_API_RESOURCE_STATE_COMPUTE_READ);
+		dispatch.exposure = ffxApiGetUpscaleResourceDX12(nullptr);
+		dispatch.reactive = ffxApiGetUpscaleResourceDX12(reactive.get(), FFX_API_RESOURCE_STATE_COMPUTE_READ);
+		dispatch.transparencyAndComposition = ffxApiGetUpscaleResourceDX12(transparency.get(), FFX_API_RESOURCE_STATE_COMPUTE_READ);
+		dispatch.output = ffxApiGetUpscaleResourceDX12(output.get(), FFX_API_RESOURCE_STATE_UNORDERED_ACCESS, FFX_API_RESOURCE_USAGE_UAV);
+		dispatch.motionVectorScale = { float(side), float(side) };
+		dispatch.renderSize = { side, side };
+		dispatch.upscaleSize = { side, side };
+		dispatch.enableSharpening = sharpness > 1e-4f;
+		dispatch.sharpness = sharpness;
+		dispatch.frameTimeDelta = 16.67f;
+		dispatch.preExposure = 1.f;
+		dispatch.reset = true;
+		dispatch.cameraNear = 1.f;
+		dispatch.cameraFar = 100000.f;
+		dispatch.cameraFovAngleVertical = 1.f;
+		dispatch.viewSpaceToMetersFactor = 0.01428222656f;
+		const bool recorded = SafeFfxDispatch(&context, &dispatch.header, &rc);
+		return SUCCEEDED(list->Close()) && recorded && rc == FFX_API_RETURN_OK;
+	}
 }  // namespace
 
 void FidelityFX::LoadFFX()
@@ -832,6 +903,39 @@ void FidelityFX::QueryDX12UpscaleVersions()
 bool FidelityFX::HasFSR4Provider() const
 {
 	return FindHighestVersionInRange(availableDX12Versions, 4u, 99u) != nullptr;
+}
+
+void FidelityFX::QueuePipelineWarmup()
+{
+	const auto& settings = globals::features::upscaling.settings;
+	const auto mode = static_cast<BackendMode>(settings.fsrBackendMode);
+	auto* bridge = DX12Bridge::GetSingleton();
+	auto* cache = globals::shaderCache;
+	if (!GetModuleHandleW(L"winevulkan.dll") || !hasLoaderFunctions || !featureDX12Upscaler ||
+		!bridge || !bridge->IsReady() || !bridge->GetDevice() || !cache->IsAsync() || cache->backgroundCompilation ||
+		(mode != BackendMode::kFSR4DX12 && mode != BackendMode::kAuto))
+		return;
+
+	auto* ml = FindHighestVersionInRange(availableDX12Versions, 4u, 99u);
+	if (!ml)
+		return;
+	// The provider specializes its ML pipelines for the maximum dimensions.
+	const auto* graphics = globals::game::graphicsState;
+	if (!graphics || graphics->screenWidth < 256 || graphics->screenHeight < 256)
+		return;
+	const auto width = static_cast<UINT>(graphics->screenWidth);
+	const auto height = static_cast<UINT>(graphics->screenHeight);
+	const auto reverseZ = globals::features::reverseZ.IsActive();
+	const auto version = mode == BackendMode::kAuto ? 0ull : ml->id;
+	const auto sharpness = std::clamp(settings.sharpnessFSR, 0.f, 1.f);
+	winrt::com_ptr<ID3D12Device> device;
+	device.copy_from(bridge->GetDevice());
+	cache->EnqueueShaderWork([device, version, reverseZ, sharpness, width, height] {
+		const auto start = std::chrono::steady_clock::now();
+		const bool ok = PrepareMLPipelines(device.get(), version, reverseZ, sharpness, width, height);
+		const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+		logger::info("[FidelityFX] FSR pipeline warmup {}x{} {} in {:.1f} ms", width, height, ok ? "recorded" : "skipped", ms);
+	});
 }
 
 void FidelityFX::NotifyBackendModeChanged()
