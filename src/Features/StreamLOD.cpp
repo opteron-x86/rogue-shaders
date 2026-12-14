@@ -5755,14 +5755,16 @@ void StreamLOD::RenderWorldPass(
 	const streamlod::ActiveCellGrid& terrainCullGrid = fadeState.terrainCullGrid;
 	const CellFadeCB& terrainFadeCB = fadeState.terrainFadeCB;
 
-	// During the brief cell-attach handoff (~0.5-1.5s when walking across a cell border), DepthPrepass
-	// intentionally excludes the newly-attached border cell so Skyrim's live BSFadeNode meshes render
-	// unoccluded in Main_RenderWorld, while DeferredColor keeps Dynamic LOD visible behind them.
-	// Re-run the ~0.06ms GPU cull in DeferredColor ONLY during that handoff window (0 cost when steady).
-	// During handoff the depth mask hides cells still visible to color.
-	// Only feed the color mask to history in that case. Otherwise the two
-	// passes invalidate each other and both queue redundant staging copies.
+	// Live objects need time to appear. Color keeps their distant stand-ins
+	// while depth must leave the cell open. In occluder-only mode we can
+	// cull once against the color grid and omit models in those cells from
+	// depth. Trees and full static depth still use separate masks.
 	const bool trackPrimaryCull = isPrimaryView && !(isDepthPrepass && fadeState.anyObjectInAttachHandoff);
+	const auto handoffCells = isDepthPrepass && depthPrepassMode == 2u && fadeState.anyObjectInAttachHandoff ?
+		streamlod::adapter::SharedCullHandoffMask(fadeState.depthObjectCullGrid, fadeState.colorObjectCullGrid) :
+		0ull;
+	const auto& staticGrid = handoffCells ? fadeState.colorObjectCullGrid : cullGrid;
+	const bool trackStaticCull = trackPrimaryCull || handoffCells != 0u;
 	const bool reuseTreePrepassCull =
 		hasPrepassDepthThisFrame &&
 		prepassCullValid_ &&
@@ -5772,8 +5774,7 @@ void StreamLOD::RenderWorldPass(
 		hasPrepassDepthThisFrame &&
 		prepassStaticCullValid_ &&
 		(prepassCullFrame_ == currentFrame) &&
-		prepassHasStatics_ &&
-		!fadeState.anyObjectInAttachHandoff;
+		prepassHasStatics_;
 
 	const bool needTreeCull = (drawImpostors || drawSurfels || draw3DMeshes) && !reuseTreePrepassCull;
 	const bool needStaticCull = drawStatics && !reuseStaticPrepassCull;
@@ -5906,7 +5907,7 @@ void StreamLOD::RenderWorldPass(
 		} else {
 			streamlod::adapter::StaticCullDispatchInput sc{};
 			sc.frustum = frustum;
-			sc.activeCells = cullGrid;
+			sc.activeCells = staticGrid;
 			sc.hiZ = allowHiZForStatics ? hiZ : streamlod::host::HiZSnapshot{};
 			sc.perFrameCBOverride = perFrameOverride;
 			sc.cameraPos = { cam->world.translate.x, cam->world.translate.y, cam->world.translate.z };
@@ -5935,7 +5936,7 @@ void StreamLOD::RenderWorldPass(
 			sc.enableFrustumCull = settings.EnableFrustumCulling;
 			sc.enableActiveCellCull = settings.EnableActiveCellCulling;
 			sc.reverseZ = reverseZ;
-			sc.updateReadback = trackPrimaryCull;
+			sc.updateReadback = trackStaticCull;
 
 			if (isPrimaryView)
 				globals::profiler->BeginPass("StreamLOD::StaticCull");
@@ -5944,7 +5945,7 @@ void StreamLOD::RenderWorldPass(
 				globals::profiler->EndPass();
 
 			if (isDepthPrepass && staticsCulled) {
-				prepassStaticCullValid_ = trackPrimaryCull;
+				prepassStaticCullValid_ = trackStaticCull;
 				prepassHasStatics_ = true;
 			}
 		}
@@ -6228,6 +6229,7 @@ void StreamLOD::RenderWorldPass(
 				sr.currentTimer = passTimer;
 				sr.fadeInSeconds = settings.ImpostorFadeInSeconds;
 				sr.anyActiveCellFading = anyCellFading;
+				sr.handoffCells = handoffCells;
 				sr.frustum = frustum;
 				sr.enableFrustumCull = settings.EnableFrustumCulling;
 				sr.cameraPos = { cam->world.translate.x, cam->world.translate.y, cam->world.translate.z };
@@ -6251,10 +6253,10 @@ void StreamLOD::RenderWorldPass(
 					(depthPrepassMode >= 3u);
 				sr.dsDepthEqual = dsStateDepthEqual_.get();
 				sr.dsRestore = manualReverseDS ? dsStateReverseZ_.get() : dsStateStandardZ_.get();
-				sr.activeCells = isPrimaryView ? cullGrid : liveGrid;
+				sr.activeCells = isPrimaryView ? staticGrid : liveGrid;
 				sr.enableActiveCellCull = settings.EnableActiveCellCulling;
 				sr.enableOpaqueDepthCompaction = settings.EnableOpaqueDepthCompaction;
-				sr.enableZeroInstanceSkip = settings.EnableZeroInstanceDrawSkip && trackPrimaryCull;
+				sr.enableZeroInstanceSkip = settings.EnableZeroInstanceDrawSkip && trackStaticCull;
 				sr.enableMaterialArrayBatching = settings.EnableMaterialArrayBatching;
 				const bool staticRendered = staticObjectManager_.Render(ctx, sr);
 				if (isDepthPrepass && !staticRendered) {

@@ -1,6 +1,7 @@
 // Host-side coverage for world activation. Link the Dynamic LOD core
 // SeasonSwapCatalog, BosSwapCatalog and StaticObjectTypes, discarding unused sections.
 #include "Features/StreamLOD/SeasonalModels.h"
+#include "Features/StreamLOD/StaticCellFades.h"
 #include "Features/StreamLOD/StaticModelInfo.h"
 #include "streamlod/RuleCatalog.h"
 #include "streamlod/BosSwapCatalog.h"
@@ -12,8 +13,57 @@
 
 using namespace streamlod;
 
+static void CheckCellFades()
+{
+	// Placements are sorted by signed Y, then X. Model 1 appears in
+	// opposite corners. Empty cells must never pick up their successor.
+	const std::array<adapter::SpatialCellEntry, 4> cells{ {
+		{ -4, -5, 0, 2 }, { -2, -5, 2, 1 }, { -1, -2, 3, 1 }, { 3, 2, 4, 2 }
+	} };
+	const std::array<std::uint32_t, 6> ids{ 0, 1, 2, 3, 1, 4 };
+	std::array<std::uint8_t, 5> fading{};
+	ActiveCellGrid grid{ -4, -5, 8, (1ull << 63) | 3u, true };
+	auto color = grid;
+	assert(adapter::SharedCullHandoffMask(grid, color) == 0);
+	color.attachedMask = 1;
+	assert(adapter::SharedCullHandoffMask(grid, color) == ((1ull << 63) | 2u));
+	assert(adapter::SharedCullHandoffMask(color, grid) == 0);
+	color.originCellX++;
+	assert(adapter::SharedCullHandoffMask(grid, color) == 0);
+	color.originCellX--;
+	color.gridLength--;
+	assert(adapter::SharedCullHandoffMask(grid, color) == 0);
+	color.gridLength++;
+	color.valid = false;
+	assert(adapter::SharedCullHandoffMask(grid, color) == 0);
+	for (std::uint32_t len = 1; len <= 8; ++len) {
+		grid.gridLength = len;
+		for (std::uint32_t bit = 0; bit < len * len; ++bit) {
+			const auto mask = (1ull << bit) | (1ull << (len * len - 1));
+			adapter::MarkHandoffVariants(grid, mask, cells, ids, fading);
+			std::array<std::uint8_t, 5> expected{};
+			for (const auto& cell : cells) {
+				const auto x = static_cast<std::uint32_t>(cell.cellX - grid.originCellX);
+				const auto y = static_cast<std::uint32_t>(cell.cellY - grid.originCellY);
+				if (x < len && y < len && (mask & (1ull << (x + y * len))))
+					for (unsigned n = 0; n < cell.variantCount; ++n)
+						expected[ids[cell.firstVariant + n]] = 1;
+			}
+			assert(fading == expected);
+		}
+	}
+	adapter::MarkHandoffVariants(grid, 0, cells, ids, fading);
+	for (auto value : fading)
+		assert(!value);
+	grid.valid = false;
+	adapter::MarkHandoffVariants(grid, 1, cells, ids, fading);
+	for (auto value : fading)
+		assert(value);
+}
+
 int main()
 {
+	CheckCellFades();
 	std::vector<IndexedBaseModel> models(8);
 	const char* editors[] = { "WarmPine", "SnowPine", "SNOWPINE", "OldShrub", "WinterShrub", "Broken", "Sign", "Small" };
 	for (std::uint32_t n = 0; n != models.size(); ++n) {

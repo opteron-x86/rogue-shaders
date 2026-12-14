@@ -2453,6 +2453,7 @@ namespace streamlod::adapter
 		variantClusters_ = std::move(prepared.variantClusters);
 		spatialCells_ = std::move(prepared.spatialCells);
 		cellVariantIds_ = std::move(prepared.cellVariantIds);
+		handoffVariants_.resize(variants_.size());
 		effectiveMaxModels_ = std::min<std::uint32_t>(
 			requestedMaxModels,
 			static_cast<std::uint32_t>(variants_.size()));
@@ -5318,6 +5319,9 @@ namespace streamlod::adapter
 			bucket.clear();
 		}
 
+		if (input.handoffCells)
+			MarkHandoffVariants(input.activeCells, input.handoffCells, spatialCells_, cellVariantIds_, handoffVariants_);
+
 		std::uint32_t emptyDrawsSkipped = 0u;
 
 		for (const std::uint32_t varId : residentVariantIds_) {
@@ -5350,7 +5354,7 @@ namespace streamlod::adapter
 
 			// Occluder-only DepthPrepass renders only large settled solid geometry (mountains, castles,
 			// forts, walls, cliffs) with NullPS — skipping tiny clutter, alpha-test foliage, and fading meshes.
-			if (occluderOnlyDepth && v.maxBoundRadius < occluderMinRad) {
+			if (occluderOnlyDepth && (v.maxBoundRadius < occluderMinRad || (input.handoffCells && handoffVariants_[varId]))) {
 				continue;
 			}
 			const bool variantSettled = !input.anyActiveCellFading &&

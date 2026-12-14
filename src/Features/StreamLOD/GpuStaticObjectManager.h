@@ -24,6 +24,7 @@
 #include "Utils/ReadbackEvent.h"
 #include "NamedLodMeshIndex.h"
 #include "DistantTextureCache.h"
+#include "StaticCellFades.h"
 #include "StaticDrawOrder.h"
 #include "StaticModelInfo.h"
 #include "streamlod/BsaArchive.h"
@@ -260,6 +261,7 @@ namespace streamlod::adapter
 		float currentTimer = 0.0f;
 		float fadeInSeconds = 0.35f;
 		bool anyActiveCellFading = false;
+		std::uint64_t handoffCells = 0u;
 		FrustumPlanes frustum{};
 		bool enableFrustumCull = false;
 		Vec3 cameraPos{};
@@ -705,14 +707,6 @@ namespace streamlod::adapter
 			ActiveCellGrid activeCells{};
 		};
 
-		struct SpatialCellEntry
-		{
-			std::int32_t cellX = 0;
-			std::int32_t cellY = 0;
-			std::uint32_t firstVariant = 0u;
-			std::uint32_t variantCount = 0u;
-		};
-
 		struct FreeVisibleSpan
 		{
 			std::uint32_t offset = 0u;
@@ -965,6 +959,7 @@ namespace streamlod::adapter
 		std::vector<VariantCluster> variantClusters_;
 		std::vector<SpatialCellEntry> spatialCells_;
 		std::vector<std::uint32_t> cellVariantIds_;
+		std::vector<std::uint8_t> handoffVariants_;
 		std::vector<std::uint32_t> inRangeIds_;
 		std::vector<std::uint32_t> residentVariantIds_;
 		std::array<std::vector<std::uint32_t>, 4> drawBuckets_;
