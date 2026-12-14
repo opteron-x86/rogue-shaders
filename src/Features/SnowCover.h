@@ -6,7 +6,6 @@
 #include "TruePBR.h"
 #include "Utils/FormIdParser.h"
 #include "Utils/Game.h"
-#include <DirectXTex.h>
 
 #pragma warning(push)
 #pragma warning(disable: 4324)
@@ -203,11 +202,8 @@ public:
 	bool survivalSnowy = false;
 	float survivalSnowAmount = 0.0f;
 	RE::TESGlobal* survivalGlobal = nullptr;
-	DirectX::ScratchImage snowMapCpu;
-	std::filesystem::path snowMapCpuPath;
 
 	void UpdateSurvival();
-	void LoadSnowMapCpu();
 	float GetEnvironmentSnowAmount(const RE::NiPoint3& a_position);
 
 	struct SnowMapLevel
@@ -216,9 +212,11 @@ public:
 		uint32_t height = 0;
 		std::vector<uint8_t> texels;
 	};
-	std::vector<SnowMapLevel> snowMapMax;
+	struct SnowMapData;
+	struct SnowMapCache;
+	std::shared_ptr<SnowMapCache> snowMapCache;
+	std::shared_ptr<const SnowMapData> snowMap;
 
-	void BuildSnowMapMax();
 	bool GetSnowMapMax(float a_u0, float a_v0, float a_u1, float a_v1, float& a_value) const;
 	bool IsSnowFree(RE::BSRenderPass* a_pass, uint32_t a_descriptor, uint32_t a_vanillaDescriptor) const;
 

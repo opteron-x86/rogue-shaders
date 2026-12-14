@@ -1,13 +1,19 @@
 #include "SnowCover.h"
 
+#include "FrameTrace.h"
 #include "I18n/I18n.h"
 #include "ShaderCache.h"
 #include "TruePBR/BSLightingShaderMaterialPBR.h"
 #include "Util.h"
+#include "Utils/ContentHash.h"
 #include "Utils/DebugSection.h"
 #include "Utils/FileSystem.h"
 #include "Utils/UI.h"
 #include <DDSTextureLoader.h>
+#include <DirectXTex.h>
+#include <atomic>
+#include <bit>
+#include <span>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -35,6 +41,119 @@ void copyString(const std::string& input, char* dst, size_t dst_size)
 	dst[dst_size - 1] = '\0';
 }
 
+struct SnowCover::SnowMapData
+{
+	Util::ContentHash::Hash128 hash;
+	std::vector<SnowMapLevel> levels;
+};
+
+struct SnowCover::SnowMapCache
+{
+	// Keep a single immutable pyramid across interiors. The warmup task
+	// only owns this slot and never touches the feature or game resources.
+	std::atomic<std::shared_ptr<const SnowMapData>> last;
+
+	static std::shared_ptr<const SnowMapData> Decode(DirectX::ScratchImage& source, Util::ContentHash::Hash128 hash)
+	{
+		const auto* image = source.GetImage(0, 0, 0);
+		if (!image || !image->width || !image->height)
+			return {};
+		DirectX::ScratchImage converted;
+		if (image->format != DXGI_FORMAT_R8_UNORM) {
+			const auto hr = DirectX::IsCompressed(image->format) ?
+				DirectX::Decompress(*image, DXGI_FORMAT_R8_UNORM, converted) :
+				DirectX::Convert(*image, DXGI_FORMAT_R8_UNORM, DirectX::TEX_FILTER_DEFAULT, DirectX::TEX_THRESHOLD_DEFAULT, converted);
+			if (FAILED(hr) || !(image = converted.GetImage(0, 0, 0)))
+				return {};
+		}
+		auto result = std::make_shared<SnowMapData>();
+		result->hash = hash;
+		auto& levels = result->levels;
+		SnowMapLevel base;
+		base.width = static_cast<uint32_t>(image->width);
+		base.height = static_cast<uint32_t>(image->height);
+		base.texels.resize(static_cast<size_t>(base.width) * base.height);
+		for (uint32_t y = 0; y < base.height; ++y)
+			std::memcpy(base.texels.data() + static_cast<size_t>(y) * base.width, image->pixels + y * image->rowPitch, base.width);
+		levels.push_back(std::move(base));
+
+		while (levels.back().width > 1 || levels.back().height > 1) {
+			const auto& src = levels.back();
+			SnowMapLevel next;
+			next.width = std::max(1u, (src.width + 1) / 2);
+			next.height = std::max(1u, (src.height + 1) / 2);
+			next.texels.resize(static_cast<size_t>(next.width) * next.height);
+			for (uint32_t y = 0; y < next.height; ++y) {
+				const uint32_t y0 = std::min(src.height - 1, y * 2);
+				const uint32_t y1 = std::min(src.height - 1, y * 2 + 1);
+				for (uint32_t x = 0; x < next.width; ++x) {
+					const uint32_t x0 = std::min(src.width - 1, x * 2);
+					const uint32_t x1 = std::min(src.width - 1, x * 2 + 1);
+					next.texels[static_cast<size_t>(y) * next.width + x] = std::max(
+						std::max(src.texels[static_cast<size_t>(y0) * src.width + x0], src.texels[static_cast<size_t>(y0) * src.width + x1]),
+						std::max(src.texels[static_cast<size_t>(y1) * src.width + x0], src.texels[static_cast<size_t>(y1) * src.width + x1]));
+				}
+			}
+			levels.push_back(std::move(next));
+		}
+		return result;
+	}
+
+	static std::shared_ptr<const SnowMapData> FromBytes(std::span<const uint8_t> bytes, Util::ContentHash::Hash128 hash)
+	{
+		DirectX::ScratchImage source;
+		if (FAILED(DirectX::LoadFromDDSMemory(bytes.data(), bytes.size(), DirectX::DDS_FLAGS_NONE, nullptr, source)))
+			return {};
+		return Decode(source, hash);
+	}
+
+	// Oversized custom maps work while selected without staying resident
+	// after leaving the worldspace. The bundled base level is ~11 MiB.
+	static bool Retain(const std::shared_ptr<const SnowMapData>& map)
+	{
+		return map && map->levels.front().texels.size() <= 16 * 1024 * 1024;
+	}
+
+	void Prime(const std::filesystem::path& path)
+	{
+		std::ifstream file(path, std::ios::binary | std::ios::ate);
+		const auto length = static_cast<std::streamoff>(file.tellg());
+		if (length <= 0 || length > 16 * 1024 * 1024)
+			return;
+		std::vector<uint8_t> bytes(static_cast<size_t>(length));
+		if (!file.seekg(0).read(reinterpret_cast<char*>(bytes.data()), length))
+			return;
+
+		// Check dimensions before speculative decoding of a replacement DDS.
+		DirectX::TexMetadata metadata{};
+		if (FAILED(DirectX::GetMetadataFromDDSMemory(bytes.data(), bytes.size(), DirectX::DDS_FLAGS_NONE, metadata)) ||
+			metadata.width > 4096 || metadata.height > 4096 || metadata.depth != 1 || metadata.arraySize != 1)
+			return;
+		auto ready = FromBytes(bytes, Util::ContentHash::HashBytes(bytes.data(), bytes.size()));
+		std::shared_ptr<const SnowMapData> empty;
+		if (Retain(ready))
+			last.compare_exchange_strong(empty, ready);
+	}
+
+	std::shared_ptr<const SnowMapData> Load(const std::filesystem::path& path, std::span<const uint8_t> bytes)
+	{
+		if (bytes.empty()) {
+			// The engine stream failed and D3D had to use its file fallback.
+			DirectX::ScratchImage source;
+			if (FAILED(DirectX::LoadFromDDSFile(path.c_str(), DirectX::DDS_FLAGS_NONE, nullptr, source)))
+				return {};
+			return Decode(source, {});
+		}
+		const auto hash = Util::ContentHash::HashBytes(bytes.data(), bytes.size());
+		if (auto cached = last.load(); cached && cached->hash == hash)
+			return cached;
+		auto decoded = FromBytes(bytes, hash);
+		if (Retain(decoded))
+			last.store(decoded);
+		return decoded;
+	}
+};
+
 namespace
 {
 	struct ExternalSnowCover
@@ -54,11 +173,10 @@ namespace
 
 	std::mutex externalLock;
 	std::shared_ptr<const ExternalSnowCover> externalSnapshot;
-	std::shared_ptr<const SnowCover::SnowMapLevel> externalMap;
-	std::array<uint64_t, 9> externalKey{};
+	std::array<uint64_t, 13> externalKey{};
 	uint32_t externalRevision = 1;
 
-	void PublishExternalSnowCover(bool a_loaded, const SnowCover::PerFrame& a_frame)
+	void PublishExternalSnowCover(bool a_loaded, const SnowCover::PerFrame& a_frame, const std::shared_ptr<const SnowCover::SnowMapData>& a_map)
 	{
 		auto snapshot = std::make_shared<ExternalSnowCover>();
 		const auto& world = a_frame.wsettings;
@@ -73,12 +191,17 @@ namespace
 		snapshot->weather = timeSnowing * timeSnowing * timeSnowing * std::max(500.0f, a_frame.SnowingDensity) / 500.0f;
 		snapshot->minAngle = world.MinAngle;
 		snapshot->maxAngle = world.MaxAngle;
-		snapshot->map = externalMap;
+		if (a_map)
+			snapshot->map = { a_map, &a_map->levels.front() };
 
 		const auto quantize = [](float a_value, float a_step) { return static_cast<uint64_t>(std::llround(a_value / a_step)); };
-		const std::array<uint64_t, 9> key = {
+		const std::array<uint64_t, 13> key = {
 			snapshot->active ? 1u : 0u,
 			reinterpret_cast<std::uintptr_t>(snapshot->map.get()),
+			std::bit_cast<uint32_t>(snapshot->mapScale.x),
+			std::bit_cast<uint32_t>(snapshot->mapScale.y),
+			std::bit_cast<uint32_t>(snapshot->mapOffset.x),
+			std::bit_cast<uint32_t>(snapshot->mapOffset.y),
 			quantize(std::clamp(snapshot->weather, -1.0f, 1.0f), 1.0f / 16.0f),
 			quantize(snapshot->seasonalAltitude, 64.0f),
 			quantize(snapshot->heightOffset, 16.0f),
@@ -453,11 +576,6 @@ SnowCover::PerFrame SnowCover::GetCommonBufferData()
 {
 	Reload();
 
-	if (wsettings.EnableSnowCover && !snowMapCpuPath.empty()) {
-		LoadSnowMapCpu();
-		BuildSnowMapMax();
-	}
-
 	bool snowing = false;
 	bool raining = false;
 	if (wsettings.EnableSnowCover) {
@@ -513,12 +631,21 @@ SnowCover::PerFrame SnowCover::GetCommonBufferData()
 		UpdateSurvival();
 	}
 
-	PublishExternalSnowCover(loaded, perFrame);
+	PublishExternalSnowCover(loaded, perFrame, snowMap);
 	return perFrame;
 }
 
 void SnowCover::SetupResources()
 {
+	snowMapCache = std::make_shared<SnowMapCache>();
+	if (globals::shaderCache->IsAsync() && !globals::shaderCache->backgroundCompilation) {
+		// All stock worldspace configs share this altitude map. Only the
+		// byte hash from the actual game stream determines a cache hit.
+		auto path = Util::PathHelpers::GetShadersPath() / "SnowCover" / "Skyrim.dds";
+		globals::shaderCache->EnqueueShaderWork([cache = snowMapCache, path] {
+			cache->Prime(path);
+		});
+	}
 	Reload();
 }
 
@@ -562,10 +689,7 @@ void SnowCover::ResetWorldConfig()
 	mapbuf[0] = '\0';
 	tbuf[0] = '\0';
 	altbuf[0] = '\0';
-	snowMapCpu.Release();
-	snowMapCpuPath.clear();
-	snowMapMax.clear();
-	externalMap.reset();
+	snowMap.reset();
 }
 
 void SnowCover::UpdateMapTransform()
@@ -662,6 +786,7 @@ void SnowCover::Reload()
 	const char* currentWorldspace = GetWorldspace();
 	if (last_worldspace == currentWorldspace)
 		return;
+	FrameTrace::CpuStages timings;
 	std::ifstream fileStream;
 	std::filesystem::path path;
 	try {
@@ -736,14 +861,17 @@ void SnowCover::Reload()
 		for (auto& view : views)
 			view = nullptr;
 		auto data_path = Util::PathHelpers::GetDataPath();
-		auto loadDDS = [&](const std::filesystem::path& file) -> winrt::com_ptr<ID3D11ShaderResourceView> {
+		auto loadDDS = [&](const std::filesystem::path& file, std::vector<uint8_t>* keep = nullptr) -> winrt::com_ptr<ID3D11ShaderResourceView> {
 			winrt::com_ptr<ID3D11ShaderResourceView> view;
 			RE::BSResourceNiBinaryStream stream(file.lexically_relative(data_path).make_preferred().string());
 			if (stream.good() && stream.stream->totalSize > 0) {
 				std::vector<uint8_t> buffer(stream.stream->totalSize);
 				if (stream.read(buffer.data(), stream.stream->totalSize) &&
-					SUCCEEDED(DirectX::CreateDDSTextureFromMemory(device, context, buffer.data(), buffer.size(), nullptr, view.put())))
+					SUCCEEDED(DirectX::CreateDDSTextureFromMemory(device, context, buffer.data(), buffer.size(), nullptr, view.put()))) {
+					if (keep)
+						*keep = std::move(buffer);
 					return view;
+				}
 				view = nullptr;
 			}
 			if (FAILED(DirectX::CreateDDSTextureFromFile(device, context, file.native().c_str(), nullptr, view.put())))
@@ -786,11 +914,21 @@ void SnowCover::Reload()
 
 		map_tex = std::filesystem::path(config["MapTexture"].get<std::string>());
 		copyString(map_tex.generic_string().c_str(), mapbuf, 256);
-		snowMapCpuPath = std::filesystem::path(data_path / map_tex).concat(".dds");
-		views[6] = loadDDS(snowMapCpuPath);
+		timings.Mark("Snow.Materials");
+		const auto mapPath = std::filesystem::path(data_path / map_tex).concat(".dds");
+		std::vector<uint8_t> mapBytes;
+		views[6] = loadDDS(mapPath, &mapBytes);
+		timings.Mark("Snow.AltitudeTexture");
 		if (!views[6]) {
 			logger::warn("Snow Cover: Error loading {}.dds texture", map_tex.generic_string());
 			views[6] = loadDDS(data_path / "textures" / "gray.dds");
+		} else {
+			if (!snowMapCache)
+				snowMapCache = std::make_shared<SnowMapCache>();
+			snowMap = snowMapCache->Load(mapPath, mapBytes);
+			timings.Mark("Snow.AltitudeCPU");
+			if (!snowMap)
+				logger::warn("[Snow Cover] Could not read {} on the CPU, Survival Mode ground snow ignores the altitude map here", mapPath.generic_string());
 		}
 		if (std::any_of(views.begin(), views.end(), [](const auto& view) { return !view; })) {
 			status = T(TKEY("status_fallback_missing"), "Snow Cover disabled. A required fallback texture could not be loaded.");
@@ -1080,48 +1218,11 @@ void SnowCover::Hooks::BSLightingShader_SetupGeometry::thunk(RE::BSShader* This,
 	func(This, Pass, RenderFlags);
 }
 
-void SnowCover::BuildSnowMapMax()
-{
-	snowMapMax.clear();
-	externalMap.reset();
-	const auto* image = snowMapCpu.GetImage(0, 0, 0);
-	if (!image || image->format != DXGI_FORMAT_R8_UNORM || image->width == 0 || image->height == 0)
-		return;
-
-	SnowMapLevel base;
-	base.width = static_cast<uint32_t>(image->width);
-	base.height = static_cast<uint32_t>(image->height);
-	base.texels.resize(static_cast<size_t>(base.width) * base.height);
-	for (uint32_t y = 0; y < base.height; ++y)
-		std::memcpy(base.texels.data() + static_cast<size_t>(y) * base.width, image->pixels + y * image->rowPitch, base.width);
-	externalMap = std::make_shared<const SnowMapLevel>(base);
-	snowMapMax.push_back(std::move(base));
-
-	while (snowMapMax.back().width > 1 || snowMapMax.back().height > 1) {
-		const auto& src = snowMapMax.back();
-		SnowMapLevel next;
-		next.width = std::max(1u, (src.width + 1) / 2);
-		next.height = std::max(1u, (src.height + 1) / 2);
-		next.texels.resize(static_cast<size_t>(next.width) * next.height);
-		for (uint32_t y = 0; y < next.height; ++y) {
-			const uint32_t y0 = std::min(src.height - 1, y * 2);
-			const uint32_t y1 = std::min(src.height - 1, y * 2 + 1);
-			for (uint32_t x = 0; x < next.width; ++x) {
-				const uint32_t x0 = std::min(src.width - 1, x * 2);
-				const uint32_t x1 = std::min(src.width - 1, x * 2 + 1);
-				next.texels[static_cast<size_t>(y) * next.width + x] = std::max(
-					std::max(src.texels[static_cast<size_t>(y0) * src.width + x0], src.texels[static_cast<size_t>(y0) * src.width + x1]),
-					std::max(src.texels[static_cast<size_t>(y1) * src.width + x0], src.texels[static_cast<size_t>(y1) * src.width + x1]));
-			}
-		}
-		snowMapMax.push_back(std::move(next));
-	}
-}
-
 bool SnowCover::GetSnowMapMax(float a_u0, float a_v0, float a_u1, float a_v1, float& a_value) const
 {
-	if (snowMapMax.empty())
+	if (!snowMap)
 		return false;
+	const auto& snowMapMax = snowMap->levels;
 	const auto& base = snowMapMax.front();
 	const float uMin = std::min(a_u0, a_u1);
 	const float uMax = std::max(a_u0, a_u1);
@@ -1332,14 +1433,13 @@ void SnowCover::DataLoaded()
 
 float SnowCover::GetEnvironmentSnowAmount(const RE::NiPoint3& a_position)
 {
-	if (!snowMapCpuPath.empty())
-		LoadSnowMapCpu();
 	float map = 0.5f;
-	if (const auto* image = snowMapCpu.GetImage(0, 0, 0)) {
+	if (snowMap) {
+		const auto& image = snowMap->levels.front();
 		const float2 uv = float2(a_position.x, a_position.y) * wsettings.mapScale + wsettings.mapOffset;
-		const auto x = static_cast<size_t>(std::clamp(uv.x, 0.0f, 1.0f) * static_cast<float>(image->width - 1) + 0.5f);
-		const auto y = static_cast<size_t>(std::clamp(uv.y, 0.0f, 1.0f) * static_cast<float>(image->height - 1) + 0.5f);
-		map = image->pixels[y * image->rowPitch + x] / 255.0f;
+		const auto x = static_cast<size_t>(std::clamp(uv.x, 0.0f, 1.0f) * static_cast<float>(image.width - 1) + 0.5f);
+		const auto y = static_cast<size_t>(std::clamp(uv.y, 0.0f, 1.0f) * static_cast<float>(image.height - 1) + 0.5f);
+		map = image.texels[y * image.width + x] / 255.0f;
 	}
 	return (a_position.z - settings.SnowHeightOffset + (map - 0.5f) * wsettings.mapZscale + perFrame.SeasonalAltitude) / std::max(wsettings.BlendSmoothness, 1.0f);
 }
@@ -1364,23 +1464,6 @@ void SnowCover::UpdateSurvival()
 		survivalSnowy = true;
 	if (survivalGlobal)
 		survivalGlobal->value = survivalSnowy ? 1.0f : 0.0f;
-}
-
-void SnowCover::LoadSnowMapCpu()
-{
-	DirectX::ScratchImage source;
-	if (SUCCEEDED(DirectX::LoadFromDDSFile(snowMapCpuPath.c_str(), DirectX::DDS_FLAGS_NONE, nullptr, source))) {
-		const auto& image = *source.GetImage(0, 0, 0);
-		if (image.format == DXGI_FORMAT_R8_UNORM)
-			snowMapCpu = std::move(source);
-		else if (DirectX::IsCompressed(image.format))
-			DirectX::Decompress(image, DXGI_FORMAT_R8_UNORM, snowMapCpu);
-		else
-			DirectX::Convert(image, DXGI_FORMAT_R8_UNORM, DirectX::TEX_FILTER_DEFAULT, DirectX::TEX_THRESHOLD_DEFAULT, snowMapCpu);
-	}
-	if (!snowMapCpu.GetImageCount())
-		logger::warn("[Snow Cover] Could not read {} on the CPU, Survival Mode ground snow ignores the altitude map here", snowMapCpuPath.generic_string());
-	snowMapCpuPath.clear();
 }
 
 #undef I18N_KEY_PREFIX
