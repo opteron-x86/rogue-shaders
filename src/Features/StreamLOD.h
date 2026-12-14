@@ -229,6 +229,8 @@ public:
 
 		// Disk cache management
 		uint32_t CacheMaxSizeGB = 8u;  // Automatic LRU DDC disk limit in GB (0 = Unlimited)
+
+		bool operator==(const Settings&) const = default;
 	};
 
 	Settings settings{};
@@ -737,7 +739,7 @@ private:
 	void RenderWorldMapPass(ID3D11Device* device, ID3D11DeviceContext* ctx, RE::NiCamera* cam, bool reverseZ);
 
 	// Quality Presets, DXGI VRAM Telemetry, Runtime Cache Manager & Tabbed UI Helpers
-	void ApplyQualityPreset(streamlod::QualityPreset preset);
+	void ApplyQualityPreset(streamlod::QualityPreset preset, bool invalidate = true);
 	[[nodiscard]] streamlod::QualityPresetValues ExtractCurrentPresetValues() const noexcept;
 	void MarkPresetCustomIfDiverged() noexcept;
 	void RefreshGpuVramInfo(bool force = false);

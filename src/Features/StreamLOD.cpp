@@ -686,8 +686,51 @@ void StreamLOD::Hooks::BSBatchRenderer__RenderPassImmediately<N>::thunk(
 	func(a_pass, a_technique, a_alphaTest, a_renderFlags);
 }
 
+namespace
+{
+	// These values are consumed directly at draw/cull time. All other
+	// differences, including newly added fields, still request a rebuild.
+	bool SameBuildInputs(StreamLOD::Settings previous, const StreamLOD::Settings& current)
+	{
+		previous.EnableDepthPrepass = current.EnableDepthPrepass;
+		previous.DepthPrepassMode = current.DepthPrepassMode;
+		previous.EnableOpaqueDepthCompaction = current.EnableOpaqueDepthCompaction;
+		previous.EnableZeroInstanceDrawSkip = current.EnableZeroInstanceDrawSkip;
+		previous.EnableMaterialArrayBatching = current.EnableMaterialArrayBatching;
+		previous.EnableFrustumCulling = current.EnableFrustumCulling;
+		previous.EnableActiveCellCulling = current.EnableActiveCellCulling;
+		previous.EnableHiZCulling = current.EnableHiZCulling;
+		previous.OcclusionBias = current.OcclusionBias;
+		previous.StaticMinPixelSize = current.StaticMinPixelSize;
+		previous.StaticMaxDistance = current.StaticMaxDistance;
+		previous.MinPixelSize = current.MinPixelSize;
+		previous.MaxRenderDistance = current.MaxRenderDistance;
+		previous.EnableReflectionsPass = current.EnableReflectionsPass;
+		previous.RenderTree3DInReflections = current.RenderTree3DInReflections;
+		previous.RenderStaticsInReflections = current.RenderStaticsInReflections;
+		previous.ReflectionTreeDistanceScale = current.ReflectionTreeDistanceScale;
+		previous.TreeBrightness = current.TreeBrightness;
+		previous.TreeGamma = current.TreeGamma;
+		previous.ApplyTreeBrightnessTo3D = current.ApplyTreeBrightnessTo3D;
+		previous.ActiveCellFadeSeconds = current.ActiveCellFadeSeconds;
+		previous.DebugColorByCell = current.DebugColorByCell;
+		previous.DistantLightsIntensity = current.DistantLightsIntensity;
+		previous.DistantLightsSize = current.DistantLightsSize;
+		previous.DistantLightsMaxDistance = current.DistantLightsMaxDistance;
+		previous.DistantVfxMaxDistance = current.DistantVfxMaxDistance;
+		previous.DistantVfxAlpha = current.DistantVfxAlpha;
+		previous.EnableAdaptiveLOD = current.EnableAdaptiveLOD;
+		previous.AdaptiveLodMode = current.AdaptiveLodMode;
+		previous.AdaptiveTargetFps = current.AdaptiveTargetFps;
+		previous.AdaptiveTargetGpuMs = current.AdaptiveTargetGpuMs;
+		previous.AdaptiveLodAggressive = current.AdaptiveLodAggressive;
+		return previous == current;
+	}
+}
+
 void StreamLOD::LoadSettings(json& o_json)
 {
+	const Settings previous = settings;
 	settings = o_json;
 	// Keep legacy EnableDepthPrepass and 4-mode DepthPrepassMode in sync across old/new configs.
 	if (o_json.is_object()) {
@@ -701,8 +744,11 @@ void StreamLOD::LoadSettings(json& o_json)
 	ClampStreamLODSettings(settings);
 	autoPresetApplied_ = false;
 	if (settings.QualityPreset == static_cast<uint32_t>(streamlod::QualityPreset::Auto)) {
-		ApplyQualityPreset(streamlod::QualityPreset::Auto);
+		ApplyQualityPreset(streamlod::QualityPreset::Auto, false);
 	}
+	// A settings refresh must not drop queued work from an earlier change.
+	if (resourcesReady_ && SameBuildInputs(previous, settings))
+		return;
 	testSceneDirty_ = true;
 	worldspaceDirty_ = true;
 	bakerConfigDirty_ = true;
@@ -761,7 +807,7 @@ streamlod::QualityPresetValues StreamLOD::ExtractCurrentPresetValues() const noe
 	return v;
 }
 
-void StreamLOD::ApplyQualityPreset(streamlod::QualityPreset preset)
+void StreamLOD::ApplyQualityPreset(streamlod::QualityPreset preset, bool invalidate)
 {
 	settings.QualityPreset = static_cast<uint32_t>(preset);
 	if (preset == streamlod::QualityPreset::Custom) {
@@ -796,10 +842,12 @@ void StreamLOD::ApplyQualityPreset(streamlod::QualityPreset preset)
 	settings.MaxRenderDistance = pv.maxRenderDistance;
 
 	ClampStreamLODSettings(settings);
-	bakerConfigDirty_ = true;
-	tree3DConfigDirty_ = true;
-	terrainConfigDirty_ = true;
-	staticConfigDirty_ = true;
+	if (invalidate) {
+		bakerConfigDirty_ = true;
+		tree3DConfigDirty_ = true;
+		terrainConfigDirty_ = true;
+		staticConfigDirty_ = true;
+	}
 	if (preset == streamlod::QualityPreset::Auto && gpuVramInfo_.valid) {
 		autoPresetApplied_ = true;
 	}
