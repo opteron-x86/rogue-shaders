@@ -5120,7 +5120,6 @@
     "menu.presets.manifest_not_object": "не является объектом JSON",
     "menu.presets.missing_payload": "Не найдены данные Effects11, CS Presets, Forms или Baseline",
     "menu.presets.nexus_link_tooltip": "Открыть страницу этого пресета на Nexus Mods.",
-    "menu.presets.no_description": "Описание не указано.",
     "menu.presets.open_cs_editor": "Редактор CS",
     "menu.presets.open_cs_editor_tooltip": "Открыть Редактор CS для редактирования погоды, освещения и сцен.",
     "menu.presets.open_folder_tooltip": "Открыть общую папку библиотеки пресетов в Проводнике.",

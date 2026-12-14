@@ -5120,7 +5120,6 @@
     "menu.presets.manifest_not_object": "inte ett JSON-objekt",
     "menu.presets.missing_payload": "Ingen Effects11-, CS-förinställnings-, formulär- eller Baseline-data hittades",
     "menu.presets.nexus_link_tooltip": "Öppna den här förinställningens sida på Nexus Mods.",
-    "menu.presets.no_description": "Ingen beskrivning tillhandahållen.",
     "menu.presets.open_cs_editor": "CS-redigeraren",
     "menu.presets.open_cs_editor_tooltip": "Öppna CS-redigeraren för redigering av väder, belysning och scener.",
     "menu.presets.open_folder_tooltip": "Öppna den gemensamma biblioteksmappen Förinställningar i Utforskaren.",

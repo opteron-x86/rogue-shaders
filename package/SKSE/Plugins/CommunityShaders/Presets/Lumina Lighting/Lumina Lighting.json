@@ -4,7 +4,6 @@
         "effects11": false
     },
     "csVersion": "2.0.3",
-    "description": "NAT.CS III weather controls indirect light, sun, fog, bloom and grading. Interiors use local bounce with restrained ambient fill. Helios adds optional window profiles. Keep the Lumina Baseline enabled for local shadows.",
     "disableAtBoot": {
         "LightLimitFix": false,
         "LinearLighting": false,

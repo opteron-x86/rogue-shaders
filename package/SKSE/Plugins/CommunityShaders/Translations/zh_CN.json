@@ -5118,7 +5118,6 @@
     "menu.presets.manifest_not_object": "不是 JSON 对象",
     "menu.presets.missing_payload": "未找到 Effects11、CS Presets、Forms 或 Baseline 内容",
     "menu.presets.nexus_link_tooltip": "打开此预设的 Nexus Mods 页面。",
-    "menu.presets.no_description": "未提供描述。",
     "menu.presets.open_cs_editor": "CS 编辑器",
     "menu.presets.open_cs_editor_tooltip": "打开 CS 编辑器以编辑天气、光照和场景。",
     "menu.presets.open_folder_tooltip": "在资源管理器中打开统一的预设库文件夹。",

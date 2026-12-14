@@ -7,7 +7,6 @@
     "backends": {
         "effects11": false
     },
-    "description": "Daylight follows the weather through windows. Fires warm nearby wood and stone. Outdoors, light, mist and color change from first light to moonrise. Designed for the original Skyrim and DLC weathers.",
     "requiredFeatures": [
         "LightLimitFix",
         "LinearLighting",

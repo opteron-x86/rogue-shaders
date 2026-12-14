@@ -23,8 +23,8 @@ namespace DefaultPackSelection
 	}
 
 	// Darker interiors and the Lux integration are explicit choices only.
-	inline constexpr std::array<std::string_view, 4> kDefaultPackIds{
-		kNativePack, "Pi-Cho Filmic", "Default Physical Sky", "Default Post Processing"
+	inline constexpr std::array<std::string_view, 3> kDefaultPackIds{
+		kNativePack, "Default Physical Sky", "Default Post Processing"
 	};
 
 	// An empty profile directory is normal on first run. A settings file, even

@@ -5120,7 +5120,6 @@
     "menu.presets.manifest_not_object": "geen JSON-object",
     "menu.presets.missing_payload": "Geen Effects11-, CS Presets-, Forms- of Baseline-gegevens gevonden",
     "menu.presets.nexus_link_tooltip": "Open de Nexus Mods-pagina van deze preset.",
-    "menu.presets.no_description": "Geen beschrijving opgegeven.",
     "menu.presets.open_cs_editor": "CS-editor",
     "menu.presets.open_cs_editor_tooltip": "Open de CS-editor voor het bewerken van weer, verlichting en scènes.",
     "menu.presets.open_folder_tooltip": "Open de gedeelde map van de presetbibliotheek in Verkenner.",

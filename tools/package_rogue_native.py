@@ -36,7 +36,7 @@ BUNDLED_FFX = (fsr.REQUIRED_DLLS[0], fsr.OPTIONAL_FRAMEGEN_DLL)
 STREAMLINE = ("nvngx_dlss.dll", "sl.common.dll", "sl.dlss.dll", "sl.interposer.dll", "sl.pcl.dll", "sl.reflex.dll")
 VENDOR_DLLS = {f"{FFX}/{n}" for n in BUNDLED_FFX} | {f"Shaders/Upscaling/Streamline/{n}" for n in STREAMLINE}
 RUNTIME = {p.casefold(): p for p in ("Interface", "Shaders", "SKSE", "meshes", "ParticleLights", "Textures")}
-PRESETS = {"default physical sky", "default post processing", "modern filmic", "pi-cho filmic",
+PRESETS = {"default physical sky", "default post processing",
            *(name.casefold() for name in PACK_NAMES)}
 DOCS = ("rogue-native.md", "rogue-lux.md", "switch-post-processing.md", "native-lighting.md", "native-rcgi.md", "native-post-processing.md",
         "texture-streaming-compatibility.md")

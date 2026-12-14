@@ -5120,7 +5120,6 @@
     "menu.presets.manifest_not_object": "nie jest obiektem JSON",
     "menu.presets.missing_payload": "Nie znaleziono ładunku Effects11, presetów CS, formularzy ani Baseline",
     "menu.presets.nexus_link_tooltip": "Otwórz stronę tego presetu na Nexus Mods.",
-    "menu.presets.no_description": "Brak opisu.",
     "menu.presets.open_cs_editor": "Edytor CS",
     "menu.presets.open_cs_editor_tooltip": "Otwórz Edytor CS do edycji pogody, oświetlenia i scen.",
     "menu.presets.open_folder_tooltip": "Otwórz folder zunifikowanej biblioteki Presetów w Eksploratorze.",

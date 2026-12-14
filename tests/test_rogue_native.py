@@ -125,7 +125,7 @@ class RogueNativeTests(unittest.TestCase):
         standard = read("Rogue Native.json")
         darker = read(DARK / (DARK.name + ".json"))
         self.assertEqual(darker["name"], DARK.name)
-        for key in ("name", "description", "tags"):
+        for key in ("name", "tags"):
             standard.pop(key)
             darker.pop(key)
         self.assertEqual(standard, darker)

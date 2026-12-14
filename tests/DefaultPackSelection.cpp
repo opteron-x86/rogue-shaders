@@ -186,14 +186,14 @@ namespace
 		assert(fixture.Select() == kNativePack);
 		for (const auto* text : { "{}", "{", R"({"native":true,"emitters":[]})", R"({"emitters":[{}]})", R"({"native":true,"emitters":[{}]})" }) {
 			std::ofstream(data / "AreaLights/native.json") << text;
-			assert(fixture.Select() == "Pi-Cho Filmic");
+			assert(fixture.Select() == "Default Physical Sky");
 		}
 		fs::copy_file("features/Light Limit Fix/AreaLights/native.json", data / "AreaLights/native.json", fs::copy_options::overwrite_existing);
 		for (const auto* text : { "bad", "[Info]", "[Info]\nVersion = bad", "[Info]\nVersion = 0-0-0" }) {
 			std::ofstream(ini / "RadianceCascadesGI.ini") << text;
-			assert(fixture.Select() == "Pi-Cho Filmic");
+			assert(fixture.Select() == "Default Physical Sky");
 		}
-		for (const auto* id : { "Pi-Cho Filmic", "Default Physical Sky", "Default Post Processing" }) {
+		for (const auto* id : { "Default Physical Sky", "Default Post Processing" }) {
 			assert(fixture.Select() == id);
 			fs::remove(packs / id / "Baseline/PostProcessing.json");
 		}

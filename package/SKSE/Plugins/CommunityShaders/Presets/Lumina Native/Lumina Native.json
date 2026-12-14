@@ -4,7 +4,6 @@
         "effects11": false
     },
     "csVersion": "2.0.3",
-    "description": "Native NAT.CS III skies with Sky Sync, neutral Linear Lighting and OpenDRT. The meter discounts bright windows and holds exposure through lightning. Enable the Lumina Baseline alongside this pack for its local shadows.",
     "disableAtBoot": {
         "LightLimitFix": false,
         "LinearLighting": false,

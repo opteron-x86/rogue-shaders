@@ -7,7 +7,6 @@
     "backends": {
         "effects11": false
     },
-    "description": "For Lux interiors and Lux Orbis streets. Cool daylight, warm firelight and deep shadows, with extra shadow maps for nearby flames. Carry a torch into ruins. Uses RS post processing and the game's weather.",
     "requiredFeatures": [
         "LightLimitFix",
         "LinearLighting",

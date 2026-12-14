@@ -73,7 +73,7 @@ Presets/MyModpack/
 
 ## Default packs
 
-`Pi-Cho Filmic` ships as Rogue Shaders' flagship default pack, with `Default Physical Sky` (Physical Sky) and `Default Post Processing` (Post Processing) as fallbacks (`Modern Filmic` is also included as a neutral PBR reference pack). At startup, the first default pack whose `requiredFeatures` are all installed is applied (made active, its Baseline enabled and its `disableAtBoot` saved) the first time it becomes available, unless another preset or an Effects 11 Legacy install (`enbseries.ini` plus an `enbseries` folder) is in use. A better default replaces a lesser one in use. Each pack is applied at most once, so turning it off sticks; the packs already seen are kept as `defaultPacksSeen` in the `Presets` section of `SettingsUser.json`.
+On a new profile, Rogue Shaders tries `Rogue Native` first, then `Default Physical Sky` and `Default Post Processing` if required files are missing. Choose `Rogue Native - Darker Interiors` or `Rogue Lux` in the Presets menu. Existing settings take priority on profiles you’ve already used.
 
 ## Discovery
 

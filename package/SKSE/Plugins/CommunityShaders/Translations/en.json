@@ -6995,7 +6995,6 @@
     "menu.presets.missing_payload": "No Effects11, CS Presets, Forms or Baseline payload found",
     "menu.presets.native_missing_asset": "This preset requires a working copy of {file}.",
     "menu.presets.nexus_link_tooltip": "Open this preset's Nexus Mods page.",
-    "menu.presets.no_description": "No description provided.",
     "menu.presets.open_cs_editor": "CS Editor",
     "menu.presets.open_cs_editor_tooltip": "Open the CS Editor for weather, lighting, and scene editing.",
     "menu.presets.open_folder_tooltip": "Open the unified Presets library folder in Explorer.",

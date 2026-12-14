@@ -748,13 +748,10 @@ void PresetsPageRenderer::RenderDetail()
 		ImGui::EndTable();
 	}
 
-	ImGui::Spacing();
-
 	if (!pack->description.empty()) {
+		ImGui::Spacing();
 		MenuFonts::FontRoleGuard body(Menu::FontRole::Body);
 		ImGui::TextWrapped("%s", pack->description.c_str());
-	} else {
-		ImGui::TextDisabled("%s", T("menu.presets.no_description", "No description provided."));
 	}
 
 	if (pack->hasCSPresets) {

@@ -63,6 +63,21 @@ class NativePackageTests(unittest.TestCase):
         self.assertNotIn(f"{release.FFX}/{fsr.MANIFEST_NAME}", files)
         self.assertNotIn(f"{release.FFX}/{fsr.REQUIRED_DLLS[1]}", files)
 
+    def test_bundled_preset_list_and_descriptions(self):
+        files = release.inventory(self.plugin, None)
+        prefix = f"{release.PLUGIN}/Presets/"
+        expected = {"Rogue Native", "Rogue Native - Darker Interiors", "Rogue Lux",
+                    "Default Physical Sky", "Default Post Processing"}
+        self.assertEqual({f[len(prefix):].split("/")[0] for f in files
+                          if f.startswith(prefix) and "/" in f[len(prefix):]}, expected)
+        for pack in expected:
+            manifest = release.read_object(files[f"{prefix}{pack}/{pack}.json"])
+            self.assertEqual(manifest["name"], pack)
+            self.assertNotIn("description", manifest)
+        for removed in ("Pi-Cho Filmic", "Modern Filmic"):
+            self.assertFalse((release.ROOT / "package" / prefix / removed).exists())
+            self.assertFalse(release.release_asset(f"{prefix}{removed}/{removed}.json", False))
+
     def test_opt_in_hearths(self):
         with self.assertRaisesRegex(ValueError, "hearth replacement"):
             release.inventory(self.plugin, None, include_hearths=True)

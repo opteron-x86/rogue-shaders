@@ -7,7 +7,6 @@
     "backends": {
         "effects11": false
     },
-    "description": "Lower ambient light and gentler eye adaptation inside. Candles and windows guide the eye in towns. Carry a torch or Magelight into deeper ruins and caves. Outdoors the light, weather and grade match Rogue Native.",
     "requiredFeatures": [
         "LightLimitFix",
         "LinearLighting",

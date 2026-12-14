@@ -5118,7 +5118,6 @@
     "menu.presets.manifest_not_object": "JSON のオブジェクトではありません",
     "menu.presets.missing_payload": "Effects11、CS のプリセット、フォーム、ベースラインのデータが見つかりません",
     "menu.presets.nexus_link_tooltip": "このプリセットの Nexus Mods のページを開きます。",
-    "menu.presets.no_description": "説明はありません。",
     "menu.presets.open_cs_editor": "CS エディター",
     "menu.presets.open_cs_editor_tooltip": "天候、ライティング、シーンの編集のため、CS エディターを開きます。",
     "menu.presets.open_folder_tooltip": "エクスプローラーで統合されたプリセットのライブラリのフォルダーを開きます。",
