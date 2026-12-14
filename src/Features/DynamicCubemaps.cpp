@@ -740,7 +740,9 @@ void DynamicCubemaps::SetupResources()
 		envFilteredTexture->CreateUAV(uavDesc);
 
 		const float clear[4]{};
-		for (auto* texture : { envTexture, envReflectionsTexture }) {
+		// Initialize both the packed environment and the FP16 captures here.
+		// Drivers can lazily compile a different mip generator per format.
+		for (auto* texture : { envTexture, envReflectionsTexture, envCaptureTexture, envCaptureReflectionsTexture }) {
 			globals::d3d::context->ClearUnorderedAccessViewFloat(texture->uav.get(), clear);
 			globals::d3d::context->GenerateMips(texture->srv.get());
 		}

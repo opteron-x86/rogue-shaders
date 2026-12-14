@@ -191,6 +191,15 @@ void GpuTerrainManager::SetupResources(const TerrainConfig& config)
 	const bool rvtOk = AllocateRvtPagePools(device);
 	initialized_ = staticOk && ibOk && rvtOk;
 
+	// Prime RGBA8 mip generation before the first terrain bake. Use one
+	// unassigned pool slice without allocating a texture or claiming a page.
+	if (auto* ctx = globals::d3d::context; ctx && initialized_ && !farRvt_.slices.empty()) {
+		const auto& page = farRvt_.slices.front();
+		const float clear[4]{};
+		ctx->ClearRenderTargetView(page.albedoRTV.get(), clear);
+		ctx->GenerateMips(page.albedoSliceSRV.get());
+	}
+
 	logger::info(
 		"[StreamLOD] M2 GpuTerrainManager SetupResources (ready={}, rings={}, grid={}x{}, farRvt={}x{}@{}, nearRvt={}x{}@{} [{}])",
 		initialized_,
