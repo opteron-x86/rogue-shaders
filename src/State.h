@@ -67,6 +67,8 @@ public:
 	uint32_t currentPixelDescriptor = 0;
 	spdlog::level::level_enum logLevel = spdlog::level::info;
 	bool enableDeveloperMode = false;  ///< Explicit developer mode toggle; also enabled when log level is debug/trace.
+	bool enableShaderDebugInfo = false;  ///< Saved preference. Changes take effect on restart.
+	bool shaderDebugInfoAtStartup = false;  ///< Keep one compiler mode across worker threads and profile changes.
 	// Guarded by shaderDefinesMutex; read it through GetDefinesString().
 	std::string shaderDefinesString = "";
 	std::shared_ptr<const std::vector<std::pair<std::string, std::string>>> shaderDefines = std::make_shared<const std::vector<std::pair<std::string, std::string>>>();  // data structure to parse string into; needed to avoid dangling pointers

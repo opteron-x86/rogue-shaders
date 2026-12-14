@@ -193,6 +193,7 @@ bool Load()
 	I18n::GetSingleton()->Init();
 
 	state->Load();
+	state->shaderDebugInfoAtStartup = state->enableShaderDebugInfo;
 	state->LoadTheme();  // Load the active theme preset
 
 	// Initialize theme system - create default themes and discover existing ones

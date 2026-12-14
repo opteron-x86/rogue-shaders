@@ -2955,7 +2955,9 @@ namespace SIE
 
 	bool ShaderCache::IsDebugCompile()
 	{
-		return globals::state->IsDeveloperMode() || RenderDoc::IsLoaded();
+		// Developer tools and verbose logs should use the same shaders as
+		// gameplay. Only opt in to debug compilation at startup or for captures.
+		return globals::state->shaderDebugInfoAtStartup || RenderDoc::IsLoaded();
 	}
 
 	bool ShaderCache::IsSkipUnchangedShaders() const
@@ -3190,8 +3192,9 @@ namespace SIE
 			auto newShader = SShaderCache::CreateVertexShader(*shaderBlob, shader,
 				descriptor);
 
-			const auto result = device->CreateVertexShader(shaderBlob->GetBufferPointer(),
-				newShader->byteCodeSize, nullptr, reinterpret_cast<ID3D11VertexShader**>(&newShader->shader));
+			const auto driverBlob = Util::DriverBytecode(device, shaderBlob.get());
+			const auto result = device->CreateVertexShader(driverBlob->GetBufferPointer(),
+				driverBlob->GetBufferSize(), nullptr, reinterpret_cast<ID3D11VertexShader**>(&newShader->shader));
 			if (FAILED(result)) {
 				logger::error("Failed to create vertex shader {}::{:X}",
 					magic_enum::enum_name(shader.shaderType.get()), descriptor);
@@ -3220,8 +3223,9 @@ namespace SIE
 			auto newShader = SShaderCache::CreatePixelShader(*shaderBlob, shader,
 				descriptor);
 
-			const auto result = device->CreatePixelShader(shaderBlob->GetBufferPointer(),
-				shaderBlob->GetBufferSize(), nullptr, reinterpret_cast<ID3D11PixelShader**>(&newShader->shader));
+			const auto driverBlob = Util::DriverBytecode(device, shaderBlob.get());
+			const auto result = device->CreatePixelShader(driverBlob->GetBufferPointer(),
+				driverBlob->GetBufferSize(), nullptr, reinterpret_cast<ID3D11PixelShader**>(&newShader->shader));
 			if (FAILED(result)) {
 				logger::error("Failed to create pixel shader {}::{:X}",
 					magic_enum::enum_name(shader.shaderType.get()),
@@ -3251,8 +3255,9 @@ namespace SIE
 			auto newShader = SShaderCache::CreateComputeShader(*shaderBlob, shader,
 				descriptor);
 
-			const auto result = device->CreateComputeShader(shaderBlob->GetBufferPointer(),
-				shaderBlob->GetBufferSize(), nullptr, reinterpret_cast<ID3D11ComputeShader**>(&newShader->shader));
+			const auto driverBlob = Util::DriverBytecode(device, shaderBlob.get());
+			const auto result = device->CreateComputeShader(driverBlob->GetBufferPointer(),
+				driverBlob->GetBufferSize(), nullptr, reinterpret_cast<ID3D11ComputeShader**>(&newShader->shader));
 			if (FAILED(result)) {
 				logger::error("Failed to create pixel shader {}::{:X}",
 					magic_enum::enum_name(shader.shaderType.get()),

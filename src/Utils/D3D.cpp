@@ -2,6 +2,7 @@
 
 #include "Deferred.h"
 #include "Feature.h"
+#include "Features/RenderDoc.h"
 #include "Features/ReverseZ.h"
 #include "Features/TerrainBlending.h"
 #include "ShaderCache.h"
@@ -235,8 +236,9 @@ namespace Util
 		HRESULT CreateShaderObject(ID3D11Device* device, const char* programType, ID3DBlob* blob, ID3D11DeviceChild** shader)
 		{
 			*shader = nullptr;
-			const void* code = blob->GetBufferPointer();
-			const SIZE_T size = blob->GetBufferSize();
+			const auto driverBlob = DriverBytecode(device, blob);
+			const void* code = driverBlob->GetBufferPointer();
+			const SIZE_T size = driverBlob->GetBufferSize();
 			HRESULT result = S_OK;
 			if (!_stricmp(programType, "ps_5_0")) {
 				ID3D11PixelShader* regShader = nullptr;
@@ -261,6 +263,22 @@ namespace Util
 			}
 			return result;
 		}
+	}
+
+	winrt::com_ptr<ID3DBlob> DriverBytecode(ID3D11Device* device, ID3DBlob* source)
+	{
+		// FXC gives the embedded PDB a fresh identity on each compilation.
+		// Drivers that hash the full container can then rebuild a pipeline
+		// even when every instruction is identical. Preserve the original
+		// for reflection, the disk cache, dumps and source-level debugging.
+		winrt::com_ptr<ID3DBlob> result;
+		if (SIE::ShaderCache::IsDebugCompile() && !RenderDoc::IsLoaded() && !REX::W32::IsDebuggerPresent() &&
+			!(device->GetCreationFlags() & D3D11_CREATE_DEVICE_DEBUG) &&
+			SUCCEEDED(D3DStripShader(source->GetBufferPointer(), source->GetBufferSize(), D3DCOMPILER_STRIP_DEBUG_INFO, result.put())) && result)
+			return result;
+
+		result.copy_from(source);
+		return result;
 	}
 
 	// When the caller passes no device, return only bytecode. The macro,

@@ -41,6 +41,7 @@ namespace
 		{ Ids::kDeveloper, "menu.advanced.dump_feature_defaults", "Dump All Feature Defaults to JSON" },
 		{ Ids::kDeveloper, "menu.advanced.statistics", "Statistics" },
 		{ Ids::kDeveloper, "menu.advanced.frame_annotations", "Frame Annotations" },
+		{ Ids::kDeveloper, "menu.advanced.shader_debug_info", "Shader Debug Info" },
 		{ Ids::kDeveloper, "menu.advanced.half_precision", "Half Precision (Partial Precision)" },
 		{ Ids::kDeveloper, "menu.advanced.content_store", "Persistent Shader Store (Developers/Testers)" },
 		{ Ids::kDeveloper, "menu.advanced.content_store_limit", "Store Size Limit" },
@@ -118,7 +119,7 @@ namespace
 		}
 		Util::HoverTip(T("menu.advanced.content_store_limit_tooltip",
 			"Least recently used shaders are deleted once the store exceeds this. "
-			"A full build stores about 120 MB, or about 1.1 GB in Developer Mode, "
+			"Shaders compiled with debug symbols use more space, "
 			"so keep several builds' worth if you switch branches."));
 		if (Util::Button(T("menu.advanced.content_store_clear", "Clear Store"))) {
 			a_cache->ClearContentStore();
@@ -549,6 +550,10 @@ void AdvancedSettingsRenderer::RenderDeveloperSection()
 	if (BrowserUI::BeginCard("##CompilerFlags", ImVec2(0.0f, 0.0f), ImGuiChildFlags_AutoResizeY)) {
 		ImGui::SeparatorText(T("menu.advanced.compiler_flags", "Shader Compiler Flags"));
 		Util::CheckboxTip(T("menu.advanced.frame_annotations", "Frame Annotations"), &globals::state->frameAnnotations, T("menu.advanced.frame_annotations_tooltip", "Enable detailed frame annotations for debugging render passes and draw calls."));
+
+		Util::CheckboxTip(T("menu.advanced.shader_debug_info", "Shader Debug Info"), &state->enableShaderDebugInfo,
+			T("menu.advanced.shader_debug_info_tooltip", "Include debug symbols in compiled shaders. This increases compile time and disk usage. "
+				"Save and restart the game to apply. RenderDoc enables this automatically."));
 
 		// Half-precision (partial precision) shader compile flag
 		bool partialPrecision = globals::state->enablePartialPrecision.load(std::memory_order_relaxed);
