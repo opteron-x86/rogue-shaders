@@ -58,17 +58,17 @@ void SceneSettingsManager::DiscoverWeatherFamilies(const std::filesystem::path& 
 		// Use the standard validation, type conversions and catalog limits. Parse each family once.
 		FeatureSettingsCache cache;
 		const auto parse = [&](const WeatherFamilies::Profile& profile) {
-			std::vector<SettingEntry> entries;
+			std::vector<SettingEntry> profileEntries;
 			const auto append = [&](const json& values, TimeOfDayPeriod period) {
-				const auto first = entries.size();
+				const auto first = profileEntries.size();
 				for (const auto& [feature, doc] : plan.Documents(values)) {
-					if (!ParseOverwriteFileEntries(doc, file, SceneType::TimeOfDay, true, entries, &cache))
+					if (!ParseOverwriteFileEntries(doc, file, SceneType::TimeOfDay, true, profileEntries, &cache))
 						throw std::invalid_argument("Invalid settings in " + feature + " weather profile");
 				}
-				if (entries.size() - first != values.size())
+				if (profileEntries.size() - first != values.size())
 					throw std::invalid_argument("One or more weather controls could not be resolved");
-				for (auto i = first; i < entries.size(); ++i) {
-					auto& entry = entries[i];
+				for (auto i = first; i < profileEntries.size(); ++i) {
+					auto& entry = profileEntries[i];
 					if (!plan.controls.empty()) {
 						const auto* setting = FindAllowedCatalogSetting(entry.featureShortName, entry.settingPath, entry.settingKey, true);
 						if (!setting || ClampCatalogNumericValue(*setting, entry.value))
@@ -80,7 +80,7 @@ void SceneSettingsManager::DiscoverWeatherFamilies(const std::filesystem::path& 
 			append(profile.base, TimeOfDayPeriod::Count);
 			for (std::size_t i = 0; i < profile.periods.size(); ++i)
 				append(profile.periods[i], kPeriods[i]);
-			return entries;
+			return profileEntries;
 		};
 
 		struct Pending
@@ -102,7 +102,7 @@ void SceneSettingsManager::DiscoverWeatherFamilies(const std::filesystem::path& 
 			const auto& family = plan.families[i];
 			for (const auto& [id, peer] : family.targets) {
 				auto& config = GetWeatherConfigMut(id);
-				const auto& entries = peer ? pending[i].window : pending[i].exterior;
+				const auto& profileEntries = peer ? pending[i].window : pending[i].exterior;
 				const bool periodic = peer ? family.window.periodic : family.exterior.periodic;
 				if (!config.overwriteTimeOfDayEnabled)
 					config.overwriteTimeOfDayEnabled = WeatherFamilies::InferPeriodMode(
@@ -112,7 +112,7 @@ void SceneSettingsManager::DiscoverWeatherFamilies(const std::filesystem::path& 
 					if (!HasOverwriteEntryForPeriod(config.entries, entry))
 						config.entries.push_back(entry);
 				};
-				for (const auto& entry : entries) {
+				for (const auto& entry : profileEntries) {
 					addDefault(entry);
 					// A flat family remains available under a user's or exact folder's period edits.
 					if (!periodic) {
@@ -213,18 +213,18 @@ void SceneSettingsManager::DiscoverRoomProfiles(const std::filesystem::path& fil
 		FeatureSettingsCache cache;
 		std::vector<std::vector<SettingEntry>> pending;
 		for (const auto& profile : profiles) {
-			auto& entries = pending.emplace_back();
+			auto& roomEntries = pending.emplace_back();
 			if (profile.cells.empty())
 				continue;
 			for (const auto& [feature, values] : profile.settings.items()) {
 				auto document = values;
 				document["_feature"] = feature;
-				if (!ParseOverwriteFileEntries(document, file, SceneType::Location, true, entries, &cache))
+				if (!ParseOverwriteFileEntries(document, file, SceneType::Location, true, roomEntries, &cache))
 					throw std::invalid_argument("Invalid scene settings for " + feature + " in " + profile.name);
 			}
-			if (entries.size() != profile.count)
+			if (roomEntries.size() != profile.count)
 				throw std::invalid_argument("Unresolved settings in " + profile.name);
-			for (auto& entry : entries) {
+			for (auto& entry : roomEntries) {
 				const auto* setting = FindAllowedCatalogSetting(entry.featureShortName, entry.settingPath, entry.settingKey, true);
 				if (!setting || ClampCatalogNumericValue(*setting, entry.value))
 					throw std::invalid_argument("Out-of-range room setting " + GetSettingLogName(entry.featureShortName, entry.settingPath, entry.settingKey));

@@ -535,7 +535,7 @@ void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLig
 
 	// Index zero is the directional light. Keep malformed or unlit passes out of both arrays.
 	const uint32_t pointCount = a_pass->sceneLights && a_pass->numLights ? a_pass->numLights - 1u : 0u;
-	strictLightDataTemp.NumStrictLights = inWorld ? 0u : std::min<uint32_t>(pointCount, std::size(strictLightDataTemp.StrictLights));
+	strictLightDataTemp.NumStrictLights = inWorld ? 0u : std::min(pointCount, static_cast<uint32_t>(std::size(strictLightDataTemp.StrictLights)));
 
 	uint32_t writeIdx = 0;
 	for (uint32_t i = 0; i < strictLightDataTemp.NumStrictLights; i++) {

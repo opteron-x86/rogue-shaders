@@ -926,9 +926,9 @@ namespace
 						{ "hidden", projection->hidden }, { "radius", projection->radius },
 						{ "position", json::array({ projection->position.x, projection->position.y, projection->position.z }) } });
 				}
-				if (const auto* sky = RE::Sky::GetSingleton()) {
+				if (const auto* fogSky = RE::Sky::GetSingleton()) {
 					out["nativeLighting"]["fog"] = {
-						{ "near", sky->fogNear }, { "far", sky->fogFar }, { "power", sky->fogPower }
+						{ "near", fogSky->fogNear }, { "far", fogSky->fogFar }, { "power", fogSky->fogPower }
 					};
 				}
 				for (const auto& emitter : fixtures) {

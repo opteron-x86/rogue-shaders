@@ -141,8 +141,8 @@ namespace
 				ImGui::Text(T(TKEY("scene_texture"), "Scene Texture: %s"), path.c_str());
 			else
 				ImGui::TextDisabled("%s", T(TKEY("scene_texture_none_override"), "Scene Texture: None (scene override)"));
-		} else if (const auto idx = FindEntry(manager, context, kLutPathSetting); idx && *idx < entries.size() && !entries[*idx].deleted && entries[*idx].value.is_string()) {
-			ImGui::Text(T(TKEY("scene_texture"), "Scene Texture: %s"), entries[*idx].value.get_ref<const std::string&>().c_str());
+		} else if (const auto pathIdx = FindEntry(manager, context, kLutPathSetting); pathIdx && *pathIdx < entries.size() && !entries[*pathIdx].deleted && entries[*pathIdx].value.is_string()) {
+			ImGui::Text(T(TKEY("scene_texture"), "Scene Texture: %s"), entries[*pathIdx].value.get_ref<const std::string&>().c_str());
 		} else {
 			ImGui::TextDisabled("%s", T(TKEY("scene_texture_inherited"), "Scene Texture: inherited"));
 		}

@@ -113,7 +113,7 @@ namespace RoomLighting
 	inline constexpr uint32_t ShadowBudget(uint32_t slots, uint32_t existing)
 	{
 		const auto reserve = std::max(existing, 4u);
-		return std::min<uint32_t>(slots > reserve ? slots - reserve : 0, StairFires.size());
+		return std::min(slots > reserve ? slots - reserve : 0u, static_cast<uint32_t>(StairFires.size()));
 	}
 
 	inline constexpr int MaxPlacedShadows = 8;
