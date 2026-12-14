@@ -975,6 +975,7 @@ void Upscaling::CheckResources(UpscaleMethod a_upscalemethod)
 	bool fsrBackendModeChanged = (a_upscalemethod == UpscaleMethod::kFSR) && (previousFsrBackendMode != settings.fsrBackendMode);
 
 	if (upscaleModeChanged || frameGenModeChanged || fsrBackendModeChanged) {
+		PrepareShaders(a_upscalemethod);
 		logger::debug("[Upscaling] Resource change detected - Upscale: {} ({}) -> {} ({}), FrameGen: {} -> {} (d3d12Active={}), FSRBackend: {} -> {}",
 			static_cast<int>(previousUpscaleMode), magic_enum::enum_name(previousUpscaleMode), static_cast<int>(a_upscalemethod), magic_enum::enum_name(a_upscalemethod), previousFrameGenMode, frameGenModeCurrent, d3d12SwapChainActive, previousFsrBackendMode, settings.fsrBackendMode);
 
@@ -1009,19 +1010,51 @@ void Upscaling::CheckResources(UpscaleMethod a_upscalemethod)
 	}
 }
 
+namespace
+{
+	constexpr auto kEncodePath = L"Data/Shaders/Upscaling/EncodeTexturesCS.hlsl";
+	constexpr auto kDepthRefractionPath = L"Data/Shaders/Upscaling/DepthRefractionUpscalePS.hlsl";
+	constexpr auto kUnderwaterMaskPath = L"Data/Shaders/Upscaling/UnderwaterMaskUpscalePS.hlsl";
+	constexpr auto kUpscaleVSPath = L"Data/Shaders/Upscaling/UpscaleVS.hlsl";
+	constexpr auto kCopyDepthPath = L"Data\\Shaders\\Upscaling\\CopyDepthToSharedBufferPS.hlsl";
+
+	Util::ShaderWarmup::Defines EncodeDefines(Upscaling::UpscaleMethod method, bool depth)
+	{
+		if (method == Upscaling::UpscaleMethod::kDLSS)
+			return { { "DLSS", "" } };
+		if (method == Upscaling::UpscaleMethod::kFSR) {
+			if (depth)
+				return { { "FSR", "" }, { "DEPTH_OUTPUT", "" } };
+			return { { "FSR", "" } };
+		}
+		return {};
+	}
+}
+
+void Upscaling::PrepareShaders(UpscaleMethod method)
+{
+	if (!globals::d3d::device || globals::game::quitGame)
+		return;
+	if (method == UpscaleMethod::kFSR || method == UpscaleMethod::kDLSS) {
+		shaderWarmup.Queue(kEncodePath, EncodeDefines(method, false), "cs_5_0");
+		if (method == UpscaleMethod::kFSR)
+			shaderWarmup.Queue(kEncodePath, EncodeDefines(method, true), "cs_5_0");
+		shaderWarmup.Queue(kDepthRefractionPath, { { "PSHADER", "" } }, "ps_5_0");
+		shaderWarmup.Queue(kUnderwaterMaskPath, { { "PSHADER", "" } }, "ps_5_0");
+	}
+	if (method == UpscaleMethod::kFSR || method == UpscaleMethod::kDLSS || d3d12SwapChainActive)
+		shaderWarmup.Queue(kUpscaleVSPath, { { "VSHADER", "" } }, "vs_5_0");
+	if (d3d12SwapChainActive) {
+		shaderWarmup.Queue(kCopyDepthPath, { { "PSHADER", "" } }, "ps_5_0");
+	}
+}
+
 ID3D11ComputeShader* Upscaling::GetEncodeTexturesCS(bool a_writeFSRDepth)
 {
-	auto upscaleMethod = GetUpscaleMethod();
-	uint methodIndex = (uint)upscaleMethod;
-
-	if (upscaleMethod == UpscaleMethod::kFSR && a_writeFSRDepth) {
+	const auto method = GetUpscaleMethod();
+	if (method == UpscaleMethod::kFSR && a_writeFSRDepth) {
 		if (!encodeTexturesFSRDepthCS) {
-			logger::debug("Compiling EncodeTexturesCS.hlsl for FSR with DEPTH_OUTPUT");
-			std::vector<std::pair<const char*, const char*>> defines = {
-				{ "FSR", "" },
-				{ "DEPTH_OUTPUT", "" }
-			};
-			encodeTexturesFSRDepthCS.attach((ID3D11ComputeShader*)Util::CompileShader(L"Data/Shaders/Upscaling/EncodeTexturesCS.hlsl", defines, "cs_5_0"));
+			encodeTexturesFSRDepthCS.attach(static_cast<ID3D11ComputeShader*>(shaderWarmup.Require(kEncodePath, EncodeDefines(method, true), "cs_5_0")));
 			if (encodeTexturesFSRDepthCS)
 				Util::SetResourceName(encodeTexturesFSRDepthCS.get(), "Upscaling::EncodeTexturesFSRDepthCS");
 		}
@@ -1029,58 +1062,30 @@ ID3D11ComputeShader* Upscaling::GetEncodeTexturesCS(bool a_writeFSRDepth)
 			return encodeTexturesFSRDepthCS.get();
 	}
 
-	if (!encodeTexturesCS[methodIndex]) {
-		logger::debug("Compiling EncodeTexturesCS.hlsl for upscale method {}", methodIndex);
-
-		std::vector<std::pair<const char*, const char*>> defines;
-
-		// Add upscale method define
-		switch (upscaleMethod) {
-		case UpscaleMethod::kDLSS:
-			defines.push_back({ "DLSS", "" });
-			break;
-		case UpscaleMethod::kFSR:
-			defines.push_back({ "FSR", "" });
-			break;
-		default:
-			// No define for NONE or TAA
-			break;
-		}
-
-		encodeTexturesCS[methodIndex].attach((ID3D11ComputeShader*)Util::CompileShader(L"Data/Shaders/Upscaling/EncodeTexturesCS.hlsl", defines, "cs_5_0"));
-	}
-	return encodeTexturesCS[methodIndex].get();
+	auto& shader = encodeTexturesCS[static_cast<size_t>(method)];
+	if (!shader)
+		shader.attach(static_cast<ID3D11ComputeShader*>(shaderWarmup.Require(kEncodePath, EncodeDefines(method, false), "cs_5_0")));
+	return shader.get();
 }
 
 ID3D11PixelShader* Upscaling::GetDepthRefractionUpscalePS()
 {
-	if (!depthRefractionUpscalePS) {
-		logger::debug("Compiling DepthRefractionUpscalePS.hlsl");
-		std::vector<std::pair<const char*, const char*>> defines = { { "PSHADER", "" } };
-		depthRefractionUpscalePS.attach((ID3D11PixelShader*)Util::CompileShader(L"Data/Shaders/Upscaling/DepthRefractionUpscalePS.hlsl", defines, "ps_5_0"));
-	}
-
+	if (!depthRefractionUpscalePS)
+		depthRefractionUpscalePS.attach(static_cast<ID3D11PixelShader*>(shaderWarmup.Require(kDepthRefractionPath, { { "PSHADER", "" } }, "ps_5_0")));
 	return depthRefractionUpscalePS.get();
 }
 
 ID3D11PixelShader* Upscaling::GetUnderwaterMaskUpscalePS()
 {
-	if (!underwaterMaskUpscalePS) {
-		logger::debug("Compiling UnderwaterMaskPS.hlsl");
-		std::vector<std::pair<const char*, const char*>> defines = { { "PSHADER", "" } };
-		underwaterMaskUpscalePS.attach((ID3D11PixelShader*)Util::CompileShader(L"Data/Shaders/Upscaling/UnderwaterMaskUpscalePS.hlsl", defines, "ps_5_0"));
-	}
-
+	if (!underwaterMaskUpscalePS)
+		underwaterMaskUpscalePS.attach(static_cast<ID3D11PixelShader*>(shaderWarmup.Require(kUnderwaterMaskPath, { { "PSHADER", "" } }, "ps_5_0")));
 	return underwaterMaskUpscalePS.get();
 }
 
 ID3D11VertexShader* Upscaling::GetUpscaleVS()
 {
-	if (!upscaleVS) {
-		logger::debug("Compiling UpscaleVS.hlsl");
-		upscaleVS.attach((ID3D11VertexShader*)Util::CompileShader(L"Data/Shaders/Upscaling/UpscaleVS.hlsl", { { "VSHADER", "" } }, "vs_5_0"));
-	}
-
+	if (!upscaleVS)
+		upscaleVS.attach(static_cast<ID3D11VertexShader*>(shaderWarmup.Require(kUpscaleVSPath, { { "VSHADER", "" } }, "vs_5_0")));
 	return upscaleVS.get();
 }
 
@@ -1227,6 +1232,7 @@ void Upscaling::ConfigureUpscaling(RE::BSGraphics::State* a_viewport)
 
 void Upscaling::SetupResources()
 {
+	PrepareShaders(GetUpscaleMethod());
 	QueryPerformanceFrequency(&qpf);
 
 	auto renderer = globals::game::renderer;
@@ -1297,10 +1303,6 @@ void Upscaling::SetupResources()
 	CheckResources(GetUpscaleMethod());
 
 	rcas.Initialize();
-
-	copyDepthToSharedBufferPS.attach((ID3D11PixelShader*)Util::CompileShader(L"Data\\Shaders\\Upscaling\\CopyDepthToSharedBufferPS.hlsl", { { "PSHADER", "" } }, "ps_5_0"));
-	if (copyDepthToSharedBufferPS)
-		Util::SetResourceName(copyDepthToSharedBufferPS.get(), "Upscaling::CopyDepthToSharedBufferPS");
 }
 
 void Upscaling::ClearShaderCache()
@@ -1312,13 +1314,22 @@ void Upscaling::ClearShaderCache()
 
 	depthRefractionUpscalePS = nullptr;  // com_ptr automatically releases
 	underwaterMaskUpscalePS = nullptr;   // com_ptr automatically releases
-	upscaleVS = nullptr;                 // com_ptr automatically releases
+	upscaleVS = nullptr;
+	copyDepthToSharedBufferPS = nullptr;
+	shaderWarmup.Clear();
+	rcas.ClearShaderCache();
+	PrepareShaders(GetUpscaleMethod());
 }
 
 bool Upscaling::CopySharedD3D12Resources()
 {
 	// Frame generation must not run on inputs that were never copied this frame.
 	auto* vs = GetUpscaleVS();
+	if (!copyDepthToSharedBufferPS) {
+		copyDepthToSharedBufferPS.attach(static_cast<ID3D11PixelShader*>(shaderWarmup.Require(kCopyDepthPath, { { "PSHADER", "" } }, "ps_5_0")));
+		if (copyDepthToSharedBufferPS)
+			Util::SetResourceName(copyDepthToSharedBufferPS.get(), "Upscaling::CopyDepthToSharedBufferPS");
+	}
 	auto* ps = copyDepthToSharedBufferPS.get();
 	if (!vs || !ps || !dx12SwapChain.motionVectorBufferShared12 || !dx12SwapChain.depthBufferShared12)
 		return false;

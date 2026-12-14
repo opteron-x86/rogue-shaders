@@ -3,6 +3,7 @@
 #include "../../../Buffer.h"
 #include "../../../State.h"
 
+#include "Utils/ShaderWarmup.h"
 #include <d3d11_4.h>
 #include <winrt/base.h>
 
@@ -24,6 +25,7 @@ public:
 	 * Safe to call multiple times - will early-out if already initialized.
 	 */
 	void Initialize();
+	void ClearShaderCache();
 
 	/**
 	 * @brief Applies RCAS sharpening to the input texture.
@@ -35,7 +37,7 @@ public:
 	bool ApplySharpen(ID3D11ShaderResourceView* inputTexture, ID3D11UnorderedAccessView* outputUAV, float sharpness);
 
 private:
-	void CreateComputeShader();
+	Util::ShaderWarmup shaderWarmup;
 
 	winrt::com_ptr<ID3D11ComputeShader> rcasComputeShader;
 	ConstantBuffer* rcasConfigCB = nullptr;

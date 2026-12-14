@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Feature.h"
+#include "Utils/ShaderWarmup.h"
 #include "Upscaling/DX12SwapChain.h"
 #include "Upscaling/FidelityFX.h"
 #include "Upscaling/RCAS/RCAS.h"
@@ -130,6 +131,8 @@ public:
 
 	UpscaleMethod GetUpscaleMethod() const;
 
+	Util::ShaderWarmup shaderWarmup;
+	void PrepareShaders(UpscaleMethod method);
 	void CheckResources(UpscaleMethod a_upscalemethod);
 	void CreateUpscalingTextureResources(UpscaleMethod a_upscalemethod);
 	void DestroyUpscalingTextureResources(UpscaleMethod a_upscalemethod);

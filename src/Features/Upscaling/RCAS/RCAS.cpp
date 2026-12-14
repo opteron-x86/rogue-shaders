@@ -4,6 +4,11 @@
 #include "../../../State.h"
 #include "../../../Util.h"
 
+namespace
+{
+	constexpr auto kRCASPath = L"Data\\Shaders\\Upscaling\\RCAS\\RCAS.hlsl";
+}
+
 struct RCASConfig
 {
 	float sharpness;
@@ -22,14 +27,16 @@ void RCAS::Initialize()
 		return;
 
 	logger::info("[RCAS] Creating resources");
-	CreateComputeShader();
 	rcasConfigCB = new ConstantBuffer(ConstantBufferDesc<RCASConfig>(), "Upscaling::RCASConfigCB");
+	ClearShaderCache();
 }
 
-void RCAS::CreateComputeShader()
+void RCAS::ClearShaderCache()
 {
-	std::vector<std::pair<const char*, const char*>> defines;
-	rcasComputeShader.attach((ID3D11ComputeShader*)Util::CompileShader(L"Data\\Shaders\\Upscaling\\RCAS\\RCAS.hlsl", defines, "cs_5_0"));
+	rcasComputeShader = nullptr;
+	shaderWarmup.Clear();
+	if (rcasConfigCB && !globals::game::quitGame)
+		shaderWarmup.Queue(kRCASPath, {}, "cs_5_0");
 }
 
 bool RCAS::ApplySharpen(ID3D11ShaderResourceView* inputSRV, ID3D11UnorderedAccessView* outputUAV, float sharpness)
@@ -40,6 +47,8 @@ bool RCAS::ApplySharpen(ID3D11ShaderResourceView* inputSRV, ID3D11UnorderedAcces
 	auto state = globals::state;
 	auto context = globals::d3d::context;
 
+	if (!rcasComputeShader && rcasConfigCB)
+		rcasComputeShader.attach(static_cast<ID3D11ComputeShader*>(shaderWarmup.Require(kRCASPath, {}, "cs_5_0")));
 	if (!rcasComputeShader) {
 		logger::warn("[RCAS] Compute shader not compiled");
 		return false;
