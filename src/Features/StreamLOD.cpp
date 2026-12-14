@@ -5565,6 +5565,9 @@ void StreamLOD::RenderWorldPass(
 		}
 		{
 			const auto sStats = staticObjectManager_.GetStats();
+#ifdef ENABLE_LOOPBACK_SERVER
+			FrameTrace::StaticResidency(sStats);
+#endif
 			const uint32_t targetCount = (sStats.inRangeVariants > 0u) ? sStats.inRangeVariants : sStats.totalModelsQueued;
 			const uint32_t minModelsForSuppress = std::min(16u, targetCount);
 			staticLodSuppressionReady_ =

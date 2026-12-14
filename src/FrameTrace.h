@@ -74,6 +74,16 @@ namespace FrameTrace
 
 	inline uint64_t submittingFrame{};
 
+	template <typename Stats>
+	void StaticResidency(const Stats& s)
+	{
+		if (output && passes)
+			fmt::format_to(std::back_inserter(buffer), "L\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+				submittingFrame, s.residentModels, s.residentSubmeshes, s.totalTriangles, s.inRangeVariants,
+				s.pendingPrepare, s.pendingUpload, s.uniqueTexturesResident, s.missingDiffuseTextures,
+				s.skippedOrFailed, s.evictedModels, s.lastVisibleInstances, s.visibleReadbackValid ? 1 : 0);
+	}
+
 	inline void Frame(uint64_t id, float ms, int queries)
 	{
 		submittingFrame = id + 1;

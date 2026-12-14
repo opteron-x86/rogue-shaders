@@ -33,6 +33,12 @@ class TraceTest(unittest.TestCase):
         self.assertEqual(fs[0].stages, [('LOD.Trees', 1.234), ('LOD.Trees', 2.345)])
         self.assertFalse(fs[1].stages)
 
+    def test_residency_is_local_to_submit_frame(self):
+        lines = 'L\t1\t4\t8\t23\t18\t2\t3\t11\t0\t0\t0\t10\t1\n' + sample(1) + sample(2)
+        fs = list(rs_trace.frames(io.BytesIO(lines.encode())))
+        self.assertEqual(fs[0].residency, (4, 8, 23, 18, 2, 3, 11, 0, 0, 0, 10, 1))
+        self.assertEqual(fs[1].residency, ())
+
     def test_invalid_frames_retained_in_export(self):
         lines = 'RS1\t1\n' + sample(1) + sample(2) + sample(3)
         lines += 'P\t1\tA\t1\t2\t3\t4\nR\t1\t-2\nR\t2\t-1\nP\t3\tB'

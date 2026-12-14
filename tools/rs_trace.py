@@ -31,6 +31,7 @@ class Frame:
     count: int = 0
     expected: int = -3
     stages: list = field(default_factory=list)
+    residency: tuple = ()
 
     @property
     def valid(self):
@@ -58,6 +59,7 @@ def frames(stream):
     """Join delayed query records by ID. Yield unresolved frames too, with valid=False."""
     pending = {}
     stages = []
+    residency = ()
     for line in stream:
         if not line.endswith(b'\n'):
             break
@@ -68,6 +70,8 @@ def frames(stream):
         n = int(cols[1])
         if kind == 'C':
             stages.append((n, cols[2], float(cols[3])))
+        elif kind == 'L':
+            residency = tuple(map(int, cols[1:]))
         elif kind == 'F':
             # RS has six query slots. Allow extra slack for skipped frames.
             while pending and n - next(iter(pending)) > 64:
@@ -76,6 +80,9 @@ def frames(stream):
                                *map(int, cols[5:11]), *map(float, cols[11:15]), *([cols[15], int(cols[16]), int(cols[17])] if len(cols)>15 else []))
             pending[n].stages = [(label, ms) for frame, label, ms in stages if frame == n]
             stages.clear()
+            if residency and residency[0] == n:
+                pending[n].residency = residency[1:]
+            residency = ()
         elif n in pending:
             f = pending[n]
             if kind == 'P':
@@ -126,9 +133,13 @@ def export(path, dest):
         (dest / "frames.csv").open("w", newline="") as a,
         (dest / "passes.csv").open("w", newline="") as b,
         (dest / "cpu_stages.csv").open("w", newline="") as c,
+        (dest / "residency.csv").open("w", newline="") as d,
     ):
         fw = csv.writer(a)
         pw = csv.writer(b)
+        lw = csv.writer(d)
+        lw.writerow("frame models submeshes triangles in_range preparing uploading textures "
+                    "missing_diffuse failed evicted last_visible visible_valid".split())
         cw = csv.writer(c)
         cw.writerow("frame stage wall_ms".split())
         fw.writerow('frame unix_us frame_ms present_ms draws dispatches queries total completed standalone '
@@ -139,6 +150,8 @@ def export(path, dest):
                          f.total, f.completed, f.standalone, f.x, f.y, f.z, f.yaw,
                          f.reuse, f.candidates, f.skipped, f.count, f.expected, int(f.valid)])
             cw.writerows([f.number, label, ms] for label, ms in f.stages)
+            if f.residency:
+                lw.writerow((f.number, *f.residency))
             if f.valid:
                 pw.writerows([f.number, name, *row] for name, row in f.passes.items())
 
