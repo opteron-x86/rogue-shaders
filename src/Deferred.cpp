@@ -549,7 +549,7 @@ void Deferred::DeferredPasses()
 		ID3D11UnorderedAccessView* uavs[3]{ main.UAV, normals.UAV, motionVectors.UAV };
 		context->CSSetUnorderedAccessViews(0, ARRAYSIZE(uavs), uavs, nullptr);
 
-		auto shader = interior ? GetComputeMainCompositeInterior() : GetComputeMainComposite();
+		auto shader = GetComputeMainComposite(interior);
 		context->CSSetShader(shader, nullptr, 0);
 
 		{
@@ -796,14 +796,9 @@ ID3D11ShaderResourceView* Deferred::GetDirectionalShadowMap() const
 
 void Deferred::ClearShaderCache()
 {
-	if (mainCompositeCS) {
-		mainCompositeCS->Release();
-		mainCompositeCS = nullptr;
-	}
-	if (mainCompositeInteriorCS) {
-		mainCompositeInteriorCS->Release();
-		mainCompositeInteriorCS = nullptr;
-	}
+	compositeWarmup.Cancel();
+	mainCompositeCS = nullptr;
+	mainCompositeInteriorCS = nullptr;
 	UniversalDenoiser::GetSingleton()->ClearShaderCache();
 }
 
@@ -851,17 +846,20 @@ void Deferred::Hooks::InstallPostWaterHook()
 	globals::deferred->postWaterHookInstalled = true;
 }
 
-ID3D11ComputeShader* Deferred::GetComputeMainComposite()
+namespace
 {
-	if (!mainCompositeCS) {
-		logger::debug("Compiling DeferredCompositeCS");
+	constexpr auto kCompositePath = L"Data\\Shaders\\DeferredCompositeCS.hlsl";
 
-		std::vector<std::pair<const char*, const char*>> defines;
+	Util::AsyncShaderSet::Defines CompositeDefines(bool a_interior)
+	{
+		Util::AsyncShaderSet::Defines defines;
+		if (a_interior)
+			defines.push_back({ "INTERIOR", nullptr });
 
 		if (globals::features::dynamicCubemaps.loaded)
 			defines.push_back({ "DYNAMIC_CUBEMAPS", nullptr });
 
-		if (globals::features::skylighting.loaded)
+		if (!a_interior && globals::features::skylighting.loaded)
 			defines.push_back({ "SKYLIGHTING", nullptr });
 
 		if (globals::features::screenSpaceGI.loaded)
@@ -882,7 +880,7 @@ ID3D11ComputeShader* Deferred::GetComputeMainComposite()
 		if (globals::features::ibl.loaded)
 			defines.push_back({ "IBL", nullptr });
 
-		if (globals::features::physicalSky.loaded)
+		if (!a_interior && globals::features::physicalSky.loaded)
 			defines.push_back({ "PHYSICAL_SKY", nullptr });
 
 		if (globals::features::lightLimitFix.loaded)
@@ -902,60 +900,31 @@ ID3D11ComputeShader* Deferred::GetComputeMainComposite()
 				defines.push_back({ "ADAPTIVE_VRS_DISABLE_FP16", nullptr });
 		}
 
-		mainCompositeCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\DeferredCompositeCS.hlsl", defines, "cs_5_0"));
+		return defines;
 	}
-	return mainCompositeCS;
 }
 
-ID3D11ComputeShader* Deferred::GetComputeMainCompositeInterior()
+ID3D11ComputeShader* Deferred::GetComputeMainComposite(bool a_interior)
 {
-	if (!mainCompositeInteriorCS) {
-		logger::debug("Compiling DeferredCompositeCS INTERIOR");
+	auto& current = a_interior ? mainCompositeInteriorCS : mainCompositeCS;
+	if (current)
+		return current.get();
 
-		std::vector<std::pair<const char*, const char*>> defines;
-		defines.push_back({ "INTERIOR", nullptr });
-
-		if (globals::features::dynamicCubemaps.loaded)
-			defines.push_back({ "DYNAMIC_CUBEMAPS", nullptr });
-
-		if (globals::features::screenSpaceGI.loaded)
-			defines.push_back({ "SSGI", nullptr });
-
-		if (globals::features::radianceCascadesGI.loaded)
-			defines.push_back({ "RADIANCE_CASCADES_GI", nullptr });
-
-		if (globals::features::rayTracedGI.loaded)
-			defines.push_back({ "RAY_TRACED_GI", nullptr });
-
-		if (globals::features::capsuleShadows.loaded)
-			defines.push_back({ "CAPSULE_SHADOWS", nullptr });
-
-		if (globals::features::screenSpaceReflections.loaded && globals::features::screenSpaceReflections.settings.Enabled)
-			defines.push_back({ "SSR", nullptr });
-
-		if (globals::features::ibl.loaded)
-			defines.push_back({ "IBL", nullptr });
-
-		if (globals::features::lightLimitFix.loaded)
-			defines.push_back({ "LIGHT_LIMIT_FIX", nullptr });
-
-		if (globals::features::waterEffects.loaded)
-			defines.push_back({ "WATER_EFFECTS", nullptr });
-
-		// TERRAIN_BLENDING flips DepthTexture's HLSL type from `Texture2D<unorm float>`
-		// (R24_UNORM_X8_TYPELESS game depth) to `Texture2D<float>` (R32_FLOAT blendedDepth).
-		if (globals::features::terrainBlending.loaded)
-			defines.push_back({ "TERRAIN_BLENDING", nullptr });
-
-		if (globals::features::adaptiveVRS.loaded) {
-			defines.push_back({ "ADAPTIVE_VRS", nullptr });
-			if (!globals::features::adaptiveVRS.settings.EnableFP16FastPath)
-				defines.push_back({ "ADAPTIVE_VRS_DISABLE_FP16", nullptr });
-		}
-
-		mainCompositeInteriorCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\DeferredCompositeCS.hlsl", defines, "cs_5_0"));
+	// The render thread owns the pointers. Discard stale work on a settings
+	// change, and preserve the synchronous path for an immediate cell switch.
+	compositeWarmup.Publish();
+	if (current) {
+		logger::debug("Using precompiled {} deferred composite", a_interior ? "interior" : "exterior");
+		return current.get();
 	}
-	return mainCompositeInteriorCS;
+	if (compositeWarmup.Pending())
+		compositeWarmup.Cancel();
+
+	current.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(kCompositePath, CompositeDefines(a_interior), "cs_5_0")));
+	auto& other = a_interior ? mainCompositeCS : mainCompositeInteriorCS;
+	if (current && !other)
+		compositeWarmup.Add(other, kCompositePath, CompositeDefines(!a_interior));
+	return current.get();
 }
 
 void Deferred::Hooks::Main_RenderShadowMaps::thunk()

@@ -5,6 +5,7 @@
 #include "Buffer.h"
 #include "GIBackend.h"
 #include "RE/B/BSShadowDirectionalLight.h"
+#include "Utils/AsyncShaderSet.h"
 #include "Utils/VersionedRelocation.h"
 
 #define ALBEDO RE::RENDER_TARGETS::kINDIRECT
@@ -66,17 +67,8 @@ public:
 	/** @brief Releases cached composite compute shaders, forcing recompilation on next use. */
 	void ClearShaderCache();
 
-	/**
-	 * @brief Gets or compiles the exterior deferred composite compute shader.
-	 * @return Cached or freshly compiled compute shader with feature-dependent defines.
-	 */
-	ID3D11ComputeShader* GetComputeMainComposite();
-
-	/**
-	 * @brief Gets or compiles the interior deferred composite compute shader.
-	 * @return Cached or freshly compiled compute shader with INTERIOR and feature-dependent defines.
-	 */
-	ID3D11ComputeShader* GetComputeMainCompositeInterior();
+	/** @brief Returns the active composite and prepares the other cell type on the shader pool. */
+	ID3D11ComputeShader* GetComputeMainComposite(bool a_interior);
 
 	/**
 	 * @brief Uploads directional shadow parameters from BSShadowDirectionalLight to the t98 structured buffer.
@@ -97,8 +89,6 @@ public:
 
 	RE::RENDER_TARGET forwardRenderTargets[4];
 
-	ID3D11ComputeShader* mainCompositeCS = nullptr;
-	ID3D11ComputeShader* mainCompositeInteriorCS = nullptr;
 	bool postWaterHookInstalled = false;
 
 	// Directional shadow structured buffer (t98): cascade splits and projections.
@@ -114,6 +104,12 @@ public:
 	ID3D11SamplerState* pointSampler = nullptr;
 
 private:
+	~Deferred() { compositeWarmup.Cancel(); }
+
+	winrt::com_ptr<ID3D11ComputeShader> mainCompositeCS;
+	winrt::com_ptr<ID3D11ComputeShader> mainCompositeInteriorCS;
+	Util::AsyncShaderSet compositeWarmup;
+
 	winrt::com_ptr<ID3D11ShaderResourceView> directionalShadowMap;
 	uint32_t directionalShadowMapFrame = UINT32_MAX;
 	uint32_t directionalShadowDataFrame = UINT32_MAX;
