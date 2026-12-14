@@ -8,7 +8,6 @@
 #include "I18n/I18n.h"
 #include "LinearLighting.h"
 #include "PhysicalSky.h"
-#include "ShaderCache.h"
 #include "State.h"
 #include "Utils/D3D.h"
 
@@ -28,19 +27,9 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	EnabledSSR,
 	EnabledCreator);
 
-std::vector<std::pair<std::string_view, std::string_view>> DynamicCubemaps::GetShaderDefineOptions()
-{
-	std::vector<std::pair<std::string_view, std::string_view>> result;
-	if (settings.EnabledSSR) {
-		result.push_back({ "ENABLESSR", "" });
-	}
-
-	return result;
-}
-
 void DynamicCubemaps::DrawSettings()
 {
-	recompileFlag |= ImGui::Checkbox(T(TKEY("enable_ssr"), "Enable Screen Space Reflections"), reinterpret_cast<bool*>(&settings.EnabledSSR));
+	ImGui::Checkbox(T(TKEY("enable_ssr"), "Enable Screen Space Reflections"), reinterpret_cast<bool*>(&settings.EnabledSSR));
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("enable_ssr_tooltip"), "Enable Screen Space Reflections on Water"));
 	}
@@ -126,7 +115,6 @@ void DynamicCubemaps::DrawSettings()
 void DynamicCubemaps::LoadSettings(json& o_json)
 {
 	settings = o_json;
-	recompileFlag = true;
 }
 
 void DynamicCubemaps::SaveSettings(json& o_json)
@@ -137,7 +125,6 @@ void DynamicCubemaps::SaveSettings(json& o_json)
 void DynamicCubemaps::RestoreDefaultSettings()
 {
 	settings = {};
-	recompileFlag = true;
 }
 
 void DynamicCubemaps::DataLoaded()
@@ -579,7 +566,7 @@ void DynamicCubemaps::CompressToBC6H(bool a_reflections)
  *
  * Executes the next step in a multi-frame sequence that captures, infers, filters,
  * and compresses environment cubemaps. Resets capture when game time jumps
- * significantly and recompiles shaders if needed. Processes either the base or
+ * significantly. Processes either the base or
  * reflection variant depending on the current task.
  */
 void DynamicCubemaps::UpdateCubemap()
@@ -597,15 +584,6 @@ void DynamicCubemaps::UpdateCubemap()
 			resetCapture[0] = true;
 			resetCapture[1] = true;
 		}
-	}
-
-	if (recompileFlag) {
-		logger::debug("Recompiling for Dynamic Cubemaps");
-		auto shaderCache = globals::shaderCache;
-		if (!shaderCache->Clear("Data//Shaders//ISReflectionsRayTracing.hlsl"))
-			// if can't find specific hlsl file cache, clear all image space files
-			shaderCache->Clear(RE::BSShader::Types::ImageSpace);
-		recompileFlag = false;
 	}
 
 	if (!GetComputeShaderDetectLighting() || !GetComputeShaderUpdate() || !GetComputeShaderInferrence() || !GetComputeShaderSpecularIrradiance() || !GetComputeShaderBC6HEncode())
