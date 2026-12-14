@@ -279,10 +279,18 @@ groupshared FilterSample gsSamples[100];
 			[unroll] for (uint k = 0u; k < 4u; ++k)
 			{
 				const int2 tapPx = clamp(prevBase + histOffsets[k], int2(0, 0), maxCoord);
+#ifndef RCGI_DIFFUSE_ONLY
 				if (histBilinW[k] <= 1e-4)
 					continue;
+#endif
 				const uint packed = PrevHistoryTexture.Load(int3(tapPx, 0));
 				const float hw = histBilinW[k] * RadianceCascades::HistoryConfidence(packed, predictedPrevLinZ, centerNormalWS);
+#ifdef RCGI_DIFFUSE_ONLY
+				// Confidence is in [0, 1], so the final cutoff also rejects
+				// tiny bilinear weights. Issue the four diffuse taps together.
+				// Keep the early outs when the additional glossy texture is bound.
+				[flatten]
+#endif
 				if (hw > 1e-4) {
 					prevAoSum += PrevAoTexture.Load(int3(tapPx, 0)).x * hw;
 					prevYSum += PrevIlYTexture.Load(int3(tapPx, 0)) * hw;
