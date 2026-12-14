@@ -7,8 +7,10 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <future>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -483,8 +485,50 @@ private:
 
 	void StartAsyncWorldDiscovery(bool forceRescan = false);
 	void PollWorldDataAndActivateWorldspace(ID3D11Device* device, ID3D11DeviceContext* ctx);
+	struct TreePlacements
+	{
+		std::vector<streamlod::GpuInstanceData> instances;
+		std::unordered_map<uint32_t, uint32_t> counts;
+		std::vector<uint32_t> indices;
+		std::vector<EnableParentLink> links;
+		streamlod::BosApplyStats bos{};
+		uint32_t swapped = 0;
+		uint32_t removed = 0;
+	};
+	static TreePlacements PrepareTrees(const streamlod::WorldIndex& index,
+		const streamlod::WorldspaceSection& world, const streamlod::BosWorldspaceEvaluator& bosEval,
+		streamlod::adapter::SeasonalModels& seasonalModels);
+	struct PreparedScene
+	{
+		TreePlacements trees;
+		std::shared_ptr<streamlod::adapter::GpuStaticObjectManager::PreparedWorld> statics;
+		streamlod::adapter::WorldSceneProxy::SpatialIndex proxy;
+	};
+	struct SceneBuildKey
+	{
+		std::shared_ptr<WorldDataBundle> bundle;
+		streamlod::WorldspaceId id;
+		streamlod::Season season;
+		float minSpan;
+		bool authored;
+		bool bos;
+		bool rules;
+		bool seasons;
+
+		bool operator==(const SceneBuildKey&) const = default;
+	};
+	struct SceneBuild
+	{
+		SceneBuildKey key;
+		std::future<std::shared_ptr<PreparedScene>> result;
+	};
+	std::optional<SceneBuild> sceneBuild_;
+	streamlod::BosWorldspaceEvaluator BuildBosEvaluator(const WorldDataBundle& bundle,
+		streamlod::WorldspaceId id, std::string_view land);
+	bool PrepareScene(const std::shared_ptr<WorldDataBundle>& bundle,
+		streamlod::WorldspaceId id, streamlod::Season season, std::shared_ptr<PreparedScene>& ready);
 	void ActivateWorldspace(ID3D11Device* device, ID3D11DeviceContext* ctx, streamlod::WorldspaceId worldspaceId,
-		const std::shared_ptr<WorldDataBundle>& bundle);
+		const std::shared_ptr<WorldDataBundle>& bundle, streamlod::Season season, std::shared_ptr<PreparedScene> prepared);
 	void UpdateEnableParentBitset(ID3D11DeviceContext* ctx, bool forceUpdate);
 	struct CellAttachState
 	{

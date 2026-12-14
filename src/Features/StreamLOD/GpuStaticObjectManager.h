@@ -438,6 +438,21 @@ namespace streamlod::adapter
 		void Release();
 		void PauseForCacheClear();
 
+		// CPU-only data. The renderer takes ownership only when the matching
+		// world, season and model selection settings are still current.
+		struct PreparedWorld;
+		using NamedLods = std::shared_ptr<const StreamLODNamedLod::NamedLodMeshIndex>;
+		NamedLods NamedLodsFor(const VirtualFileSystem& vfs, const StaticObjectConfig& config);
+		[[nodiscard]] static std::shared_ptr<PreparedWorld> PrepareWorldspace(
+			const WorldIndex& worldIndex,
+			const WorldspaceSection& world,
+			std::span<const StaticModelInfo> modelInfo,
+			const StaticObjectConfig& config,
+			SeasonalModels& seasonalModels,
+			const BosWorldspaceEvaluator* bosEval,
+			const RuleCatalog* rules,
+			const NamedLods& namedLods);
+
 		// Activates static object streaming for `worldspaceId` from `worldIndex`, applying optional BOS
 		// rules, uploading all 64-byte GpuStaticInstanceData records, prioritizing landmarks first,
 		// and launching the async background worker pool.
@@ -454,7 +469,8 @@ namespace streamlod::adapter
 			BosApplyStats* outBosStats = nullptr,
 			std::shared_ptr<const RuleCatalog> ruleCatalog = nullptr,
 			const WorldspaceSection* worldspaceOverride = nullptr,
-			std::vector<WorldPlacement>* hybridFires = nullptr);
+			std::vector<WorldPlacement>* hybridFires = nullptr,
+			std::shared_ptr<PreparedWorld> prepared = nullptr);
 
 		// Alternative overload accepting pre-built GpuStaticInstanceData directly (no internal EnableParent polling).
 		bool BeginWorldspaceInstances(
@@ -843,15 +859,12 @@ namespace streamlod::adapter
 			ID3D11Device* device,
 			std::shared_ptr<const VirtualFileSystem> vfs,
 			std::shared_ptr<const TruePbrCatalog> pbrCatalog,
-			const std::vector<IndexedBaseModel>& allModels,
-			const std::vector<StaticModelExtra>& staticExtras,
+			std::size_t modelCount,
 			const std::unordered_map<FormId, IndexedTextureSet>& textureSets,
 			std::span<const GpuStaticInstanceData> instances,
-			std::vector<StaticEnableParentLink> enableParentLinks,
-			std::span<const StaticModelInfo> modelInfo,
+			PreparedWorld& prepared,
 			const StaticObjectConfig& config,
-			std::shared_ptr<const RuleCatalog> ruleCatalog = nullptr,
-			std::string worldspaceEditorId = {});
+			std::shared_ptr<const RuleCatalog> ruleCatalog);
 
 		bool AllocatePerWorldspaceBuffers(
 			ID3D11Device* device,
@@ -1101,7 +1114,7 @@ namespace streamlod::adapter
 		std::atomic<std::uint32_t> cacheHits_{ 0u };
 		std::atomic<std::uint32_t> authoredLodHits_{ 0u };
 		// Named LOD meshes indexed from the LOD folders of the VFS it was built from; rebuilt when the VFS changes.
-		std::shared_ptr<const StreamLODNamedLod::NamedLodMeshIndex> namedLodIndex_;
+		NamedLods namedLodIndex_;
 		const VirtualFileSystem* namedLodIndexVfs_ = nullptr;
 		std::atomic<std::uint32_t> simplifiedOnCpu_{ 0u };
 		std::atomic<std::uint32_t> skippedOrFailed_{ 0u };

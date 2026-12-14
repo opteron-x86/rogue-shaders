@@ -3494,9 +3494,179 @@ void StreamLOD::SyncTerrainShadowsAndGrassAfterAtlasReady(ID3D11Device* device)
 	}
 }
 
+StreamLOD::TreePlacements StreamLOD::PrepareTrees(const streamlod::WorldIndex& index,
+	const streamlod::WorldspaceSection& world, const streamlod::BosWorldspaceEvaluator& bosEval,
+	streamlod::adapter::SeasonalModels& seasonalModels)
+{
+	TreePlacements result;
+	auto& instances = result.instances;
+	auto& modelPlacementCounts = result.counts;
+	auto& activeModelIndices = result.indices;
+	if (!world.placements.empty()) {
+		instances.reserve(world.placements.size());
+		for (const streamlod::WorldPlacement& rawPl : world.placements) {
+			streamlod::WorldPlacement pl = rawPl;
+			if ((pl.flags & static_cast<uint16_t>(streamlod::PlacementFlags::Deleted)) != 0u) {
+				continue;
+			}
+			if (streamlod::IsParkedOutOfWorldPlacement(world, pl.position)) {
+				continue;
+			}
+			if (!bosEval.Empty() && pl.modelIndex < index.models.size()) {
+				const streamlod::FormId origBaseId = index.models[pl.modelIndex].baseFormId;
+				if (bosEval.Apply(pl, origBaseId, &result.bos) == streamlod::BosPlacementOutcome::Removed) {
+					continue;
+				}
+			}
+			const auto target = seasonalModels.Resolve(pl.modelIndex);
+			if (!target) {
+				++result.removed;
+				continue;
+			}
+			if (*target != pl.modelIndex) {
+				pl.modelIndex = *target;
+				++result.swapped;
+			}
+			if ((pl.flags & static_cast<uint16_t>(streamlod::PlacementFlags::Deleted)) != 0u) {
+				continue;
+			}
+			const bool initDisabled =
+				(pl.flags & static_cast<uint16_t>(streamlod::PlacementFlags::InitiallyDisabled)) != 0u;
+			const bool isPersistent =
+				(pl.flags & static_cast<uint16_t>(streamlod::PlacementFlags::Persistent)) != 0u;
+			if (initDisabled && pl.enableParentFormId == streamlod::kInvalidFormId && !isPersistent) {
+				continue;
+			}
+
+			const uint32_t instIdx = static_cast<uint32_t>(instances.size());
+
+			streamlod::GpuInstanceData gpu{};
+			gpu.posX = pl.position.x;
+			gpu.posY = pl.position.y;
+			gpu.posZ = pl.position.z;
+			gpu.scale = pl.scale;
+			// Skyrim's NiMatrix3::SetEulerAnglesXYZ applies clockwise Z rotation; negate for standard CCW RotateZ.
+			gpu.rotZ = -pl.rotation.z;
+			gpu.boundRadius = 256.0f;
+			gpu.modelIndex = pl.modelIndex;
+			gpu.flags = streamlod::InstanceFlags::Active | streamlod::InstanceFlags::IsTreeImpostor;
+			if (pl.enableParentFormId != streamlod::kInvalidFormId || (isPersistent && initDisabled)) {
+				gpu.flags |= streamlod::InstanceFlags::HasEnableParent;
+				EnableParentLink link{};
+				link.instanceIndex = instIdx;
+				link.refFormId = pl.refFormId;
+				link.enableParentFormId = pl.enableParentFormId;
+				link.opposite =
+					(pl.flags & static_cast<uint16_t>(streamlod::PlacementFlags::EnableParentOpposite)) != 0u;
+				link.initiallyDisabled = initDisabled;
+				result.links.push_back(link);
+			}
+			gpu.colorR = 1.0f;
+			gpu.colorG = 1.0f;
+			gpu.colorB = 1.0f;
+			gpu.fadeParam = 1.0f;
+			instances.push_back(gpu);
+
+			auto [countIt, inserted] = modelPlacementCounts.emplace(pl.modelIndex, 1u);
+			if (inserted) {
+				activeModelIndices.push_back(pl.modelIndex);
+			} else {
+				++countIt->second;
+			}
+		}
+	}
+
+	if (!instances.empty()) {
+		// Prioritize the most common trees in the worldspace so major forests stream in first
+		// and can never be starved if a heavily modded worldspace exceeds MaxImpostorSlices.
+		std::sort(activeModelIndices.begin(), activeModelIndices.end(), [&](uint32_t a, uint32_t b) {
+			const uint32_t ca = modelPlacementCounts.at(a);
+			const uint32_t cb = modelPlacementCounts.at(b);
+			if (ca != cb)
+				return ca > cb;
+			return a < b;
+		});
+	}
+	return result;
+}
+
+streamlod::BosWorldspaceEvaluator StreamLOD::BuildBosEvaluator(
+	const WorldDataBundle& bundle, streamlod::WorldspaceId id, std::string_view land)
+{
+	if (!settings.EnableBosSwaps || !bundle.bosCatalog || !bundle.bosCatalog->RuleCount())
+		return {};
+	// Resolving EditorIDs touches game forms. Only the evaluator and
+	// immutable index can cross to the preparation worker.
+	if (resolvedBosSource_ != bundle.bosCatalog.get()) {
+		const auto edids = bundle.bosCatalog->CollectReferencedEditorIds();
+		resolvedBosEditorIds_ = streamlod::host::ResolveBosEditorIds(edids);
+		resolvedBosSource_ = bundle.bosCatalog.get();
+	}
+	return bundle.bosCatalog->BuildWorldspaceEvaluator(id, land, resolvedBosEditorIds_, bundle.index.models);
+}
+
+bool StreamLOD::PrepareScene(const std::shared_ptr<WorldDataBundle>& bundle,
+	streamlod::WorldspaceId id, streamlod::Season season, std::shared_ptr<PreparedScene>& ready)
+{
+	// Keep drawing the existing scene while preparing its replacement.
+	// Never defer switching to a different world, or hold a pointer to a
+	// temporary parent-composited section. Both use direct activation.
+	const auto* ws = bundle->index.FindWorldspace(id);
+	constexpr std::size_t minPlacementsForWorker = 8192;
+	const bool stage = id == activeWorldspaceId_ && bundle->vfs && ws &&
+	                   ws->staticPlacements.size() >= minPlacementsForWorker &&
+	                   !(settings.EnableChildWorldspaceParentLOD && bundle->index.NeedsParentCompositing(id));
+	const auto config = BuildStaticObjectConfig();
+	const SceneBuildKey key{ bundle, id, season, config.minStaticSpan, config.preferAuthoredLodMesh,
+		settings.EnableBosSwaps, settings.EnableRulesEngine, settings.EnableSeasonsOfSkyrim };
+
+	try {
+		if (sceneBuild_) {
+			if (sceneBuild_->result.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+				return !stage;
+			// Move out first. Neither an exception nor a rescan can leave
+			// an invalid future or let outdated data replace the live scene.
+			auto completed = std::move(*sceneBuild_);
+			sceneBuild_.reset();
+			auto world = completed.result.get();
+			if (stage && completed.key == key) {
+				ready = std::move(world);
+				return true;
+			}
+		}
+		if (!stage)
+			return true;
+
+		auto bos = BuildBosEvaluator(*bundle, id, ws->editorId);
+		auto named = staticObjectManager_.NamedLodsFor(*bundle->vfs, config);
+		auto result = std::async(std::launch::async, [key, config, ws, bos = std::move(bos), named = std::move(named)] {
+			const auto& source = *key.bundle;
+			streamlod::adapter::SeasonalModels models(source.index.models,
+				key.seasons ? source.seasonCatalog.get() : nullptr, key.season, ws->editorId);
+			auto scene = std::make_shared<PreparedScene>();
+			scene->trees = PrepareTrees(source.index, *ws, bos, models);
+			scene->statics = streamlod::adapter::GpuStaticObjectManager::PrepareWorldspace(
+				source.index, *ws, source.staticModels, config, models,
+				bos.Empty() ? nullptr : &bos, key.rules ? source.ruleCatalog.get() : nullptr, named);
+			scene->proxy = streamlod::adapter::WorldSceneProxy::BuildIndex(source.index, *ws, scene->trees.instances);
+			return scene;
+		});
+		sceneBuild_.emplace(SceneBuild{ key, std::move(result) });
+		return false;
+	} catch (const std::exception& ex) {
+		logger::warn("[StreamLOD] Preparing scene on the render thread after worker failure: {}", ex.what());
+		return true;
+	}
+}
+
 void StreamLOD::PollWorldDataAndActivateWorldspace(ID3D11Device* device, ID3D11DeviceContext* ctx)
 {
 	const streamlod::WorldspaceId currentWs = streamlod::host::GetActiveWorldspaceId();
+	// Traveling away during a rebuild can leave a finished scene with no
+	// consumer. Retire it only when destruction cannot wait on a worker.
+	if (sceneBuild_ && currentWs != sceneBuild_->key.id &&
+		sceneBuild_->result.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+		sceneBuild_.reset();
 	if (currentWs == streamlod::kInvalidFormId) {
 		return;
 	}
@@ -3507,6 +3677,8 @@ void StreamLOD::PollWorldDataAndActivateWorldspace(ID3D11Device* device, ID3D11D
 		// Only the render thread owns the active world. Keep this snapshot
 		// through activation, even when a rescan completes in the meantime.
 		if (worldDataChanged_) {
+			cachedSeasonConfigSource_ = nullptr;
+			resolvedBosSource_ = nullptr;
 			worldspaceDirty_ = true;
 			worldDataChanged_ = false;
 		}
@@ -3638,19 +3810,7 @@ void StreamLOD::PollWorldDataAndActivateWorldspace(ID3D11Device* device, ID3D11D
 				if (compOpt)
 					wsPtr = &*compOpt;
 			}
-			streamlod::BosWorldspaceEvaluator bosEval;
-			if (settings.EnableBosSwaps && bundle->bosCatalog && bundle->bosCatalog->RuleCount() > 0u) {
-				if (resolvedBosSource_ != bundle->bosCatalog.get()) {
-					const auto edids = bundle->bosCatalog->CollectReferencedEditorIds();
-					resolvedBosEditorIds_ = streamlod::host::ResolveBosEditorIds(edids);
-					resolvedBosSource_ = bundle->bosCatalog.get();
-				}
-				bosEval = bundle->bosCatalog->BuildWorldspaceEvaluator(
-					activeWorldspaceId_,
-					activeLandWorldspaceEdid_,
-					resolvedBosEditorIds_,
-					bundle->index.models);
-			}
+			const auto bosEval = BuildBosEvaluator(*bundle, activeWorldspaceId_, activeLandWorldspaceEdid_);
 			const std::string_view seasonWs = activeLandWorldspaceEdid_.empty() && wsPtr ?
 			                                      std::string_view(wsPtr->editorId) :
 			                                      std::string_view(activeLandWorldspaceEdid_);
@@ -3673,20 +3833,26 @@ void StreamLOD::PollWorldDataAndActivateWorldspace(ID3D11Device* device, ID3D11D
 		return;
 	}
 
+	std::shared_ptr<PreparedScene> prepared;
+	if (!PrepareScene(bundle, currentWs, desiredSeason, prepared))
+		return;
+
 	worldspaceDirty_ = false;
 	bakerConfigDirty_ = false;
 	surfelConfigDirty_ = false;
 	tree3DConfigDirty_ = false;
 	terrainConfigDirty_ = false;
 	staticConfigDirty_ = false;
-	ActivateWorldspace(device, ctx, currentWs, bundle);
+	ActivateWorldspace(device, ctx, currentWs, bundle, desiredSeason, std::move(prepared));
 }
 
 void StreamLOD::ActivateWorldspace(
 	ID3D11Device* device,
 	ID3D11DeviceContext* ctx,
 	streamlod::WorldspaceId worldspaceId,
-	const std::shared_ptr<WorldDataBundle>& bundle)
+	const std::shared_ptr<WorldDataBundle>& bundle,
+	streamlod::Season season,
+	std::shared_ptr<PreparedScene> prepared)
 {
 	FrameTrace::CpuStages timings;
 	if (!bundle || !device || !ctx) {
@@ -3752,128 +3918,29 @@ void StreamLOD::ActivateWorldspace(
 		cachedSeasonConfig_ = bundle->seasonCatalog->Config();
 		cachedSeasonConfigSource_ = bundle->seasonCatalog.get();
 	}
-	activeSeason_ = ComputeDesiredSeason(bundle->seasonCatalog ? &bundle->seasonCatalog->Config() : nullptr);
+	activeSeason_ = season;
 	terrainShadowsFedAtlasGen_ = 0u;
 	grassInitializedAtlasGen_ = 0u;
 	terrainShadowsLiveActive_ = false;
 	streamlod::host::ClearTerrainShadowsLiveHeightmap();
 
-	// Build O(1) BOS evaluator for this worldspace (resolving referenced EditorIDs once per catalog on main thread).
-	streamlod::BosWorldspaceEvaluator bosEval;
-	if (settings.EnableBosSwaps && bundle->bosCatalog && bundle->bosCatalog->RuleCount() > 0u) {
-		if (resolvedBosSource_ != bundle->bosCatalog.get()) {
-			const auto edids = bundle->bosCatalog->CollectReferencedEditorIds();
-			resolvedBosEditorIds_ = streamlod::host::ResolveBosEditorIds(edids);
-			resolvedBosSource_ = bundle->bosCatalog.get();
-		}
-		bosEval = bundle->bosCatalog->BuildWorldspaceEvaluator(
-			worldspaceId,
-			activeLandWorldspaceEdid_,
-			resolvedBosEditorIds_,
-			bundle->index.models);
-	}
+	const auto bosEval = BuildBosEvaluator(*bundle, worldspaceId, activeLandWorldspaceEdid_);
 
-	// Tree, static and VFX placements resolve against the same immutable
-	// world index. Share one model cache until this activation finishes.
+	// Direct activation shares this resolver across all placement types.
+	// A prepared scene has already resolved trees and statics together.
 	streamlod::adapter::SeasonalModels seasonalModels(bundle->index.models,
 		settings.EnableSeasonsOfSkyrim ? bundle->seasonCatalog.get() : nullptr, activeSeason_, activeLandWorldspaceEdid_);
 
 	timings.Mark("World.Setup");
 	// 1. Milestone 1a / 1b — Trees (Impostors + Near-Ring 3D Meshes)
-	std::vector<streamlod::GpuInstanceData> instances;
-	std::unordered_map<uint32_t, uint32_t> modelPlacementCounts;
-	std::vector<uint32_t> activeModelIndices;
-
-	uint32_t seasonTreeSwapped = 0u;
-	uint32_t seasonTreeRemoved = 0u;
-	if (!ws->placements.empty()) {
-		instances.reserve(ws->placements.size());
-		for (const streamlod::WorldPlacement& rawPl : ws->placements) {
-			streamlod::WorldPlacement pl = rawPl;
-			if ((pl.flags & static_cast<uint16_t>(streamlod::PlacementFlags::Deleted)) != 0u) {
-				continue;
-			}
-			if (streamlod::IsParkedOutOfWorldPlacement(*ws, pl.position)) {
-				continue;
-			}
-			if (!bosEval.Empty() && pl.modelIndex < bundle->index.models.size()) {
-				const streamlod::FormId origBaseId = bundle->index.models[pl.modelIndex].baseFormId;
-				if (bosEval.Apply(pl, origBaseId, &activeBosStats_) == streamlod::BosPlacementOutcome::Removed) {
-					continue;
-				}
-			}
-			const auto target = seasonalModels.Resolve(pl.modelIndex);
-			if (!target) {
-				++seasonTreeRemoved;
-				continue;
-			}
-			if (*target != pl.modelIndex) {
-				pl.modelIndex = *target;
-				++seasonTreeSwapped;
-			}
-			if ((pl.flags & static_cast<uint16_t>(streamlod::PlacementFlags::Deleted)) != 0u) {
-				continue;
-			}
-			const bool initDisabled =
-				(pl.flags & static_cast<uint16_t>(streamlod::PlacementFlags::InitiallyDisabled)) != 0u;
-			const bool isPersistent =
-				(pl.flags & static_cast<uint16_t>(streamlod::PlacementFlags::Persistent)) != 0u;
-			if (initDisabled && pl.enableParentFormId == streamlod::kInvalidFormId && !isPersistent) {
-				continue;
-			}
-
-			const uint32_t instIdx = static_cast<uint32_t>(instances.size());
-
-			streamlod::GpuInstanceData gpu{};
-			gpu.posX = pl.position.x;
-			gpu.posY = pl.position.y;
-			gpu.posZ = pl.position.z;
-			gpu.scale = pl.scale;
-			// Skyrim's NiMatrix3::SetEulerAnglesXYZ applies clockwise Z rotation; negate for standard CCW RotateZ.
-			gpu.rotZ = -pl.rotation.z;
-			gpu.boundRadius = 256.0f;
-			gpu.modelIndex = pl.modelIndex;
-			gpu.flags = streamlod::InstanceFlags::Active | streamlod::InstanceFlags::IsTreeImpostor;
-			if (pl.enableParentFormId != streamlod::kInvalidFormId || (isPersistent && initDisabled)) {
-				gpu.flags |= streamlod::InstanceFlags::HasEnableParent;
-				EnableParentLink link{};
-				link.instanceIndex = instIdx;
-				link.refFormId = pl.refFormId;
-				link.enableParentFormId = pl.enableParentFormId;
-				link.opposite =
-					(pl.flags & static_cast<uint16_t>(streamlod::PlacementFlags::EnableParentOpposite)) != 0u;
-				link.initiallyDisabled = initDisabled;
-				enableParentLinks_.push_back(link);
-			}
-			gpu.colorR = 1.0f;
-			gpu.colorG = 1.0f;
-			gpu.colorB = 1.0f;
-			gpu.fadeParam = 1.0f;
-			instances.push_back(gpu);
-
-			auto [countIt, inserted] = modelPlacementCounts.emplace(pl.modelIndex, 1u);
-			if (inserted) {
-				activeModelIndices.push_back(pl.modelIndex);
-			} else {
-				++countIt->second;
-			}
-		}
-	}
-
-	if (!instances.empty()) {
-		// Prioritize the most common trees in the worldspace so major forests stream in first
-		// and can never be starved if a heavily modded worldspace exceeds MaxImpostorSlices.
-		std::sort(activeModelIndices.begin(), activeModelIndices.end(), [&](uint32_t a, uint32_t b) {
-			const uint32_t ca = modelPlacementCounts[a];
-			const uint32_t cb = modelPlacementCounts[b];
-			if (ca != cb)
-				return ca > cb;
-			return a < b;
-		});
-
-		if (treeCullPipeline_.UploadInstances(device, instances, 6u)) {
+	auto trees = prepared ? std::move(prepared->trees) : PrepareTrees(bundle->index, *ws, bosEval, seasonalModels);
+	activeBosStats_ = trees.bos;
+	enableParentLinks_ = std::move(trees.links);
+	const auto treeCount = trees.instances.size();
+	if (treeCount) {
+		if (treeCullPipeline_.UploadInstances(device, trees.instances, 6u)) {
 			// Allocate dynamic GPU visibility bitset (1 bit per tree instance, default all 1 = visible).
-			const uint32_t wordCount = (static_cast<uint32_t>(instances.size()) + 31u) / 32u;
+			const uint32_t wordCount = (static_cast<uint32_t>(treeCount) + 31u) / 32u;
 			visibilityBitsCPU_.assign(wordCount, 0xFFFFFFFFu);
 			{
 				D3D11_BUFFER_DESC bd{};
@@ -3897,9 +3964,9 @@ void StreamLOD::ActivateWorldspace(
 
 			UpdateEnableParentBitset(ctx, true);
 
-			activeModelIndices_ = activeModelIndices;
-			activeModelPlacementCounts_ = modelPlacementCounts;
-			activeTreeInstances_ = instances;
+			activeModelIndices_ = std::move(trees.indices);
+			activeModelPlacementCounts_ = std::move(trees.counts);
+			activeTreeInstances_ = std::move(trees.instances);
 
 			if (!IsSurfelModeActive()) {
 				(void)impostorBaker_.BeginWorldspaceModels(
@@ -3936,10 +4003,16 @@ void StreamLOD::ActivateWorldspace(
 	// Only read immutable inputs. The future joins before the optional
 	// composited section or the tree span can go out of scope.
 	const bool largeWorld = ws->staticPlacements.size() + activeTreeInstances_.size() >= 32768u;
-	const auto policy = largeWorld ? (std::launch::async | std::launch::deferred) : std::launch::deferred;
-	auto proxyIndex = std::async(policy, [bundle, ws, trees = std::span<const streamlod::GpuInstanceData>(activeTreeInstances_)] {
-		return streamlod::adapter::WorldSceneProxy::BuildIndex(bundle->index, *ws, trees);
-	});
+	const bool usePreparedProxy = prepared && activeTreeInstances_.size() == treeCount;
+	std::future<streamlod::adapter::WorldSceneProxy::SpatialIndex> proxyIndex;
+	if (!usePreparedProxy) {
+		const auto policy = largeWorld ? (std::launch::async | std::launch::deferred) : std::launch::deferred;
+		auto activeTrees = std::span<const streamlod::GpuInstanceData>(activeTreeInstances_);
+		proxyIndex = std::async(policy, [bundle, ws, activeTrees] {
+			return streamlod::adapter::WorldSceneProxy::BuildIndex(bundle->index, *ws, activeTrees);
+		});
+	}
+
 	// 2. Milestone 2/6 — Async WorldTerrainAtlas DDC load / stitch (w/ parent-child compositing + Seasons)
 	{
 		auto indexRef = std::shared_ptr<const streamlod::WorldIndex>(bundle, &bundle->index);
@@ -3974,7 +4047,8 @@ void StreamLOD::ActivateWorldspace(
 		&activeStaticBosStats_,
 		activeRules,
 		ws,
-		&hybridFires);
+		&hybridFires,
+		prepared ? std::move(prepared->statics) : nullptr);
 
 	// Collect M7 building/structure XY footprints from genuine architecture/fort/bridge/wall statics
 	// so GPU procedural grass never pokes through buildings without carving dead zones around boulders!
@@ -4019,7 +4093,7 @@ void StreamLOD::ActivateWorldspace(
 
 	timings.Mark("World.Effects");
 	// 6. Phase 2A — Shared World Scene Proxy spatial index (mountains, static architecture, tree canopies)
-	worldSceneProxy_.BeginWorldspace(worldspaceId, proxyIndex.get());
+	worldSceneProxy_.BeginWorldspace(worldspaceId, usePreparedProxy ? std::move(prepared->proxy) : proxyIndex.get());
 
 	logger::info(
 		"[StreamLOD] Activated worldspace '{}' (0x{:08X}, parentComp={}, landWs='{}', season={}): "
@@ -4030,11 +4104,11 @@ void StreamLOD::ActivateWorldspace(
 		activeWorldspaceCompositedParent_,
 		activeLandWorldspaceEdid_,
 		streamlod::SeasonDisplayName(activeSeason_),
-		instances.size(),
+		treeCount,
 		activeModelIndices_.size(),
 		enableParentLinks_.size(),
-		seasonTreeSwapped,
-		seasonTreeRemoved,
+		trees.swapped,
+		trees.removed,
 		ws->landCells.size(),
 		staticObjectManager_.GetInstanceCount(),
 		staticObjectManager_.GetStats().totalModelsQueued,

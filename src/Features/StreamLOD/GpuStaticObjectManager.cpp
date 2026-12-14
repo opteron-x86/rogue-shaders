@@ -1885,261 +1885,45 @@ namespace streamlod::adapter
 	// Worldspace Activation & Lightweight Spatial Index Construction
 	// ============================================================================
 
-	bool GpuStaticObjectManager::BeginWorldspace(
-		ID3D11Device* device,
-		std::shared_ptr<const VirtualFileSystem> vfs,
-		std::shared_ptr<const TruePbrCatalog> pbrCatalog,
-		const WorldIndex& worldIndex,
-		std::span<const StaticModelInfo> modelInfo,
-		WorldspaceId worldspaceId,
-		const StaticObjectConfig& config,
-		SeasonalModels& seasonalModels,
-		const BosWorldspaceEvaluator* bosEval,
-		BosApplyStats* outBosStats,
-		std::shared_ptr<const RuleCatalog> ruleCatalog,
-		const WorldspaceSection* worldspaceOverride,
-		std::vector<WorldPlacement>* hybridFires)
+	struct GpuStaticObjectManager::PreparedWorld
 	{
-		StopWorkers();
-		instanceCount_ = 0u;
-		bucketCapacity_ = 0u;
-		visiblePoolCapacity_ = 0u;
-		variants_.clear();
-		spatialCells_.clear();
-		cellVariantIds_.clear();
-		inRangeIds_.clear();
-		residentVariantIds_.clear();
-		for (auto& b : drawBuckets_) {
-			b.clear();
-		}
-		for (auto& pass : sortedDraws_)
-			for (auto& bucket : pass)
-				bucket.clear();
-		activeSubmeshCount_ = 0u;
-		freeBuckets_.clear();
-		freeVisibleSpans_.clear();
-		ClearMegaPools();
-		geometryRevision_.fetch_add(1u, std::memory_order_release);
-		residentSubmeshes_.clear();
-		submeshDescsCPU_.clear();
-		submeshDrawParamsCPU_.clear();
-		InvalidateDrawPages();
-		enableParentLinks_.clear();
-		lastVisibleInstances_.store(0u, std::memory_order_relaxed);
-		visibleReadbackValid_.store(false, std::memory_order_relaxed);
-		inRangeVariants_.store(0u, std::memory_order_relaxed);
-		evictedModels_.store(0u, std::memory_order_relaxed);
-		lastSubmittedDraws_.store(0u, std::memory_order_relaxed);
+		std::vector<GpuStaticInstanceData> placements;
+		std::vector<StaticEnableParentLink> links;
+		std::vector<WorldPlacement> hybridFires;
+		BosApplyStats bosStats{};
+		std::vector<StaticVariantRecord> variants;
+		std::vector<VariantCluster> variantClusters;
+		std::vector<SpatialCellEntry> spatialCells;
+		std::vector<std::uint32_t> cellVariantIds;
 
-		const WorldspaceSection* ws = worldspaceOverride ? worldspaceOverride : worldIndex.FindWorldspace(worldspaceId);
-		if (modelInfo.size() != worldIndex.models.size())
-			return false;
-		if (!ws || ws->staticPlacements.empty()) {
-			logger::info("[StreamLOD] Worldspace 0x{:08X} has no indexed M3 static objects", worldspaceId);
-			return false;
+		void BuildIndex(std::span<const GpuStaticInstanceData> instances,
+			const std::vector<IndexedBaseModel>& allModels, const std::vector<StaticModelExtra>& staticExtras,
+			std::span<const StaticModelInfo> modelInfo, const StaticObjectConfig& config,
+			const RuleCatalog* rules, const NamedLods& namedLods, std::string_view worldspaceEditorId);
+	};
+
+	GpuStaticObjectManager::NamedLods GpuStaticObjectManager::NamedLodsFor(
+		const VirtualFileSystem& vfs, const StaticObjectConfig& config)
+	{
+		if (!config.preferAuthoredLodMesh)
+			return {};
+		// Index DynDOLOD-style named LOD meshes once per VFS; models whose record names no LOD mesh look themselves up in it.
+		if (!namedLodIndex_ || namedLodIndexVfs_ != &vfs) {
+			const auto indexStart = std::chrono::steady_clock::now();
+			namedLodIndex_ = std::make_shared<const StreamLODNamedLod::NamedLodMeshIndex>(StreamLODNamedLod::NamedLodMeshIndex::Build(vfs));
+			namedLodIndexVfs_ = &vfs;
+			const double indexMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - indexStart).count();
+			logger::info("[StreamLOD] Named LOD index: {} models with name_lod meshes in the LOD folders ({:.1f} ms)", namedLodIndex_->Size(), indexMs);
 		}
 
-		// Optional M6 Seasons of Skyrim static form/EDID swap lookup table + Winter dynamic snow.
-		const bool applyWinterDynamicSnow = seasonalModels.ApplyWinterSnow();
-		std::uint32_t seasonSwappedStatics = 0u;
-		std::uint32_t seasonRemovedStatics = 0u;
-		std::uint32_t winterDynamicSnowStatics = 0u;
-
-		std::vector<GpuStaticInstanceData> instances;
-		instances.reserve(ws->staticPlacements.size());
-		std::vector<StaticEnableParentLink> epLinks;
-
-		for (const WorldPlacement& rawPl : ws->staticPlacements) {
-			WorldPlacement pl = rawPl;
-			if ((pl.flags & static_cast<std::uint16_t>(PlacementFlags::Deleted)) != 0u) {
-				continue;
-			}
-			if (IsParkedOutOfWorldPlacement(*ws, pl.position)) {
-				continue;
-			}
-			if (bosEval && !bosEval->Empty() && pl.modelIndex < worldIndex.models.size()) {
-				const FormId origBaseId = worldIndex.models[pl.modelIndex].baseFormId;
-				if (bosEval->Apply(pl, origBaseId, outBosStats) == BosPlacementOutcome::Removed) {
-					continue;
-				}
-			}
-			const auto target = seasonalModels.Resolve(pl.modelIndex);
-			if (!target) {
-				++seasonRemovedStatics;
-				continue;
-			}
-			const bool seasonalSwapped = *target != pl.modelIndex;
-			if (seasonalSwapped) {
-				pl.modelIndex = *target;
-				++seasonSwappedStatics;
-			}
-			if ((pl.flags & static_cast<std::uint16_t>(PlacementFlags::Deleted)) != 0u) {
-				continue;
-			}
-
-			const bool initDisabled =
-				(pl.flags & static_cast<std::uint16_t>(PlacementFlags::InitiallyDisabled)) != 0u;
-			const bool isPersistent =
-				(pl.flags & static_cast<std::uint16_t>(PlacementFlags::Persistent)) != 0u;
-			if (initDisabled && pl.enableParentFormId == kInvalidFormId && !isPersistent) {
-				continue;
-			}
-			if (pl.modelIndex >= modelInfo.size()) {
-				continue;
-			}
-			const auto& info = modelInfo[pl.modelIndex];
-			if (hybridFires && info.hybridFire)
-				hybridFires->push_back(pl);
-			const bool isDoor = info.door || (pl.flags & static_cast<std::uint16_t>(PlacementFlags::IsDoor)) != 0u;
-			std::uint32_t instFlags = info.flags;
-			if (applyWinterDynamicSnow && !seasonalSwapped &&
-				(instFlags & static_cast<std::uint32_t>(InstanceFlags::DirectionalSnow)) == 0u &&
-				!isDoor && !info.excludeWinterSnow) {
-				instFlags |= InstanceFlags::DirectionalSnow;
-				++winterDynamicSnowStatics;
-			}
-
-			const std::uint32_t instIdx = static_cast<std::uint32_t>(instances.size());
-			const bool needsLivePoll =
-				pl.enableParentFormId != kInvalidFormId ||
-				(isPersistent && (initDisabled || isDoor));
-			if (needsLivePoll) {
-				instFlags |= InstanceFlags::HasEnableParent;
-				StaticEnableParentLink link{};
-				link.instanceIndex = instIdx;
-				link.refFormId = pl.refFormId;
-				link.enableParentFormId = pl.enableParentFormId;
-				link.opposite =
-					(pl.flags & static_cast<std::uint16_t>(PlacementFlags::EnableParentOpposite)) != 0u;
-				link.initiallyDisabled = initDisabled;
-				epLinks.push_back(link);
-			}
-
-			GpuStaticInstanceData gpu{};
-			gpu.posAndScale[0] = pl.position.x;
-			gpu.posAndScale[1] = pl.position.y;
-			gpu.posAndScale[2] = pl.position.z;
-			gpu.posAndScale[3] = std::max(pl.scale, 0.01f);
-
-			// Store RAW Skyrim REFR Euler XYZ radians for NiMatrix3::SetEulerAnglesXYZ (StreamLODRotateXYZ).
-			gpu.rotXyzAndRadius[0] = pl.rotation.x;
-			gpu.rotXyzAndRadius[1] = pl.rotation.y;
-			gpu.rotXyzAndRadius[2] = pl.rotation.z;
-			gpu.rotXyzAndRadius[3] = info.radius;
-
-			gpu.meta[0] = pl.modelIndex;
-			gpu.meta[1] = instFlags;
-			gpu.meta[2] = pl.modelIndex;
-			gpu.meta[3] = 0u;
-
-			gpu.colorAndFade[0] = 1.0f;
-			gpu.colorAndFade[1] = 1.0f;
-			gpu.colorAndFade[2] = 1.0f;
-			gpu.colorAndFade[3] = 1.0f;
-			instances.push_back(gpu);
-		}
-
-		if (seasonSwappedStatics > 0u || seasonRemovedStatics > 0u || winterDynamicSnowStatics > 0u) {
-			logger::info(
-				"[StreamLOD] M6 Seasons ({}): static objects swapped={}, removed={}, winterDynamicSnow={}",
-				SeasonDisplayName(seasonalModels.GetSeason()),
-				seasonSwappedStatics,
-				seasonRemovedStatics,
-				winterDynamicSnowStatics);
-		}
-
-		if (instances.empty()) {
-			return false;
-		}
-
-		return BeginWorldspaceCommon(
-			device,
-			std::move(vfs),
-			std::move(pbrCatalog),
-			worldIndex.models,
-			worldIndex.staticExtras,
-			worldIndex.textureSets,
-			instances,
-			std::move(epLinks),
-			modelInfo,
-			config,
-			std::move(ruleCatalog),
-			ws->editorId);
+		return namedLodIndex_;
 	}
 
-	bool GpuStaticObjectManager::BeginWorldspaceInstances(
-		ID3D11Device* device,
-		std::shared_ptr<const VirtualFileSystem> vfs,
-		std::shared_ptr<const TruePbrCatalog> pbrCatalog,
-		const std::vector<IndexedBaseModel>& allModels,
-		const std::vector<StaticModelExtra>& staticExtras,
-		const std::unordered_map<FormId, IndexedTextureSet>& textureSets,
-		std::span<const GpuStaticInstanceData> instances,
-		const StaticObjectConfig& config)
+	void GpuStaticObjectManager::PreparedWorld::BuildIndex(std::span<const GpuStaticInstanceData> instances,
+		const std::vector<IndexedBaseModel>& allModels, const std::vector<StaticModelExtra>& staticExtras,
+		std::span<const StaticModelInfo> modelInfo, const StaticObjectConfig& config,
+		const RuleCatalog* rules, const NamedLods& namedLods, std::string_view worldspaceEditorId)
 	{
-		return BeginWorldspaceCommon(
-			device,
-			std::move(vfs),
-			std::move(pbrCatalog),
-			allModels,
-			staticExtras,
-			textureSets,
-			instances,
-			{},
-			ClassifyStaticModels(allModels, staticExtras),
-			config,
-			nullptr,
-			{});
-	}
-
-	bool GpuStaticObjectManager::BeginWorldspaceCommon(
-		ID3D11Device* device,
-		std::shared_ptr<const VirtualFileSystem> vfs,
-		std::shared_ptr<const TruePbrCatalog> pbrCatalog,
-		const std::vector<IndexedBaseModel>& allModels,
-		const std::vector<StaticModelExtra>& staticExtras,
-		const std::unordered_map<FormId, IndexedTextureSet>& textureSets,
-		std::span<const GpuStaticInstanceData> instances,
-		std::vector<StaticEnableParentLink> enableParentLinks,
-		std::span<const StaticModelInfo> modelInfo,
-		const StaticObjectConfig& config,
-		std::shared_ptr<const RuleCatalog> ruleCatalog,
-		std::string worldspaceEditorId)
-	{
-		if (!device || !vfs || allModels.empty() || instances.empty()) {
-			return false;
-		}
-
-		StopWorkers();
-		ruleCatalog_ = std::move(ruleCatalog);
-
-		config_ = config;
-		// 0 = Unlimited (up to 4096 resident static model variants); default 1024.
-		const std::uint32_t requestedMaxModels =
-			(config_.maxModels == 0u) ? 4096u : std::clamp(config_.maxModels, 16u, 4096u);
-		config_.maxUploadsPerFrame = std::clamp(config_.maxUploadsPerFrame, 1u, 16u);
-		config_.workerThreads = std::clamp(config_.workerThreads, 1u, 8u);
-		config_.targetTriangleRatio = std::clamp(config_.targetTriangleRatio, 0.10f, 1.0f);
-		config_.maxSubmeshTriangles = std::clamp(config_.maxSubmeshTriangles, 256u, 65536u);
-		config_.maxTextureDim = std::clamp(config_.maxTextureDim, 64u, 2048u);
-		config_.farLodDistance = std::max(0.0f, config_.farLodDistance);
-		config_.farLodTriangleRatio = std::clamp(config_.farLodTriangleRatio, 0.10f, 1.0f);
-		config_.farLodMinTriangles = std::clamp(config_.farLodMinTriangles, 32u, 65536u);
-		config_.ultraFarLodDistance = std::max(0.0f, config_.ultraFarLodDistance);
-		config_.ultraFarLodTriangleRatio = std::clamp(config_.ultraFarLodTriangleRatio, 0.05f, 0.60f);
-		config_.ultraFarLodMinTriangles = std::clamp(config_.ultraFarLodMinTriangles, 16u, 65536u);
-		config_.occluderMinRadius = std::clamp(config_.occluderMinRadius, 64.0f, 4096.0f);
-		diskCache_ = std::make_unique<DiskCache>(config_.ddcRoot, kStaticDdcFormatVersion);
-
-		if (!initialized_) {
-			SetupResources(config_);
-			if (!initialized_) {
-				return false;
-			}
-		}
-
-		const std::uint64_t newGen = generation_.fetch_add(1u, std::memory_order_acq_rel) + 1u;
-
 		// Count placements and scale-weighted max radius per modelIndex across all active instances.
 		struct ModelTally
 		{
@@ -2165,20 +1949,11 @@ namespace streamlod::adapter
 
 		// Deduplicate ALL qualifying unique variants in the worldspace (NO 2048 global cap!)
 		// by canonical variant key (modelPath + authored LOD + MODS alternate textures + snow).
-		variants_.clear();
-		variants_.reserve(modelCounts.size());
+		variants.clear();
+		variants.reserve(modelCounts.size());
 		std::unordered_map<std::string, std::uint32_t> keyToVariantId;
 		keyToVariantId.reserve(modelCounts.size());
 		std::vector<std::uint32_t> modelIndexToVariantId(allModels.size(), kInvalidVariantId);
-
-		// Index DynDOLOD-style named LOD meshes once per VFS; models whose record names no LOD mesh look themselves up in it.
-		if (config_.preferAuthoredLodMesh && (!namedLodIndex_ || namedLodIndexVfs_ != vfs.get())) {
-			const auto indexStart = std::chrono::steady_clock::now();
-			namedLodIndex_ = std::make_shared<const StreamLODNamedLod::NamedLodMeshIndex>(StreamLODNamedLod::NamedLodMeshIndex::Build(*vfs));
-			namedLodIndexVfs_ = vfs.get();
-			const double indexMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - indexStart).count();
-			logger::info("[StreamLOD] Named LOD index: {} models with name_lod meshes in the LOD folders ({:.1f} ms)", namedLodIndex_->Size(), indexMs);
-		}
 
 		static const StaticModelExtra kEmptyExtra{};
 
@@ -2191,19 +1966,19 @@ namespace streamlod::adapter
 			const StaticModelExtra& extra = (mIdx < staticExtras.size()) ? staticExtras[mIdx] : kEmptyExtra;
 			ResolvedRule resolvedRule{};
 			const ResolvedRule* rulePtr = nullptr;
-			if (ruleCatalog_ && !ruleCatalog_->Empty()) {
+			if (rules && !rules->Empty()) {
 				RuleQuery rq{};
 				rq.modelPath = m.modelPath;
 				rq.editorId = m.editorId;
 				rq.worldspace = worldspaceEditorId;
 				rq.formId = m.baseFormId;
 				rq.kind = m.kind;
-				resolvedRule = ruleCatalog_->Evaluate(rq);
+				resolvedRule = rules->Evaluate(rq);
 				if (resolvedRule.matchedRuleCount > 0u) {
 					rulePtr = &resolvedRule;
 				}
 			}
-			if (!modelInfo[mIdx].Qualifies(m, extra, config_.minStaticSpan, rulePtr)) {
+			if (!modelInfo[mIdx].Qualifies(m, extra, config.minStaticSpan, rulePtr)) {
 				continue;
 			}
 
@@ -2214,10 +1989,10 @@ namespace streamlod::adapter
 
 			// The record's own LOD mesh (MNAM) wins; a DynDOLOD-style named one fills in where the record names none.
 			std::string namedLodMeshPath;
-			if (config_.preferAuthoredLodMesh && extra.lodMeshPath.empty() && namedLodIndex_)
-				namedLodMeshPath = namedLodIndex_->Find(m.modelPath);
-			std::string varKey = BuildStaticVariantKey(m.modelPath, extra, config_.preferAuthoredLodMesh, namedLodMeshPath);
-			auto [it, inserted] = keyToVariantId.emplace(std::move(varKey), static_cast<std::uint32_t>(variants_.size()));
+			if (config.preferAuthoredLodMesh && extra.lodMeshPath.empty() && namedLods)
+				namedLodMeshPath = namedLods->Find(m.modelPath);
+			std::string varKey = BuildStaticVariantKey(m.modelPath, extra, config.preferAuthoredLodMesh, namedLodMeshPath);
+			auto [it, inserted] = keyToVariantId.emplace(std::move(varKey), static_cast<std::uint32_t>(variants.size()));
 			if (inserted) {
 				StaticVariantRecord vr{};
 				vr.variantId = it->second;
@@ -2237,9 +2012,9 @@ namespace streamlod::adapter
 					vr.ruleSpinAxis = rulePtr->spinAxis;
 					vr.ruleSpinPivot = rulePtr->spinPivot;
 				}
-				variants_.push_back(std::move(vr));
+				variants.push_back(std::move(vr));
 			} else {
-				StaticVariantRecord& existing = variants_[it->second];
+				StaticVariantRecord& existing = variants[it->second];
 				existing.targetModelIndices.push_back(mIdx);
 				existing.approxBoundRadius = std::max(existing.approxBoundRadius, rad);
 				existing.placementCount += cnt;
@@ -2263,11 +2038,11 @@ namespace streamlod::adapter
 			modelIndexToVariantId[mIdx] = it->second;
 		}
 
-		if (variants_.empty()) {
-			return false;
+		if (variants.empty()) {
+			return;
 		}
 
-		for (auto& v : variants_) {
+		for (auto& v : variants) {
 			v.desiredCapacity = std::clamp(v.placementCount, 4u, 32768u);
 			v.minInstanceScale = 1.0e6f;
 			v.maxInstanceScale = 0.01f;
@@ -2297,7 +2072,7 @@ namespace streamlod::adapter
 			if (varId == kInvalidVariantId) {
 				continue;
 			}
-			StaticVariantRecord& vr = variants_[varId];
+			StaticVariantRecord& vr = variants[varId];
 			const float scale = std::max(inst.posAndScale[3], 0.01f);
 			if (scale < vr.minInstanceScale) {
 				vr.minInstanceScale = scale;
@@ -2361,12 +2136,12 @@ namespace streamlod::adapter
 			[](const auto& p) { return static_cast<std::uint32_t>(p.sortKey >> 32u); },
 			[](const auto& p) { return static_cast<std::uint32_t>(p.sortKey >> 16u) & 0xFFFFu; },
 			[](const auto& p) { return static_cast<std::uint32_t>(p.sortKey) & 0xFFFFu; });
-		variantClusters_.clear();
-		variantClusters_.reserve(std::min<std::size_t>(clusterSamples.size(), variants_.size() * 16u + 256u));
+		variantClusters.clear();
+		variantClusters.reserve(std::min<std::size_t>(clusterSamples.size(), variants.size() * 16u + 256u));
 		std::size_t cIdx = 0u;
 		while (cIdx < clusterSamples.size()) {
 			const std::uint32_t varId = static_cast<std::uint32_t>(clusterSamples[cIdx].sortKey >> 32u);
-			const std::uint32_t firstCluster = static_cast<std::uint32_t>(variantClusters_.size());
+			const std::uint32_t firstCluster = static_cast<std::uint32_t>(variantClusters.size());
 			while (cIdx < clusterSamples.size() &&
 				   static_cast<std::uint32_t>(clusterSamples[cIdx].sortKey >> 32u) == varId) {
 				const std::uint64_t tileKey = clusterSamples[cIdx].sortKey;
@@ -2391,35 +2166,293 @@ namespace streamlod::adapter
 						vc.maxCellY = s.cy;
 					++cIdx;
 				}
-				variantClusters_.push_back(vc);
+				variantClusters.push_back(vc);
 			}
-			if (varId < variants_.size()) {
-				variants_[varId].firstCluster = firstCluster;
-				variants_[varId].clusterCount = static_cast<std::uint32_t>(variantClusters_.size()) - firstCluster;
+			if (varId < variants.size()) {
+				variants[varId].firstCluster = firstCluster;
+				variants[varId].clusterCount = static_cast<std::uint32_t>(variantClusters.size()) - firstCluster;
 			}
 		}
 		clusterSamples.clear();
 		clusterSamples.shrink_to_fit();
 
-		spatialCells_.clear();
-		cellVariantIds_.clear();
-		cellVariantIds_.reserve(cellVarPairs.size());
+		spatialCells.clear();
+		cellVariantIds.clear();
+		cellVariantIds.reserve(cellVarPairs.size());
 		std::size_t idx = 0u;
 		while (idx < cellVarPairs.size()) {
 			const std::uint64_t key = cellVarPairs[idx].first;
-			const std::uint32_t firstVar = static_cast<std::uint32_t>(cellVariantIds_.size());
+			const std::uint32_t firstVar = static_cast<std::uint32_t>(cellVariantIds.size());
 			while (idx < cellVarPairs.size() && cellVarPairs[idx].first == key) {
-				cellVariantIds_.push_back(cellVarPairs[idx].second);
+				cellVariantIds.push_back(cellVarPairs[idx].second);
 				++idx;
 			}
 			SpatialCellEntry cell{};
 			cell.cellX = UnpackCellX(key);
 			cell.cellY = UnpackCellY(key);
 			cell.firstVariant = firstVar;
-			cell.variantCount = static_cast<std::uint32_t>(cellVariantIds_.size()) - firstVar;
-			spatialCells_.push_back(cell);
+			cell.variantCount = static_cast<std::uint32_t>(cellVariantIds.size()) - firstVar;
+			spatialCells.push_back(cell);
+		}
+	}
+
+	std::shared_ptr<GpuStaticObjectManager::PreparedWorld> GpuStaticObjectManager::PrepareWorldspace(
+		const WorldIndex& worldIndex, const WorldspaceSection& world,
+		std::span<const StaticModelInfo> modelInfo, const StaticObjectConfig& config,
+		SeasonalModels& seasonalModels, const BosWorldspaceEvaluator* bosEval,
+		const RuleCatalog* rules, const NamedLods& namedLods)
+	{
+		auto prepared = std::make_shared<PreparedWorld>();
+		const bool applyWinterDynamicSnow = seasonalModels.ApplyWinterSnow();
+		std::uint32_t seasonSwappedStatics = 0u;
+		std::uint32_t seasonRemovedStatics = 0u;
+		std::uint32_t winterDynamicSnowStatics = 0u;
+
+		auto& instances = prepared->placements;
+		instances.reserve(world.staticPlacements.size());
+		auto& epLinks = prepared->links;
+
+		for (const WorldPlacement& rawPl : world.staticPlacements) {
+			WorldPlacement pl = rawPl;
+			if ((pl.flags & static_cast<std::uint16_t>(PlacementFlags::Deleted)) != 0u) {
+				continue;
+			}
+			if (IsParkedOutOfWorldPlacement(world, pl.position)) {
+				continue;
+			}
+			if (bosEval && !bosEval->Empty() && pl.modelIndex < worldIndex.models.size()) {
+				const FormId origBaseId = worldIndex.models[pl.modelIndex].baseFormId;
+				if (bosEval->Apply(pl, origBaseId, &prepared->bosStats) == BosPlacementOutcome::Removed) {
+					continue;
+				}
+			}
+			const auto target = seasonalModels.Resolve(pl.modelIndex);
+			if (!target) {
+				++seasonRemovedStatics;
+				continue;
+			}
+			const bool seasonalSwapped = *target != pl.modelIndex;
+			if (seasonalSwapped) {
+				pl.modelIndex = *target;
+				++seasonSwappedStatics;
+			}
+			if ((pl.flags & static_cast<std::uint16_t>(PlacementFlags::Deleted)) != 0u) {
+				continue;
+			}
+
+			const bool initDisabled =
+				(pl.flags & static_cast<std::uint16_t>(PlacementFlags::InitiallyDisabled)) != 0u;
+			const bool isPersistent =
+				(pl.flags & static_cast<std::uint16_t>(PlacementFlags::Persistent)) != 0u;
+			if (initDisabled && pl.enableParentFormId == kInvalidFormId && !isPersistent) {
+				continue;
+			}
+			if (pl.modelIndex >= modelInfo.size()) {
+				continue;
+			}
+			const auto& info = modelInfo[pl.modelIndex];
+			if (info.hybridFire)
+				prepared->hybridFires.push_back(pl);
+			const bool isDoor = info.door || (pl.flags & static_cast<std::uint16_t>(PlacementFlags::IsDoor)) != 0u;
+			std::uint32_t instFlags = info.flags;
+			if (applyWinterDynamicSnow && !seasonalSwapped &&
+				(instFlags & static_cast<std::uint32_t>(InstanceFlags::DirectionalSnow)) == 0u &&
+				!isDoor && !info.excludeWinterSnow) {
+				instFlags |= InstanceFlags::DirectionalSnow;
+				++winterDynamicSnowStatics;
+			}
+
+			const std::uint32_t instIdx = static_cast<std::uint32_t>(instances.size());
+			const bool needsLivePoll =
+				pl.enableParentFormId != kInvalidFormId ||
+				(isPersistent && (initDisabled || isDoor));
+			if (needsLivePoll) {
+				instFlags |= InstanceFlags::HasEnableParent;
+				StaticEnableParentLink link{};
+				link.instanceIndex = instIdx;
+				link.refFormId = pl.refFormId;
+				link.enableParentFormId = pl.enableParentFormId;
+				link.opposite =
+					(pl.flags & static_cast<std::uint16_t>(PlacementFlags::EnableParentOpposite)) != 0u;
+				link.initiallyDisabled = initDisabled;
+				epLinks.push_back(link);
+			}
+
+			GpuStaticInstanceData gpu{};
+			gpu.posAndScale[0] = pl.position.x;
+			gpu.posAndScale[1] = pl.position.y;
+			gpu.posAndScale[2] = pl.position.z;
+			gpu.posAndScale[3] = std::max(pl.scale, 0.01f);
+
+			// Store RAW Skyrim REFR Euler XYZ radians for NiMatrix3::SetEulerAnglesXYZ (StreamLODRotateXYZ).
+			gpu.rotXyzAndRadius[0] = pl.rotation.x;
+			gpu.rotXyzAndRadius[1] = pl.rotation.y;
+			gpu.rotXyzAndRadius[2] = pl.rotation.z;
+			gpu.rotXyzAndRadius[3] = info.radius;
+
+			gpu.meta[0] = pl.modelIndex;
+			gpu.meta[1] = instFlags;
+			gpu.meta[2] = pl.modelIndex;
+			gpu.meta[3] = 0u;
+
+			gpu.colorAndFade[0] = 1.0f;
+			gpu.colorAndFade[1] = 1.0f;
+			gpu.colorAndFade[2] = 1.0f;
+			gpu.colorAndFade[3] = 1.0f;
+			instances.push_back(gpu);
 		}
 
+		if (seasonSwappedStatics > 0u || seasonRemovedStatics > 0u || winterDynamicSnowStatics > 0u) {
+			logger::info(
+				"[StreamLOD] M6 Seasons ({}): static objects swapped={}, removed={}, winterDynamicSnow={}",
+				SeasonDisplayName(seasonalModels.GetSeason()),
+				seasonSwappedStatics,
+				seasonRemovedStatics,
+				winterDynamicSnowStatics);
+		}
+
+		if (!instances.empty())
+			prepared->BuildIndex(instances, worldIndex.models, worldIndex.staticExtras, modelInfo,
+				config, rules, namedLods, world.editorId);
+		return prepared;
+	}
+
+	bool GpuStaticObjectManager::BeginWorldspace(
+		ID3D11Device* device,
+		std::shared_ptr<const VirtualFileSystem> vfs,
+		std::shared_ptr<const TruePbrCatalog> pbrCatalog,
+		const WorldIndex& worldIndex,
+		std::span<const StaticModelInfo> modelInfo,
+		WorldspaceId worldspaceId,
+		const StaticObjectConfig& config,
+		SeasonalModels& seasonalModels,
+		const BosWorldspaceEvaluator* bosEval,
+		BosApplyStats* outBosStats,
+		std::shared_ptr<const RuleCatalog> ruleCatalog,
+		const WorldspaceSection* worldspaceOverride,
+		std::vector<WorldPlacement>* hybridFires,
+		std::shared_ptr<PreparedWorld> prepared)
+	{
+		StopWorkers();
+		instanceCount_ = 0u;
+		bucketCapacity_ = 0u;
+		visiblePoolCapacity_ = 0u;
+		variants_.clear();
+		spatialCells_.clear();
+		cellVariantIds_.clear();
+		inRangeIds_.clear();
+		residentVariantIds_.clear();
+		for (auto& b : drawBuckets_) {
+			b.clear();
+		}
+		for (auto& pass : sortedDraws_)
+			for (auto& bucket : pass)
+				bucket.clear();
+		activeSubmeshCount_ = 0u;
+		freeBuckets_.clear();
+		freeVisibleSpans_.clear();
+		ClearMegaPools();
+		geometryRevision_.fetch_add(1u, std::memory_order_release);
+		residentSubmeshes_.clear();
+		submeshDescsCPU_.clear();
+		submeshDrawParamsCPU_.clear();
+		InvalidateDrawPages();
+		enableParentLinks_.clear();
+		lastVisibleInstances_.store(0u, std::memory_order_relaxed);
+		visibleReadbackValid_.store(false, std::memory_order_relaxed);
+		inRangeVariants_.store(0u, std::memory_order_relaxed);
+		evictedModels_.store(0u, std::memory_order_relaxed);
+		lastSubmittedDraws_.store(0u, std::memory_order_relaxed);
+
+		const WorldspaceSection* ws = worldspaceOverride ? worldspaceOverride : worldIndex.FindWorldspace(worldspaceId);
+		if (modelInfo.size() != worldIndex.models.size())
+			return false;
+		if (!ws || ws->staticPlacements.empty()) {
+			logger::info("[StreamLOD] Worldspace 0x{:08X} has no indexed M3 static objects", worldspaceId);
+			return false;
+		}
+
+		if (!device || !vfs)
+			return false;
+		if (!prepared)
+			prepared = PrepareWorldspace(worldIndex, *ws, modelInfo, config, seasonalModels, bosEval,
+				ruleCatalog.get(), NamedLodsFor(*vfs, config));
+		if (outBosStats)
+			*outBosStats = prepared->bosStats;
+		if (hybridFires)
+			*hybridFires = std::move(prepared->hybridFires);
+
+		return BeginWorldspaceCommon(device, std::move(vfs), std::move(pbrCatalog), worldIndex.models.size(),
+			worldIndex.textureSets, prepared->placements, *prepared, config, std::move(ruleCatalog));
+	}
+
+	bool GpuStaticObjectManager::BeginWorldspaceInstances(
+		ID3D11Device* device,
+		std::shared_ptr<const VirtualFileSystem> vfs,
+		std::shared_ptr<const TruePbrCatalog> pbrCatalog,
+		const std::vector<IndexedBaseModel>& allModels,
+		const std::vector<StaticModelExtra>& staticExtras,
+		const std::unordered_map<FormId, IndexedTextureSet>& textureSets,
+		std::span<const GpuStaticInstanceData> instances,
+		const StaticObjectConfig& config)
+	{
+		if (!device || !vfs || allModels.empty() || instances.empty())
+			return false;
+		PreparedWorld prepared;
+		prepared.BuildIndex(instances, allModels, staticExtras, ClassifyStaticModels(allModels, staticExtras),
+			config, nullptr, NamedLodsFor(*vfs, config), {});
+		return BeginWorldspaceCommon(device, std::move(vfs), std::move(pbrCatalog),
+			allModels.size(), textureSets, instances, prepared, config, nullptr);
+	}
+
+	bool GpuStaticObjectManager::BeginWorldspaceCommon(
+		ID3D11Device* device,
+		std::shared_ptr<const VirtualFileSystem> vfs,
+		std::shared_ptr<const TruePbrCatalog> pbrCatalog,
+		std::size_t modelCount,
+		const std::unordered_map<FormId, IndexedTextureSet>& textureSets,
+		std::span<const GpuStaticInstanceData> instances,
+		PreparedWorld& prepared,
+		const StaticObjectConfig& config,
+		std::shared_ptr<const RuleCatalog> ruleCatalog)
+	{
+		if (instances.empty() || prepared.variants.empty())
+			return false;
+
+		StopWorkers();
+		ruleCatalog_ = std::move(ruleCatalog);
+
+		config_ = config;
+		// 0 = Unlimited (up to 4096 resident static model variants); default 1024.
+		const std::uint32_t requestedMaxModels =
+			(config_.maxModels == 0u) ? 4096u : std::clamp(config_.maxModels, 16u, 4096u);
+		config_.maxUploadsPerFrame = std::clamp(config_.maxUploadsPerFrame, 1u, 16u);
+		config_.workerThreads = std::clamp(config_.workerThreads, 1u, 8u);
+		config_.targetTriangleRatio = std::clamp(config_.targetTriangleRatio, 0.10f, 1.0f);
+		config_.maxSubmeshTriangles = std::clamp(config_.maxSubmeshTriangles, 256u, 65536u);
+		config_.maxTextureDim = std::clamp(config_.maxTextureDim, 64u, 2048u);
+		config_.farLodDistance = std::max(0.0f, config_.farLodDistance);
+		config_.farLodTriangleRatio = std::clamp(config_.farLodTriangleRatio, 0.10f, 1.0f);
+		config_.farLodMinTriangles = std::clamp(config_.farLodMinTriangles, 32u, 65536u);
+		config_.ultraFarLodDistance = std::max(0.0f, config_.ultraFarLodDistance);
+		config_.ultraFarLodTriangleRatio = std::clamp(config_.ultraFarLodTriangleRatio, 0.05f, 0.60f);
+		config_.ultraFarLodMinTriangles = std::clamp(config_.ultraFarLodMinTriangles, 16u, 65536u);
+		config_.occluderMinRadius = std::clamp(config_.occluderMinRadius, 64.0f, 4096.0f);
+		diskCache_ = std::make_unique<DiskCache>(config_.ddcRoot, kStaticDdcFormatVersion);
+
+		if (!initialized_) {
+			SetupResources(config_);
+			if (!initialized_) {
+				return false;
+			}
+		}
+
+		const std::uint64_t newGen = generation_.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+
+		variants_ = std::move(prepared.variants);
+		variantClusters_ = std::move(prepared.variantClusters);
+		spatialCells_ = std::move(prepared.spatialCells);
+		cellVariantIds_ = std::move(prepared.cellVariantIds);
 		effectiveMaxModels_ = std::min<std::uint32_t>(
 			requestedMaxModels,
 			static_cast<std::uint32_t>(variants_.size()));
@@ -2496,7 +2529,7 @@ namespace streamlod::adapter
 		submeshDescsDirty_ = true;
 		InvalidateDrawPages();
 		activeSubmeshesDirty_ = true;
-		enableParentLinks_ = std::move(enableParentLinks);
+		enableParentLinks_ = std::move(prepared.links);
 		enableParentPollCursor_ = 0u;
 		enableParentNeedsInitialSync_ = !enableParentLinks_.empty();
 
@@ -2528,7 +2561,7 @@ namespace streamlod::adapter
 		if (!AllocatePerWorldspaceBuffers(
 				device,
 				instances,
-				static_cast<std::uint32_t>(allModels.size()),
+				static_cast<std::uint32_t>(modelCount),
 				effectiveMaxModels_,
 				visiblePoolCap,
 				!enableParentLinks_.empty())) {
