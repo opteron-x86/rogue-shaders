@@ -6,6 +6,28 @@
 
 namespace streamlod::adapter
 {
+	// A plane distance at a point P changes by
+	// dot(deltaNormal, P - oldEye) + dot(deltaNormal, oldEye) - deltaOffset.
+	// Limit both terms to the padded half spaces in CullStatics.cs.hlsl.
+	// Include all six planes and the offsets (zoom and near/far changes).
+	[[nodiscard]] inline bool CoversCameraMotion(
+		const Vec3& oldEye, const FrustumPlanes& previous,
+		const Vec3& eye, const FrustumPlanes& current, float maxTurn = 0.12f) noexcept
+	{
+		const auto squared = [](float x, float y, float z) { return x * x + y * y + z * z; };
+		if (!(squared(eye.x - oldEye.x, eye.y - oldEye.y, eye.z - oldEye.z) <= 96.0f * 96.0f))
+			return false;
+		for (int i = 0; i < 6; ++i) {
+			const auto& a = previous.planes[i];
+			const auto& b = current.planes[i];
+			const float x = b.x - a.x, y = b.y - a.y, z = b.z - a.z;
+			const float offset = x * oldEye.x + y * oldEye.y + z * oldEye.z - (b.w - a.w);
+			if (!(squared(x, y, z) <= maxTurn * maxTurn && offset >= -160.0f && offset <= 160.0f))
+				return false;
+		}
+		return true;
+	}
+
 	// Transpose once per pass. The renderer checks thousands of independent
 	// model and cluster bounds against the same planes. Keep the scalar
 	// positive-vertex convention and addition order even for touching boxes.

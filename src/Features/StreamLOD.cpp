@@ -5857,8 +5857,16 @@ void StreamLOD::RenderWorldPass(
 			sc.ultraFarLodDistance = effectiveStaticUltraFarLodDist;
 			sc.landmarkMaxRenderDistance = baseStaticMaxDist;
 			sc.landmarkMinPixelSize = landmarkMinPixelSize;
-			if (isPrimaryView && settings.EnableAdaptiveLOD && settings.EnableZeroInstanceDrawSkip)
+			if (isPrimaryView && settings.EnableAdaptiveLOD && settings.EnableZeroInstanceDrawSkip) {
 				sc.fullDetailPixels = std::clamp(settings.StaticMinPixelSize, 0.0f, 24.0f);
+				// The depth prepass override is built from this camera. Live
+				// buffers may lag when switching views or entering a cell.
+				const auto& eye = globals::game::frameBufferCached.GetCameraPosAdjust();
+				const float x = eye.x - sc.cameraPos.x;
+				const float y = eye.y - sc.cameraPos.y;
+				const float z = eye.z - sc.cameraPos.z;
+				sc.boundedCullEye = perFrameOverride || (x * x + y * y + z * z <= 64.0f * 64.0f);
+			}
 			sc.landmarkFarLodDistance = baseStaticFarLodDist;
 			sc.landmarkUltraFarLodDistance = baseStaticUltraFarLodDist;
 			sc.forceFarLod = !isPrimaryView;

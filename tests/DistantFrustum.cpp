@@ -14,6 +14,24 @@ int main()
 	cube.planes = { Vec4{ 1, 0, 0, -1 }, Vec4{ -1, 0, 0, -1 },
 		Vec4{ 0, 1, 0, -1 }, Vec4{ 0, -1, 0, -1 },
 		Vec4{ 0, 0, 1, 0 }, Vec4{ 0, 0, -1, -1 } };
+	// The angular guard must cap translation, plane rotation and the
+	// camera-relative offset, including the sixth (far) plane.
+	const Vec3 eye{ 40000.0f, -16000.0f, 200.f };
+	assert(adapter::CoversCameraMotion(eye, cube, { eye.x + 96.f, eye.y, eye.z }, cube));
+	assert(!adapter::CoversCameraMotion(eye, cube, { eye.x + 97.f, eye.y, eye.z }, cube));
+	for (auto i = 0u; i < cube.planes.size(); ++i) {
+		auto next = cube;
+		next.planes[i].w += 161.f;
+		assert(!adapter::CoversCameraMotion(eye, cube, eye, next));
+		next = cube;
+		next.planes[i].x += 0.1f;
+		assert(!adapter::CoversCameraMotion(eye, cube, eye, next));
+		next.planes[i].w += 0.1f * eye.x;
+		assert(adapter::CoversCameraMotion(eye, cube, eye, next));
+		next.planes[i].x += 0.021f;
+		next.planes[i].w += 0.021f * eye.x;
+		assert(!adapter::CoversCameraMotion(eye, cube, eye, next));
+	}
 	const BoxFrustum clip(cube);
 	assert(!clip.Intersects({ { 1, 1, 1 }, { 0, 0, 0 } }));
 	assert(clip.Intersects({ { 0, 0, 0 }, { 0, 0, 0 } }));

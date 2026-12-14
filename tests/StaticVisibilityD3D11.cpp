@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -192,6 +193,61 @@ int main(int argc, char** argv)
 			culled += !occupied(full);
 		}
 	}
+	// Test a maximum camera displacement, opposite 64-unit offsets
+	// between the eye and frame constants, and a rotating clip plane.
+	std::array<Float4, 64> frame{};
+	auto eye = buffer(sizeof(frame), D3D11_BIND_CONSTANT_BUFFER, 0, 0);
+	context->CSSetConstantBuffers(12, 1, eye.GetAddressOf());
+	UINT rejected = 0, retained = 0, attached = 0;
+	for (UINT k = 0; k < trials; ++k) {
+		const float sign = k % 2 ? -1.f : 1.f;
+		const float angle = k * 0.21f;
+		Params full{};
+		full.planes[k % 6] = { std::cos(angle), std::sin(angle), 0, 10000.f };
+		full.limits[1] = 8192.f * 8192.f;
+		full.grid = { 5u, 2u, 5u, 1u };
+		full.mask[0] = 0x1ffffffu;
+		Params original = full;
+		original.limits[0] = 92000.f * 92000.f;
+		original.limits[3] = 8.f;
+		frame[40][0] = -64.f * sign;
+		context->UpdateSubresource(eye.Get(), 0, nullptr, &frame, 0, 0);
+		const auto exact = dispatch(reference.Get(), original);
+		original.mask[3] |= 16u;
+		original.landmark[2] = original.landmark[0];
+		original.landmark[3] = full.limits[3];
+		const auto tracked = dispatch(current.Get(), original);
+		if (tracked.back() != 3u || !std::equal(exact.begin(), exact.begin() + 3 * models, tracked.begin()))
+			return 1;
+
+		const float turn = angle + 0.119f * sign;
+		full.planes[k % 6] = { std::cos(turn), std::sin(turn), 0, 9840.f };
+		frame[40][0] = 160.f * sign;
+		context->UpdateSubresource(eye.Get(), 0, nullptr, &frame, 0, 0);
+		for (const bool crossing : { false, true }) {
+			if (crossing)
+				full.grid[3] = 0u;
+			const auto moved = dispatch(reference.Get(), full);
+			for (UINT i = 0; i < models; ++i) {
+				const auto empty = [i](const auto& counts) {
+					return (counts[3 * i] | counts[3 * i + 1] | counts[3 * i + 2]) == 0;
+				};
+				const UINT flags = tracked[3 * models + i];
+				const bool skip = empty(tracked) && (flags & (crossing ? 7u : 3u)) == 0;
+				if (skip && !empty(moved)) {
+					std::fprintf(stderr, "Missed moving model %u in trial %u, changing grid %d\n", i, k, int(crossing));
+					return 1;
+				}
+				rejected += skip;
+				retained += !skip && !empty(moved) && empty(tracked);
+				attached += (flags & 4u) != 0;
+			}
+		}
+	}
+	std::printf("%u moving comparisons, %u rejected, %u retained, %u cell guards\n",
+		2 * trials * models, rejected, retained, attached);
+	if (!rejected || !retained || !attached)
+		return 1;
 	std::printf("%u model comparisons, %u guarded, %u empty at full detail\n", trials * models, guarded, culled);
 	return guarded == 0 || culled == 0;
 }

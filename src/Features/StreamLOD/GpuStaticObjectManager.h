@@ -229,6 +229,7 @@ namespace streamlod::adapter
 		float landmarkMinPixelSize = -1.0f;         // <0 => inherit minPixelSize
 		float landmarkFarLodDistance = -1.0f;       // <0 => inherit farLodDistance
 		float landmarkUltraFarLodDistance = -1.0f;  // <0 => inherit ultraFarLodDistance
+		bool boundedCullEye = false;                   // camera and per-frame eye agree within 64 units
 		float fullDetailPixels = -1.0f;            // <0 => no adaptive visibility history
 		bool forceFarLod = false;                   // Force all visible instances to coarsest tier (Tier 2, e.g., water reflections)
 	};
@@ -676,6 +677,7 @@ namespace streamlod::adapter
 		{
 			bool written = false;
 			std::uint32_t counterCount = 0u;
+			std::uint64_t frame = 0u;
 			std::uint64_t cullConfigHash = 0u;
 			std::uint64_t fullDetailHash = 0u;
 			Vec3 camPos{ 0.0f, 0.0f, 0.0f };
@@ -994,6 +996,8 @@ namespace streamlod::adapter
 		std::array<BucketReadbackMeta, kReadbackRingSize> bucketReadbackMeta_{};
 		std::vector<std::uint8_t> bucketZeroStreak_;
 		std::vector<std::uint8_t> fullDetailZeroStreak_;
+		std::vector<std::uint8_t> motionEmpty_;
+		bool motionCoverageValid_ = false;
 		std::vector<std::uint64_t> bucketLastVisibleFrame_;
 		std::array<Util::ReadbackEvent, kReadbackRingSize> visibilityCopied_{};
 		std::uint32_t readbackRingIdx_ = 0u;

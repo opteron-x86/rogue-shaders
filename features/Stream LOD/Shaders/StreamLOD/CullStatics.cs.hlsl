@@ -62,7 +62,7 @@ cbuffer StaticCullParams : register(b0)
 
 	uint2 ActiveMaskLoHi;
 	uint InstanceCount;
-	uint CullFlags; // bit 0=frustum, bit 1=reverseZ, bit 2=checkVisibilityBits, bit 3=forceFarLod
+	uint CullFlags; // bit 0=frustum, bit 1=reverseZ, bit 2=checkVisibilityBits, bit 3=forceFarLod, bit 4=motion history
 
 	uint BucketCount;
 	uint ModelCount;
@@ -102,6 +102,29 @@ float3 StreamLODRotateQuat(float3 v, float4 q)
 
 groupshared uint sGroupVisibleCount;
 
+// Check the previous occluder across a padded footprint. A mip whose
+// texel is at least the diameter covers the square with at most four loads.
+bool CoversFootprint(float2 center, float radius, float depth, bool reverseZ)
+{
+	const float mip = ceil(log2(max(2.0 * radius, 1.0)));
+	if (mip >= HiZMipCount)
+		return false;
+
+	const float scale = exp2(-mip);
+	const int2 lo = int2(floor((center - radius) * scale));
+	const int2 hi = int2(floor((center + radius) * scale));
+	uint w, h, levels;
+	HiZ.GetDimensions(uint(mip), w, h, levels);
+	if (any(lo < 0) || any(hi >= int2(w, h)) || any(hi - lo > 1))
+		return false;
+
+	const float4 z = float4(
+		HiZ.Load(int3(lo, mip)), HiZ.Load(int3(hi.x, lo.y, mip)),
+		HiZ.Load(int3(lo.x, hi.y, mip)), HiZ.Load(int3(hi, mip)));
+	const float bias = max(OcclusionBias * 1.02, OcclusionBias + 1e-6);
+	return reverseZ ? all(depth < z - bias) : all(depth > z + bias);
+}
+
 [numthreads(64, 1, 1)]
 void main(uint3 tid : SV_DispatchThreadID, uint gtid : SV_GroupIndex)
 {
@@ -112,11 +135,22 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtid : SV_GroupIndex)
 
 	const uint idx = tid.x;
 	// The first 3N words remain the exact counts consumed by indirect
-	// rendering. The following N track instances cut ONLY by adaptive LOD.
+	// rendering. The next N hold flags for adaptive-only hits (bit 0),
+	// potential visibility after camera motion (bit 1) or objects hidden
+	// by attached cells (bit 2). Bit 3 rejects fragile occlusion history.
 	// The final word identifies this layout to the asynchronous reader.
 	const bool trackHistory = LandmarkCullParams.z > 0.0f;
+#if defined(FRAMEBUFFER_STEREOSCOPIC)
+	const bool trackMotion = false;
+#else
+	const bool trackMotion = trackHistory && (CullFlags & 16u) != 0u;
+#endif
 	if (idx == 0u && trackHistory)
-		StaticModelCounts.Store(4u * BucketCount * 4u, 1u);
+		StaticModelCounts.Store(4u * BucketCount * 4u, trackMotion ? 3u : 1u);
+	uint historyFlags = 0u;
+	bool potential = false;
+	bool guarded = true;
+	bool covered = false;
 	bool historyOnly = false;
 	bool visible = (idx < InstanceCount) && (BucketCount > 0u) && (ModelCount > 0u);
 
@@ -165,6 +199,7 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtid : SV_GroupIndex)
 	if (visible && ActiveGridEnabled != 0u && ActiveGridLength > 0u) {
 		const int2 cellCoord = StreamLODWorldToCell(inst.posAndScale.xy);
 		if (StreamLODIsCellAttached(cellCoord, ActiveGridOrigin, ActiveGridLength, ActiveMaskLoHi)) {
+			historyFlags = trackMotion ? 4u : 0u;
 			visible = false;
 		}
 	}
@@ -183,6 +218,16 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtid : SV_GroupIndex)
 
 		dv = sphereCenterWorld - StreamLODStereoMidpointPos();
 		distSq = dot(dv, dv);
+		// The CPU checks that the eye moved at most 96 units and that both
+		// frame-buffer positions were within 64 of their respective eyes.
+		// Test the entire 256-unit range before adaptive LOD and Hi-Z.
+		if (trackMotion) {
+			const float d = sqrt(distSq);
+			const float nearest = max(d - 256.0, 0.0);
+			const float minPixels = isLandmark ? min(LandmarkCullParams.y, LandmarkCullParams.w) : LandmarkCullParams.w;
+			potential = nearest * nearest <= LandmarkCullParams.z && (d + 256.0) * (d + 256.0) >= MinDistSq &&
+				(boundRadius / max(nearest, 1.0)) * ProjScale >= minPixels;
+		}
 		const float effMaxDistSq = isLandmark ? LandmarkCullParams.x : MaxDistSq;
 		if (distSq > effMaxDistSq || distSq < MinDistSq) {
 			historyOnly = trackHistory && !isLandmark && distSq >= MinDistSq && distSq <= LandmarkCullParams.z;
@@ -191,17 +236,25 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtid : SV_GroupIndex)
 	}
 
 	// 3. World-space 6-plane frustum sphere culling (conservative IPD padding under VR stereo).
-	if (visible && (CullFlags & kStaticCullFlagFrustum) != 0u) {
+	if ((visible || potential) && (CullFlags & kStaticCullFlagFrustum) != 0u) {
 #if defined(FRAMEBUFFER_STEREOSCOPIC)
 		const float frustumRadius = boundRadius + 32.0f;
 #else
 		const float frustumRadius = boundRadius;
 #endif
+		// See CoversCameraMotion. Limit the plane rotation term by the
+		// distance to the original eye, plus a fixed offset allowance.
+		const float margin = 192.0 + 0.125 * sqrt(distSq);
+		const float nearMargin = 192.0 + 0.034 * sqrt(distSq);
 		[unroll]
 		for (uint p = 0u; p < 6u; ++p) {
-			if (dot(FrustumPlanes[p].xyz, sphereCenterWorld) - FrustumPlanes[p].w < -frustumRadius) {
+			const float side = dot(FrustumPlanes[p].xyz, sphereCenterWorld) - FrustumPlanes[p].w;
+			if (side < -frustumRadius)
 				visible = false;
-			}
+			if (side < -frustumRadius - nearMargin)
+				guarded = false;
+			if (side < -frustumRadius - margin)
+				potential = false;
 		}
 	}
 
@@ -277,6 +330,9 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtid : SV_GroupIndex)
 						? (nearZ < tileRefDepth - OcclusionBias)
 						: (nearZ > tileRefDepth + OcclusionBias);
 					if (occluded) {
+						// Pad readback occlusion without changing the current draw.
+						[branch] if (trackMotion && potential && guarded)
+							covered = CoversFootprint(tc, rTexels + 36.0 / max(HiZTexelPixels, 1.0), nearZ, reverseZ);
 						visible = false;
 					}
 				}
@@ -288,9 +344,13 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtid : SV_GroupIndex)
 	// Apply the same frustum, cell, visibility-bit and Hi-Z tests to
 	// full-detail candidates. Never add a history-only instance to a draw.
 	if (visible && historyOnly) {
-		StaticModelCounts.InterlockedOr((3u * BucketCount + bucketIdx) * 4u, 1u);
+		historyFlags = 1u;
 		visible = false;
+	} else if (!visible && potential) {
+		historyFlags = guarded && !covered ? (2u | 8u) : 2u;
 	}
+	if (historyFlags != 0u)
+		StaticModelCounts.InterlockedOr((3u * BucketCount + bucketIdx) * 4u, historyFlags);
 
 	// 6. Compact surviving static instance into its per-model 3-tier indirect bucket,
 	//    coalescing absent Mid/Ultra-Far tiers identically to CPU Render() to eliminate split draws,
