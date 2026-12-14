@@ -712,13 +712,22 @@ namespace SIE
 		// Reserve fewer threads on low-core systems to avoid overly slow startup compilation.
 		// Management and file watcher run on dedicated jthreads, not pool slots.
 		// Background (in-game): half of P-cores only, to avoid starving the render thread.
-		int32_t compilationThreadCount = GetDefaultCompilationThreadCount();
-		int32_t backgroundCompilationThreadCount = std::max(static_cast<int32_t>(Util::GetPerformanceCoreCount()) / 2, 1);
-		BS::thread_pool<> compilationPool{ static_cast<std::size_t>(compilationThreadCount) };
+		std::atomic<int32_t> compilationThreadCount{ GetDefaultCompilationThreadCount() };
+		std::atomic<int32_t> backgroundCompilationThreadCount{ std::max(static_cast<int32_t>(Util::GetPerformanceCoreCount()) / 2, 1) };
+		BS::thread_pool<> compilationPool{ static_cast<std::size_t>(compilationThreadCount.load()) };
 		std::jthread managementJthread;  // dedicated thread for ManageCompilationSet (not in pool)
 		/** @brief Switches compilation mode, dropping unstarted precompiles when entering background mode, and wakes the dispatcher. */
 		void SetBackgroundCompilation(bool value);
 		std::atomic_bool backgroundCompilation{ false };
+		// Skipping startup drops speculative jobs. Finishing startup normally
+		// must only change the worker budget, without changing cache policy.
+		std::atomic_bool startupComplete{ false };
+		[[nodiscard]] int32_t CompilerThreadLimit() const noexcept
+		{
+			if (startupComplete.load(std::memory_order_relaxed) || backgroundCompilation.load(std::memory_order_relaxed))
+				return backgroundCompilationThreadCount.load(std::memory_order_relaxed);
+			return compilationThreadCount.load(std::memory_order_relaxed);
+		}
 		std::atomic<uint32_t> standalonePending{ 0 };  ///< EnqueueStandaloneShaderCompile calls whose callback has not returned.
 		std::atomic_bool waitingAtStartup{ false };
 		bool menuLoaded = false;

@@ -773,8 +773,8 @@ void State::SaveCoreToJson(json& settings)
 	advanced["Developer Mode"] = enableDeveloperMode;
 	advanced["Shader Debug Info"] = enableShaderDebugInfo;
 	advanced["Shader Defines"] = GetDefinesString();
-	advanced["Compiler Threads"] = shaderCache->compilationThreadCount;
-	advanced["Background Compiler Threads"] = shaderCache->backgroundCompilationThreadCount;
+	advanced["Compiler Threads"] = shaderCache->compilationThreadCount.load();
+	advanced["Background Compiler Threads"] = shaderCache->backgroundCompilationThreadCount.load();
 	advanced["Use FileWatcher"] = shaderCache->UseFileWatcher();
 	advanced["Frame Annotations"] = frameAnnotations;
 	advanced["Partial Precision"] = enablePartialPrecision.load(std::memory_order_relaxed);

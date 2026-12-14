@@ -165,6 +165,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 				if (GetModuleHandleW(L"winevulkan.dll") && shaderCache->IsEnabled() && shaderCache->IsDiskCache() &&
 					!shaderCache->backgroundCompilation && !REL::Module::IsVR())
 					shaderCache->surfaceWarmupFrames.store(4u, std::memory_order_release);
+				shaderCache->startupComplete.store(true, std::memory_order_relaxed);
 				NativeMenu::Register();
 			}
 

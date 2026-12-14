@@ -147,7 +147,9 @@ void AdvancedSettingsRenderer::RenderCompilerSection()
 		Util::SettingColumns columns("##CompilerThreadColumns");
 		const char* threadsLabel = T("menu.advanced.compiler_threads", "Compiler Threads");
 		Util::FitNextItemWithLabel(threadsLabel);
-		ImGui::SliderInt(threadsLabel, &shaderCache->compilationThreadCount, 1, static_cast<int32_t>(std::thread::hardware_concurrency()), "%d", ImGuiSliderFlags_AlwaysClamp);
+		int startupThreads = shaderCache->compilationThreadCount.load();
+		if (ImGui::SliderInt(threadsLabel, &startupThreads, 1, static_cast<int32_t>(std::thread::hardware_concurrency()), "%d", ImGuiSliderFlags_AlwaysClamp))
+			shaderCache->compilationThreadCount = startupThreads;
 		Util::HoverTip(T("menu.advanced.compiler_threads_tooltip",
 			"Number of threads used to compile shaders at startup. "
 			"Defaults to all logical cores minus one for OS headroom (E-cores included). "
@@ -157,7 +159,9 @@ void AdvancedSettingsRenderer::RenderCompilerSection()
 		columns.Next();
 		const char* backgroundLabel = T("menu.advanced.background_compiler_threads", "Background Compiler Threads");
 		Util::FitNextItemWithLabel(backgroundLabel);
-		ImGui::SliderInt(backgroundLabel, &shaderCache->backgroundCompilationThreadCount, 1, static_cast<int32_t>(std::thread::hardware_concurrency()), "%d", ImGuiSliderFlags_AlwaysClamp);
+		int backgroundThreads = shaderCache->backgroundCompilationThreadCount.load();
+		if (ImGui::SliderInt(backgroundLabel, &backgroundThreads, 1, static_cast<int32_t>(std::thread::hardware_concurrency()), "%d", ImGuiSliderFlags_AlwaysClamp))
+			shaderCache->backgroundCompilationThreadCount = backgroundThreads;
 		Util::HoverTip(T("menu.advanced.background_compiler_threads_tooltip",
 			"Number of threads used to compile shaders during gameplay. "
 			"Defaults to half of performance cores to avoid impacting the render thread. "

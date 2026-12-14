@@ -3966,7 +3966,7 @@ namespace SIE
 			                                    // Count matrix and auxiliary tasks; ReleaseDispatchSlot()
 			                                    // decrements under this mutex before notifying the waiter.
 			                                    static_cast<int32_t>(dispatchedTasksInFlight.load(std::memory_order_relaxed)) <
-			                                        (!shaderCache.backgroundCompilation ? shaderCache.compilationThreadCount : shaderCache.backgroundCompilationThreadCount); })) {
+			                                        shaderCache.CompilerThreadLimit(); })) {
 			/*Woke up because of a stop request. */
 			return std::nullopt;
 		}
@@ -3981,7 +3981,7 @@ namespace SIE
 		// A cold permutation queue can take minutes to drain. Let a small
 		// share of the same pool work on feature shaders throughout startup.
 		// With one slot, alternate. Once either queue drains there is no cap.
-		const auto slots = shaderCache.backgroundCompilation ? shaderCache.backgroundCompilationThreadCount : shaderCache.compilationThreadCount;
+		const auto slots = shaderCache.CompilerThreadLimit();
 		const bool roomForFeature = slots <= 1 ? !lastWasAuxiliary : auxiliaryInFlight < std::max(1u, static_cast<uint32_t>(slots) / 6);
 		const bool takeFeature = !pendingAuxTasks.empty() && (availableTasks.empty() || roomForFeature);
 		if (demandedTasks.empty() && (!criticalAuxTasks.empty() || takeFeature)) {
