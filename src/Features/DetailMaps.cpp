@@ -87,55 +87,18 @@ namespace
 		return path;
 	}
 
-	bool WildcardMatch(std::string_view a_text, std::string_view a_pattern)
+	std::vector<DetailMapRules::Pattern> ReadPatterns(const json& a_object, const char* a_key)
 	{
-		while (!a_pattern.empty()) {
-			if (a_pattern.starts_with("**")) {
-				a_pattern.remove_prefix(2);
-				if (a_pattern.empty())
-					return true;
-				if (a_pattern.front() == '\\' && WildcardMatch(a_text, a_pattern.substr(1)))
-					return true;
-				for (size_t index = 0; index <= a_text.size(); ++index)
-					if (WildcardMatch(a_text.substr(index), a_pattern))
-						return true;
-				return false;
-			}
-			if (a_pattern.front() == '*') {
-				a_pattern.remove_prefix(1);
-				for (size_t index = 0; index <= a_text.size(); ++index) {
-					if (WildcardMatch(a_text.substr(index), a_pattern))
-						return true;
-					if (index < a_text.size() && a_text[index] == '\\')
-						break;
-				}
-				return false;
-			}
-			if (a_text.empty() || (a_pattern.front() == '?' ? a_text.front() == '\\' : a_pattern.front() != a_text.front()))
-				return false;
-			a_pattern.remove_prefix(1);
-			a_text.remove_prefix(1);
-		}
-		return a_text.empty();
-	}
-
-	bool MatchesAny(std::string_view a_path, const std::vector<std::string>& a_patterns)
-	{
-		return std::ranges::any_of(a_patterns, [&](const std::string& a_pattern) { return WildcardMatch(a_path, a_pattern); });
-	}
-
-	std::vector<std::string> ReadPatterns(const json& a_object, const char* a_key)
-	{
-		std::vector<std::string> patterns;
+		std::vector<DetailMapRules::Pattern> patterns;
 		const auto it = a_object.find(a_key);
 		if (it == a_object.end())
 			return patterns;
 		if (it->is_string()) {
-			patterns.push_back(ToLower(it->get<std::string>()));
+			patterns.emplace_back(ToLower(it->get<std::string>()));
 		} else if (it->is_array()) {
 			for (const auto& value : *it)
 				if (value.is_string() && !value.get<std::string>().empty())
-					patterns.push_back(ToLower(value.get<std::string>()));
+					patterns.emplace_back(ToLower(value.get<std::string>()));
 		}
 		return patterns;
 	}
@@ -332,13 +295,13 @@ int32_t DetailMaps::MatchRule(const char* a_path) const
 	if (!a_path || !*a_path)
 		return NoMatch;
 
-	const auto path = NormalizePath(a_path);
-	if (MatchesAny(path, excludes))
+	const DetailMapRules::Path path(NormalizePath(a_path));
+	if (path.MatchesAny(excludes))
 		return Excluded;
 
 	for (size_t index = 0; index < rules.size(); ++index) {
 		const auto& rule = rules[index];
-		if (MatchesAny(path, rule.match) && !MatchesAny(path, rule.exclude))
+		if (path.MatchesAny(rule.match) && !path.MatchesAny(rule.exclude))
 			return rule.set == NoSet ? Excluded : static_cast<int32_t>(index);
 	}
 	return NoMatch;

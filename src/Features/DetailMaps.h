@@ -1,5 +1,7 @@
 #pragma once
 
+#include "DetailMapRules.h"
+
 struct DetailMaps : Feature
 {
 	virtual inline std::string GetName() override { return "Detail Maps"; }
@@ -60,8 +62,8 @@ private:
 
 	struct Rule
 	{
-		std::vector<std::string> match;
-		std::vector<std::string> exclude;
+		std::vector<DetailMapRules::Pattern> match;
+		std::vector<DetailMapRules::Pattern> exclude;
 		uint32_t set = 0;
 		float scale = 4.0f;
 		float albedo = 1.0f;
@@ -88,7 +90,7 @@ private:
 
 	std::vector<Set> sets;
 	std::vector<Rule> rules;
-	std::vector<std::string> excludes;
+	std::vector<DetailMapRules::Pattern> excludes;
 	std::vector<std::string> ruleErrors;
 	ankerl::unordered_dense::map<RE::NiSourceTexture*, Entry> entries;
 	RE::NiSourceTexture* lastDiffuse = nullptr;
