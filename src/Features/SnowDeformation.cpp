@@ -1,5 +1,8 @@
 #include "SnowDeformation.h"
 
+#include "Deferred.h"
+#include "TruePBR.h"
+
 #include "Features/Skylighting.h"
 #include "Features/SnowCover.h"
 #include "Features/TerrainBlending.h"
@@ -894,6 +897,7 @@ void SnowDeformation::SetupResources()
 void SnowDeformation::ClearShaderCache()
 {
 	EndLandscapeDraw();
+	warmLandscapePending = false;
 	pendingShaders.Cancel();
 	updateCS = nullptr;
 	copyCS = nullptr;
@@ -2984,9 +2988,145 @@ void SnowDeformation::GameLoaded()
 	loadClearMotion.store(true, std::memory_order_relaxed);
 }
 
+void SnowDeformation::WarmLandscapePipelines()
+{
+	// DXVK cannot precompile the complete tessellated landscape pipeline
+	// from its individual stages. Realize the common combinations once, on
+	// private one-pixel targets. The zero patch has no area and a separate
+	// command list keeps the engine's resources and state out of the draw.
+	auto* device = globals::d3d::device;
+	auto* renderer = globals::game::renderer;
+	auto* context = globals::d3d::context;
+	if (!device || !context || !renderer || device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0)
+		return;
+
+	winrt::com_ptr<ID3D11DeviceContext> recording;
+	if (FAILED(device->CreateDeferredContext(0, recording.put())))
+		return;
+
+	D3D11_TEXTURE2D_DESC desc{};
+	desc.Width = desc.Height = desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
+	desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+	std::array<winrt::com_ptr<ID3D11RenderTargetView>, 8> colors;
+	ID3D11RenderTargetView* views[8]{};
+	auto& targets = renderer->GetRuntimeData().renderTargets;
+	for (size_t i = 0; i < colors.size(); ++i) {
+		auto* source = targets[Deferred::gbufferTargets[i]].RTV;
+		if (!source)
+			return;
+		D3D11_RENDER_TARGET_VIEW_DESC format{};
+		source->GetDesc(&format);
+		desc.Format = format.Format;
+		winrt::com_ptr<ID3D11Texture2D> texture;
+		if (FAILED(device->CreateTexture2D(&desc, nullptr, texture.put())) ||
+			FAILED(device->CreateRenderTargetView(texture.get(), nullptr, colors[i].put())))
+			return;
+		views[i] = colors[i].get();
+	}
+
+	auto* mainDepth = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN].views[0];
+	if (!mainDepth)
+		return;
+	D3D11_DEPTH_STENCIL_VIEW_DESC depthFormat{};
+	mainDepth->GetDesc(&depthFormat);
+	desc.Format = depthFormat.Format;
+	desc.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+	winrt::com_ptr<ID3D11Texture2D> depth;
+	winrt::com_ptr<ID3D11DepthStencilView> dsv;
+	if (FAILED(device->CreateTexture2D(&desc, nullptr, depth.put())) ||
+		FAILED(device->CreateDepthStencilView(depth.get(), nullptr, dsv.put())))
+		return;
+
+	D3D11_BLEND_DESC blend{};
+	blend.IndependentBlendEnable = TRUE;
+	for (size_t i = 0; i < colors.size(); ++i) {
+		auto& rt = blend.RenderTarget[i];
+		rt.BlendEnable = TRUE;
+		rt.SrcBlend = D3D11_BLEND_SRC_ALPHA;
+		rt.DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+		rt.BlendOp = rt.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+		const bool alpha = i == 1 || i == 2;
+		rt.SrcBlendAlpha = alpha ? D3D11_BLEND_SRC_ALPHA : D3D11_BLEND_ZERO;
+		rt.DestBlendAlpha = alpha ? D3D11_BLEND_INV_SRC_ALPHA : D3D11_BLEND_ZERO;
+		rt.RenderTargetWriteMask = (i == 0 || i == 3) ? 7 : D3D11_COLOR_WRITE_ENABLE_ALL;
+	}
+	winrt::com_ptr<ID3D11BlendState> blendState;
+	if (FAILED(device->CreateBlendState(&blend, blendState.put())))
+		return;
+
+	static constexpr D3D11_INPUT_ELEMENT_DESC attributes[] = {
+		{ "POSITION", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+		{ "TEXCOORD", 0, DXGI_FORMAT_R16G16_FLOAT, 0, 16, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+		{ "NORMAL", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 20, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+		{ "BINORMAL", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+		{ "COLOR", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 28, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+		{ "TEXCOORD", 2, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 32, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+		{ "TEXCOORD", 3, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 36, D3D11_INPUT_PER_VERTEX_DATA, 0 }
+	};
+	constexpr UINT stride = 40, offset = 0;
+	const std::array<std::byte, 3 * stride> vertices{};
+	D3D11_BUFFER_DESC vbDesc{};
+	vbDesc.ByteWidth = sizeof(vertices);
+	vbDesc.Usage = D3D11_USAGE_IMMUTABLE;
+	vbDesc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+	const D3D11_SUBRESOURCE_DATA data{ vertices.data(), 0, 0 };
+	winrt::com_ptr<ID3D11Buffer> vertexBuffer;
+	if (FAILED(device->CreateBuffer(&vbDesc, &data, vertexBuffer.put())))
+		return;
+	auto* vb = vertexBuffer.get();
+	recording->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
+	recording->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST);
+	recording->OMSetRenderTargets(8, views, dsv.get());
+	recording->OMSetBlendState(blendState.get(), nullptr, UINT_MAX);
+	const D3D11_VIEWPORT viewport{ 0.f, 0.f, 1.f, 1.f, 0.f, 1.f };
+	recording->RSSetViewports(1, &viewport);
+	recording->HSSetShader(lightingHS.get(), nullptr, 0);
+	recording->DSSetShader(lightingDS.get(), nullptr, 0);
+
+	using Flags = SIE::ShaderCache::LightingShaderFlags;
+	using Technique = SIE::ShaderCache::LightingShaderTechniques;
+	const auto pbr = globals::features::truePBR.loaded ? static_cast<uint32_t>(Flags::TruePbr) : 0u;
+	size_t count = 0;
+	for (auto technique : { Technique::MTLand, Technique::MTLandLODBlend }) {
+		const auto vs = (static_cast<uint32_t>(technique) << 24) | static_cast<uint32_t>(Flags::VC);
+		const auto ps = vs | pbr | static_cast<uint32_t>(Flags::Deferred);
+		winrt::com_ptr<ID3D11InputLayout> layout;
+		for (const auto extra : { 0u, static_cast<uint32_t>(Flags::LandscapeSeams), static_cast<uint32_t>(Flags::AnisoLighting),
+				 static_cast<uint32_t>(Flags::AnisoLighting) | static_cast<uint32_t>(Flags::LandscapeSeams) }) {
+			auto stages = globals::shaderCache->FindGraphicsStages(RE::BSShader::Type::Lighting, vs, ps | extra);
+			if (!stages.ps || !stages.vs || stages.vsBytecode.empty())
+				continue;
+			if (!layout) {
+				if (FAILED(device->CreateInputLayout(attributes, static_cast<UINT>(std::size(attributes)),
+						stages.vsBytecode.data(), stages.vsBytecode.size(), layout.put())))
+					break;
+				recording->IASetInputLayout(layout.get());
+				recording->VSSetShader(stages.vs.get(), nullptr, 0);
+			}
+			recording->PSSetShader(stages.ps.get(), nullptr, 0);
+			recording->Draw(3, 0);
+			++count;
+		}
+	}
+
+	winrt::com_ptr<ID3D11CommandList> commands;
+	if (count && SUCCEEDED(recording->FinishCommandList(FALSE, commands.put()))) {
+		context->ExecuteCommandList(commands.get(), TRUE);
+		logger::info("[SnowDeformation] Prepared {} terrain pipelines", count);
+	}
+}
+
 void SnowDeformation::Reset()
 {
 	EndLandscapeDraw();
+	if (warmLandscapePending.load(std::memory_order_acquire)) {
+		const bool skip = !settings.Enabled || globals::shaderCache->backgroundCompilation || lightingLayoutSeen || shaderCompileFailed;
+		if (skip || !pendingShaders.Pending() || EnsureShaders()) {
+			warmLandscapePending.store(false, std::memory_order_relaxed);
+			if (!skip && lightingHS && lightingDS)
+				WarmLandscapePipelines();
+		}
+	}
 	inZPrepass = false;
 	fieldUpdated = false;
 }
@@ -3166,6 +3306,11 @@ void SnowDeformation::DataLoaded()
 {
 	if (REL::Module::IsVR())
 		return;
+	// The loader has finished queuing the engine stages. Build on the
+	// render thread only, and respect a user's request to skip startup work.
+	if (GetModuleHandleW(L"winevulkan.dll") && globals::shaderCache->IsEnabled() && globals::shaderCache->IsDiskCache() &&
+		!globals::shaderCache->backgroundCompilation && globals::state->ShaderEnabled(RE::BSShader::Type::Lighting))
+		warmLandscapePending.store(true, std::memory_order_release);
 	if (auto source = RE::ScriptEventSourceHolder::GetSingleton()) {
 		source->AddEventSink<RE::TESSpellCastEvent>(&spellCastSink);
 		source->AddEventSink<RE::TESEquipEvent>(&equipSink);

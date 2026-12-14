@@ -2410,6 +2410,25 @@ namespace SIE
 		return it != typeCache.end() ? it->second.get() : nullptr;
 	}
 
+	ShaderCache::GraphicsStages ShaderCache::FindGraphicsStages(RE::BSShader::Type type, uint32_t vs, uint32_t ps)
+	{
+		GraphicsStages stages;
+		if (type <= RE::BSShader::Type::None || type >= RE::BSShader::Type::Total)
+			return stages;
+		std::scoped_lock lock(vertexShadersMutex, pixelShadersMutex);
+		const auto& vertices = vertexShaders[static_cast<size_t>(type)];
+		const auto& pixels = pixelShaders[static_cast<size_t>(type)];
+		const auto v = vertices.find(vs);
+		const auto p = pixels.find(ps);
+		if (v != vertices.end() && p != pixels.end() && v->second && p->second && v->second->shader && p->second->shader) {
+			stages.vs.copy_from(reinterpret_cast<ID3D11VertexShader*>(v->second->shader));
+			stages.ps.copy_from(reinterpret_cast<ID3D11PixelShader*>(p->second->shader));
+			const auto begin = reinterpret_cast<const std::byte*>(v->second.get()) + sizeof(RE::BSGraphics::VertexShader);
+			stages.vsBytecode.assign(begin, begin + v->second->byteCodeSize);
+		}
+		return stages;
+	}
+
 	bool ShaderCache::HasPixelShaders(RE::BSShader::Type type, std::span<const uint32_t> descriptors)
 	{
 		if (type <= RE::BSShader::Type::None || type >= RE::BSShader::Type::Total)

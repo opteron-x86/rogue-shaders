@@ -18,6 +18,17 @@
 class Deferred
 {
 public:
+	static constexpr RE::RENDER_TARGET gbufferTargets[8]{
+		RE::RENDER_TARGET::kMAIN,
+		RE::RENDER_TARGET::kMOTION_VECTOR,
+		NORMALROUGHNESS,
+		ALBEDO,
+		SPECULAR,
+		REFLECTANCE,
+		MASKS,
+		MASKS2
+	};
+
 	/** @brief Gets the singleton instance. */
 	static Deferred* GetSingleton()
 	{

@@ -384,6 +384,8 @@ private:
 	};
 
 	bool EnsureShaders();
+	void WarmLandscapePipelines();
+	std::atomic_bool warmLandscapePending{ false };
 	bool IsActiveContext() const;
 	bool IsSnowCoverActive() const;
 	float SnowCoverUpperBound(const Stamp& a_stamp, float a_reach) const;

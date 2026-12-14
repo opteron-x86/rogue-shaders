@@ -336,16 +336,7 @@ void Deferred::StartDeferred()
 		forwardRenderTargets[i] = renderTargets[i];
 	}
 
-	RE::RENDER_TARGET targets[8]{
-		RE::RENDER_TARGET::kMAIN,
-		RE::RENDER_TARGET::kMOTION_VECTOR,
-		NORMALROUGHNESS,
-		ALBEDO,
-		SPECULAR,
-		REFLECTANCE,
-		MASKS,
-		MASKS2
-	};
+	const auto& targets = gbufferTargets;
 
 	for (uint i = 2; i < 8; i++) {
 		renderTargets[i] = targets[i];                                             // We must use unused targets to be indexable

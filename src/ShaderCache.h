@@ -562,6 +562,15 @@ namespace SIE
 			uint32_t descriptor, bool a_precompile = false);
 		RE::BSGraphics::PixelShader* FindPixelShader(const RE::BSShader& shader, uint32_t descriptor);
 		bool HasPixelShaders(RE::BSShader::Type type, std::span<const uint32_t> descriptors);
+
+		/// Snapshot already cached stages for pipeline preparation. Never start or wait for compilation.
+		struct GraphicsStages
+		{
+			winrt::com_ptr<ID3D11VertexShader> vs;
+			winrt::com_ptr<ID3D11PixelShader> ps;
+			std::vector<std::byte> vsBytecode;
+		};
+		[[nodiscard]] GraphicsStages FindGraphicsStages(RE::BSShader::Type type, uint32_t vs, uint32_t ps);
 		RE::BSGraphics::ComputeShader* GetComputeShader(const RE::BSShader& shader,
 			uint32_t descriptor, bool a_precompile = false);
 
