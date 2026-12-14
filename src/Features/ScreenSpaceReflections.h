@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Buffer.h"
+#include "Utils/AsyncShaderSet.h"
 
 /**
  * ScreenSpaceReflections: lightweight hierarchical Hi-Z screen-space specular
@@ -50,9 +51,7 @@ struct ScreenSpaceReflections : Feature
 
 	//////////////////////////////////////////////////////////////////////////////////
 
-	bool recompileFlag = false;
-	bool tracedHalfRes = true;
-	/// Set off the render thread when Enabled changes; DrawSSR rebuilds the deferred composite that bakes the SSR define.
+	/// The native menu requests a history reset on the render thread.
 	std::atomic<bool> queuedEnabledChange{ false };
 
 	struct Settings
@@ -156,8 +155,13 @@ struct ScreenSpaceReflections : Feature
 	winrt::com_ptr<ID3D11SamplerState> pointClampSampler = nullptr;
 
 	winrt::com_ptr<ID3D11ComputeShader> prefilterColorCompute = nullptr;
-	winrt::com_ptr<ID3D11ComputeShader> specularGICompute = nullptr;
-	winrt::com_ptr<ID3D11ComputeShader> denoiseCompute = nullptr;
+	struct TraceShaders
+	{
+		winrt::com_ptr<ID3D11ComputeShader> trace;
+		winrt::com_ptr<ID3D11ComputeShader> denoise;
+	};
+	std::array<TraceShaders, 2> traceShaders;  // Full and half resolution, indexed by HalfRes.
+	Util::AsyncShaderSet pendingShaders;
 
 	bool resetHistory = true;
 	uint lastDrawnFrame = 0;

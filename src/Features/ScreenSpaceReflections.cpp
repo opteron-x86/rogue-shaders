@@ -36,7 +36,6 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 
 void ScreenSpaceReflections::RestoreDefaultSettings()
 {
-	const bool wasEnabled = settings.Enabled;
 	settings = {};
 	userSettings = settings;
 	appliedE11Overlay = GetE11Overlay();
@@ -44,12 +43,8 @@ void ScreenSpaceReflections::RestoreDefaultSettings()
 		settings.Enabled = appliedE11Overlay.enabled;
 		settings.SpecularMult = appliedE11Overlay.specularMult;
 	}
-	recompileFlag = true;
 	resetHistory = true;
 	outputReady = false;
-	// The SSR define is baked into the deferred composite; DrawSSR rebuilds it on the render thread.
-	if (settings.Enabled != wasEnabled)
-		queuedEnabledChange = true;
 }
 
 void ScreenSpaceReflections::DrawSettings()
@@ -65,7 +60,7 @@ void ScreenSpaceReflections::DrawSettings()
 	});
 	const bool e11Managed = appliedE11Overlay.active;
 
-	if (!ShadersOK())
+	if (globals::features::dynamicCubemaps.loaded && !pendingShaders.Pending() && !ShadersOK())
 		Util::Text::Error("%s", T(TKEY("compute_shaders_failed_to_compile"), "Compute shaders failed to compile!"));
 	if (e11Managed)
 		Util::Text::WrappedInfo("%s", T(TKEY("e11_managed"), "The active Effects 11 preset drives Enabled and Specular Multiplier from its [EFFECT] EnableReflection and [REFLECTION] Amount. Hand SSR back on its scene page to use your own values."));
@@ -78,11 +73,8 @@ void ScreenSpaceReflections::DrawSettings()
 
 	{
 		auto managedGuard = Util::DisableGuard(e11Managed);
-		if (ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &settings.Enabled)) {
+		if (ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &settings.Enabled))
 			resetHistory = true;
-			if (globals::deferred)
-				globals::deferred->ClearShaderCache();
-		}
 	}
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("enabled_tooltip"), "Enable screen-space reflections. When disabled, the deferred composite falls back to cubemap-only reflections."));
@@ -90,10 +82,8 @@ void ScreenSpaceReflections::DrawSettings()
 
 	{
 		auto enabledGuard = Util::DisableGuard(!settings.Enabled);
-		if (ImGui::Checkbox(T(TKEY("half_resolution"), "Half Resolution"), &settings.HalfRes)) {
-			recompileFlag = true;
+		if (ImGui::Checkbox(T(TKEY("half_resolution"), "Half Resolution"), &settings.HalfRes))
 			resetHistory = true;
-		}
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", T(TKEY("half_resolution_tooltip"), "Trace reflections at half width and half height with a rotating 2x2 subpixel pattern, reconstructed to full resolution by the temporal bilateral denoiser."));
 		}
@@ -213,10 +203,7 @@ void ScreenSpaceReflections::LoadSettings(json& o_json)
 		settings.Enabled = appliedE11Overlay.enabled;
 		settings.SpecularMult = appliedE11Overlay.specularMult;
 	}
-	recompileFlag = recompileFlag || settings.HalfRes != previous.HalfRes;
-	if (settings.Enabled != previous.Enabled && globals::deferred)
-		globals::deferred->ClearShaderCache();
-	if (recompileFlag ||
+	if (settings.HalfRes != previous.HalfRes ||
 		settings.Enabled != previous.Enabled ||
 		settings.SpecMaxSteps != previous.SpecMaxSteps ||
 		settings.UseDynamicCubemapsAsFallback != previous.UseDynamicCubemapsAsFallback)
@@ -457,49 +444,39 @@ void ScreenSpaceReflections::ClearShaderCache()
 {
 	resetHistory = true;
 	outputReady = false;
-	prefilterColorCompute = nullptr;
-	specularGICompute = nullptr;
-	denoiseCompute = nullptr;
 	CompileComputeShaders();
 }
 
 void ScreenSpaceReflections::CompileComputeShaders()
 {
-	{
-		auto path = std::filesystem::path("Data\\Shaders\\ScreenSpaceReflections") / "prefilterColor.cs.hlsl";
-		if (auto rawPtr = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(path.c_str(), {}, "cs_5_0")))
-			prefilterColorCompute.attach(rawPtr);
-	}
-	{
-		std::vector<std::pair<const char*, const char*>> defines;
-		tracedHalfRes = settings.HalfRes;
-		if (tracedHalfRes)
+	pendingShaders.Cancel();
+	prefilterColorCompute = nullptr;
+	traceShaders = {};
+	if (!globals::features::dynamicCubemaps.loaded)
+		return;
+
+	// Compile the selected pair first. A live resolution change needs only a
+	// new trace target and a history reset, even with an empty disk cache.
+	pendingShaders.Add(prefilterColorCompute, L"Data\\Shaders\\ScreenSpaceReflections\\prefilterColor.cs.hlsl");
+	for (bool half : { settings.HalfRes, !settings.HalfRes }) {
+		Util::AsyncShaderSet::Defines defines;
+		if (half)
 			defines.push_back({ "SSR_HALF", "" });
-		if (globals::features::dynamicCubemaps.loaded)
-			defines.push_back({ "DYNAMIC_CUBEMAPS", "" });
+		auto& shaders = traceShaders[half];
+		pendingShaders.Add(shaders.denoise, L"Data\\Shaders\\ScreenSpaceReflections\\denoise.cs.hlsl", defines);
+		defines.push_back({ "DYNAMIC_CUBEMAPS", "" });
 		if (globals::features::skylighting.loaded)
 			defines.push_back({ "SKYLIGHTING", "" });
 		if (globals::features::ibl.loaded)
 			defines.push_back({ "IBL", "" });
-		auto path = std::filesystem::path("Data\\Shaders\\ScreenSpaceReflections") / "specularGI.cs.hlsl";
-		if (auto rawPtr = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(path.c_str(), defines, "cs_5_0")))
-			specularGICompute.attach(rawPtr);
+		pendingShaders.Add(shaders.trace, L"Data\\Shaders\\ScreenSpaceReflections\\specularGI.cs.hlsl", std::move(defines));
 	}
-	{
-		std::vector<std::pair<const char*, const char*>> defines;
-		if (tracedHalfRes)
-			defines.push_back({ "SSR_HALF", "" });
-		auto path = std::filesystem::path("Data\\Shaders\\ScreenSpaceReflections") / "denoise.cs.hlsl";
-		if (auto rawPtr = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(path.c_str(), defines, "cs_5_0")))
-			denoiseCompute.attach(rawPtr);
-	}
-
-	recompileFlag = false;
 }
 
 bool ScreenSpaceReflections::ShadersOK() const
 {
-	return prefilterColorCompute && specularGICompute && denoiseCompute;
+	const auto& shaders = traceShaders[settings.HalfRes];
+	return prefilterColorCompute && shaders.trace && shaders.denoise;
 }
 
 void ScreenSpaceReflections::UpdateSB()
@@ -540,7 +517,7 @@ void ScreenSpaceReflections::UpdateSB()
 	data.MaxTraceRoughness = settings.MaxTraceRoughness;
 	data.TemporalBlend = settings.TemporalBlend;
 	data.SpatialBlurRadius = settings.SpatialBlurRadius;
-	data.HalfRes = tracedHalfRes ? 1u : 0u;
+	data.HalfRes = settings.HalfRes ? 1u : 0u;
 
 	ssrCB->Update(data);
 }
@@ -549,11 +526,9 @@ void ScreenSpaceReflections::DrawSSR()
 {
 	outputReady = false;
 
-	if (queuedEnabledChange.exchange(false)) {
+	pendingShaders.Publish();
+	if (queuedEnabledChange.exchange(false))
 		resetHistory = true;
-		if (globals::deferred)
-			globals::deferred->ClearShaderCache();
-	}
 
 	if (!settings.Enabled || !globals::features::dynamicCubemaps.loaded) {
 		if (texHistory[0])
@@ -573,14 +548,6 @@ void ScreenSpaceReflections::DrawSSR()
 			}
 		}
 	}
-
-	if (settings.HalfRes != tracedHalfRes) {
-		recompileFlag = true;
-		resetHistory = true;
-	}
-
-	if (recompileFlag)
-		ClearShaderCache();
 
 	if (!(ShadersOK() && ssrCB && texColorPyramid && texRawTrace && texHistory[0] && texHistory[1] && texPrevDepth[0] && texPrevDepth[1]))
 		return;
@@ -685,10 +652,10 @@ void ScreenSpaceReflections::DrawSSR()
 		context->CSSetShaderResources(0, (uint)specSRVs.size(), specSRVs.data());
 		context->CSSetShaderResources(76, 1, &envIBLSrv);
 		context->CSSetUnorderedAccessViews(0, 1, &specUAV, nullptr);
-		context->CSSetShader(specularGICompute.get(), nullptr, 0);
+		context->CSSetShader(traceShaders[settings.HalfRes].trace.get(), nullptr, 0);
 
-		const uint specDispatchW = tracedHalfRes ? (activeW + 1u) / 2u : activeW;
-		const uint specDispatchH = tracedHalfRes ? (activeH + 1u) / 2u : activeH;
+		const uint specDispatchW = settings.HalfRes ? (activeW + 1u) / 2u : activeW;
+		const uint specDispatchH = settings.HalfRes ? (activeH + 1u) / 2u : activeH;
 		globals::profiler->BeginPass("ScreenSpaceReflections::SpecularTrace");
 		context->Dispatch((specDispatchW + 7u) >> 3, (specDispatchH + 7u) >> 3, 1);
 		globals::profiler->EndPass();
@@ -726,7 +693,7 @@ void ScreenSpaceReflections::DrawSSR()
 
 		context->CSSetShaderResources(0, (uint)denoiseSRVs.size(), denoiseSRVs.data());
 		context->CSSetUnorderedAccessViews(0, (uint)denoiseUAVs.size(), denoiseUAVs.data(), nullptr);
-		context->CSSetShader(denoiseCompute.get(), nullptr, 0);
+		context->CSSetShader(traceShaders[settings.HalfRes].denoise.get(), nullptr, 0);
 
 		globals::profiler->BeginPass("ScreenSpaceReflections::Denoise");
 		context->Dispatch((activeW + 7u) >> 3, (activeH + 7u) >> 3, 1);
@@ -764,7 +731,7 @@ ID3D11ShaderResourceView* ScreenSpaceReflections::GetOutputTexture()
 ScreenSpaceReflections::SharedData ScreenSpaceReflections::GetCommonBufferData()
 {
 	SharedData data{};
-	data.Enabled = (loaded && settings.Enabled && globals::features::dynamicCubemaps.loaded && !recompileFlag && ShadersOK() && texColorPyramid && texRawTrace && texHistory[0] && !globals::state->isMapMenuOpen) ? 1u : 0u;
+	data.Enabled = (loaded && settings.Enabled && globals::features::dynamicCubemaps.loaded && ShadersOK() && texColorPyramid && texRawTrace && texHistory[0] && !globals::state->isMapMenuOpen) ? 1u : 0u;
 	data.SpecularMult = settings.SpecularMult;
 	data.SpecCubemapMult = settings.UseDynamicCubemapsAsFallback && globals::features::dynamicCubemaps.loaded ? settings.SpecCubemapMult : 0.0f;
 	data.pad0 = 0;

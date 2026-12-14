@@ -449,10 +449,8 @@ void Deferred::DeferredPasses()
 		dynamicCubemaps.UpdateCubemap();
 
 	auto& ssr = globals::features::screenSpaceReflections;
-	if (ssr.loaded) {
-		ssr.RefreshE11Overlay();
+	if (ssr.loaded)
 		ssr.DrawSSR();
-	}
 	auto ssrOutput = ssr.GetOutputTexture();
 
 	auto& ibl = globals::features::ibl;
@@ -874,7 +872,8 @@ namespace
 		if (globals::features::capsuleShadows.loaded)
 			defines.push_back({ "CAPSULE_SHADOWS", nullptr });
 
-		if (globals::features::screenSpaceReflections.loaded && globals::features::screenSpaceReflections.settings.Enabled)
+		// Enabled is per-frame data. Preset changes use the cubemap fallback in this same shader.
+		if (globals::features::screenSpaceReflections.loaded)
 			defines.push_back({ "SSR", nullptr });
 
 		if (globals::features::ibl.loaded)

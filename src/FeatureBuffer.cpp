@@ -54,6 +54,10 @@ std::pair<unsigned char*, size_t> _GetFeatureBufferData(Ts... feat_datas)
 
 std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 {
+	// Apply the preset before uploading the SSR toggle consumed by the composite.
+	if (a_inWorld && globals::features::screenSpaceReflections.loaded)
+		globals::features::screenSpaceReflections.RefreshE11Overlay();
+
 	auto lodBlendingData = globals::features::lodBlending.settings;
 	lodBlendingData.SuppressActiveCellLodBlend =
 		globals::features::streamLOD.IsSuppressingActiveTerrainLodBlend() ? 1u : 0u;
