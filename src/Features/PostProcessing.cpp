@@ -607,6 +607,15 @@ void PostProcessing::SetupResources()
 
 	ProcessSettings(pendingSettings);
 	pendingSettings = {};
+
+	// Queue the selected tonemapper and fused output once, after the
+	// saved preset has replaced the code defaults. Scene blends still
+	// use the normal on-demand paths when the active effects change.
+	auto* grading = GetPipelineFeature<ColorGrading>(FeaturePipelineIndex::ColorGrading);
+	if (grading)
+		grading->CompileShaders();
+	if (auto* composite = GetPipelineFeature<Composite>(FeaturePipelineIndex::Composite))
+		composite->WarmConfiguredShaders(grading);
 }
 
 void PostProcessing::Reset()

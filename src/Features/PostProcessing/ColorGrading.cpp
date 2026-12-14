@@ -987,8 +987,6 @@ void ColorGrading::SetupResources()
 		if (SUCCEEDED(device->CreateTexture2D(&stagingDesc, nullptr, curveStaging.put())))
 			Util::SetResourceName(curveStaging.get(), "ColorGrading::CurveStaging");
 	}
-
-	CompileShaders();
 }
 
 /** @brief Binds the grading constants to VS slot 1 (the grading VS reads them) and restores the previous buffer on scope exit. */

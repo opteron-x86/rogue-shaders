@@ -16,10 +16,10 @@
 #include "State.h"
 #include "Util.h"
 
-void Composite::UpdateAutoEnabled()
+uint Composite::ConfiguredFlags() const
 {
 	if (!owner)
-		return;
+		return NONE;
 
 	auto* bloom = owner->GetPipelineFeature<CODBloom>(PostProcessing::FeaturePipelineIndex::CODBloom);
 	auto* flare = owner->GetPipelineFeature<LensFlare>(PostProcessing::FeaturePipelineIndex::LensFlare);
@@ -28,7 +28,33 @@ void Composite::UpdateAutoEnabled()
 	auto* exposure = owner->GetPipelineFeature<HistogramAutoExposure>(PostProcessing::FeaturePipelineIndex::AutoExposure);
 	auto* localExposure = owner->GetPipelineFeature<LocalExposure>(PostProcessing::FeaturePipelineIndex::LocalExposure);
 
-	enabled = globals::state->preExposure != 1.0f || (bloom && bloom->enabled) || (flare && flare->enabled) || (glare && glare->enabled) || (physicalLens && physicalLens->enabled) || (exposure && exposure->IsActive()) || (localExposure && localExposure->enabled);
+	return ((bloom && bloom->enabled) ? BLOOM : NONE) |
+	       ((flare && flare->enabled) ? FLARE : NONE) |
+	       ((glare && glare->enabled) ? GLARE : NONE) |
+	       ((physicalLens && physicalLens->enabled) ? PHYSICAL_LENS : NONE) |
+	       ((exposure && exposure->IsActive()) ? EXPOSURE : NONE) |
+	       ((localExposure && localExposure->enabled) ? LOCAL_EXPOSURE : NONE);
+}
+
+void Composite::UpdateAutoEnabled()
+{
+	if (owner)
+		enabled = globals::state->preExposure != 1.0f || ConfiguredFlags() != NONE;
+}
+
+void Composite::WarmConfiguredShaders(const ColorGrading* grading)
+{
+	const uint flags = ConfiguredFlags();
+	if (flags == NONE && globals::state->preExposure == 1.0f)
+		return;
+	if (flags & PHYSICAL_LENS)
+		CompileRasterShaders(flags, flags + 1);
+	if (!globals::features::linearLighting.IsLinearLightingActive())
+		return;
+	if (!grading || !grading->IsActive())
+		CompileRasterShaders(flags, flags + 1, Output::Converted);
+	else if (!grading->settings.skipLUT)
+		CompileRasterShaders(flags, flags + 1, Output::Graded);
 }
 
 void Composite::SetupResources()

@@ -78,13 +78,14 @@ struct Composite : public PostProcessFeature
 
 	static constexpr uint ShaderIndex(uint flags, Output output) { return static_cast<uint>(output) * FLAG_COUNT + flags; }
 	static constexpr uint kShaderCount = static_cast<uint>(Output::Count) * FLAG_COUNT;
-	// Base variants are prewarmed. Fused variants compile on demand for the active effects.
+	// Prewarm the base set and the currently configured output. Other combinations remain lazy.
 	std::array<winrt::com_ptr<ID3D11PixelShader>, kShaderCount> compositeShaders = {};
 	std::array<bool, kShaderCount> shaderRequested = {};
 
 	virtual void SetupResources() override;
 	virtual void ClearShaderCache() override;
-	/// Compile the requested flag range. Physical lens variants are requested by Draw.
+	uint ConfiguredFlags() const;
+	void WarmConfiguredShaders(const ColorGrading* grading);
 	void CompileRasterShaders(uint firstFlags = NONE, uint endFlags = PHYSICAL_LENS, Output output = Output::Composite);
 
 	virtual void RestoreDefaultSettings() override {}
