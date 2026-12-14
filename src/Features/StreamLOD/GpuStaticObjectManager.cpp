@@ -1392,9 +1392,14 @@ namespace streamlod::adapter
 			break;
 		}
 		if (!*slotPtr) {
-			*slotPtr = static_cast<ID3D11VertexShader*>(
-				streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\StaticObject3D.hlsl", defines, "vs_5_0"));
-			if (!*slotPtr) {
+			const bool optional = kind == StaticVsKind::DepthCompacted ||
+			                      kind == StaticVsKind::ForwardBatched || kind == StaticVsKind::DeferredBatched;
+			constexpr auto path = L"Data\\Shaders\\StreamLOD\\StaticObject3D.hlsl";
+			auto& programs = streamlod::host::ShaderPrograms();
+			*slotPtr = static_cast<ID3D11VertexShader*>(optional ?
+					programs.TryGet(path, defines, "vs_5_0") :
+					programs.Require(path, defines, "vs_5_0"));
+			if (!*slotPtr && !optional) {
 				logger::error("[StreamLOD] Failed to compile StaticObject3D.hlsl ({} vs_5_0)", label);
 			}
 		}
@@ -1414,11 +1419,7 @@ namespace streamlod::adapter
 			defines.push_back({ "STATIC_NO_DISCARD", "1" });
 			defines.push_back({ "BATCHED_ARRAY", "1" });
 			slot = static_cast<ID3D11PixelShader*>(
-				streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\StaticObject3D.hlsl", defines, "ps_5_0"));
-			if (!slot) {
-				logger::error("[StreamLOD] Failed to compile StaticObject3D.hlsl (batched ps_5_0, deferred={}, reverseZ={})",
-					deferredPass, reverseZ);
-			}
+				streamlod::host::ShaderPrograms().TryGet(L"Data\\Shaders\\StreamLOD\\StaticObject3D.hlsl", defines, "ps_5_0"));
 		}
 		return slot;
 	}

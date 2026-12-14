@@ -135,6 +135,7 @@ namespace Util
 		static constexpr unsigned kBytecode = 1;
 		static constexpr unsigned kDevice = 2;
 		std::atomic_uint ready{};
+		std::atomic_bool published{};
 		winrt::com_ptr<ID3DBlob> bytecode;
 		winrt::com_ptr<ID3D11DeviceChild> shader;
 
@@ -151,6 +152,8 @@ namespace Util
 				} catch (...) {
 					logger::error("Could not create {} shader {}", profile, Util::WStringToString(path));
 				}
+				if (!beforeDevice && shader)
+					published.store(true, std::memory_order_release);
 			});
 		}
 
@@ -171,6 +174,8 @@ namespace Util
 				} catch (...) {
 					logger::error("Could not create prepared shader {}", Util::WStringToString(path));
 				}
+				if (shader)
+					published.store(true, std::memory_order_release);
 			});
 		}
 	};
@@ -225,6 +230,20 @@ namespace Util
 				}, true);
 			}
 		}
+	}
+
+	ID3D11DeviceChild* ShaderWarmup::TryGet(const wchar_t* a_path, const Defines& a_defines, const char* a_profile)
+	{
+		auto* request = Find(a_path, a_defines, a_profile);
+		if (!request) {
+			Queue(a_path, a_defines, a_profile);
+			return nullptr;
+		}
+		if (!request->published.load(std::memory_order_acquire))
+			return nullptr;
+		ID3D11DeviceChild* shader = nullptr;
+		request->shader.copy_to(&shader);
+		return shader;
 	}
 
 	ID3D11DeviceChild* ShaderWarmup::Require(const wchar_t* a_path, const Defines& a_defines, const char* a_profile)

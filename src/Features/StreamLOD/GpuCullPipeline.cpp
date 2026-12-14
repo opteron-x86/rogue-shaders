@@ -399,10 +399,7 @@ namespace streamlod::adapter
 	{
 		if (!tasksCS_) {
 			tasksCS_ = static_cast<ID3D11ComputeShader*>(
-				streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\CompactMeshTasks.cs.hlsl", {}, "cs_5_0"));
-			if (!tasksCS_) {
-				logger::error("[StreamLOD] Failed to compile CompactMeshTasks.cs.hlsl");
-			}
+				streamlod::host::ShaderPrograms().TryGet(L"Data\\Shaders\\StreamLOD\\CompactMeshTasks.cs.hlsl", {}, "cs_5_0"));
 		}
 		return tasksCS_;
 	}
@@ -411,10 +408,7 @@ namespace streamlod::adapter
 	{
 		if (!chunksCS_) {
 			chunksCS_ = static_cast<ID3D11ComputeShader*>(
-				streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\CompactMeshChunks.cs.hlsl", {}, "cs_5_0"));
-			if (!chunksCS_) {
-				logger::error("[StreamLOD] Failed to compile CompactMeshChunks.cs.hlsl");
-			}
+				streamlod::host::ShaderPrograms().TryGet(L"Data\\Shaders\\StreamLOD\\CompactMeshChunks.cs.hlsl", {}, "cs_5_0"));
 		}
 		return chunksCS_;
 	}
