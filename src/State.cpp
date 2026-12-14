@@ -421,6 +421,11 @@ void State::Reset()
 		isStatsMenuOpen = false;
 	}
 
+	auto& warmup = globals::shaderCache->surfaceWarmupFrames;
+	// Only the render thread advances the countdown armed at DataLoaded.
+	if (warmup.load(std::memory_order_acquire) != 0u && --warmup == 0u)
+		globals::shaderCache->WarmSurfacePipelines();
+
 	Feature::ForEachLoadedFeature("Reset", [](Feature* feature) { feature->Reset(); });
 	LODBlendRingFix::GetInstance().Update();
 	SunShadowMaskFix::Update();

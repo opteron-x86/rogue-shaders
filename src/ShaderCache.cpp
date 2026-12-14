@@ -3235,6 +3235,83 @@ namespace SIE
 		return nullptr;
 	}
 
+	// DXVK queues a shader library on creation and promotes it on first
+	// bind. Do this for common world surfaces before they compete with
+	// thousands of optional permutations for the first visible frame.
+	static bool ShouldWarmSurface(RE::BSShader::Type type, uint32_t descriptor)
+	{
+		using Type = RE::BSShader::Type;
+		using Technique = ShaderCache::LightingShaderTechniques;
+		using Flag = ShaderCache::LightingShaderFlags;
+		switch (type) {
+		case Type::Grass:
+		case Type::DistantTree:
+			return true;
+		case Type::Lighting:
+			break;
+		default:
+			return false;
+		}
+		const auto has = [descriptor](Flag flag) { return (descriptor & static_cast<uint32_t>(flag)) != 0; };
+		if (has(Flag::FurShells) || has(Flag::FurShellsDepth) || has(Flag::WorldMap))
+			return false;
+		const bool plain = !has(Flag::ProjectedUV) && !has(Flag::AnisoLighting);
+		switch (ShaderCache::GetLightingTechnique(descriptor)) {
+		case Technique::None:
+			if (has(Flag::TruePbr))
+				return !has(Flag::Skinned) && (plain || (has(Flag::Deferred) && !has(Flag::DetailMaps)));
+			return plain || (!has(Flag::DetailMaps) && has(Flag::DoAlphaTest) && !has(Flag::ProjectedUV));
+		case Technique::Envmap:
+			return plain;
+		case Technique::Facegen:
+		case Technique::FacegenRGBTint:
+			return !has(Flag::DoAlphaTest);
+		case Technique::Hair:
+			return has(Flag::DoAlphaTest);
+		case Technique::MTLand:
+		case Technique::MTLandLODBlend:
+			return has(Flag::Deferred);
+		case Technique::LODLand:
+		case Technique::LODLandNoise:
+			return true;
+		case Technique::TreeAnim:
+			return has(Flag::DoAlphaTest) && has(Flag::Deferred) && !has(Flag::Skinned) && !has(Flag::DetailMaps);
+		case Technique::LODObjects:
+		case Technique::LODObjectHD:
+			return has(Flag::DoAlphaTest) && !has(Flag::TruePbr);
+		default:
+			return false;
+		}
+	}
+
+	void ShaderCache::WarmSurfacePipelines()
+	{
+		auto* device = globals::d3d::device;
+		if (!device || backgroundCompilation || !IsEnabled() || !IsDiskCache() ||
+			(device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED))
+			return;
+
+		std::vector<winrt::com_ptr<ID3D11PixelShader>> surfaces;
+		{
+			std::lock_guard lock(pixelShadersMutex);
+			for (std::size_t i = 0; i < pixelShaders.size(); ++i) {
+				for (auto& [descriptor, ps] : pixelShaders[i]) {
+					if (ps && ps->shader && ShouldWarmSurface(static_cast<RE::BSShader::Type>(i), descriptor))
+						surfaces.emplace_back().copy_from(reinterpret_cast<ID3D11PixelShader*>(ps->shader));
+				}
+			}
+		}
+
+		// Keep the hints on an isolated context. Do not draw, submit a
+		// command list, or wait for the driver to finish compiling.
+		winrt::com_ptr<ID3D11DeviceContext> hint;
+		if (SUCCEEDED(device->CreateDeferredContext(0, hint.put())) && hint) {
+			for (const auto& shader : surfaces)
+				hint->PSSetShader(shader.get(), nullptr, 0);
+			logger::debug("[ShaderCache] Bound {} DXVK surface hints", surfaces.size());
+		}
+	}
+
 	RE::BSGraphics::PixelShader* ShaderCache::MakeAndAddPixelShader(const RE::BSShader& shader,
 		uint32_t descriptor)
 	{

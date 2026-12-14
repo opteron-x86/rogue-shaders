@@ -159,6 +159,12 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 
 				Feature::ForEachLoadedFeature("DataLoaded", [](Feature* feature) { feature->DataLoaded(); });
 
+				// Give menu, terrain and water pipelines a few presents to get
+				// ahead of the surface hints. Issuing them during cache load
+				// delayed the first menu frame on DXVK.
+				if (GetModuleHandleW(L"winevulkan.dll") && shaderCache->IsEnabled() && shaderCache->IsDiskCache() &&
+					!shaderCache->backgroundCompilation && !REL::Module::IsVR())
+					shaderCache->surfaceWarmupFrames.store(5u, std::memory_order_release);
 				NativeMenu::Register();
 			}
 

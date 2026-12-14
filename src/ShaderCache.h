@@ -722,6 +722,8 @@ namespace SIE
 		std::atomic<uint32_t> standalonePending{ 0 };  ///< EnqueueStandaloneShaderCompile calls whose callback has not returned.
 		std::atomic_bool waitingAtStartup{ false };
 		bool menuLoaded = false;
+		std::atomic_uint surfaceWarmupFrames{};
+		void WarmSurfacePipelines();
 
 		enum class LightingShaderTechniques
 		{
