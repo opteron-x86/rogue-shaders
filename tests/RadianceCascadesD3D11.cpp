@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <fstream>
 #include <initializer_list>
 #include <limits>
@@ -190,10 +191,16 @@ namespace
 				{ "COMPUTESHADER", "1" }, { "WINPC", "1" }, { "DX11", "1" }, { "ENABLE_LL", "1" }, { "ENABLE_ACESCG", "1" }
 			};
 			bool diffuse = false;
+			bool reference = false;
 			for (auto def : options) {
+				reference |= !std::strcmp(def, "RCGI_REFERENCE_RESOLVE");
 				macros.push_back({ def, "1" });
 				diffuse |= !std::strcmp(def, "RCGI_DIFFUSE_ONLY");
 			}
+			// Keep the generic, dynamic loop on the reference side.
+			const auto baseAngularRes = std::to_string(Parameters{}.baseAngular);
+			if (!reference && !std::wcscmp(name, L"ResolveGI"))
+				macros.push_back({ "RCGI_BASE_ANGULAR_RES", baseAngularRes.c_str() });
 			macros.push_back({});
 			const std::wstring path = std::wstring(L"RadianceCascadesGI/") + name + L".cs.hlsl";
 			Includes includes;

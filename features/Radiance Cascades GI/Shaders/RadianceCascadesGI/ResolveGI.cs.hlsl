@@ -203,7 +203,13 @@ RWTexture2D<uint> OutHistory : register(u4);
 #endif
 
 	// Integrate Cascade 0 angular probes into L1 SH Y, CoCg, Directional AO, and Glossy Specular.
+	// Only cascade zero reaches this pass. A constant bound lets the driver
+	// fold the octahedral directions without forcing a large unrolled shader.
+#ifdef RCGI_BASE_ANGULAR_RES
+	const uint angRes = RCGI_BASE_ANGULAR_RES;
+#else
 	const uint angRes = max(AngularRes, 2u);
+#endif
 	const float invAngRes = rcp(float(angRes));
 
 	const float specAlpha = roughness * roughness;

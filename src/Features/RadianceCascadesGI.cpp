@@ -1401,9 +1401,10 @@ void RadianceCascadesGI::CompileComputeShaders()
 	pendingShaders.Add(reduceCascadeCS, L"Data\\Shaders\\RadianceCascadesGI\\ReduceCascade.cs.hlsl");
 	pendingShaders.Add(mergeReducedCS, L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl", { { "RCGI_REDUCED_INPUT", "1" } });
 	pendingShaders.Add(mergeEmptyCS, L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl", { { "RCGI_REDUCED_INPUT", "1" }, { "RCGI_EMPTY_INTERVAL", "1" } });
-	pendingShaders.Add(resolveDiffuseCS, L"Data\\Shaders\\RadianceCascadesGI\\ResolveGI.cs.hlsl", { { "RCGI_DIFFUSE_ONLY", "1" } });
+	const auto baseAngularRes = std::to_string(kBaseAngularRes);
+	pendingShaders.Add(resolveDiffuseCS, L"Data\\Shaders\\RadianceCascadesGI\\ResolveGI.cs.hlsl", { { "RCGI_DIFFUSE_ONLY", "1" }, { "RCGI_BASE_ANGULAR_RES", baseAngularRes.c_str() } });
 	pendingShaders.Add(bilateralDiffuseCS, L"Data\\Shaders\\RadianceCascadesGI\\BilateralFilter.cs.hlsl", { { "RCGI_DIFFUSE_ONLY", "1" } });
-	pendingShaders.Add(resolveGICS, L"Data\\Shaders\\RadianceCascadesGI\\ResolveGI.cs.hlsl");
+	pendingShaders.Add(resolveGICS, L"Data\\Shaders\\RadianceCascadesGI\\ResolveGI.cs.hlsl", { { "RCGI_BASE_ANGULAR_RES", baseAngularRes.c_str() } });
 	pendingShaders.Add(bilateralFilterCS, L"Data\\Shaders\\RadianceCascadesGI\\BilateralFilter.cs.hlsl");
 }
 
