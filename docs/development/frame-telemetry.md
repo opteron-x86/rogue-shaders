@@ -1,0 +1,19 @@
+# Recording a frame trace
+
+Use a developer build compiled with `ENABLE_LOOPBACK_SERVER`. A running server is optional. On Linux the local build command is `python3 tools/build_rogue_local.py --no-deploy --enable-loopback-server`. The release DLL has no trace writer.
+
+1. Set `RS_FRAME_TRACE=1` in the environment inherited by Skyrim, then launch the game. Use a writable working directory. Each launch replaces `RS-frames.tsv` there. Remove the variable to stop recording on the next launch.
+2. Run `python tools/rs_trace.py path/to/RS-frames.tsv --watch`. Add `--passes` for individual timers. The terminal uses the latest five seconds within the last 10 MB and holds back 120 ms for GPU queries.
+3. Use `python tools/rs_trace.py path/to/RS-frames.tsv --export results` to export the complete frame and pass tables. Join on the frame number. The capture contains timestamps and player coordinates. Keep the raw file local unless you intend to share those details.
+
+The writer batches records for up to 80 ms, stops at about 512 MiB and never waits for D3D queries. Expect a partial tail when exiting. Disk writes and counters can affect timings. Repeat the same workload with `RS_FRAME_TRACE=frames` to record intervals and Present without adding command hooks or requesting pass timers. Ignore draw and dispatch fields in that mode. Adaptive LOD or an open overlay can still request the normal in-game profiler.
+
+## Reading results
+
+- Frame time measures the interval between consecutive end-of-frame calls. Present measures CPU time inside the final swap chain call. CPU pass time covers submission and any waits in that scope. GPU time is timestamp elapsed time. They overlap.
+- Draw and dispatch totals count immediate D3D11 context calls, including indirect calls with zero instances. They include UI, shadow and reflection work. The pass table covers named RS scopes only. An inline shader change may have no individual timer. Use matched on/off runs to measure it.
+- The F record carries the submitted frame ID, UTC microseconds, frame and Present milliseconds, command totals, query state, shader counters, position, yaw and static LOD diagnostics. The static history field records the first reason a pass could not skip empty draws. Candidates and skipped counts precede batching.
+- P records carry the originating frame ID, pass name, elapsed GPU and CPU milliseconds and command counts. R records carry the expected pass count, -1 for disjoint timestamps or -2 for timer overflow. The reader retains invalid frame intervals and excludes incomplete pass sets from costs. It sums duplicate pass names and counts inactive passes as zero across complete frames. The full trace has room for 256 timers per frame.
+- Keep load screens, warm-up, menu actions, screenshots and shader work separate from traversal. Repeat routes with the same camera direction, simulation time and weather before attributing a spike to one feature.
+
+The normal shader counters do not cover every direct call into FXC. In full trace mode, check the matching CommunityShaders.log for `[FrameTrace] FXC`. These entries report source compiles that took at least 10 ms in the standalone D3D helper. A cached shader can still incur a driver-side delay.

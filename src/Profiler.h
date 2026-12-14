@@ -145,6 +145,9 @@ public:
 
 	/** @brief Ends the current profiling frame and advances the ring buffer write cursor. */
 	void EndFrame();
+#ifdef ENABLE_LOOPBACK_SERVER
+	static void RecordPresent(float ms);
+#endif
 
 	/**
 	 * @brief Keeps GPU/CPU pass timing running for the next few frames; call it each frame a consumer reads the results.
@@ -229,7 +232,13 @@ private:
 			std::string name;
 			LARGE_INTEGER cpuBegin{};
 			float cpuMs = 0.0f;
+#ifdef ENABLE_LOOPBACK_SERVER
+			uint32_t draws{}, dispatches{};
+#endif
 		};
+#ifdef ENABLE_LOOPBACK_SERVER
+		uint64_t traceId{};
+#endif
 		std::vector<TimerPair> timers;
 		uint32_t activeCount = 0;
 		SkipMarks skipped;

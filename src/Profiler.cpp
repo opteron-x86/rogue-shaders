@@ -4,6 +4,15 @@
 #include <span>
 #include <unordered_map>
 
+#ifdef ENABLE_LOOPBACK_SERVER
+#	include "FrameTrace.h"
+
+void Profiler::RecordPresent(float ms)
+{
+	FrameTrace::presentMs += ms;
+}
+#endif
+
 float Profiler::RollingHistory::GetAverage() const
 {
 	if (count == 0)
@@ -38,6 +47,11 @@ void Profiler::Initialize(ID3D11Device* device, ID3D11DeviceContext* a_context)
 
 	context = a_context;
 
+	auto capacity = kMaxTimers;
+#ifdef ENABLE_LOOPBACK_SERVER
+	if (FrameTrace::Requested())
+		capacity *= 2;
+#endif
 	for (auto& frame : frames) {
 		D3D11_QUERY_DESC disjointDesc{};
 		disjointDesc.Query = D3D11_QUERY_TIMESTAMP_DISJOINT;
@@ -47,7 +61,7 @@ void Profiler::Initialize(ID3D11Device* device, ID3D11DeviceContext* a_context)
 			return;
 		}
 
-		frame.timers.resize(kMaxTimers);
+		frame.timers.resize(capacity);
 		for (auto& timer : frame.timers) {
 			D3D11_QUERY_DESC tsDesc{};
 			tsDesc.Query = D3D11_QUERY_TIMESTAMP;
@@ -66,6 +80,11 @@ void Profiler::Initialize(ID3D11Device* device, ID3D11DeviceContext* a_context)
 	pendingFrames = 0;
 	frameSkipped = false;
 	initialized = true;
+#ifdef ENABLE_LOOPBACK_SERVER
+	FrameTrace::Open(context);
+	if (FrameTrace::passes)
+		KeepActive();
+#endif
 }
 
 void Profiler::Release()
@@ -121,10 +140,14 @@ void Profiler::BeginPass(std::string_view name)
 
 	if (frameActive) {
 		auto& frame = frames[writeFrame];
-		if (frame.activeCount < kMaxTimers) {
+		if (frame.activeCount < frame.timers.size()) {
 			auto& timer = frame.timers[frame.activeCount];
 			timer.name.assign(name);
 			context->End(timer.begin.get());
+#ifdef ENABLE_LOOPBACK_SERVER
+			timer.draws = FrameTrace::draws;
+			timer.dispatches = FrameTrace::dispatches;
+#endif
 			QueryPerformanceCounter(&timer.cpuBegin);
 			passOpen = true;
 		} else {
@@ -143,13 +166,17 @@ void Profiler::EndPass()
 
 	if (frameActive) {
 		auto& frame = frames[writeFrame];
-		if (frame.activeCount < kMaxTimers && std::exchange(passOpen, false)) {
+		if (frame.activeCount < frame.timers.size() && std::exchange(passOpen, false)) {
 			auto& timer = frame.timers[frame.activeCount];
 
 			LARGE_INTEGER cpuEnd;
 			QueryPerformanceCounter(&cpuEnd);
 			timer.cpuMs = static_cast<float>(static_cast<double>(cpuEnd.QuadPart - timer.cpuBegin.QuadPart) * cpuTicksToMs);
 
+#ifdef ENABLE_LOOPBACK_SERVER
+			timer.draws = FrameTrace::draws - timer.draws;
+			timer.dispatches = FrameTrace::dispatches - timer.dispatches;
+#endif
 			context->End(timer.end.get());
 			frame.activeCount++;
 		}
@@ -192,6 +219,16 @@ void Profiler::EndFrame()
 
 	// Marks no frame took belong to a frame that recorded nothing.
 	pendingSkipped.count = 0;
+#ifdef ENABLE_LOOPBACK_SERVER
+	if (FrameTrace::output) {
+		const auto id = frameCounter.load(std::memory_order_relaxed);
+		if (frameActive)
+			frames[writeFrame].traceId = id;
+		FrameTrace::Frame(id, frameHistory.lastMs, frameSkipped ? -1 : (frameActive ? 1 : 0));
+		if (FrameTrace::passes)
+			KeepActive();
+	}
+#endif
 	frameCounter.fetch_add(1, std::memory_order_relaxed);
 
 	if (frameSkipped) {
@@ -252,8 +289,12 @@ void Profiler::CollectResults()
 			}
 		}
 
-		if (disjointData.Disjoint)
+		if (disjointData.Disjoint || !disjointData.Frequency) {
+#ifdef ENABLE_LOOPBACK_SERVER
+			FrameTrace::Resolved(frame.traceId, -1);
+#endif
 			continue;
+		}
 
 		double ticksToMs = 1000.0 / static_cast<double>(disjointData.Frequency);
 
@@ -267,6 +308,9 @@ void Profiler::CollectResults()
 				continue;
 
 			float ms = static_cast<float>(static_cast<double>(tsEnd - tsBegin) * ticksToMs);
+#ifdef ENABLE_LOOPBACK_SERVER
+			FrameTrace::Pass(frame.traceId, timer.name, ms, timer.cpuMs, timer.draws, timer.dispatches);
+#endif
 			auto& entry = activeTimers[timer.name];
 			entry.gpuMs += ms;
 			entry.cpuMs += timer.cpuMs;
@@ -280,6 +324,9 @@ void Profiler::CollectResults()
 			}
 		}
 
+#ifdef ENABLE_LOOPBACK_SERVER
+		FrameTrace::Resolved(frame.traceId, frame.overflowed ? -2 : static_cast<int>(frame.activeCount));
+#endif
 		// A name timed several times in one frame is one sample: its frame total.
 		for (const auto& [name, data] : activeTimers) {
 			auto& known = knownTimers[knownTimerIndex.at(name)];

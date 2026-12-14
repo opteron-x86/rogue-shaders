@@ -20,6 +20,7 @@ on:
             - "tools/package_rogue_native.py"
             - "tools/fetch_fsr_sdk.py"
             - "tools/build_rogue_local.py"
+            - "tools/rs_trace.py"
             - "cmake/VerifyNativePackage.cmake"
             - "docs/rogue-native.md"
             - "docs/native-*.md"
@@ -55,6 +56,7 @@ jobs:
               run: |
                   python -m unittest discover -s tests -p 'test_scene_settings_*.py'
                   python -m unittest discover -s tests -p 'test_rogue_native.py'
+                  python -m unittest discover -s tests -p 'test_rs_trace.py'
                   python -m unittest discover -s tests -p 'test_package_rogue_native.py'
                   python -m unittest discover -s tests -p 'test_texture_streaming_tiled.py'
                   python -m unittest discover -s tests -p 'test_exposure_history.py'

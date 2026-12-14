@@ -1,6 +1,7 @@
 #include "HDRDisplay.h"
 
 #include "PCH.h"
+#include "Profiler.h"
 
 #include "Buffer.h"
 #include "Effects11.h"
@@ -976,6 +977,9 @@ namespace
 			const HRESULT presentResult = func(swapChain, syncInterval, flags);
 			QueryPerformanceCounter(&presentEnd);
 			const float presentMs = static_cast<float>(static_cast<double>(presentEnd.QuadPart - presentStart.QuadPart) * 1000.0 / static_cast<double>(frequency.QuadPart));
+#ifdef ENABLE_LOOPBACK_SERVER
+			Profiler::RecordPresent(presentMs);
+#endif
 			auto& smoothPresentTimeMs = globals::state->smoothPresentTimeMs;
 			smoothPresentTimeMs = smoothPresentTimeMs * 0.95f + presentMs * 0.05f;
 			return presentResult;

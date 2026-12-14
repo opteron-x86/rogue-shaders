@@ -1,3 +1,6 @@
+#ifdef ENABLE_LOOPBACK_SERVER
+#	include "FrameTrace.h"
+#endif
 #include "GpuStaticObjectManager.h"
 
 #include <DirectXTex.h>
@@ -5693,6 +5696,35 @@ namespace streamlod::adapter
 
 		const std::uint32_t totalCandidateSlots = static_cast<std::uint32_t>(
 			drawBuckets_[0].size() + drawBuckets_[1].size() + drawBuckets_[2].size() + drawBuckets_[3].size());
+#ifdef ENABLE_LOOPBACK_SERVER
+		if (isDeferredColor && FrameTrace::output && FrameTrace::passes) {
+			FrameTrace::staticCandidates = totalCandidateSlots;
+			FrameTrace::staticSkipped = emptyDrawsSkipped;
+			// Report the first reason the current color pass could not use visibility history.
+			const auto reason = [&]() {
+				if (allowAsyncZeroSkip)
+					return "ready";
+				if (!input.enableZeroInstanceSkip)
+					return "disabled";
+				if (input.anyActiveCellFading)
+					return "fade";
+				if (!hasValidCamPos)
+					return "camera";
+				if (renderFrame_ < rapidMotionUntilFrame_)
+					return "rapid";
+				if (!bucketZeroCacheValid_)
+					return "unavailable";
+				if (!lastReadbackConfigHash_ || lastReadbackConfigHash_ != lastPrimaryCullConfigHash_)
+					return "config";
+				if (!ActiveCellsEqual(input.activeCells, lastReadbackActiveCells_))
+					return "grid";
+				if (!AreCameraPosesCoherent(camPos, input.frustum, lastReadbackCamPos_, lastReadbackFrustum_, kCoherentCameraPosDeltaSq, kCoherentCameraPlaneMinDot))
+					return "motion";
+				return "capacity";
+			};
+			FrameTrace::staticReuse = reason();
+		}
+#endif
 		if (totalCandidateSlots == 0u) {
 			if (input.passKind != StaticPassKind::Reflections ||
 				lastSubmittedDraws_.load(std::memory_order_relaxed) == 0u) {

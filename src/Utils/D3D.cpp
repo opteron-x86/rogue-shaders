@@ -5,6 +5,9 @@
 #include "Features/ReverseZ.h"
 #include "Features/TerrainBlending.h"
 #include "ShaderCache.h"
+#ifdef ENABLE_LOOPBACK_SERVER
+#	include "FrameTrace.h"
+#endif
 #include "State.h"
 #include "Utils/CompileDedupe.h"
 #include "Utils/Format.h"
@@ -370,7 +373,17 @@ namespace Util
 		}
 
 		logger::debug("Compiling {} with {}", str, DefinesToString(macros));
-		if (FAILED(D3DCompileFromFile(FilePath, macros.data(), &include, Program, ProgramType, flags, 0, shaderBlob.put(), shaderErrors.put()))) {
+#ifdef ENABLE_LOOPBACK_SERVER
+		const auto compileStart = std::chrono::steady_clock::now();
+#endif
+		const auto compileResult = D3DCompileFromFile(FilePath, macros.data(), &include, Program, ProgramType, flags, 0, shaderBlob.put(), shaderErrors.put());
+#ifdef ENABLE_LOOPBACK_SERVER
+		// Standalone source compiles can happen outside both the shader queue and the named render pass.
+		const auto compileMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compileStart).count();
+		if (compileMs >= 10.0 && FrameTrace::Requested())
+			logger::info("[FrameTrace] FXC {:.2f} ms | {} | {} | {} | cacheable={}", compileMs, str, Program, ProgramType, storeKey.has_value());
+#endif
+		if (FAILED(compileResult)) {
 			logger::warn("Shader compilation failed:\n\n{}", shaderErrors ? static_cast<char*>(shaderErrors->GetBufferPointer()) : "Unknown error");
 			recordFailure();
 			return nullptr;
