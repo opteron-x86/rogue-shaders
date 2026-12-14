@@ -1,4 +1,5 @@
 #include "GpuTerrainManager.h"
+#include "BoxFrustum.h"
 #include "ShaderPrograms.h"
 
 #include <algorithm>
@@ -3349,6 +3350,7 @@ void GpuTerrainManager::Render(ID3D11DeviceContext* ctx, const TerrainRenderInpu
 	std::uint32_t totalSectorsDrawn = 0u;
 	std::uint32_t totalSectorsCulled = 0u;
 
+	const BoxFrustum boundsFrustum(input.frustum);
 	auto drawRingPass = [&](bool waterPass) {
 		cb.terrainFlags = baseFlags | (waterPass ? TerrainShaderFlags::WaterPass : 0u);
 		for (std::uint32_t i = 0u; i < ringCount; ++i) {
@@ -3422,7 +3424,7 @@ void GpuTerrainManager::Render(ID3D11DeviceContext* ctx, const TerrainRenderInpu
 						{ minX - padXY, minY - padXY, minZ },
 						{ maxX + padXY, maxY + padXY, maxZ }
 					};
-					if (!input.frustum.IntersectsAabb(box)) {
+					if (!boundsFrustum.Intersects(box)) {
 						visible = false;
 					}
 				}

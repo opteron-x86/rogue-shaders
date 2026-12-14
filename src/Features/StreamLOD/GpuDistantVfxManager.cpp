@@ -1,4 +1,5 @@
 #include "GpuDistantVfxManager.h"
+#include "BoxFrustum.h"
 #include "SeasonalModels.h"
 #include "ShaderPrograms.h"
 
@@ -1002,6 +1003,7 @@ bool GpuDistantVfxManager::Render(ID3D11DeviceContext* ctx, const DistantVfxRend
 	const float blendFactor[4]{ 0.0f, 0.0f, 0.0f, 0.0f };
 	std::uint32_t draws = 0u;
 
+	const BoxFrustum boundsFrustum(input.frustum);
 	// Bucket 0: Alpha-blended (waterfalls, rapids, smoke, steam); Bucket 1: Additive (campfires, embers)
 	for (int pass = 0; pass < 2; ++pass) {
 		const bool wantAdditive = (pass == 1);
@@ -1017,7 +1019,7 @@ bool GpuDistantVfxManager::Render(ID3D11DeviceContext* ctx, const DistantVfxRend
 			const bool isAdd = (sub.materialFlags & DistantVfxMaterialFlags::Additive) != 0u;
 			if (isAdd != wantAdditive) continue;
 			if (sub.indexCount == 0u || sub.instanceCount == 0u || !sub.vertexBuf || !sub.indexBuf) continue;
-			if (input.enableFrustumCull && sub.worldBox.IsValid() && !input.frustum.IntersectsAabb(sub.worldBox)) continue;
+			if (input.enableFrustumCull && sub.worldBox.IsValid() && !boundsFrustum.Intersects(sub.worldBox)) continue;
 
 			const bool wantDS = (sub.materialFlags & DistantVfxMaterialFlags::DoubleSided) != 0u || isAdd;
 			if (wantDS != boundDoubleSided) {

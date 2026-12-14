@@ -2,6 +2,7 @@
 #	include "FrameTrace.h"
 #endif
 #include "GpuStaticObjectManager.h"
+#include "BoxFrustum.h"
 #include "SeasonalModels.h"
 #include "ShaderPrograms.h"
 
@@ -5247,6 +5248,7 @@ namespace streamlod::adapter
 				kCoherentCameraPosDeltaSq,
 				kCoherentCameraPlaneMinDot);
 
+		const BoxFrustum boundsFrustum(input.frustum);
 		// 1. CPU per-variant & per-cluster Frustum + Active-Cell + Distance + MinPixelSize + 3-Tier culling,
 		//    optional occluder-only DepthPrepass filtering, camera-coherent async zero-instance bucket
 		//    skipping, and 4-bucket state sorting.
@@ -5318,7 +5320,7 @@ namespace streamlod::adapter
 			const bool boxValid = useInRangeBox || v.worldBoxValid;
 
 			// Quick variant-wide 6-plane Frustum-AABB early-out.
-			if (input.enableFrustumCull && boxValid && !input.frustum.IntersectsAabb(box)) {
+			if (input.enableFrustumCull && boxValid && !boundsFrustum.Intersects(box)) {
 				continue;
 			}
 
@@ -5397,7 +5399,7 @@ namespace streamlod::adapter
 						}
 					}
 
-					if (input.enableFrustumCull && !input.frustum.IntersectsAabb(vc.box)) {
+					if (input.enableFrustumCull && !boundsFrustum.Intersects(vc.box)) {
 						continue;
 					}
 

@@ -1,4 +1,5 @@
 #include "GpuTree3DManager.h"
+#include "BoxFrustum.h"
 #include "ShaderPrograms.h"
 
 #include <algorithm>
@@ -1610,6 +1611,7 @@ namespace streamlod::adapter
 		const bool doDistCull = (input.max3DDistance > 0.0f);
 		const float maxDistSq = doDistCull ? (input.max3DDistance * input.max3DDistance) : 0.0f;
 		if (input.enableFrustumCull || doDistCull) {
+			const BoxFrustum boundsFrustum(input.frustum);
 			const std::size_t boundCount = std::min<std::size_t>(bucketCapacity_, bucketBounds_.size());
 			for (std::size_t b = 0u; b < boundCount; ++b) {
 				const BucketWorldBounds& bb = bucketBounds_[b];
@@ -1620,7 +1622,7 @@ namespace streamlod::adapter
 					bucketVisibleScratch_[b] = 0u;
 					continue;
 				}
-				if (input.enableFrustumCull && !input.frustum.IntersectsAabb(bb.worldAabb)) {
+				if (input.enableFrustumCull && !boundsFrustum.Intersects(bb.worldAabb)) {
 					bucketVisibleScratch_[b] = 0u;
 					continue;
 				}

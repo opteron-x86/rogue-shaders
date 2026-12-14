@@ -1,4 +1,5 @@
 #include "GpuDistantGrassManager.h"
+#include "BoxFrustum.h"
 #include "ShaderPrograms.h"
 
 #include <DirectXTex.h>
@@ -1996,6 +1997,7 @@ bool GpuDistantGrassManager::GenerateAndRender(
 		RequestCachedCellsAround(input.cameraPos, maxDist);
 
 		if (cachedCellsResidentCount_ > 0u && cachedBladesBuf_ && activeCachedSlotsBuf_) {
+			const BoxFrustum boundsFrustum(input.frustum);
 			activeCachedSlots.reserve(cachedCellsResidentCount_);
 			const float maxCellDist = maxDist + kCellSize * 0.75f;
 			const float maxCellDistSq = maxCellDist * maxCellDist;
@@ -2028,7 +2030,7 @@ bool GpuDistantGrassManager::GenerateAndRender(
 					Aabb cellBox{};
 					cellBox.min = { minX, minY, std::min(input.minHeight, input.cameraPos.z - 8192.0f) };
 					cellBox.max = { minX + kCellSize, minY + kCellSize, std::max(input.maxHeight, input.cameraPos.z + 8192.0f) };
-					if (!input.frustum.IntersectsAabb(cellBox)) {
+					if (!boundsFrustum.Intersects(cellBox)) {
 						continue;
 					}
 				}
