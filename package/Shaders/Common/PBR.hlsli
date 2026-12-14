@@ -122,29 +122,31 @@ namespace PBR
 	/// Reads per-material thin-film data from PerMaterial::IBLParams (c8) when enabled globally and flagged on the material.
 	float3 GetThinFilmParameters()
 	{
+		float3 film = float3(0.0f, 1.5f, 0.0f);
 #if defined(TRUE_PBR) && defined(LIGHTING) && !defined(LANDSCAPE) && !defined(LODLANDSCAPE) && !defined(LOD)
 		[branch] if (SharedData::truePBRSettings.EnableThinFilmIridescence != 0 && (PBRFlags & ThinFilmFlag) != 0)
 		{
 			float weight = saturate(IBLParams.x * max(SharedData::truePBRSettings.ThinFilmStrength, 0.0f));
 			if (weight > 0.0f && IBLParams.z > 0.0f) {
-				return float3(weight, max(IBLParams.y, 1.0f), IBLParams.z);
+				film = float3(weight, max(IBLParams.y, 1.0f), IBLParams.z);
 			}
 		}
 #endif
-		return float3(0.0f, 1.5f, 0.0f);
+		return film;
 	}
 
 	/// @brief Gated multi-scattering GGX energy compensation factor for direct lighting.
 	float3 GetDirectMultiScatterCompensation(float3 F0, float roughness, float NdotV)
 	{
+		float3 compensation = 1.0f.xxx;
 		[branch] if (SharedData::truePBRSettings.EnableMultiScatterGGX != 0)
 		{
 			float strength = saturate(SharedData::truePBRSettings.MultiScatterStrength);
 			if (strength > 0.0f) {
-				return lerp(1.0f.xxx, BRDF::MultiScatterGGXCompensation(F0, roughness, NdotV), strength);
+				compensation = lerp(1.0f.xxx, BRDF::MultiScatterGGXCompensation(F0, roughness, NdotV), strength);
 			}
 		}
-		return 1.0f.xxx;
+		return compensation;
 	}
 
 	/// @brief Indirect/IBL specular directional albedo with optional thin-film iridescence and split-sum multi-scatter compensation.
