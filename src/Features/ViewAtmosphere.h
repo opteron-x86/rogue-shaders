@@ -2,6 +2,7 @@
 
 #include "Buffer.h"
 #include "Feature.h"
+#include "Utils/AsyncShaderSet.h"
 #include "Utils/TexturePreview.h"
 
 class ViewAtmosphere : public Feature
@@ -66,6 +67,7 @@ public:
 	void Unbind();
 	/** @brief Invalidates shared medium shaders and history. */
 	void ClearShaderCache() override;
+	void PostSetupResources() override;
 	bool IsPrepared() const { return prepared; }
 	bool IsReady() const { return ready; }
 	ID3D11ShaderResourceView* Luminance() const { return integratedLum ? integratedLum->srv.get() : nullptr; }
@@ -109,7 +111,11 @@ private:
 	std::unique_ptr<Texture2D> reflectionSkySH;
 	winrt::com_ptr<ID3D11ComputeShader> reflectionCS, reflectionSkyCS;
 	winrt::com_ptr<ID3D11SamplerState> reflectionSampler;
-	bool reflectionShadersRequested = false;
+	Util::AsyncShaderSet pendingShaders;
+	void RequestMediumShaders();
+	void RequestVolumeShaders();
+	uint32_t publishFrame = UINT32_MAX;
+	bool volumeShadersRequested = false;
 	uint32_t mediumCompositeFrame = UINT32_MAX;
 	bool mediumShaderRequested = false;
 	bool prepared = false;

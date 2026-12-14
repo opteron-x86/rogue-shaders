@@ -86,7 +86,7 @@ void ExponentialHeightFog::SaveSettings(json& o_json)
 	o_json = settings;
 }
 
-ExponentialHeightFog::Settings ExponentialHeightFog::GetCommonBufferData() const
+ExponentialHeightFog::Settings ExponentialHeightFog::GetCommonBufferData(bool inWorld) const
 {
 	Settings data = settings;
 	auto& linearLighting = globals::features::linearLighting;
@@ -98,6 +98,11 @@ ExponentialHeightFog::Settings ExponentialHeightFog::GetCommonBufferData() const
 
 	if (IsSuppressed())
 		data.enabled = 0;
+
+	// Keep the requested settings for injection. Scene shading should
+	// only exclude the part of the ray covered by an actual volume.
+	if (inWorld && !integratedLightScattering && !globals::features::viewAtmosphere.IsPrepared())
+		data.volumetricFogEnabled = 0;
 
 	return data;
 }
@@ -242,48 +247,27 @@ void ExponentialHeightFog::SetupResources()
 	volumetricFogCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<VolumetricFogCB>(), "ExponentialHeightFog::VolumetricFogCB");
 }
 
+void ExponentialHeightFog::PostSetupResources()
+{
+	if (!settings.enabled || !settings.volumetricFogEnabled || settings.volumetricFogExtinctionScale <= 0.0f)
+		return;
+	const auto& quality = globals::features::viewAtmosphere.settings;
+	const auto& sky = globals::features::physicalSky;
+	if (quality.enabled && sky.IsActive())
+		return;
+
+	const bool nearReduce = quality.nearPixelSize >= 8u;
+	PrepareVolumeShaders(nearShaders, false, nearReduce);
+	if (quality.localRange > quality.nearRange + 1.0f)
+		PrepareVolumeShaders(farShaders, true, nearReduce || quality.middlePixelSize >= 8u);
+}
+
 void ExponentialHeightFog::ClearShaderCache()
 {
-	if (materialSetupCS) {
-		materialSetupCS->Release();
-		materialSetupCS = nullptr;
-	}
-	if (farMaterialSetupCS) {
-		farMaterialSetupCS->Release();
-		farMaterialSetupCS = nullptr;
-	}
-	if (conservativeDepthCS) {
-		conservativeDepthCS->Release();
-		conservativeDepthCS = nullptr;
-	}
-	if (farConservativeDepthCS) {
-		farConservativeDepthCS->Release();
-		farConservativeDepthCS = nullptr;
-	}
-	if (conservativeDepthGroupCS) {
-		conservativeDepthGroupCS->Release();
-		conservativeDepthGroupCS = nullptr;
-	}
-	if (farConservativeDepthGroupCS) {
-		farConservativeDepthGroupCS->Release();
-		farConservativeDepthGroupCS = nullptr;
-	}
-	if (lightScatteringCS) {
-		lightScatteringCS->Release();
-		lightScatteringCS = nullptr;
-	}
-	if (farLightScatteringCS) {
-		farLightScatteringCS->Release();
-		farLightScatteringCS = nullptr;
-	}
-	if (integrationCS) {
-		integrationCS->Release();
-		integrationCS = nullptr;
-	}
-	if (farIntegrationCS) {
-		farIntegrationCS->Release();
-		farIntegrationCS = nullptr;
-	}
+	pendingShaders.Cancel();
+	nearShaders = {};
+	farShaders = {};
+	lastPrepassFrame = UINT32_MAX;
 }
 
 void ExponentialHeightFog::EnsureVolumetricResources()
@@ -471,99 +455,36 @@ void ExponentialHeightFog::BindIntegratedLightScattering()
 	globals::d3d::context->PSSetShaderResources(22, 1, &farSrv);
 }
 
-ID3D11ComputeShader* ExponentialHeightFog::GetMaterialSetupCS()
+bool ExponentialHeightFog::PrepareVolumeShaders(VolumeShaders& grid, bool farGrid, bool groupReduce)
 {
-	if (!materialSetupCS)
-		materialSetupCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogMaterialCS.hlsl", {}, "cs_5_0"));
-	return materialSetupCS;
-}
-
-ID3D11ComputeShader* ExponentialHeightFog::GetConservativeDepthCS(bool a_groupReduce)
-{
-	if (a_groupReduce) {
-		if (!conservativeDepthGroupCS)
-			conservativeDepthGroupCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogConservativeDepthCS.hlsl", { { "GROUP_REDUCE", "" } }, "cs_5_0"));
-		return conservativeDepthGroupCS;
+	if (!grid.requested || !grid.depthRequested[groupReduce]) {
+		Util::AsyncShaderSet::Defines defines;
+		if (farGrid)
+			defines.emplace_back("VOLUMETRIC_FOG_FAR_GRID", "");
+		if (!grid.depthRequested[groupReduce]) {
+			auto depthDefines = defines;
+			if (groupReduce)
+				depthDefines.emplace_back("GROUP_REDUCE", "");
+			pendingShaders.Add(grid.depth[groupReduce], L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogConservativeDepthCS.hlsl", std::move(depthDefines));
+			grid.depthRequested[groupReduce] = true;
+		}
+		if (!grid.requested) {
+			pendingShaders.Add(grid.material, L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogMaterialCS.hlsl", defines);
+			pendingShaders.Add(grid.integration, L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogIntegrationCS.hlsl", defines);
+			if (globals::features::lightLimitFix.loaded)
+				defines.emplace_back("LIGHT_LIMIT_FIX", "");
+			if (globals::features::terrainShadows.loaded)
+				defines.emplace_back("TERRAIN_SHADOWS", "");
+			if (globals::features::cloudShadows.loaded)
+				defines.emplace_back("CLOUD_SHADOWS", "");
+			if (globals::features::physicalSky.loaded)
+				defines.emplace_back("PHYSICAL_SKY", "");
+			pendingShaders.Add(grid.scattering, L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogLightScatteringCS.hlsl", std::move(defines));
+			grid.requested = true;
+		}
 	}
-	if (!conservativeDepthCS)
-		conservativeDepthCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogConservativeDepthCS.hlsl", {}, "cs_5_0"));
-	return conservativeDepthCS;
-}
 
-ID3D11ComputeShader* ExponentialHeightFog::GetLightScatteringCS()
-{
-	if (!lightScatteringCS) {
-		std::vector<std::pair<const char*, const char*>> defines;
-		if (globals::features::lightLimitFix.loaded) {
-			defines.emplace_back("LIGHT_LIMIT_FIX", "");
-		}
-		if (globals::features::terrainShadows.loaded) {
-			defines.emplace_back("TERRAIN_SHADOWS", "");
-		}
-		if (globals::features::cloudShadows.loaded) {
-			defines.emplace_back("CLOUD_SHADOWS", "");
-		}
-		if (globals::features::physicalSky.loaded) {
-			defines.emplace_back("PHYSICAL_SKY", "");
-		}
-		lightScatteringCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogLightScatteringCS.hlsl", defines, "cs_5_0"));
-	}
-	return lightScatteringCS;
-}
-
-ID3D11ComputeShader* ExponentialHeightFog::GetFarLightScatteringCS()
-{
-	if (!farLightScatteringCS) {
-		std::vector<std::pair<const char*, const char*>> defines;
-		defines.emplace_back("VOLUMETRIC_FOG_FAR_GRID", "");
-		if (globals::features::lightLimitFix.loaded) {
-			defines.emplace_back("LIGHT_LIMIT_FIX", "");
-		}
-		if (globals::features::terrainShadows.loaded) {
-			defines.emplace_back("TERRAIN_SHADOWS", "");
-		}
-		if (globals::features::cloudShadows.loaded) {
-			defines.emplace_back("CLOUD_SHADOWS", "");
-		}
-		if (globals::features::physicalSky.loaded) {
-			defines.emplace_back("PHYSICAL_SKY", "");
-		}
-		farLightScatteringCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogLightScatteringCS.hlsl", defines, "cs_5_0"));
-	}
-	return farLightScatteringCS;
-}
-
-ID3D11ComputeShader* ExponentialHeightFog::GetFarMaterialSetupCS()
-{
-	if (!farMaterialSetupCS)
-		farMaterialSetupCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogMaterialCS.hlsl", { { "VOLUMETRIC_FOG_FAR_GRID", "" } }, "cs_5_0"));
-	return farMaterialSetupCS;
-}
-
-ID3D11ComputeShader* ExponentialHeightFog::GetFarConservativeDepthCS(bool a_groupReduce)
-{
-	if (a_groupReduce) {
-		if (!farConservativeDepthGroupCS)
-			farConservativeDepthGroupCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogConservativeDepthCS.hlsl", { { "VOLUMETRIC_FOG_FAR_GRID", "" }, { "GROUP_REDUCE", "" } }, "cs_5_0"));
-		return farConservativeDepthGroupCS;
-	}
-	if (!farConservativeDepthCS)
-		farConservativeDepthCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogConservativeDepthCS.hlsl", { { "VOLUMETRIC_FOG_FAR_GRID", "" } }, "cs_5_0"));
-	return farConservativeDepthCS;
-}
-
-ID3D11ComputeShader* ExponentialHeightFog::GetIntegrationCS()
-{
-	if (!integrationCS)
-		integrationCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogIntegrationCS.hlsl", {}, "cs_5_0"));
-	return integrationCS;
-}
-
-ID3D11ComputeShader* ExponentialHeightFog::GetFarIntegrationCS()
-{
-	if (!farIntegrationCS)
-		farIntegrationCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogIntegrationCS.hlsl", { { "VOLUMETRIC_FOG_FAR_GRID", "" } }, "cs_5_0"));
-	return farIntegrationCS;
+	return grid.material && grid.depth[groupReduce] && grid.scattering && grid.integration;
 }
 
 void ExponentialHeightFog::Prepass()
@@ -582,17 +503,38 @@ void ExponentialHeightFog::Prepass()
 	if (IsSuppressed())
 		return;
 
-	EnsureVolumetricResources();
-
 	if (settings.fogDensity <= 0.0f && settings.fogDensity2 <= 0.0f) {
-		hasLightScatteringHistory = false;
-		hasConservativeDepthHistory = false;
-		hasLightScatteringFarHistory = false;
-		hasConservativeDepthFarHistory = false;
-		lastPrepassFrame = UINT32_MAX;
-		BindIntegratedLightScattering();
+		ReleaseVolumetricResources();
 		return;
 	}
+
+	// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+	// Depth ranges. The near volume spans [nearPlane, nearEndDepth] at full resolution;
+	// the far volume continues [nearEndDepth, totalFarPlane] at quarter lattice.
+	// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+	const auto cameraData = Util::GetCameraData();
+	const double nearPlane = std::max(static_cast<double>(cameraData.y), static_cast<double>(std::max(settings.volumetricFogStartDistance, 0.0f)));
+	const double totalFarPlane = std::max(nearPlane + 1.0, static_cast<double>(std::max(quality.localRange, settings.volumetricFogStartDistance + 1.0f)));
+	const double nearEndDepth = std::min(
+		std::max(static_cast<double>(std::max(quality.nearRange, 0.0f)), nearPlane + 1.0),
+		totalFarPlane);
+	const bool farGridEnabled = nearEndDepth + 1.0 < totalFarPlane;
+
+	// From 8-pixel cells up, one thread group per cell reduces the cell's depth footprint in parallel.
+	const bool nearGroupReduce = std::clamp(quality.nearPixelSize, 4u, 64u) >= 8;
+	const bool farGroupReduce = nearGroupReduce || std::clamp(quality.middlePixelSize, 4u, 64u) >= 8;
+
+	// Request both grids on the same frame. Leave analytic height fog
+	// active until the participating grids can all be dispatched.
+	pendingShaders.Publish();
+	const bool nearReady = PrepareVolumeShaders(nearShaders, false, nearGroupReduce);
+	const bool farReady = !farGridEnabled || PrepareVolumeShaders(farShaders, true, farGroupReduce);
+	if (!nearReady || !farReady) {
+		ReleaseVolumetricResources();
+		return;
+	}
+
+	EnsureVolumetricResources();
 
 	ID3D11ShaderResourceView* directionalShadowLightData = globals::deferred && globals::deferred->directionalShadowLights ? globals::deferred->directionalShadowLights->srv.get() : nullptr;
 	auto* directionalShadowMap = globals::deferred ? globals::deferred->GetDirectionalShadowMap() : nullptr;
@@ -627,18 +569,6 @@ void ExponentialHeightFog::Prepass()
 		hasLightScatteringFarHistory &&
 		lastPrepassFrame != UINT32_MAX &&
 		globals::state->frameCount == lastPrepassFrame + 1u;
-
-	// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-	// Depth ranges. The near volume spans [nearPlane, nearEndDepth] at full resolution;
-	// the far volume continues [nearEndDepth, totalFarPlane] at quarter lattice.
-	// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-	const auto cameraData = Util::GetCameraData();
-	const double nearPlane = std::max(static_cast<double>(cameraData.y), static_cast<double>(std::max(settings.volumetricFogStartDistance, 0.0f)));
-	const double totalFarPlane = std::max(nearPlane + 1.0, static_cast<double>(std::max(quality.localRange, settings.volumetricFogStartDistance + 1.0f)));
-	const double nearEndDepth = std::min(
-		std::max(static_cast<double>(std::max(quality.nearRange, 0.0f)), nearPlane + 1.0),
-		totalFarPlane);
-	const bool farGridEnabled = nearEndDepth + 1.0 < totalFarPlane;
 
 	auto computeGridZParams = [](double a_nearPlane, double a_farPlane, uint32_t a_gridZ, float a_distributionScale) {
 		constexpr double kNearOffset = 0.095 * 100.0;
@@ -848,10 +778,6 @@ void ExponentialHeightFog::Prepass()
 		}
 	};
 
-	// From 8-pixel cells up, one thread group per cell reduces the cell's depth footprint in parallel.
-	const bool nearGroupReduce = std::clamp(quality.nearPixelSize, 4u, 64u) >= 8;
-	const bool farGroupReduce = nearGroupReduce || std::clamp(quality.middlePixelSize, 4u, 64u) >= 8;
-
 	runVolumetricPass({ currentGridSize,
 		vBufferA.get(),
 		conservativeDepth.get(),
@@ -859,11 +785,11 @@ void ExponentialHeightFog::Prepass()
 		lightScattering.get(),
 		temporalHistoryValid ? lightScatteringHistory.get() : nullptr,
 		integratedLightScattering.get(),
-		GetMaterialSetupCS(),
-		GetConservativeDepthCS(nearGroupReduce),
+		nearShaders.material.get(),
+		nearShaders.depth[nearGroupReduce].get(),
 		nearGroupReduce,
-		GetLightScatteringCS(),
-		GetIntegrationCS(),
+		nearShaders.scattering.get(),
+		nearShaders.integration.get(),
 		temporalHistoryValid && hasConservativeDepthHistory,
 		"ExponentialHeightFog::NearVolume" });
 
@@ -875,11 +801,11 @@ void ExponentialHeightFog::Prepass()
 			lightScatteringFar.get(),
 			temporalHistoryValidFar ? lightScatteringFarHistory.get() : nullptr,
 			integratedLightScatteringFar.get(),
-			GetFarMaterialSetupCS(),
-			GetFarConservativeDepthCS(farGroupReduce),
+			farShaders.material.get(),
+			farShaders.depth[farGroupReduce].get(),
 			farGroupReduce,
-			GetFarLightScatteringCS(),
-			GetFarIntegrationCS(),
+			farShaders.scattering.get(),
+			farShaders.integration.get(),
 			temporalHistoryValidFar && hasConservativeDepthFarHistory,
 			"ExponentialHeightFog::FarVolume" });
 	} else {

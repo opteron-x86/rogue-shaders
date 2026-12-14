@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Buffer.h"
+#include "Utils/AsyncShaderSet.h"
 
 struct ExponentialHeightFog : Feature
 {
@@ -29,6 +30,7 @@ public:
 	virtual void DrawSettings() override;
 	/** @brief Creates samplers and the volumetric fog constant buffer. */
 	virtual void SetupResources() override;
+	virtual void PostSetupResources() override;
 	/** @brief Releases all cached volumetric fog compute shaders so they can be recompiled. */
 	virtual void ClearShaderCache() override;
 	/**
@@ -82,7 +84,7 @@ public:
 	STATIC_ASSERT_ALIGNAS_16(Settings);
 	static_assert(sizeof(Settings) == 208);
 
-	Settings GetCommonBufferData() const;
+	Settings GetCommonBufferData(bool inWorld) const;
 	/** @brief Reports whether height fog contributes in the current scene. */
 	bool IsActive() const { return loaded && settings.enabled && !IsSuppressed(); }
 
@@ -109,14 +111,17 @@ private:
 	void EnsureVolumetricResources();
 	void ReleaseVolumetricResources();
 	void BindIntegratedLightScattering();
-	ID3D11ComputeShader* GetMaterialSetupCS();
-	ID3D11ComputeShader* GetFarMaterialSetupCS();
-	ID3D11ComputeShader* GetConservativeDepthCS(bool a_groupReduce);
-	ID3D11ComputeShader* GetFarConservativeDepthCS(bool a_groupReduce);
-	ID3D11ComputeShader* GetLightScatteringCS();
-	ID3D11ComputeShader* GetFarLightScatteringCS();
-	ID3D11ComputeShader* GetIntegrationCS();
-	ID3D11ComputeShader* GetFarIntegrationCS();
+
+	struct VolumeShaders
+	{
+		winrt::com_ptr<ID3D11ComputeShader> material, scattering, integration;
+		winrt::com_ptr<ID3D11ComputeShader> depth[2];
+		bool requested = false;
+		bool depthRequested[2]{};
+	};
+	VolumeShaders nearShaders, farShaders;
+	Util::AsyncShaderSet pendingShaders;
+	bool PrepareVolumeShaders(VolumeShaders& grid, bool farGrid, bool groupReduce);
 
 	std::unique_ptr<Texture3D> vBufferA;
 	std::unique_ptr<Texture3D> vBufferAFar;
@@ -133,16 +138,6 @@ private:
 	std::unique_ptr<ConstantBuffer> volumetricFogCB;
 	winrt::com_ptr<ID3D11SamplerState> linearSampler;
 	winrt::com_ptr<ID3D11SamplerState> shadowSampler;
-	ID3D11ComputeShader* materialSetupCS = nullptr;
-	ID3D11ComputeShader* farMaterialSetupCS = nullptr;
-	ID3D11ComputeShader* conservativeDepthCS = nullptr;
-	ID3D11ComputeShader* farConservativeDepthCS = nullptr;
-	ID3D11ComputeShader* conservativeDepthGroupCS = nullptr;
-	ID3D11ComputeShader* farConservativeDepthGroupCS = nullptr;
-	ID3D11ComputeShader* lightScatteringCS = nullptr;
-	ID3D11ComputeShader* farLightScatteringCS = nullptr;
-	ID3D11ComputeShader* integrationCS = nullptr;
-	ID3D11ComputeShader* farIntegrationCS = nullptr;
 	DirectX::XMUINT4 currentGridSize = {};
 	DirectX::XMUINT4 currentFarGridSize = {};
 	bool hasLightScatteringHistory = false;

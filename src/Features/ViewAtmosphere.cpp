@@ -153,21 +153,8 @@ bool ViewAtmosphere::Prepare()
 		return false;
 	}
 	if (!injectCS || !integrateCS) {
-		std::vector<std::pair<const char*, const char*>> defines{ { "PHYSICAL_SKY", "" } };
-		if (globals::features::exponentialHeightFog.loaded)
-			defines.emplace_back("EXP_HEIGHT_FOG", "");
-		if (globals::features::lightLimitFix.loaded)
-			defines.emplace_back("LIGHT_LIMIT_FIX", "");
-		if (globals::features::terrainShadows.loaded)
-			defines.emplace_back("TERRAIN_SHADOWS", "");
-		if (globals::features::cloudShadows.loaded)
-			defines.emplace_back("CLOUD_SHADOWS", "");
-		if (!injectCS)
-			injectCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ViewAtmosphere\\LightScattering.cs.hlsl", defines, "cs_5_0")));
-		if (!integrateCS)
-			integrateCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ViewAtmosphere\\Integrate.cs.hlsl", { { "PHYSICAL_SKY", "" } }, "cs_5_0")));
-		if (!injectCS || !integrateCS)
-			return false;
+		lastFrame = UINT32_MAX;
+		return false;
 	}
 	if (!parameters) {
 		parameters = std::make_unique<StructuredBuffer>(StructuredBufferDesc<Parameters>(uint64_t(1), false, true), 1u, "ViewAtmosphere::Parameters");
@@ -392,19 +379,6 @@ void ViewAtmosphere::RenderReflection()
 	if (!loaded || !settings.enabled || !ready || !sky.loaded || !sky.cbData.enabled || globals::state->isMapMenuOpen ||
 		!sky.texTrLut || !sky.texMsLut || !sky.texSvLut || !sky.texApLut || !sky.texSkyTail || !sky.csSkyTailGen || !CompositeEnabled())
 		return;
-	if (!reflectionShadersRequested) {
-		reflectionShadersRequested = true;
-		std::vector<std::pair<const char*, const char*>> defines{ { "PHYSICAL_SKY", "" } };
-		if (fog.loaded)
-			defines.emplace_back("EXP_HEIGHT_FOG", "");
-		if (globals::features::terrainShadows.loaded)
-			defines.emplace_back("TERRAIN_SHADOWS", "");
-		if (globals::features::cloudShadows.loaded)
-			defines.emplace_back("CLOUD_SHADOWS", "");
-		reflectionCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ViewAtmosphere\\Reflection.cs.hlsl", defines, "cs_5_0")));
-		defines.emplace_back("REFLECTION_SKY_SH", "");
-		reflectionSkyCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ViewAtmosphere\\Reflection.cs.hlsl", defines, "cs_5_0")));
-	}
 	if (!reflectionCS || !reflectionSkyCS)
 		return;
 	auto* context = globals::d3d::context;
@@ -553,16 +527,72 @@ void ViewAtmosphere::Unbind()
 void ViewAtmosphere::ClearShaderCache()
 {
 	preview.ClearShaderCache();
+	pendingShaders.Cancel();
+	publishFrame = UINT32_MAX;
+	volumeShadersRequested = false;
 	mediumCompositeCS = nullptr;
 	mediumShaderRequested = false;
 	reflectionCS = nullptr;
 	reflectionSkyCS = nullptr;
-	reflectionShadersRequested = false;
 	injectCS = nullptr;
 	integrateCS = nullptr;
 	prepared = ready = false;
 	lastFrame = UINT32_MAX;
 	reflectionFrame = UINT32_MAX;
+}
+
+void ViewAtmosphere::PostSetupResources()
+{
+	const auto& sky = globals::features::physicalSky;
+	const auto& fog = globals::features::exponentialHeightFog;
+	if (sky.IsActive() || (fog.loaded && fog.settings.enabled))
+		RequestMediumShaders();
+	if (sky.IsActive() && settings.enabled)
+		RequestVolumeShaders();
+}
+
+void ViewAtmosphere::RequestMediumShaders()
+{
+	if (mediumShaderRequested)
+		return;
+	mediumShaderRequested = true;
+	Util::AsyncShaderSet::Defines defines;
+	if (globals::features::physicalSky.loaded)
+		defines.emplace_back("PHYSICAL_SKY", "");
+	if (globals::features::exponentialHeightFog.loaded)
+		defines.emplace_back("EXP_HEIGHT_FOG", "");
+	if (globals::features::ibl.loaded)
+		defines.emplace_back("IBL", "");
+	if (globals::features::dynamicCubemaps.loaded)
+		defines.emplace_back("DYNAMIC_CUBEMAPS", "");
+	// Far water past the far plane must not be composited as sky.
+	if (globals::features::horizonFix.loaded)
+		defines.emplace_back("HORIZON_FIX", "");
+	pendingShaders.Add(mediumCompositeCS, L"Data\\Shaders\\ViewAtmosphere\\Composite.cs.hlsl", std::move(defines));
+}
+
+void ViewAtmosphere::RequestVolumeShaders()
+{
+	if (volumeShadersRequested)
+		return;
+	volumeShadersRequested = true;
+	Util::AsyncShaderSet::Defines defines{ { "PHYSICAL_SKY", "" } };
+	pendingShaders.Add(integrateCS, L"Data\\Shaders\\ViewAtmosphere\\Integrate.cs.hlsl", defines);
+	if (globals::features::exponentialHeightFog.loaded)
+		defines.emplace_back("EXP_HEIGHT_FOG", "");
+	auto reflection = defines;
+	if (globals::features::lightLimitFix.loaded)
+		defines.emplace_back("LIGHT_LIMIT_FIX", "");
+	for (auto* variant : { &defines, &reflection }) {
+		if (globals::features::terrainShadows.loaded)
+			variant->emplace_back("TERRAIN_SHADOWS", "");
+		if (globals::features::cloudShadows.loaded)
+			variant->emplace_back("CLOUD_SHADOWS", "");
+	}
+	pendingShaders.Add(injectCS, L"Data\\Shaders\\ViewAtmosphere\\LightScattering.cs.hlsl", std::move(defines));
+	pendingShaders.Add(reflectionCS, L"Data\\Shaders\\ViewAtmosphere\\Reflection.cs.hlsl", reflection);
+	reflection.emplace_back("REFLECTION_SKY_SH", "");
+	pendingShaders.Add(reflectionSkyCS, L"Data\\Shaders\\ViewAtmosphere\\Reflection.cs.hlsl", std::move(reflection));
 }
 
 bool ViewAtmosphere::CompositeEnabled()
@@ -574,23 +604,16 @@ bool ViewAtmosphere::CompositeEnabled()
 	const auto& fog = globals::features::exponentialHeightFog;
 	if (!(sky.loaded && sky.cbData.enabled) && !(fog.loaded && fog.settings.enabled))
 		return false;
-	if (!mediumShaderRequested) {
-		mediumShaderRequested = true;
-		std::vector<std::pair<const char*, const char*>> defines;
-		if (sky.loaded)
-			defines.emplace_back("PHYSICAL_SKY", "");
-		if (fog.loaded)
-			defines.emplace_back("EXP_HEIGHT_FOG", "");
-		if (globals::features::ibl.loaded)
-			defines.emplace_back("IBL", "");
-		if (globals::features::dynamicCubemaps.loaded)
-			defines.emplace_back("DYNAMIC_CUBEMAPS", "");
-		// Far water past the far plane must not be composited as sky (Composite.cs.hlsl)
-		if (globals::features::horizonFix.loaded)
-			defines.emplace_back("HORIZON_FIX", "");
-		if (auto* shader = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ViewAtmosphere\\Composite.cs.hlsl", defines, "cs_5_0")))
-			mediumCompositeCS.attach(shader);
+	// The shared buffer and post-water pass must agree on who applies
+	// fog. Publish at most once per frame, even if a worker finishes
+	// between the two calls to CompositeEnabled.
+	if (publishFrame != globals::state->frameCount) {
+		publishFrame = globals::state->frameCount;
+		pendingShaders.Publish();
 	}
+	RequestMediumShaders();
+	if (sky.loaded && sky.cbData.enabled && settings.enabled)
+		RequestVolumeShaders();
 	if (mediumCompositeCS && !linearSampler) {
 		D3D11_SAMPLER_DESC desc{};
 		desc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
