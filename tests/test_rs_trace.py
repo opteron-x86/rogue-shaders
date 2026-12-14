@@ -33,6 +33,12 @@ class TraceTest(unittest.TestCase):
         self.assertEqual(fs[0].stages, [('LOD.Trees', 1.234), ('LOD.Trees', 2.345)])
         self.assertFalse(fs[1].stages)
 
+    def test_metering_keeps_both_clock_domains(self):
+        lines = 'E\t1\t110\t108\t0.0125\n' + sample(1) + sample(2)
+        fs = list(rs_trace.frames(io.BytesIO(lines.encode())))
+        self.assertEqual(fs[0].exposure, (110, 108, 0.0125))
+        self.assertFalse(fs[1].exposure)
+
     def test_residency_is_local_to_submit_frame(self):
         lines = 'L\t1\t4\t8\t23\t18\t2\t3\t11\t0\t0\t0\t10\t1\n' + sample(1) + sample(2)
         fs = list(rs_trace.frames(io.BytesIO(lines.encode())))

@@ -8,6 +8,7 @@
 #include "PhysicalLensPresets.h"
 #include "PhysicalLensZoom.h"
 #include "PostProcessFeature.h"
+#include "Utils/ReadbackEvent.h"
 
 struct PhysicalLens : PostProcessFeature
 {
@@ -94,6 +95,7 @@ private:
 	std::unique_ptr<Texture2D> focusTexture, previousFocus;
 	std::unique_ptr<ConstantBuffer> focusParameters;
 	std::array<winrt::com_ptr<ID3D11Texture2D>, 3> focusReadback;
+	std::array<Util::ReadbackEvent, 3> focusCopy;
 	std::array<bool, 3> focusPending{};
 	std::array<unsigned, 3> focusFrames{};
 	unsigned lastFocusFrame = ~0u, completedFocusFrame = 0;

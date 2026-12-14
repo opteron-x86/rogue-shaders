@@ -3,6 +3,7 @@
 #include "PostProcessFeature.h"
 
 #include "Buffer.h"
+#include "Utils/ReadbackEvent.h"
 
 struct HistogramAutoExposure : public PostProcessFeature
 {
@@ -142,6 +143,8 @@ struct HistogramAutoExposure : public PostProcessFeature
 	std::array<float2, 128> meterHistory = {};
 	size_t historyCount = 0;
 	size_t historyNext = 0;
+	Util::ReadbackEvent histogramCopy;
+	Util::ReadbackEvent adaptationCopy;
 	bool histogramPending = false;
 	bool adaptationPending = false;
 	float adaptationValue = 0.f;
@@ -164,6 +167,7 @@ struct HistogramAutoExposure : public PostProcessFeature
 	/// Last completed GPU metering result; never waits for the GPU.
 	float GetPreExposure();
 	std::array<winrt::com_ptr<ID3D11Buffer>, 3> preExposureReadback;
+	std::array<Util::ReadbackEvent, 3> preExposureCopy;
 	std::array<bool, 3> preExposureReadbackPending{};
 	std::array<uint, 3> preExposureReadbackFrames{};
 	uint preExposureCompletedFrame = 0;

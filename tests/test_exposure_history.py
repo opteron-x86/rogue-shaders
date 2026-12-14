@@ -99,6 +99,11 @@ struct HistogramAutoExposure {
     unsigned preExposureCompletedFrame = 39, historyCount = 12, historyNext = 12;
     int64_t adaptationReadbackFrame = 41;
     std::array<std::unique_ptr<float>, 3> preExposureReadback{};
+    struct Readback {
+        bool ready = false;
+        bool Ready(Context*) const { return ready; }
+    };
+    std::array<Readback, 3> preExposureCopy{};
     std::array<bool, 3> preExposureReadbackPending{};
     std::array<unsigned, 3> preExposureReadbackFrames{40, 41, 42};
     struct Parameters {
@@ -157,7 +162,16 @@ int main() {
     for (auto& sample : meter.preExposureReadback)
         sample = std::make_unique<float>(8.f);
     meter.preExposureReadbackPending.fill(true);
+    assert(meter.GetPreExposure() > 0.04f && context.polls == 0);
+    assert(meter.preExposureReadbackPending[0] && meter.preExposureCompletedFrame == 39);
+    meter.preExposureCopy[2].ready = true;
+    assert(meter.GetPreExposure() < 0.03f && context.polls == 1);
+    assert(meter.preExposureCompletedFrame == 42 && !meter.preExposureReadbackPending[2]);
+    *meter.preExposureReadback[0] = 2.f;
+    *meter.preExposureReadback[1] = 3.f;
+    meter.preExposureCopy[0].ready = meter.preExposureCopy[1].ready = true;
     assert(meter.GetPreExposure() < 0.03f && context.polls == 3);
+    assert(meter.preExposureCompletedFrame == 42);
     meter.preExposureReadbackPending.fill(true);
     post.GameReset();
     assert(meter.GetPreExposure() == 1.f && context.polls == 3);

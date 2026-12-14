@@ -601,6 +601,8 @@ float PhysicalLens::ResolveCameraFocus(const CinematicCamera::PhysicalCameraStat
 		desc.BindFlags = 0;
 		desc.Usage = D3D11_USAGE_STAGING;
 		desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		for (auto& event : focusCopy)
+			event.Create(globals::d3d::device);
 		for (auto& texture : focusReadback) {
 			texture = nullptr;
 			winrt::check_hresult(globals::d3d::device->CreateTexture2D(&desc, nullptr, texture.put()));
@@ -608,7 +610,7 @@ float PhysicalLens::ResolveCameraFocus(const CinematicCamera::PhysicalCameraStat
 		}
 	}
 	for (unsigned i = 0; i < focusReadback.size(); ++i) {
-		if (!focusPending[i])
+		if (!focusPending[i] || !focusCopy[i].Ready(ctx))
 			continue;
 		D3D11_MAPPED_SUBRESOURCE mapped{};
 		if (SUCCEEDED(ctx->Map(focusReadback[i].get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped))) {
@@ -679,6 +681,7 @@ float PhysicalLens::ResolveCameraFocus(const CinematicCamera::PhysicalCameraStat
 		if (focusPending[i])
 			continue;
 		ctx->CopyResource(focusReadback[i].get(), source);
+		focusCopy[i].Signal(ctx);
 		focusFrames[i] = frame;
 		focusPending[i] = true;
 		break;

@@ -4,6 +4,9 @@
 #include "Features/LinearLighting.h"
 #include "Features/PostProcessing.h"
 #include "Features/ReverseZ.h"
+#ifdef ENABLE_LOOPBACK_SERVER
+#	include "FrameTrace.h"
+#endif
 #include "I18n/I18n.h"
 #include "ShaderCache.h"
 #include "State.h"
@@ -42,7 +45,7 @@ float HistogramAutoExposure::GetPreExposure()
 		ResetMeterHistory();
 
 	for (size_t i = 0; i < preExposureReadback.size(); ++i) {
-		if (!preExposureReadbackPending[i])
+		if (!preExposureReadbackPending[i] || !preExposureCopy[i].Ready(globals::d3d::context))
 			continue;
 		D3D11_MAPPED_SUBRESOURCE mapped{};
 		if (SUCCEEDED(globals::d3d::context->Map(preExposureReadback[i].get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped))) {
@@ -55,6 +58,11 @@ float HistogramAutoExposure::GetPreExposure()
 			preExposureReadbackPending[i] = false;
 		}
 	}
+#ifdef ENABLE_LOOPBACK_SERVER
+	if (FrameTrace::output && FrameTrace::traceWaits)
+		fmt::format_to(std::back_inserter(FrameTrace::buffer), "E\t{}\t{}\t{}\t{}\n",
+			FrameTrace::submittingFrame, globals::state->frameCount, preExposureCompletedFrame, preExposureLuminance);
+#endif
 	if (!IsActive())
 		return 1.0f;
 	const auto parameters = GetExposureParameters();
@@ -405,6 +413,8 @@ void HistogramAutoExposure::SetupResources()
 		stagingDesc.ByteWidth = sizeof(uint32_t) * 256;
 		stagingDesc.Usage = D3D11_USAGE_STAGING;
 		stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		histogramCopy.Create(device);
+		adaptationCopy.Create(device);
 		histogramStagingBuffer = nullptr;
 		DX::ThrowIfFailed(device->CreateBuffer(&stagingDesc, nullptr, histogramStagingBuffer.put()));
 		Util::SetResourceName(histogramStagingBuffer.get(), "HistogramAutoExposure::HistogramStaging");
@@ -417,6 +427,7 @@ void HistogramAutoExposure::SetupResources()
 		DX::ThrowIfFailed(device->CreateBuffer(&adaptDesc, nullptr, adaptationStagingBuffer.put()));
 		Util::SetResourceName(adaptationStagingBuffer.get(), "HistogramAutoExposure::AdaptationStaging");
 		for (size_t i = 0; i < preExposureReadback.size(); ++i) {
+			preExposureCopy[i].Create(device);
 			preExposureReadback[i] = nullptr;
 			DX::ThrowIfFailed(device->CreateBuffer(&adaptDesc, nullptr, preExposureReadback[i].put()));
 			Util::SetResourceName(preExposureReadback[i].get(), "PostProcessing::PreExposureReadback%zu", i);
@@ -472,12 +483,12 @@ void HistogramAutoExposure::PollMeterReadback(bool histogramActive, bool cameraA
 	// Leave an in-flight copy alone. The UI can reuse its last sample without stalling the render thread.
 	auto* context = globals::d3d::context;
 	D3D11_MAPPED_SUBRESOURCE mapped{};
-	if (histogramPending && SUCCEEDED(context->Map(histogramStagingBuffer.get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped))) {
+	if (histogramPending && histogramCopy.Ready(context) && SUCCEEDED(context->Map(histogramStagingBuffer.get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped))) {
 		memcpy(histogramData.data(), mapped.pData, sizeof(histogramData));
 		context->Unmap(histogramStagingBuffer.get(), 0);
 		histogramPending = false;
 	}
-	if (adaptationPending && SUCCEEDED(context->Map(adaptationStagingBuffer.get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped))) {
+	if (adaptationPending && adaptationCopy.Ready(context) && SUCCEEDED(context->Map(adaptationStagingBuffer.get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped))) {
 		const auto* values = static_cast<const float*>(mapped.pData);
 		adaptationValue = values[0];
 		meteredValue = values[1];
@@ -646,6 +657,7 @@ void HistogramAutoExposure::Draw(TextureInfo& inout_tex)
 			ID3D11Resource* histResource = nullptr;
 			histogramSB->UAV()->GetResource(&histResource);
 			context->CopyResource(histogramStagingBuffer.get(), histResource);
+			histogramCopy.Signal(context);
 			histogramPending = true;
 			histResource->Release();
 
@@ -681,6 +693,7 @@ void HistogramAutoExposure::Draw(TextureInfo& inout_tex)
 			winrt::com_ptr<ID3D11Resource> resource;
 			adaptationSB->SRV()->GetResource(resource.put());
 			context->CopyResource(preExposureReadback[i].get(), resource.get());
+			preExposureCopy[i].Signal(context);
 			preExposureReadbackPending[i] = true;
 			preExposureReadbackFrames[i] = state->frameCount;
 			break;
@@ -691,6 +704,7 @@ void HistogramAutoExposure::Draw(TextureInfo& inout_tex)
 		adaptationSB->SRV()->GetResource(&adaptResource);
 		context->CopyResource(adaptationStagingBuffer.get(), adaptResource);
 		adaptResource->Release();
+		adaptationCopy.Signal(context);
 		adaptationPending = true;
 	}
 }
