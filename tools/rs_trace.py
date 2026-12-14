@@ -77,7 +77,8 @@ def frames(stream):
         elif kind == 'E':
             exposure = (*map(int, cols[1:4]), float(cols[4]))
         elif kind == 'B':
-            batches = (*map(int, cols[1:10]), *map(float, cols[10:13]), int(cols[13]))
+            batches = (*map(int, cols[1:10]), *map(float, cols[10:13]), int(cols[13]),
+                       int(cols[14]) if len(cols) > 14 else None)
         elif kind == 'L':
             residency = tuple(map(int, cols[1:]))
         elif kind == 'F':
@@ -157,7 +158,7 @@ def export(path, dest):
         ew.writerow("frame state_frame metered_frame luminance".split())
         bw = csv.writer(e)
         bw.writerow("frame candidates alpha_test fading_opaque array_ready batched_slots batched_draws "
-                    "draws parent_revision projection max_distance min_pixels cull_hash".split())
+                    "draws parent_revision projection max_distance min_pixels cull_hash empty_models".split())
         lw = csv.writer(d)
         lw.writerow("frame models submeshes triangles in_range preparing uploading textures "
                     "missing_diffuse failed evicted last_visible visible_valid".split())
