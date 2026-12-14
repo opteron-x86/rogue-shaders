@@ -1,13 +1,10 @@
 #include "GpuTree3DManager.h"
 #include "ShaderPrograms.h"
 
-#include <DirectXTex.h>
-
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 
-#include "StreamLodNtcHook.h"
 #include "streamlod/OctahedralMath.h"
 #include "streamlod/PathUtf8.h"
 
@@ -130,71 +127,6 @@ namespace streamlod::adapter
 			return { center, std::max(radius, 1.0f) };
 		}
 
-		[[nodiscard]] winrt::com_ptr<ID3D11ShaderResourceView> CreateClampedSrvFromDdsBytes(
-			ID3D11Device* device,
-			std::span<const std::uint8_t> ddsBytes,
-			std::uint32_t maxDim)
-		{
-			if (!device || ddsBytes.empty()) {
-				return nullptr;
-			}
-
-			DirectX::TexMetadata meta{};
-			DirectX::ScratchImage img;
-			if (FAILED(DirectX::LoadFromDDSMemory(
-					ddsBytes.data(),
-					ddsBytes.size(),
-					DirectX::DDS_FLAGS_NONE,
-					&meta,
-					img))) {
-				return nullptr;
-			}
-
-			// Zero-recompression mip clamp for 2D single-slice DDS textures: skip top high-res mips
-			// down to <= maxDim (e.g. 1024px foliage, 512px bark) to save 4x-16x VRAM!
-			const DirectX::Image* uploadImages = img.GetImages();
-			std::size_t uploadCount = img.GetImageCount();
-			DirectX::TexMetadata uploadMeta = meta;
-
-			if (maxDim >= 64u &&
-				meta.dimension == DirectX::TEX_DIMENSION_TEXTURE2D &&
-				meta.arraySize == 1u &&
-				meta.mipLevels > 1u &&
-				uploadCount == meta.mipLevels) {
-				std::size_t skip = 0u;
-				while (skip + 1u < meta.mipLevels &&
-					   (uploadImages[skip].width > maxDim || uploadImages[skip].height > maxDim) &&
-					   uploadImages[skip + 1u].width >= 4u &&
-					   uploadImages[skip + 1u].height >= 4u) {
-					++skip;
-				}
-				if (skip > 0u) {
-					uploadImages += skip;
-					uploadCount -= skip;
-					uploadMeta.width = uploadImages[0].width;
-					uploadMeta.height = uploadImages[0].height;
-					uploadMeta.mipLevels = uploadCount;
-				}
-			}
-
-			// Strip _SRGB (CREATETEX_IGNORE_SRGB) so TruePBR BC7_UNORM_SRGB and vanilla BC7_UNORM
-			// textures deliver consistent sRGB texels to Tree3D.hlsl (which linearizes exactly once).
-			winrt::com_ptr<ID3D11ShaderResourceView> srv;
-			if (FAILED(DirectX::CreateShaderResourceViewEx(
-					device,
-					uploadImages,
-					uploadCount,
-					uploadMeta,
-					D3D11_USAGE_DEFAULT,
-					D3D11_BIND_SHADER_RESOURCE,
-					0u,
-					0u,
-					DirectX::CREATETEX_IGNORE_SRGB,
-					srv.put()))) {
-				return nullptr;
-			}
-			return srv;
-		}
 	}  // namespace
 
 	GpuTree3DManager::~GpuTree3DManager()
@@ -303,11 +235,6 @@ namespace streamlod::adapter
 			prepareQueue_.clear();
 			uploadQueue_.clear();
 		}
-		{
-			std::scoped_lock lk(texSeenMutex_);
-			knownTextures_.clear();
-			inflightTextures_.clear();
-		}
 
 		residentSubmeshes_.clear();
 		ClearMegaPools();
@@ -330,7 +257,7 @@ namespace streamlod::adapter
 		bucketZeroCacheValid_ = false;
 		renderFrame_ = 0u;
 
-		textureCache_.clear();
+		textureCache_.Clear();
 		bucketsCPU_.clear();
 		submeshDescsCPU_.clear();
 		submeshDrawParamsCPU_.clear();
@@ -1082,10 +1009,6 @@ namespace streamlod::adapter
 				prepareQueue_.push_back(std::move(j));
 			}
 		}
-		{
-			std::scoped_lock lk(texSeenMutex_);
-			inflightTextures_.clear();
-		}
 
 		totalModelsQueued_.store(static_cast<std::uint32_t>(jobs.size()), std::memory_order_relaxed);
 		residentModels_.store(0u, std::memory_order_relaxed);
@@ -1277,32 +1200,13 @@ namespace streamlod::adapter
 		upload.fromCache = fromCache;
 		upload.textures.resize(blob.submeshes.size());
 
-		std::unordered_set<std::string> readInThisJob;
-		const auto tryReadDds = [&](const std::string& path, std::vector<std::uint8_t>& outBytes) {
-			if (path.empty())
-				return;
-			if (!readInThisJob.insert(path).second)
-				return;
-			{
-				std::scoped_lock lk(texSeenMutex_);
-				if (knownTextures_.find(path) != knownTextures_.end() || !inflightTextures_.insert(path).second) {
-					return;
-				}
-			}
-			if (auto bytes = vfs_->ReadFile(path); bytes && !bytes->empty()) {
-				outBytes = std::move(*bytes);
-			} else {
-				std::scoped_lock lk(texSeenMutex_);
-				inflightTextures_.erase(path);
-			}
-		};
-
+		const auto maxDim = std::max(config_.maxBarkTexDim, config_.maxFoliageTexDim);
 		for (std::size_t i = 0; i < blob.submeshes.size(); ++i) {
 			const auto& sm = blob.submeshes[i];
 			upload.textures[i].diffusePath = sm.diffusePath;
 			upload.textures[i].rmaosPath = sm.rmaosPath;
-			tryReadDds(sm.diffusePath, upload.textures[i].diffuseDds);
-			tryReadDds(sm.rmaosPath, upload.textures[i].rmaosDds);
+			upload.textures[i].diffuseDds = textureCache_.Prepare(*vfs_, sm.diffusePath, maxDim);
+			upload.textures[i].rmaosDds = textureCache_.Prepare(*vfs_, sm.rmaosPath, maxDim);
 		}
 		upload.blob = std::move(blob);
 
@@ -1310,47 +1214,6 @@ namespace streamlod::adapter
 			std::scoped_lock lk(queueMutex_);
 			uploadQueue_.push_back(std::move(upload));
 		}
-	}
-
-	winrt::com_ptr<ID3D11ShaderResourceView> GpuTree3DManager::AcquireOrUploadTexture(
-		ID3D11Device* device,
-		const std::string& normPath,
-		std::span<const std::uint8_t> ddsBytes,
-		std::uint32_t maxDim,
-		ntc::MapSemantic semantic)
-	{
-		if (normPath.empty()) {
-			return nullptr;
-		}
-		if (auto it = textureCache_.find(normPath); it != textureCache_.end()) {
-			return it->second;
-		}
-
-		if (auto ntcSrv = TryAcquireStreamLodNeuralTexture(normPath, semantic)) {
-			textureCache_.emplace(normPath, ntcSrv);
-			{
-				std::scoped_lock lk(texSeenMutex_);
-				knownTextures_.insert(normPath);
-			}
-			return ntcSrv;
-		}
-
-		std::vector<std::uint8_t> fallbackRead;
-		std::span<const std::uint8_t> bytes = ddsBytes;
-		if (bytes.empty() && vfs_) {
-			if (auto loaded = vfs_->ReadFile(normPath)) {
-				fallbackRead = std::move(*loaded);
-				bytes = fallbackRead;
-			}
-		}
-
-		auto srv = CreateClampedSrvFromDdsBytes(device, bytes, maxDim);
-		textureCache_.emplace(normPath, srv);
-		{
-			std::scoped_lock lk(texSeenMutex_);
-			knownTextures_.insert(normPath);
-		}
-		return srv;
 	}
 
 	bool GpuTree3DManager::UploadReadyModel(
@@ -1397,8 +1260,8 @@ namespace streamlod::adapter
 			const std::uint32_t diffMaxDim = isAlphaTest ? config_.maxFoliageTexDim : config_.maxBarkTexDim;
 
 			if (i < job.textures.size()) {
-				rs.diffuseSRV = AcquireOrUploadTexture(device, job.textures[i].diffusePath, job.textures[i].diffuseDds, diffMaxDim, ntc::MapSemantic::Albedo);
-				rs.rmaosSRV = AcquireOrUploadTexture(device, job.textures[i].rmaosPath, job.textures[i].rmaosDds, config_.maxBarkTexDim, ntc::MapSemantic::RMAOS);
+				rs.diffuseSRV = textureCache_.Acquire(device, job.textures[i].diffusePath, job.textures[i].diffuseDds, diffMaxDim, ntc::MapSemantic::Albedo);
+				rs.rmaosSRV = textureCache_.Acquire(device, job.textures[i].rmaosPath, job.textures[i].rmaosDds, config_.maxBarkTexDim, ntc::MapSemantic::RMAOS);
 			}
 			if (!rs.diffuseSRV) {
 				rs.diffuseSRV = fallbackWhiteSRV_;
@@ -1506,15 +1369,6 @@ namespace streamlod::adapter
 			if (job.generation == curGen) {
 				if (UploadReadyModel(device, ctx, job, currentTimer)) {
 					anyUploaded = true;
-				}
-			}
-			{
-				std::scoped_lock lk(texSeenMutex_);
-				for (const auto& t : job.textures) {
-					if (!t.diffuseDds.empty())
-						inflightTextures_.erase(t.diffusePath);
-					if (!t.rmaosDds.empty())
-						inflightTextures_.erase(t.rmaosPath);
 				}
 			}
 		}
@@ -2200,7 +2054,7 @@ namespace streamlod::adapter
 		s.cacheHits = cacheHits_.load(std::memory_order_relaxed);
 		s.simplifiedOnCpu = simplifiedOnCpu_.load(std::memory_order_relaxed);
 		s.skippedSmallOrEmpty = skippedSmall_.load(std::memory_order_relaxed);
-		s.uniqueTexturesResident = static_cast<std::uint32_t>(textureCache_.size());
+		s.uniqueTexturesResident = static_cast<std::uint32_t>(textureCache_.Size());
 		{
 			std::scoped_lock lk(queueMutex_);
 			s.pendingPrepare = static_cast<std::uint32_t>(prepareQueue_.size());

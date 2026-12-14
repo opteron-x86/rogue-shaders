@@ -20,7 +20,7 @@
 
 #include "GpuCullPipeline.h"
 #include "HostBridge.h"
-#include "NTC/NTCFormat.h"
+#include "DistantTextureCache.h"
 #include "streamlod/BsaArchive.h"
 #include "streamlod/DiskCache.h"
 #include "streamlod/MeshSimplifier.h"
@@ -332,8 +332,8 @@ namespace streamlod::adapter
 		{
 			std::string diffusePath;
 			std::string rmaosPath;
-			std::vector<std::uint8_t> diffuseDds;
-			std::vector<std::uint8_t> rmaosDds;
+			DistantTextureCache::Pending diffuseDds;
+			DistantTextureCache::Pending rmaosDds;
 		};
 
 		struct ReadyUploadJob
@@ -374,13 +374,6 @@ namespace streamlod::adapter
 			std::uint32_t& outStartIndex);
 		void ClearMegaPools();
 		bool UploadReadyModel(ID3D11Device* device, ID3D11DeviceContext* ctx, const ReadyUploadJob& job, float currentTimer);
-
-		winrt::com_ptr<ID3D11ShaderResourceView> AcquireOrUploadTexture(
-			ID3D11Device* device,
-			const std::string& normPath,
-			std::span<const std::uint8_t> ddsBytes,
-			std::uint32_t maxDim,
-			ntc::MapSemantic semantic = ntc::MapSemantic::Albedo);
 
 		ID3D11ComputeShader* GetFinalizeCS();
 		ID3D11VertexShader* GetCompactedDepthNullVS();
@@ -456,13 +449,8 @@ namespace streamlod::adapter
 
 		// Resident 3D tree submeshes & deduplicated GPU textures
 		std::vector<ResidentTree3DSubmesh> residentSubmeshes_;
-		std::unordered_map<std::string, winrt::com_ptr<ID3D11ShaderResourceView>> textureCache_;
+		DistantTextureCache textureCache_;
 		winrt::com_ptr<ID3D11ShaderResourceView> fallbackWhiteSRV_;
-
-		// Thread-safe known/in-flight texture sets so worker avoids reading duplicate DDS bytes
-		mutable std::mutex texSeenMutex_;
-		std::unordered_set<std::string> knownTextures_;
-		std::unordered_set<std::string> inflightTextures_;
 
 		// Async worker thread & queues
 		mutable std::mutex queueMutex_;

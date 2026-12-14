@@ -4,8 +4,6 @@
 #include "GpuStaticObjectManager.h"
 #include "ShaderPrograms.h"
 
-#include <DirectXTex.h>
-
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -14,7 +12,6 @@
 #include <functional>
 #include <numbers>
 
-#include "StreamLodNtcHook.h"
 #include "streamlod/OctahedralMath.h"
 #include "streamlod/PathUtf8.h"
 
@@ -654,72 +651,6 @@ namespace streamlod::adapter
 			return key;
 		}
 
-		[[nodiscard]] winrt::com_ptr<ID3D11ShaderResourceView> CreateClampedSrvFromDdsBytes(
-			ID3D11Device* device,
-			std::span<const std::uint8_t> ddsBytes,
-			std::uint32_t maxDim)
-		{
-			if (!device || ddsBytes.empty()) {
-				return nullptr;
-			}
-
-			DirectX::TexMetadata meta{};
-			DirectX::ScratchImage img;
-			if (FAILED(DirectX::LoadFromDDSMemory(
-					ddsBytes.data(),
-					ddsBytes.size(),
-					DirectX::DDS_FLAGS_NONE,
-					&meta,
-					img))) {
-				return nullptr;
-			}
-
-			// Zero-recompression mip clamp for 2D single-slice DDS textures: skip top high-res mips
-			// down to <= maxDim (e.g. 512px) to save 4x-16x VRAM with zero CPU decompression cost!
-			const DirectX::Image* uploadImages = img.GetImages();
-			std::size_t uploadCount = img.GetImageCount();
-			DirectX::TexMetadata uploadMeta = meta;
-
-			if (maxDim >= 64u &&
-				meta.dimension == DirectX::TEX_DIMENSION_TEXTURE2D &&
-				meta.arraySize == 1u &&
-				meta.mipLevels > 1u &&
-				uploadCount == meta.mipLevels) {
-				std::size_t skip = 0u;
-				while (skip + 1u < meta.mipLevels &&
-					   (uploadImages[skip].width > maxDim || uploadImages[skip].height > maxDim) &&
-					   uploadImages[skip + 1u].width >= 4u &&
-					   uploadImages[skip + 1u].height >= 4u) {
-					++skip;
-				}
-				if (skip > 0u) {
-					uploadImages += skip;
-					uploadCount -= skip;
-					uploadMeta.width = uploadImages[0].width;
-					uploadMeta.height = uploadImages[0].height;
-					uploadMeta.mipLevels = uploadCount;
-				}
-			}
-
-			// Strip _SRGB (CREATETEX_IGNORE_SRGB) so TruePBR BC7_UNORM_SRGB and vanilla BC7_UNORM
-			// textures deliver consistent texel values to StaticObject3D.hlsl (which linearizes albedo once).
-			winrt::com_ptr<ID3D11ShaderResourceView> srv;
-			if (FAILED(DirectX::CreateShaderResourceViewEx(
-					device,
-					uploadImages,
-					uploadCount,
-					uploadMeta,
-					D3D11_USAGE_DEFAULT,
-					D3D11_BIND_SHADER_RESOURCE,
-					0u,
-					0u,
-					DirectX::CREATETEX_IGNORE_SRGB,
-					srv.put()))) {
-				return nullptr;
-			}
-			return srv;
-		}
-
 		[[nodiscard]] winrt::com_ptr<ID3D11ShaderResourceView> CreateSolid1x1SRV(
 			ID3D11Device* device,
 			const std::uint8_t rgba[4],
@@ -1257,15 +1188,6 @@ namespace streamlod::adapter
 			uploadQueue_.clear();
 			failedQueue_.clear();
 		}
-		{
-			std::scoped_lock lk(texSeenMutex_);
-			inflightTextures_.clear();
-		}
-		{
-			std::scoped_lock lk(texSeenMutex_);
-			knownTextures_.clear();
-			inflightTextures_.clear();
-		}
 
 		variants_.clear();
 		variantClusters_.clear();
@@ -1283,7 +1205,7 @@ namespace streamlod::adapter
 		loggedMissingDiffuses_.clear();
 
 		residentSubmeshes_.clear();
-		textureCache_.clear();
+		textureCache_.Clear();
 		materialArrays_.clear();
 		materialArrayKeyToIdx_.clear();
 		srvToMaterialArraySlice_.clear();
@@ -2642,10 +2564,6 @@ namespace streamlod::adapter
 			prepareQueue_.clear();
 			uploadQueue_.clear();
 			failedQueue_.clear();
-		}
-		{
-			std::scoped_lock lk(texSeenMutex_);
-			inflightTextures_.clear();
 		}
 
 		totalModelsQueued_.store(effectiveMaxModels_, std::memory_order_relaxed);
@@ -4110,7 +4028,7 @@ namespace streamlod::adapter
 			return;
 		}
 
-		// 6. Pre-read DDS bytes (diffuse + normal + RMAOS + glow) off the render thread for textures not yet on GPU.
+		// 6. Prepare retained mips for each nonresident texture.
 		ReadyUploadJob upload{};
 		upload.generation = job.generation;
 		upload.variantId = job.variantId;
@@ -4119,26 +4037,7 @@ namespace streamlod::adapter
 		upload.usedAuthoredLod = usedAuthoredLod;
 		upload.textures.resize(blob.submeshes.size());
 
-		std::unordered_set<std::string> readInThisJob;
-		const auto tryReadDds = [&](const std::string& path, std::vector<std::uint8_t>& outBytes) {
-			if (path.empty())
-				return;
-			if (!readInThisJob.insert(path).second)
-				return;
-			{
-				std::scoped_lock lk(texSeenMutex_);
-				if (knownTextures_.find(path) != knownTextures_.end() || !inflightTextures_.insert(path).second) {
-					return;
-				}
-			}
-			if (auto bytes = vfs_->ReadFile(path); bytes && !bytes->empty()) {
-				outBytes = std::move(*bytes);
-			} else {
-				std::scoped_lock lk(texSeenMutex_);
-				inflightTextures_.erase(path);
-			}
-		};
-
+		const auto maxDim = config_.maxTextureDim;
 		for (std::size_t i = 0; i < blob.submeshes.size(); ++i) {
 			const auto& sm = blob.submeshes[i];
 			upload.textures[i].diffusePath = sm.diffusePath;
@@ -4146,10 +4045,10 @@ namespace streamlod::adapter
 			upload.textures[i].rmaosPath = sm.rmaosPath;
 			upload.textures[i].glowPath = sm.glowPath;
 
-			tryReadDds(sm.diffusePath, upload.textures[i].diffuseDds);
-			tryReadDds(sm.normalPath, upload.textures[i].normalDds);
-			tryReadDds(sm.rmaosPath, upload.textures[i].rmaosDds);
-			tryReadDds(sm.glowPath, upload.textures[i].glowDds);
+			upload.textures[i].diffuseDds = textureCache_.Prepare(*vfs_, sm.diffusePath, maxDim);
+			upload.textures[i].normalDds = textureCache_.Prepare(*vfs_, sm.normalPath, maxDim);
+			upload.textures[i].rmaosDds = textureCache_.Prepare(*vfs_, sm.rmaosPath, maxDim);
+			upload.textures[i].glowDds = textureCache_.Prepare(*vfs_, sm.glowPath, maxDim);
 		}
 		upload.blob = std::move(blob);
 
@@ -4162,47 +4061,6 @@ namespace streamlod::adapter
 	// ============================================================================
 	// Render-Thread Texture Cache & Model Upload
 	// ============================================================================
-
-	winrt::com_ptr<ID3D11ShaderResourceView> GpuStaticObjectManager::AcquireOrUploadTexture(
-		ID3D11Device* device,
-		const std::string& normPath,
-		std::span<const std::uint8_t> ddsBytes,
-		std::uint32_t maxDim,
-		ntc::MapSemantic semantic)
-	{
-		if (normPath.empty()) {
-			return nullptr;
-		}
-		if (auto it = textureCache_.find(normPath); it != textureCache_.end()) {
-			return it->second;
-		}
-
-		if (auto ntcSrv = TryAcquireStreamLodNeuralTexture(normPath, semantic)) {
-			textureCache_.emplace(normPath, ntcSrv);
-			{
-				std::scoped_lock lk(texSeenMutex_);
-				knownTextures_.insert(normPath);
-			}
-			return ntcSrv;
-		}
-
-		std::vector<std::uint8_t> fallbackRead;
-		std::span<const std::uint8_t> bytes = ddsBytes;
-		if (bytes.empty() && vfs_) {
-			if (auto loaded = vfs_->ReadFile(normPath)) {
-				fallbackRead = std::move(*loaded);
-				bytes = fallbackRead;
-			}
-		}
-
-		auto srv = CreateClampedSrvFromDdsBytes(device, bytes, maxDim);
-		textureCache_.emplace(normPath, srv);
-		{
-			std::scoped_lock lk(texSeenMutex_);
-			knownTextures_.insert(normPath);
-		}
-		return srv;
-	}
 
 	GpuStaticObjectManager::MaterialArraySliceRef GpuStaticObjectManager::AcquireMaterialArraySlice(
 		ID3D11Device* device,
@@ -4572,13 +4430,13 @@ namespace streamlod::adapter
 			}
 
 			if (i < job.textures.size()) {
-				rs.diffuseSRV = AcquireOrUploadTexture(
+				rs.diffuseSRV = textureCache_.Acquire(
 					device, job.textures[i].diffusePath, job.textures[i].diffuseDds, config_.maxTextureDim, ntc::MapSemantic::Albedo);
-				rs.normalSRV = AcquireOrUploadTexture(
+				rs.normalSRV = textureCache_.Acquire(
 					device, job.textures[i].normalPath, job.textures[i].normalDds, config_.maxTextureDim, ntc::MapSemantic::Normal);
-				rs.rmaosSRV = AcquireOrUploadTexture(
+				rs.rmaosSRV = textureCache_.Acquire(
 					device, job.textures[i].rmaosPath, job.textures[i].rmaosDds, config_.maxTextureDim, ntc::MapSemantic::RMAOS);
-				rs.glowSRV = AcquireOrUploadTexture(
+				rs.glowSRV = textureCache_.Acquire(
 					device, job.textures[i].glowPath, job.textures[i].glowDds, config_.maxTextureDim, ntc::MapSemantic::Emissive);
 			}
 			if (!rs.diffuseSRV) {
@@ -4821,20 +4679,6 @@ namespace streamlod::adapter
 		std::uint32_t uploadedThisFrame = 0u;
 		bool anyUploaded = false;
 
-		const auto releaseInflightTextures = [this](const ReadyUploadJob& job) {
-			std::scoped_lock lk(texSeenMutex_);
-			for (const auto& t : job.textures) {
-				if (!t.diffuseDds.empty())
-					inflightTextures_.erase(t.diffusePath);
-				if (!t.normalDds.empty())
-					inflightTextures_.erase(t.normalPath);
-				if (!t.rmaosDds.empty())
-					inflightTextures_.erase(t.rmaosPath);
-				if (!t.glowDds.empty())
-					inflightTextures_.erase(t.glowPath);
-			}
-		};
-
 		bool poppedAnyUpload = false;
 		for (std::uint32_t p = 0u; p < maxPops && uploadedThisFrame < budget; ++p) {
 			ReadyUploadJob job{};
@@ -4848,26 +4692,22 @@ namespace streamlod::adapter
 				poppedAnyUpload = true;
 			}
 			if (job.generation != curGen || job.variantId >= variants_.size()) {
-				releaseInflightTextures(job);
 				continue;
 			}
 
 			StaticVariantRecord& variant = variants_[job.variantId];
 			if (variant.state != VariantResidency::Queued) {
-				releaseInflightTextures(job);
 				continue;
 			}
 			// Drop stale jobs from a region we teleported away from (DDC blob is already cached on disk).
 			if (hasScannedCamera_ && variant.lastNearFrame != lastSpatialScanFrame_) {
 				variant.state = VariantResidency::NotLoaded;
-				releaseInflightTextures(job);
 				continue;
 			}
 
 			if (residentVariantIds_.size() >= effectiveMaxModels_ || freeBuckets_.empty()) {
 				if (!EvictOneVariantFor(variant)) {
 					variant.state = VariantResidency::NotLoaded;
-					releaseInflightTextures(job);
 					continue;
 				}
 			}
@@ -4879,7 +4719,6 @@ namespace streamlod::adapter
 				variant.state = VariantResidency::Failed;
 				skippedOrFailed_.fetch_add(1u, std::memory_order_relaxed);
 			}
-			releaseInflightTextures(job);
 		}
 		if (poppedAnyUpload) {
 			queueCv_.notify_all();
@@ -6579,7 +6418,7 @@ namespace streamlod::adapter
 		s.authoredLodHits = authoredLodHits_.load(std::memory_order_relaxed);
 		s.simplifiedOnCpu = simplifiedOnCpu_.load(std::memory_order_relaxed);
 		s.skippedOrFailed = skippedOrFailed_.load(std::memory_order_relaxed);
-		s.uniqueTexturesResident = static_cast<std::uint32_t>(textureCache_.size());
+		s.uniqueTexturesResident = static_cast<std::uint32_t>(textureCache_.Size());
 		s.enableParentLinks = static_cast<std::uint32_t>(enableParentLinks_.size());
 		s.lastVisibleInstances = lastVisibleInstances_.load(std::memory_order_relaxed);
 		s.visibleReadbackValid = visibleReadbackValid_.load(std::memory_order_relaxed);

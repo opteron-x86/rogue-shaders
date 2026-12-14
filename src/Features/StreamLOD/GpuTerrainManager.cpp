@@ -1,8 +1,6 @@
 #include "GpuTerrainManager.h"
 #include "ShaderPrograms.h"
 
-#include <DirectXTex.h>
-
 #include <algorithm>
 #include <bit>
 #include <chrono>
@@ -10,7 +8,6 @@
 #include <cstring>
 #include <limits>
 
-#include "StreamLodNtcHook.h"
 #include "streamlod/PathUtf8.h"
 
 namespace streamlod::adapter
@@ -124,73 +121,6 @@ constexpr std::uint32_t kMaxHeightmapMips = 5u;       // Levels 0..4 (128u -> 20
 	if (SUCCEEDED(device->CreateTexture2D(&td, &init, tex.put())) && tex) {
 		Util::SetResourceName(tex.get(), debugName);
 		(void)device->CreateShaderResourceView(tex.get(), nullptr, srv.put());
-	}
-	return srv;
-}
-
-[[nodiscard]] winrt::com_ptr<ID3D11ShaderResourceView> CreateClampedSrvFromDdsBytes(
-	ID3D11Device* device,
-	std::span<const std::uint8_t> ddsBytes,
-	std::uint32_t maxDim)
-{
-	if (!device || ddsBytes.empty()) {
-		return nullptr;
-	}
-
-	DirectX::TexMetadata meta{};
-	DirectX::ScratchImage img;
-	if (FAILED(DirectX::LoadFromDDSMemory(
-			ddsBytes.data(),
-			ddsBytes.size(),
-			DirectX::DDS_FLAGS_NONE,
-			&meta,
-			img))) {
-		return nullptr;
-	}
-
-	// Zero-recompression mip clamp for 2D single-slice DDS textures: skip top high-res mips
-	// down to <= maxDim (e.g. 512px) to save 4x-16x VRAM while preserving full hardware mip chain.
-	const DirectX::Image* uploadImages = img.GetImages();
-	std::size_t uploadCount = img.GetImageCount();
-	DirectX::TexMetadata uploadMeta = meta;
-
-	if (maxDim >= 64u &&
-		meta.dimension == DirectX::TEX_DIMENSION_TEXTURE2D &&
-		meta.arraySize == 1u &&
-		meta.mipLevels > 1u &&
-		uploadCount == meta.mipLevels) {
-		std::size_t skip = 0u;
-		while (skip + 1u < meta.mipLevels &&
-			   (uploadImages[skip].width > maxDim || uploadImages[skip].height > maxDim) &&
-			   uploadImages[skip + 1u].width >= 4u &&
-			   uploadImages[skip + 1u].height >= 4u) {
-			++skip;
-		}
-		if (skip > 0u) {
-			uploadImages += skip;
-			uploadCount -= skip;
-			uploadMeta.width = uploadImages[0].width;
-			uploadMeta.height = uploadImages[0].height;
-			uploadMeta.mipLevels = uploadCount;
-		}
-	}
-
-	// Strip _SRGB (CREATETEX_IGNORE_SRGB) so TruePBR BC7_UNORM_SRGB and vanilla BC1/BC3/BC7_UNORM
-	// textures deliver consistent sRGB texels to TerrainRvtBake.hlsl, and TerrainClipmap.hlsl
-	// linearizes sRGB -> working lighting space exactly once.
-	winrt::com_ptr<ID3D11ShaderResourceView> srv;
-	if (FAILED(DirectX::CreateShaderResourceViewEx(
-			device,
-			uploadImages,
-			uploadCount,
-			uploadMeta,
-			D3D11_USAGE_DEFAULT,
-			D3D11_BIND_SHADER_RESOURCE,
-			0u,
-			0u,
-			DirectX::CREATETEX_IGNORE_SRGB,
-			srv.put()))) {
-		return nullptr;
 	}
 	return srv;
 }
@@ -744,17 +674,13 @@ void GpuTerrainManager::Release()
 		materialReadQueue_.clear();
 		materialUploadQueue_.clear();
 	}
-	{
-		std::scoped_lock lk(texSeenMutex_);
-		knownTextures_.clear();
-	}
 
 	atlasReady_.store(false, std::memory_order_release);
 	atlasBuilding_.store(false, std::memory_order_release);
 	activeWorldspaceId_ = kInvalidFormId;
 
 	materials_.clear();
-	textureCache_.clear();
+	textureCache_.Clear();
 	ReleaseRvtPool(farRvt_);
 	ReleaseRvtPool(nearRvt_);
 	ReleaseMacroAtlas();
@@ -1492,9 +1418,7 @@ bool GpuTerrainManager::UploadWorldspaceAtlas(
 			if (path.empty()) {
 				return;
 			}
-			if (auto it = textureCache_.find(path); it != textureCache_.end()) {
-				outSrv = it->second;
-			} else {
+			if (!textureCache_.Find(path, outSrv)) {
 				allCached = false;
 			}
 		};
@@ -1946,26 +1870,9 @@ void GpuTerrainManager::ProcessMaterialReadJob(MaterialReadJob&& job)
 	upload.rmaosPath = std::move(job.rmaosPath);
 
 	if (vfs_) {
-		const auto needsRead = [&](const std::string& p) -> bool {
-			if (p.empty()) return false;
-			std::scoped_lock lk(texSeenMutex_);
-			return knownTextures_.find(p) == knownTextures_.end();
-		};
-		if (needsRead(upload.diffusePath)) {
-			if (auto d = vfs_->ReadFile(upload.diffusePath)) {
-				upload.diffuseDds = std::move(*d);
-			}
-		}
-		if (needsRead(upload.normalPath)) {
-			if (auto n = vfs_->ReadFile(upload.normalPath)) {
-				upload.normalDds = std::move(*n);
-			}
-		}
-		if (needsRead(upload.rmaosPath)) {
-			if (auto r = vfs_->ReadFile(upload.rmaosPath)) {
-				upload.rmaosDds = std::move(*r);
-			}
-		}
+		upload.diffuseDds = textureCache_.Prepare(*vfs_, upload.diffusePath, config_.maxLayerTexDim);
+		upload.normalDds = textureCache_.Prepare(*vfs_, upload.normalPath, config_.maxLayerTexDim);
+		upload.rmaosDds = textureCache_.Prepare(*vfs_, upload.rmaosPath, config_.maxLayerTexDim);
 	}
 
 	if (job.generation != generation_.load(std::memory_order_acquire)) {
@@ -1974,47 +1881,6 @@ void GpuTerrainManager::ProcessMaterialReadJob(MaterialReadJob&& job)
 
 	std::scoped_lock lk(texQueueMutex_);
 	materialUploadQueue_.push_back(std::move(upload));
-}
-
-winrt::com_ptr<ID3D11ShaderResourceView> GpuTerrainManager::AcquireOrUploadTexture(
-	ID3D11Device* device,
-	const std::string& normPath,
-	std::span<const std::uint8_t> ddsBytes,
-	std::uint32_t maxDim,
-	ntc::MapSemantic semantic)
-{
-	if (normPath.empty()) {
-		return nullptr;
-	}
-	if (auto it = textureCache_.find(normPath); it != textureCache_.end()) {
-		return it->second;
-	}
-
-	if (auto ntcSrv = TryAcquireStreamLodNeuralTexture(normPath, semantic)) {
-		textureCache_.emplace(normPath, ntcSrv);
-		{
-			std::scoped_lock lk(texSeenMutex_);
-			knownTextures_.insert(normPath);
-		}
-		return ntcSrv;
-	}
-
-	std::vector<std::uint8_t> fallbackRead;
-	std::span<const std::uint8_t> bytes = ddsBytes;
-	if (bytes.empty() && vfs_) {
-		if (auto loaded = vfs_->ReadFile(normPath)) {
-			fallbackRead = std::move(*loaded);
-			bytes = fallbackRead;
-		}
-	}
-
-	auto srv = CreateClampedSrvFromDdsBytes(device, bytes, maxDim);
-	textureCache_.emplace(normPath, srv);
-	{
-		std::scoped_lock lk(texSeenMutex_);
-		knownTextures_.insert(normPath);
-	}
-	return srv;
 }
 
 void GpuTerrainManager::DrainReadyMaterialUploads(ID3D11Device* device, std::uint32_t maxUploads)
@@ -2040,9 +1906,9 @@ void GpuTerrainManager::DrainReadyMaterialUploads(ID3D11Device* device, std::uin
 		}
 
 		ResidentMaterial& rm = materials_[job.materialIndex];
-		rm.diffuseSRV = AcquireOrUploadTexture(device, job.diffusePath, job.diffuseDds, config_.maxLayerTexDim, ntc::MapSemantic::Albedo);
-		rm.normalSRV = AcquireOrUploadTexture(device, job.normalPath, job.normalDds, config_.maxLayerTexDim, ntc::MapSemantic::Normal);
-		rm.rmaosSRV = AcquireOrUploadTexture(device, job.rmaosPath, job.rmaosDds, config_.maxLayerTexDim, ntc::MapSemantic::RMAOS);
+		rm.diffuseSRV = textureCache_.Acquire(device, job.diffusePath, job.diffuseDds, config_.maxLayerTexDim, ntc::MapSemantic::Albedo);
+		rm.normalSRV = textureCache_.Acquire(device, job.normalPath, job.normalDds, config_.maxLayerTexDim, ntc::MapSemantic::Normal);
+		rm.rmaosSRV = textureCache_.Acquire(device, job.rmaosPath, job.rmaosDds, config_.maxLayerTexDim, ntc::MapSemantic::RMAOS);
 		rm.state = rm.diffuseSRV ? MaterialLoadState::Ready : MaterialLoadState::Failed;
 		anyBecameReady = true;
 		++uploaded;
@@ -3686,7 +3552,7 @@ TerrainStats GpuTerrainManager::GetStats() const
 			++st.pendingMaterials;
 		}
 	}
-	st.uniqueTexturesResident = static_cast<std::uint32_t>(textureCache_.size());
+	st.uniqueTexturesResident = static_cast<std::uint32_t>(textureCache_.Size());
 	st.rvtGridWidth = farRvt_.gridWidth;
 	st.rvtGridHeight = farRvt_.gridHeight;
 	st.rvtPageCapacity = farRvt_.poolCount;

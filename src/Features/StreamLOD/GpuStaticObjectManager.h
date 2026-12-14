@@ -22,7 +22,7 @@
 #include "GpuCullPipeline.h"
 #include "HostBridge.h"
 #include "NamedLodMeshIndex.h"
-#include "NTC/NTCFormat.h"
+#include "DistantTextureCache.h"
 #include "streamlod/BsaArchive.h"
 #include "streamlod/DiskCache.h"
 #include "streamlod/MeshSimplifier.h"
@@ -801,10 +801,10 @@ namespace streamlod::adapter
 			std::string normalPath;
 			std::string rmaosPath;
 			std::string glowPath;
-			std::vector<std::uint8_t> diffuseDds;
-			std::vector<std::uint8_t> normalDds;
-			std::vector<std::uint8_t> rmaosDds;
-			std::vector<std::uint8_t> glowDds;
+			DistantTextureCache::Pending diffuseDds;
+			DistantTextureCache::Pending normalDds;
+			DistantTextureCache::Pending rmaosDds;
+			DistantTextureCache::Pending glowDds;
 		};
 
 		struct ReadyUploadJob
@@ -893,13 +893,6 @@ namespace streamlod::adapter
 			const StaticCullDispatchInput& input,
 			const Vec3& camPos,
 			std::uint64_t cullConfigHash);
-
-		winrt::com_ptr<ID3D11ShaderResourceView> AcquireOrUploadTexture(
-			ID3D11Device* device,
-			const std::string& normPath,
-			std::span<const std::uint8_t> ddsBytes,
-			std::uint32_t maxDim,
-			ntc::MapSemantic semantic = ntc::MapSemantic::Albedo);
 
 		void ClearPixelShaderCache();
 		ID3D11ComputeShader* GetCullCS(bool reverseZ);
@@ -1061,13 +1054,8 @@ namespace streamlod::adapter
 
 		// Resident static submeshes & deduplicated GPU texture cache (kept warm across worldspace reloads)
 		std::vector<ResidentStaticSubmesh> residentSubmeshes_;
-		std::unordered_map<std::string, winrt::com_ptr<ID3D11ShaderResourceView>> textureCache_;
+		DistantTextureCache textureCache_;
 		std::unordered_set<std::string> loggedMissingDiffuses_;
-
-		// Thread-safe known/in-flight texture sets so workers avoid reading duplicate DDS bytes
-		mutable std::mutex texSeenMutex_;
-		std::unordered_set<std::string> knownTextures_;
-		std::unordered_set<std::string> inflightTextures_;
 
 		// Multi-threaded async worker pool & queues
 		mutable std::mutex queueMutex_;

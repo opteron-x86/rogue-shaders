@@ -20,7 +20,7 @@
 #include <vector>
 
 #include "HostBridge.h"
-#include "NTC/NTCFormat.h"
+#include "DistantTextureCache.h"
 #include "streamlod/BsaArchive.h"
 #include "streamlod/DiskCache.h"
 #include "streamlod/PbrCatalog.h"
@@ -355,9 +355,9 @@ private:
 		std::string diffusePath;
 		std::string normalPath;
 		std::string rmaosPath;
-		std::vector<std::uint8_t> diffuseDds;
-		std::vector<std::uint8_t> normalDds;
-		std::vector<std::uint8_t> rmaosDds;
+		DistantTextureCache::Pending diffuseDds;
+		DistantTextureCache::Pending normalDds;
+		DistantTextureCache::Pending rmaosDds;
 	};
 
 	struct ReadyAtlasPayload
@@ -578,13 +578,6 @@ private:
 		bool& outIsProvisional);
 	void UploadRvtIndirectionTexture(ID3D11DeviceContext* ctx, const RvtPool& pool);
 
-	winrt::com_ptr<ID3D11ShaderResourceView> AcquireOrUploadTexture(
-		ID3D11Device* device,
-		const std::string& normPath,
-		std::span<const std::uint8_t> ddsBytes,
-		std::uint32_t maxDim,
-		ntc::MapSemantic semantic = ntc::MapSemantic::Albedo);
-
 	ID3D11VertexShader* GetClipmapVS();
 	ID3D11PixelShader* GetClipmapPS(bool deferredPass, bool reverseZ);
 	ID3D11PixelShader* GetClipmapDepthPS(bool reverseZ);
@@ -650,7 +643,7 @@ private:
 
 	// Resident LTEX materials & deduplicated mip-clamped GPU texture cache
 	std::vector<ResidentMaterial> materials_;
-	std::unordered_map<std::string, winrt::com_ptr<ID3D11ShaderResourceView>> textureCache_;
+	DistantTextureCache textureCache_;
 	winrt::com_ptr<ID3D11ShaderResourceView> fallbackDiffuseSRV_;
 	winrt::com_ptr<ID3D11ShaderResourceView> fallbackFlatNormalSRV_;
 	winrt::com_ptr<ID3D11ShaderResourceView> fallbackRmaosSRV_;
@@ -682,8 +675,6 @@ private:
 	mutable std::mutex readyAtlasMutex_;
 	std::optional<ReadyAtlasPayload> readyAtlas_;
 
-	mutable std::mutex texSeenMutex_;
-	std::unordered_set<std::string> knownTextures_;
 	mutable std::mutex texQueueMutex_;
 	std::condition_variable_any texQueueCv_;
 	std::deque<MaterialReadJob> materialReadQueue_;
