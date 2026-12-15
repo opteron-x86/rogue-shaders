@@ -36,8 +36,8 @@ struct StaticModelExtra
     bool isDirectionalSnow = false;                      // True when MATO EditorID contains "snow"
 };
 
-// GPU-aligned 64-byte per-instance record for Milestone 3 Static Objects.
-// Byte layout MUST match `adapter/Shaders/StreamLOD/StaticObject3D.hlsl` & `CullStatics.cs.hlsl`.
+// 64-byte instance record uploaded by `src/Features/StreamLOD/GpuStaticObjectManager.cpp`.
+// Byte layout MUST match `features/Stream LOD/Shaders/StreamLOD/StaticObject3D.hlsl` & `CullStatics.cs.hlsl`.
 // NOTE: `rotXyzAndRadius[0..2]` stores RAW Skyrim REFR Euler XYZ angles in radians
 // (`NiMatrix3::SetEulerAnglesXYZ(x, y, z)` convention, consumed by `StreamLODRotateXYZ`).
 struct alignas(16) GpuStaticInstanceData

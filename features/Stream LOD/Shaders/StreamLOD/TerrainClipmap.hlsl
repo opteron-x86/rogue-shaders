@@ -833,7 +833,7 @@ PS_OUTPUT main(VS_OUTPUT input)
 			const float3 nonPbrVC = StreamLODHost::VertexColorToWorking(normVclr);
 			const float3 nonPbrAlbedo = vanillaBase * nonPbrVC;
 
-#		if defined(STREAMLOD_HOST_CS_COLOR_MANAGEMENT) && defined(TRUE_PBR)
+#		if defined(TRUE_PBR)
 			float3 pbrVC = ColorManagement::PBRVertexColorToLinear(vclrTint);
 			const float pbrVAO = max(max(pbrVC.x, pbrVC.y), pbrVC.z);
 			pbrVC = (pbrVAO == 0.0f)

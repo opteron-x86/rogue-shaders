@@ -1,59 +1,30 @@
-Dynamic LOD (v1.0.0-beta.1)
-===========================
+Dynamic LOD for Rogue Shaders
+=============================
 
-Dynamic LOD is a runtime GPU-driven streaming LOD engine for Skyrim SE / AE
-that replaces offline LOD generators (DynDOLOD, xLODGen, TexGen) by streaming
-distant terrain, trees, static objects, night lights, and distant effects
-directly from your active load order.
+Dynamic LOD is built into Rogue Shaders for Skyrim SE and AE. It streams
+terrain, trees, objects, grass, lights and effects from your active load
+order. See USER_TUNING_GUIDE.md for settings and performance tips.
 
-See USER_TUNING_GUIDE.md in this archive for settings, INI recommendations,
-and performance tuning.
+Installation and first launch
+-----------------------------
+1. Install Rogue Shaders with Dynamic LOD and the prerequisites for your
+   Skyrim version. No separate Dynamic LOD patch is needed.
+2. Disable generated DynDOLOD, xLODGen and TexGen outputs and offline Terrain
+   Shadows heightmaps. Keep the borderland .btr and .bto files supplied by
+   new-land mods such as Beyond Skyrim: Bruma.
+3. Launch Skyrim through SKSE. Press End and open LOD → Dynamic LOD.
+   The Auto quality preset selects a tier based on your GPU's VRAM.
 
-IMPORTANT — Unofficial Overlay Package & Licensing Notice
----------------------------------------------------------
-- This is an UNOFFICIAL overlay patch for the exact shader host named in this
-  archive filename:
-    * Community Shaders v2.0.2:   DynamicLOD-v1.0.0-beta.1-CS-2.0.2.zip
-    * Bottled Shaders 2.0.7:      DynamicLOD-v1.0.0-beta.1-BottledShaders-2.0.7.zip
-- Dynamic LOD is NOT affiliated with or endorsed by the Community Shaders or
-  Bottled Shaders teams. No Community Shaders logo or brand artwork is
-  redistributed in this package.
-- Install the matching official host release underneath this overlay:
-    * Official Community Shaders: https://www.nexusmods.com/skyrimspecialedition/mods/86492
-    * Official Bottled Shaders:   https://github.com/InTheBottle/Bottled-Shaders
-- Dynamic LOD source code (`core/` + `adapter/`): MIT License (see LICENSE)
-    https://github.com/opteron-x86/dynamic-lod-streaming
-- Modified `CommunityShaders.dll` & host shader integration: GPL-3.0 with
-  Modding & Linking Exceptions (see COPYING.txt and EXCEPTIONS.md).
-  Corresponding Source branches (shared GitHub fork network):
-    * CS v2.0.2 branch:    https://github.com/opteron-x86/Bottled-Shaders/tree/v2.0.2-dynamic-lod
-                           (branched directly from official Community Shaders tag v2.0.2)
-    * Bottled 2.0.7:       https://github.com/opteron-x86/Bottled-Shaders/tree/feat/streamlod-m1a
+Dynamic LOD scans your load order in the background and reuses cached assets
+on subsequent launches. The default folder is %LOCALAPPDATA%\StreamLOD.
+To change it, open Cache & Stats → Disk Cache Manager, choose a dedicated
+writable Cache Folder and select Apply.
 
-Requirements
-------------
-- Skyrim SE (1.5.97) or AE (1.6.x) with SKSE64 and Address Library
-- Exact matching host mod installed underneath this overlay:
-  either Community Shaders v2.0.2 OR Bottled Shaders 2.0.7
-- Microsoft Visual C++ 2015-2022 Redistributable (x64)
+Under World & Effects → Distant Grass LOD, Auto-Generate Grass Cache (Built-In)
+generates missing grass data. Existing NGIO .cgid caches are optional.
 
-Installation (MO2 / Vortex)
----------------------------
-1. Download the overlay zip that matches your installed shader host.
-2. Install it as a normal mod and place it BELOW (overwriting) your matching
-   Community Shaders v2.0.2 or Bottled Shaders 2.0.7 mod.
-3. Disable existing DynDOLOD / xLODGen / TexGen output mods and offline
-   Terrain Shadows heightmap packs.
-   (Borderland .btr/.bto files shipped with new-land mods such as Beyond
-   Skyrim: Bruma are preserved automatically outside playable LAND cells.)
-4. Clear your shader cache once, or let shaders recompile on launch.
-
-Highlights in v1.0.0-beta.1
----------------------------
-- Zero offline LOD generation: scans your active load order (ESM/ESP/ESL, BSA,
-  and loose files) in the background on startup and builds a persistent disk
-  cache in `%LOCALAPPDATA%\StreamLOD\`. Add, remove, or swap mods without
-  running DynDOLOD, xLODGen, or TexGen.
+Highlights
+----------
 - Distant Terrain (CDLOD + Cascaded Virtual Texturing + 4K Horizon Atlas):
   smoothly morphed terrain rings from the active cell edge to the horizon with
   steep-slope/snow micro-detail, seamless active-cell blending, and a live
@@ -85,31 +56,18 @@ Highlights in v1.0.0-beta.1
   Adaptive LOD FPS/GPU-budget governor with landmark protection, an organized
   6-tab UI (`End -> LOD -> Dynamic LOD`), and automatic 8 GB LRU disk cache
   management with selective clearing.
-- Multi-Host Support: runs natively on both upstream Community Shaders v2.0.2
-  (Standard-Z) and Bottled Shaders 2.0.7 (Reverse-Z).
 
-First Launch
-------------
-- First launch compiles shaders and runs a background load-order scan + asset
-  cache build in `%LOCALAPPDATA%\StreamLOD\`. Subsequent launches reuse it.
-- Press End -> LOD -> Dynamic LOD to open settings. Quality Preset defaults
-  to Auto based on detected GPU VRAM.
-
-Known Beta 1 Limitations
-------------------------
-- Distant Grass LOD is experimental and OFF by default (World & Effects ->
-  Experimental).
-- 3D World Map LOD is opt-in and OFF by default so authored map mods are
-  preserved out of the box.
-- VR stereo shader paths are wired, but Skyrim VR has not been live-tested yet.
-- `CommunityShaders.pdb` is included in this archive so Crash Logger SSE
-  produces full symbolicated stack traces if a crash occurs.
-
-Bug Reports
+Bug reports
 -----------
-Please include:
-- Host overlay used (CS v2.0.2 or Bottled Shaders 2.0.7), GPU + VRAM, Skyrim
-  version (SE/AE), and major tree/landscape/worldspace/season mods
-- Screenshots with coordinates/area for visual issues
-- GPU timings from Cache & Stats -> Live Performance & Status
-- CommunityShaders.log / BottledShaders.log (and Crash Logger log if crashed)
+Include your Rogue Shaders and Skyrim versions, GPU and VRAM, relevant mods,
+and CommunityShaders.log. For visual issues, add screenshots and coordinates.
+For performance issues, include timings from Cache & Stats → Live Performance
+& Status. Include the Crash Logger report if Skyrim crashed.
+
+Licensing
+---------
+Rogue Shaders is an independent fork of Community Shaders. The plugin and
+shader integration are distributed under GPL-3.0 (COPYING.txt) with the
+modding and linking exceptions in EXCEPTIONS.md at the repository root.
+The Dynamic LOD core is MIT-licensed. See extern/dynamic-lod-streaming/LICENSE
+for the copyright and permission notice.

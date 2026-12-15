@@ -3,18 +3,10 @@ cmake_minimum_required(VERSION 3.25)
 project(
     streamlod
     VERSION 1.0.0
-    DESCRIPTION "Runtime GPU-driven streaming LOD core library and Community Shaders adapter"
+    DESCRIPTION "Dynamic LOD core library for Rogue Shaders"
     LANGUAGES CXX
 )
 
-# Determine whether this repo is the top-level project or consumed via FetchContent/add_subdirectory
-if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
-    set(STREAMLOD_IS_TOP_LEVEL ON)
-else()
-    set(STREAMLOD_IS_TOP_LEVEL OFF)
-endif()
-
-option(STREAMLOD_BUILD_TESTS "Build native unit test suite" ${STREAMLOD_IS_TOP_LEVEL})
 option(STREAMLOD_ENABLE_SANITIZERS "Enable ASan + UBSan on supported compilers" OFF)
 option(STREAMLOD_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 
@@ -47,7 +39,6 @@ add_library(streamlod_core STATIC
     core/src/SeasonSwapCatalog.cpp
     core/src/StaticObjectTypes.cpp
     core/src/TerrainBuilder.cpp
-    core/src/TestSceneGenerator.cpp
     core/src/TreeMeshCacheFormat.cpp
     core/src/Types.cpp
     core/src/WorldIndex.cpp
@@ -84,59 +75,4 @@ else()
     endif()
 endif()
 
-# Optional zlib discovery (used in M1a for compressed TES4 records & BSA archives)
-find_package(ZLIB QUIET)
-if(ZLIB_FOUND)
-    target_link_libraries(streamlod_core PRIVATE ZLIB::ZLIB)
-    target_compile_definitions(streamlod_core PRIVATE STREAMLOD_HAS_ZLIB=1)
-endif()
-
-# ---------------------------------------------------------------------------
-# Unit Tests (native Linux / desktop)
-# ---------------------------------------------------------------------------
-if(STREAMLOD_BUILD_TESTS)
-    include(CTest)
-    enable_testing()
-
-    find_package(GTest REQUIRED)
-
-    add_executable(streamlod_tests
-        tests/ActiveCellGridTests.cpp
-        tests/BosSwapCatalogTests.cpp
-        tests/BsaNifTests.cpp
-        tests/DecompressTests.cpp
-        tests/DiskCacheTests.cpp
-        tests/DynamicLodM5Tests.cpp
-        tests/FoliageAlphaTests.cpp
-        tests/ImpostorCacheFormatTests.cpp
-        tests/MeshSimplifierTests.cpp
-        tests/Milestone6And7CoreTests.cpp
-        tests/Milestone8CoreTests.cpp
-        tests/OctahedralMathTests.cpp
-        tests/PluginScannerTests.cpp
-        tests/StaticScannerTests.cpp
-        tests/TerrainWorldTests.cpp
-        tests/TestSceneGeneratorTests.cpp
-        tests/WorldIndexTests.cpp
-    )
-
-    target_link_libraries(streamlod_tests
-        PRIVATE
-            streamlod::core
-            GTest::gtest
-            GTest::gtest_main
-    )
-
-    if(NOT MSVC)
-        target_compile_options(streamlod_tests PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-
-    include(GoogleTest)
-    gtest_discover_tests(streamlod_tests)
-
-    add_executable(streamlod_scan_cli tools/streamlod_scan_cli.cpp)
-    target_link_libraries(streamlod_scan_cli PRIVATE streamlod::core)
-    if(NOT MSVC)
-        target_compile_options(streamlod_scan_cli PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-endif()
+# Native unit tests live in the top-level tests/ directory.

@@ -1,23 +1,10 @@
 #ifndef __STREAMLOD_HOST_BRIDGE_HLSLI__
 #define __STREAMLOD_HOST_BRIDGE_HLSLI__
 
-// ============================================================================
-// StreamLOD HLSL Fork Portability Shim
-// ----------------------------------------------------------------------------
-// Bridges Bottled-Shaders (`Common/Color.hlsli`) and upstream Community Shaders
-// (`Common/ColorManagement.hlsli`), plus Standard-Z vs Reverse-Z depth math.
-// ============================================================================
-
-#if defined(STREAMLOD_HOST_CS_COLOR_MANAGEMENT)
-#	include "Common/ColorManagement.hlsli"
-#else
-#	include "Common/Color.hlsli"
-#endif
-
-#if defined(STREAMLOD_HOST_HAS_PRE_EXPOSURE)
-#	include "Common/Permutation.hlsli"
-#	include "Common/PreExposure.hlsli"
-#endif
+// Dynamic LOD lighting, pre-exposure and depth helpers for Rogue Shaders.
+#include "Common/ColorManagement.hlsli"
+#include "Common/Permutation.hlsli"
+#include "Common/PreExposure.hlsli"
 
 namespace StreamLODHost
 {
@@ -27,11 +14,7 @@ namespace StreamLODHost
 	// (!ENABLE_LL, e.g. Effects 11), Color::Albedo would apply LinearToGamma22 a second time.
 	float3 AlbedoToWorking(float3 srgbColor)
 	{
-#if defined(STREAMLOD_HOST_CS_COLOR_MANAGEMENT)
 		return Color::LambertAlbedo(ColorManagement::DiffuseToWorking(srgbColor));
-#else
-		return Color::Diffuse(srgbColor);
-#endif
 	}
 
 	// Converts an sRGB TruePBR diffuse texture into the host's working lighting space
@@ -39,42 +22,22 @@ namespace StreamLODHost
 	// double-gamma encoding under !ENABLE_LL).
 	float3 PbrAlbedoToWorking(float3 srgbColor)
 	{
-#if defined(STREAMLOD_HOST_CS_COLOR_MANAGEMENT)
 		return Color::LambertAlbedo(ColorManagement::SRGBToWorking(srgbColor));
-#else
-		return Color::Diffuse(srgbColor);
-#endif
 	}
 
 	// Converts a normalized sRGB vertex color into the host's working lighting space.
 	float3 VertexColorToWorking(float3 srgbVertexColor)
 	{
-#if defined(STREAMLOD_HOST_CS_COLOR_MANAGEMENT)
 		return ColorManagement::SRGBToWorking(srgbVertexColor);
-#else
-		return Color::Diffuse(srgbVertexColor);
-#endif
 	}
 
 	// Evaluates the host's directional sun/moon light intensity matching Linear Lighting & Effects11.
-	// StreamLOD uses Lambertian diffuse (no 1/PI PBR BRDF division), so under upstream CS
+	// Dynamic LOD uses Lambertian diffuse (no 1/PI PBR BRDF division), so with Rogue Shaders
 	// ColorManagement we intentionally avoid Color::DirectionalLight's TRUE_PBR PI multiplier
 	// (which is PI when !ENABLE_LL and would over-expose distant LOD by 3.14x under Effects 11).
 	float3 EvaluateDirectionalLightColor()
 	{
-#if defined(STREAMLOD_HOST_CS_COLOR_MANAGEMENT)
 		return SharedData::DirLightColor.xyz * SharedData::linearLightingSettings.directionalLightMult * Color::BRDFScale;
-#else
-		float llDirLightMult =
-			(SharedData::linearLightingSettings.enableLinearLighting &&
-				!SharedData::linearLightingSettings.isDirLightLinear)
-				? SharedData::linearLightingSettings.dirLightMult
-				: 1.0f;
-		return Color::DirectionalLight(
-			SharedData::DirLightColor.xyz / max(llDirLightMult, 1e-5f),
-			SharedData::linearLightingSettings.isDirLightLinear) *
-			llDirLightMult * Color::VanillaNormalization();
-#endif
 	}
 
 	// Evaluates ambient directional SH + optional Image-Based Lighting.
@@ -83,11 +46,7 @@ namespace StreamLODHost
 		float3 ambient = max(0.0f, Color::Ambient(SharedData::GetAmbient(normalWS)));
 #if defined(IBL)
 		if (SharedData::iblSettings.EnableIBL) {
-#	if defined(STREAMLOD_HOST_CS_COLOR_MANAGEMENT)
 			ambient = ImageBasedLighting::GetDiffuseIBL(ambient, -normalWS, worldPosCamRel);
-#	else
-			ambient = ImageBasedLighting::GetDiffuseIBL(ambient, -normalWS);
-#	endif
 		}
 #endif
 		return ambient;
@@ -96,31 +55,19 @@ namespace StreamLODHost
 	// Converts a vanilla weather fog color into host working lighting space.
 	float3 FogColorToWorking(float3 rawFogColor)
 	{
-#if defined(STREAMLOD_HOST_CS_COLOR_MANAGEMENT)
 		return ColorManagement::SRGBToWorking(rawFogColor);
-#else
-		return Color::Fog(rawFogColor);
-#endif
 	}
 
 	// Converts a vanilla weather fog alpha/factor into host working lighting space.
 	float FogFactorToWorking(float rawFogFactor)
 	{
-#if defined(STREAMLOD_HOST_CS_COLOR_MANAGEMENT)
 		return saturate(rawFogFactor);
-#else
-		return saturate(Color::FogAlpha(rawFogFactor));
-#endif
 	}
 
 	// Encodes working scene radiance into host pre-exposure buffer space (matches Lighting.hlsl).
 	float3 EncodeScene(float3 value)
 	{
-#if defined(STREAMLOD_HOST_HAS_PRE_EXPOSURE)
 		return PreExposure::EncodeScene(value);
-#else
-		return value;
-#endif
 	}
 
 	// Hi-Z conservative occlusion test supporting both Standard-Z (0=near, 1=far)
@@ -134,16 +81,8 @@ namespace StreamLODHost
 #endif
 	}
 
-	// =========================================================================
-	// Milestone 6 Parity Helpers — WetnessEffects, SnowCover, and Projected Snow
-	// -------------------------------------------------------------------------
-	// Fork-portable: guarded by WETNESS_EFFECTS and (SNOW_COVER &&
-	// STREAMLOD_USE_SNOW_COVER) so DistantLights / DistantVfx / upstream CS /
-	// disabled-feature builds compile cleanly with zero overhead and zero
-	// register collisions (SnowCover uses t38..t44; WetnessEffects t70 is not
-	// bound or sampled for distant open-sky LOD).
-	// =========================================================================
-
+	// Only snow-enabled pixel shaders bind the SnowCover textures at t38..t44.
+	// Distant open-sky LOD does not sample the WetnessEffects texture at t70.
 #if defined(PSHADER) && defined(SNOW_COVER) && defined(STREAMLOD_USE_SNOW_COVER)
 	// Matches SnowCover.hlsli albedo decode for hardware-linearized _SRGB snow/ice maps
 	// (e.g. DXGI_FORMAT_BC1_UNORM_SRGB). Unlike AlbedoToWorking() (which takes non-_SRGB
@@ -153,15 +92,11 @@ namespace StreamLODHost
 	// matching foreground SnowCover.hlsli 1:1.
 	float3 DecodeSnowCoverAlbedo(float3 linearSrgbSample, float3 tint)
 	{
-#	if defined(STREAMLOD_HOST_CS_COLOR_MANAGEMENT)
-#		if defined(TRUE_PBR)
+#	if defined(TRUE_PBR)
 		return Color::Albedo(Color::LinearSRGBToWorking(linearSrgbSample)) * tint;
-#		else
+#	else
 		return Color::Albedo(ColorManagement::DiffuseToWorking(TransferFunctions::LinearToGamma22(linearSrgbSample))) *
 			tint * Color::PBRLightingScale;
-#		endif
-#	else
-		return StreamLODHost::AlbedoToWorking(pow(max(linearSrgbSample, float3(0.0f, 0.0f, 0.0f)), 1.0f / 2.2f)) * tint;
 #	endif
 	}
 
@@ -192,7 +127,7 @@ namespace StreamLODHost
 
 	// Open-sky weather rain wetness parity (porous albedo darkening, water-film roughness
 	// reduction toward WaterRoughness, and subtle dielectric Fresnel reflectance) matching
-	// Bottled-Shaders WetnessEffects. Zero overhead when disabled or dry via wave-uniform branch.
+	// Rogue Shaders WetnessEffects. Zero overhead when disabled or dry via wave-uniform branch.
 	void ApplyDistantWetness(
 		float3 worldPosCamRel,
 		float3 normalWS,
@@ -472,7 +407,7 @@ namespace StreamLODHost
 	}
 
 	// Seasonal foliage tinting & snow accumulation for distant 3D trees and octahedral impostors,
-	// matching Bottled-Shaders DistantTree.hlsl & Lighting.hlsl TREE_ANIM cleanly across handoffs.
+	// matching Rogue Shaders DistantTree.hlsl & Lighting.hlsl TREE_ANIM cleanly across handoffs.
 	void ApplyDistantTreeSnowCover(
 		float3 worldPosCamRel,
 		float3 normalWS,
