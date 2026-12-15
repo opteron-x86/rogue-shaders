@@ -5282,7 +5282,7 @@ namespace streamlod::adapter
 		// not rely on a previous depth buffer or tier thresholds.
 		const bool exactConfig = lastReadbackConfigHash_ != 0u && lastReadbackConfigHash_ == lastPrimaryCullConfigHash_;
 		const bool fullDetailConfig = readbackFullDetailHash_ != 0u && readbackFullDetailHash_ == primaryFullDetailHash_ &&
-			fullDetailZeroStreak_.size() == bucketCapacity_;
+		                              fullDetailZeroStreak_.size() == bucketCapacity_;
 		const bool allowMotionSkip = input.enableZeroInstanceSkip && input.passKind != StaticPassKind::Reflections &&
 		                             view.hasValidCamPos && motionCoverageValid_ && motionEmpty_.size() == bucketCapacity_;
 		const bool allowAsyncZeroSkip =
@@ -5329,7 +5329,7 @@ namespace streamlod::adapter
 			// Full-detail emptiness applies to the model as a whole, so
 			// avoid scanning its clusters even when tier boundaries move.
 			const bool settled = v.bucketIndex < bucketCapacity_ &&
-				renderFrame_ >= v.uploadRenderFrame + kUploadZeroSkipGraceFrames;
+			                     renderFrame_ >= v.uploadRenderFrame + kUploadZeroSkipGraceFrames;
 			const bool canSkip = allowAsyncZeroSkip && settled;
 			if ((allowMotionSkip && settled && motionEmpty_[v.bucketIndex]) ||
 				(canSkip && fullDetailConfig && fullDetailZeroStreak_[v.bucketIndex] >= kMinZeroStreakToSkip)) {
