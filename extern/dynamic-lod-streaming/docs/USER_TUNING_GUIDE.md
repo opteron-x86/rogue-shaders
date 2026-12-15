@@ -4,14 +4,13 @@ Dynamic LOD streams distant terrain, trees, static objects, night lights, and ef
 
 ## Installation & Setup
 
-1. Install Dynamic LOD below your Bottled Shaders / Community Shaders base mod.
+1. Install Rogue Shaders with Dynamic LOD. The feature is integrated and needs no separate patch.
 2. Disable existing offline LOD outputs:
    - DynDOLOD Output, xLODGen Output, and TexGen Output
    - Offline Terrain Shadows heightmap `.dds` packs (Dynamic LOD supplies a live 16-bit heightmap to Terrain Shadows automatically)
    - Standalone LOD resource/billboard packs (such as DynDOLOD Resources) unless another mod requires them as a master
    - Keep borderland `.btr`/`.bto` files shipped with new-land mods (for example, Beyond Skyrim: Bruma); Dynamic LOD preserves them outside playable terrain cells.
-   - Keep NGIO `.cgid` grass caches if you use grass mods or plan to test Distant Grass LOD.
-3. Launch Skyrim. On the first visit to a worldspace, Dynamic LOD scans your load order in the background and caches assets in `%LOCALAPPDATA%\StreamLOD\`. Subsequent launches reuse that cache.
+3. Launch Skyrim. On the first visit to a worldspace, Dynamic LOD scans your load order in the background and caches assets in `%LOCALAPPDATA%\StreamLOD\`. Subsequent launches reuse that cache. You can change the folder under **Cache & Stats → Disk Cache Manager**.
 4. Open the in-game menu (`End` -> **LOD -> Dynamic LOD**). Leave **Quality Preset** on **Auto** unless you want to tune individual settings.
 
 ### Recommended SkyrimPrefs.ini Values
@@ -136,7 +135,7 @@ Static objects (mountains, cliffs, architecture, ruins, forts, bridges, rocks) u
 - **Seasons of Skyrim Support:** Reads `Data\SKSE\Plugins\po3_SeasonsOfSkyrim.ini` and seasonal swap files under `Data\Seasons\` (`MainFormSwap_WIN.ini`, `*_WIN.ini`, `*_SPR.ini`, `*_SUM.ini`, `*_AUT.ini`) to swap distant terrain textures, static objects, and trees—plus dynamic winter snow when `SnowOverSkyrim.esp` is active.
   - *Auto:* Follows `Season Type` and the month-to-season table in `po3_SeasonsOfSkyrim.ini` along with Skyrim's in-game calendar.
   - *Manual Season Selection (`Spring`/`Summer`/`Autumn`/`Winter`):* Overrides Dynamic LOD immediately for previewing. Active cells around the player are still controlled by `po3_SeasonsOfSkyrim.dll`, which updates active cells when you change the in-game month and transition from an interior to an exterior (or set `Season Type = 1..4` in `po3_SeasonsOfSkyrim.ini`).
-- **Experimental:** Work-in-progress features disabled by default (Distant Grass LOD).
+- **Distant Grass LOD** generates grass data for distant cells. Leave **Auto-Generate Grass Cache (Built-In)** enabled to fill in missing cells. External NGIO `.cgid` caches are optional. To use them where available, enable **Use NGIO .cgid Grass Cache When Installed**.
 
 ### Cache & Stats
 
@@ -144,7 +143,8 @@ Static objects (mountains, cliffs, architecture, ruins, forts, bridges, rocks) u
   - *Pre-warm Current Worldspace Faster:* Raises background upload budgets to finish caching a new worldspace sooner.
   - *Rescan Load Order:* Re-indexes plugins, BSAs, and loose files without restarting Skyrim.
 - **Disk Cache Manager:**
-  - Reports file counts and sizes under `%LOCALAPPDATA%\StreamLOD\` for World Index, Tree Impostors, 3D Trees, Terrain Atlases, Static Objects, and Other.
+  - **Cache Folder** sets the location of the world index and generated files. Enter a dedicated writable path or select **Browse...**, then select **Apply**. **Reset to Default** restores `%LOCALAPPDATA%\StreamLOD\`.
+  - Reports file counts and sizes in the active folder for World Index, Tree Impostors, 3D Trees, Terrain Atlases, Static Objects, and Other.
   - **Auto Disk Cache Limit (`default: 8 GB`, `0 = Unlimited`):** Evicts the oldest unused cache files on startup whenever total size exceeds the cap. The World Index and recently accessed assets are preserved.
   - **Prune Old Files Now:** Runs oldest-first pruning immediately in the background.
   - **Clear / Clear All:** Deletes a single cache bucket or all buckets on a background thread and rebakes on demand. This tab remains interactive even when **Enable Dynamic LOD** is unchecked.

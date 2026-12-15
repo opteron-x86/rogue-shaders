@@ -208,8 +208,8 @@ constexpr std::uint32_t& operator|=(std::uint32_t& a, InstanceFlags b) noexcept
     return a;
 }
 
-// GPU-aligned per-instance record uploaded to StructuredBuffer<GpuInstanceData>.
-// Byte layout MUST match `adapter/Shaders/StreamLOD/Common.hlsli`.
+// GPU instance record uploaded by `src/Features/StreamLOD/GpuCullPipeline.cpp`.
+// Byte layout MUST match `features/Stream LOD/Shaders/StreamLOD/Common.hlsli`.
 struct alignas(16) GpuInstanceData
 {
     // Absolute Skyrim world-space position (xyz) + uniform scale (w).
@@ -266,7 +266,7 @@ struct ActiveCellGrid
 };
 
 // Six frustum planes in `dot(normal, point) - d >= -radius` (inside) convention,
-// matching Bottled-Shaders / Community Shaders `GrassOptimizations::ComputeFrustumPlanes`.
+// matching `Util::ComputeFrustumPlanes` in Rogue Shaders.
 struct FrustumPlanes
 {
     // Each plane is { nx, ny, nz, d } where n is unit-length pointing inward.
