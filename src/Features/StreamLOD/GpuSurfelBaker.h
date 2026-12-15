@@ -237,8 +237,20 @@ namespace streamlod::adapter
 		[[nodiscard]] SurfelBakerStats GetStats() const;
 
 	private:
+		// Each in-flight job owns its generation's immutable inputs. Replacing
+		// the queue never invalidates data being read by the persistent worker.
+		struct BakeInputs
+		{
+			SurfelBakeConfig config;
+			std::shared_ptr<const VirtualFileSystem> vfs;
+			std::shared_ptr<const TruePbrCatalog> pbr;
+			DiskCache cache;
+			std::stop_token stop;
+		};
+
 		struct PrepareJob
 		{
+			std::shared_ptr<const BakeInputs> inputs;
 			std::uint64_t generation = 0u;
 			std::uint32_t slotIndex = 0u;
 			std::string modelPath;
@@ -264,9 +276,7 @@ namespace streamlod::adapter
 		bool UploadReadyModel(ID3D11DeviceContext* ctx, const ReadyUploadJob& job, float currentTimer);
 
 		SurfelBakeConfig config_{};
-		std::unique_ptr<DiskCache> diskCache_;
-		std::shared_ptr<const VirtualFileSystem> vfs_;
-		std::shared_ptr<const TruePbrCatalog> pbrCatalog_;
+		std::stop_source bakeStop_;
 
 		bool initialized_ = false;
 		bool metaDirty_ = false;

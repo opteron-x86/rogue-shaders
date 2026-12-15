@@ -21,6 +21,7 @@
 #include "Utils/ReadbackEvent.h"
 #include "streamlod/BsaArchive.h"
 #include "streamlod/FoliageAlpha.h"
+#include "streamlod/GrassCacheGenerator.h"
 #include "streamlod/NifLoader.h"
 #include "streamlod/Types.h"
 
@@ -52,15 +53,6 @@ struct GrassTerrainLayerLink
 	std::array<float, 4> speciesWeights{ 1.0f, 0.0f, 0.0f, 0.0f };
 };
 
-// World XY footprint of qualifying M3 static buildings/structures/bridges/walls (radius >= 96u).
-struct GrassBuildingFootprint
-{
-	float minX = 0.0f;
-	float minY = 0.0f;
-	float maxX = 0.0f;
-	float maxY = 0.0f;
-};
-
 // Optional NGIO `.cgid` cached grass blade fast-path per exterior cell.
 struct CachedGrassBlade
 {
@@ -83,12 +75,12 @@ struct DistantGrassWorldInput
 {
 	std::vector<GrassSpeciesDesc> species;
 	std::vector<GrassTerrainLayerLink> terrainLayers;
-	std::vector<GrassBuildingFootprint> buildingFootprints;
+	const GrassCacheWorldContext* context = nullptr;  // Borrowed only for atlas initialization
+	GrassGenOptions options;
 	float atlasMinX = 0.0f;
 	float atlasMinY = 0.0f;
 	float atlasExtentX = 4096.0f;
 	float atlasExtentY = 4096.0f;
-	CachedCellLoaderFn cachedCellLoader; // optional: streams NGIO .cgid cells async when non-null
 };
 
 struct DistantGrassRenderInput
@@ -128,7 +120,6 @@ struct DistantGrassRenderInput
 	bool enableFrustumCull = true;
 	bool enableActiveCellCull = true;
 	bool reverseZ = false;
-	bool preferCachedCgid = true;
 	float minDistance = 2400.0f;
 	float maxDistance = 18000.0f;
 	float densityScale = 1.0f;
@@ -150,6 +141,7 @@ struct DistantGrassStats
 	bool usedCachedMode = false;
 	std::uint32_t lastDrawCalls = 0u;
 	std::uint32_t lastEmittedBlades = 0u;
+	std::uint32_t proceduralBlades = 0u;
 };
 
 // ============================================================================
@@ -241,7 +233,7 @@ struct alignas(16) GrassGenParamsCB
 	std::uint32_t terrainLayerCount = 0u;
 
 	std::int32_t cachedGridOrigin[2]{ 0, 0 };
-	std::uint32_t cachedSlotStride = 1024u;
+	std::uint32_t cachedSlotStride = 4096u;
 	std::uint32_t activeCachedSlotCount = 0u;
 
 	std::uint32_t cachedCellMask[8]{}; // 16x16 = 256-bit mask of resident .cgid cells (uint4[2] in HLSL)
@@ -284,11 +276,10 @@ public:
 	static constexpr std::uint32_t kAtlasResolution = 256u;
 	static constexpr std::uint32_t kAtlasMipLevels = 9u;
 	static constexpr std::uint32_t kMaxAtlasSlices = 160u;
-	static constexpr std::uint32_t kMaxProceduralBlades = 65536u;
 	static constexpr std::uint32_t kMaxRenderedBlades = 131072u;
 	static constexpr std::uint32_t kMaxCachedCells = 128u;
-	static constexpr std::uint32_t kMaxBladesPerCachedCell = 2048u;
-	static constexpr std::uint32_t kMaxBuildingMaskDim = 2048u;
+	static constexpr std::uint32_t kMaxBladesPerCachedCell = 4096u;
+	static constexpr std::uint32_t kMaxBuildingMaskDim = 4096u;
 
 	~GpuDistantGrassManager();
 
@@ -301,6 +292,13 @@ public:
 		std::shared_ptr<const VirtualFileSystem> vfs,
 		WorldspaceId worldspaceId,
 		const DistantGrassWorldInput& input);
+
+	/// Replace just the cell source, preserving baked species and terrain resources.
+	void SetCellLoader(CachedCellLoaderFn loader);
+	/// Recheck cache misses after bulk generation without evicting visible cells.
+	void RetryMissingCells();
+	/// Discard obsolete work without waiting for a NIF or cache read.
+	void EndWorldspace();
 
 	// Drains budgeted async species NIF/DDS atlas uploads and optional NGIO `.cgid` cell uploads.
 	bool Tick(
@@ -328,6 +326,7 @@ private:
 		std::uint64_t generation = 0u;
 		std::uint32_t speciesIndex = 0u;
 		std::string modelPath;
+		std::shared_ptr<const VirtualFileSystem> vfs;
 		float widthScale = 1.0f;
 		float heightScale = 1.0f;
 	};
@@ -358,6 +357,7 @@ private:
 
 	struct CachedCellLoadJob
 	{
+		std::shared_ptr<const CachedCellLoaderFn> loader;
 		std::uint64_t generation = 0u;
 		CellCoord cell{};
 	};
@@ -418,7 +418,8 @@ private:
 	WorldspaceId activeWorldspaceId_ = kInvalidFormId;
 
 	std::shared_ptr<const VirtualFileSystem> vfs_;
-	CachedCellLoaderFn cachedCellLoader_;
+	std::shared_ptr<const CachedCellLoaderFn> cachedCellLoader_;
+	std::atomic<std::uint64_t> cellGeneration_{ 0u };
 
 	// Species cross-card Texture2DArray atlas (256x256 RGBA8, up to 160 slices, 2-view GPU-baked 3D NIFs)
 	winrt::com_ptr<ID3D11Texture2D> atlasTex_;
@@ -446,6 +447,8 @@ private:
 	std::unique_ptr<Buffer> speciesMetaBuf_;
 	std::unique_ptr<Buffer> materialLutBuf_;
 	std::uint32_t terrainLayerCount_ = 0u;
+
+	winrt::com_ptr<ID3D11ShaderResourceView> waterHeightSRV_;
 
 	// CPU-rasterized R8_UNORM building/bridge/wall exclusion mask
 	winrt::com_ptr<ID3D11Texture2D> buildingMaskTex_;
@@ -512,6 +515,7 @@ private:
 	std::atomic<bool> usedCachedMode_{ false };
 	std::atomic<std::uint32_t> lastDrawCalls_{ 0u };
 	std::atomic<std::uint32_t> lastEmittedBlades_{ 0u };
+	std::atomic<std::uint32_t> proceduralBlades_{ 0u };
 };
 
 } // namespace streamlod::adapter

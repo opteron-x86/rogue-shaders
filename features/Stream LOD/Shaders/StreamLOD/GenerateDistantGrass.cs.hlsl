@@ -3,8 +3,8 @@
 // ----------------------------------------------------------------------------
 // Dual-mode compute pipeline producing compact 32-byte `GpuGrassBlade` records
 // into a single unified `DrawInstancedIndirect` buffer (`VertexCount = 12`):
-//   1. Default (Procedural Zero-Cache Scatter, [numthreads(8, 8, 1)], 32x32 groups):
-//      - World-snapped 256x256 candidate grid around CameraPos.xy (ZERO swimming!)
+//   1. Default (Procedural Zero-Cache Scatter, [numthreads(8, 8, 1)], 64x64 groups):
+//      - World-snapped 512x512 candidate grid around CameraPos.xy (ZERO swimming!)
 //      - Deterministic world-grid hash jitter, yaw, scale, brightness & wind seed
 //      - Skips any cell already resident in optional NGIO `.cgid` cache bitmask
 //      - Rejects outside [MinDistance..MaxDistance], outside 6-plane frustum,
@@ -110,7 +110,6 @@ cbuffer CellFadeParams : register(b1)
 };
 
 static const uint kSpeciesFlagFitToSlope = 1u << 0;
-static const uint kSpeciesFlagUnderwater = 1u << 2;
 
 static const uint kLutFlagRoadOrExclusion = 1u << 0;
 static const uint kLutFlagHasValidSpecies = 1u << 1;
@@ -127,7 +126,7 @@ static const uint kGenFlagHasCellFadeCB = 1u << 4;
 static const float kGrassBoundRadius = 96.0f;
 
 RWStructuredBuffer<GpuGrassBlade> OutBlades : register(u0);
-// Raw UAV windowed onto DrawInstancedIndirect::InstanceCount (byte offset 4 of IndirectArgs).
+// Raw indirect arguments, followed by a separate procedural count at byte 16.
 RWByteAddressBuffer IndirectInstanceCount : register(u1);
 
 bool PassesFrustumSphere(float3 worldPos, float radius)
@@ -160,7 +159,7 @@ float EvaluateActiveCellVisibility(int2 cellCoord)
 
 float ComputeDistanceFade(float distXY)
 {
-	const float nearFade = saturate((distXY - MinDistance) / max(FadeWidth, 1.0f));
+	const float nearFade = smoothstep(MinDistance, MinDistance + max(FadeWidth, 1.0f), distXY);
 	const float farBand = max(FadeWidth * 1.5f, 1024.0f);
 	const float farStart = max(MinDistance + FadeWidth, MaxDistance - farBand);
 	const float farFade = 1.0f - smoothstep(farStart, MaxDistance, distXY);
@@ -174,6 +173,40 @@ uint PackUnorm8(float v)
 
 groupshared uint sGroupCount;
 groupshared uint sGroupBase;
+
+void EmitBlade(bool survive, GpuGrassBlade outBlade, uint gtid)
+{
+	uint localSlot = 0u;
+	if (survive) {
+		InterlockedAdd(sGroupCount, 1u, localSlot);
+	}
+	GroupMemoryBarrierWithGroupSync();
+
+	if (gtid == 0u && sGroupCount > 0u) {
+		uint groupBase = 0u;
+		IndirectInstanceCount.InterlockedAdd(4u, sGroupCount, groupBase);
+		// Reservations past capacity write nothing. Clamp the draw itself too,
+		// so excess groups cannot launch invalid vertex shader instances.
+		if (groupBase + sGroupCount > MaxOutputBlades) {
+			uint ignored;
+			IndirectInstanceCount.InterlockedMin(4u, MaxOutputBlades, ignored);
+		}
+#ifndef CULL_CACHED_BLADES
+		const uint emitted = min(sGroupCount, MaxOutputBlades - min(groupBase, MaxOutputBlades));
+		uint previousCount;
+		IndirectInstanceCount.InterlockedAdd(16u, emitted, previousCount);
+#endif
+		sGroupBase = groupBase;
+	}
+	GroupMemoryBarrierWithGroupSync();
+
+	if (survive) {
+		const uint dstIdx = sGroupBase + localSlot;
+		if (dstIdx < MaxOutputBlades) {
+			OutBlades[dstIdx] = outBlade;
+		}
+	}
+}
 
 #if defined(CULL_CACHED_BLADES)
 
@@ -195,7 +228,7 @@ void main(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gtid : S
 	if (gid.y < ActiveCachedSlotCount) {
 		const uint4 slotInfo = ActiveCachedSlots[gid.y];
 		const uint localBladeIdx = tid.x;
-		if (localBladeIdx < slotInfo.y) {
+		if (localBladeIdx < min(slotInfo.y, CachedSlotStride)) {
 			const uint ringIdx = slotInfo.x * CachedSlotStride + localBladeIdx;
 			outBlade = CachedBlades[ringIdx];
 
@@ -216,25 +249,7 @@ void main(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gtid : S
 		}
 	}
 
-	uint localSlot = 0u;
-	if (survive) {
-		InterlockedAdd(sGroupCount, 1u, localSlot);
-	}
-	GroupMemoryBarrierWithGroupSync();
-
-	if (gtid == 0u && sGroupCount > 0u) {
-		uint groupBase = 0u;
-		IndirectInstanceCount.InterlockedAdd(0u, sGroupCount, groupBase);
-		sGroupBase = groupBase;
-	}
-	GroupMemoryBarrierWithGroupSync();
-
-	if (survive) {
-		const uint dstIdx = sGroupBase + localSlot;
-		if (dstIdx < MaxOutputBlades) {
-			OutBlades[dstIdx] = outBlade;
-		}
-	}
+	EmitBlade(survive, outBlade, gtid);
 }
 
 #else // Procedural Zero-Cache World-Snapped Scatter
@@ -248,6 +263,7 @@ Texture2D<float4> TexSplatWeights : register(t4);
 Texture2D<unorm float> TexBuildingMask : register(t5);
 StructuredBuffer<GpuGrassMaterialLutEntry> GrassMaterialLut : register(t6);
 StructuredBuffer<GpuGrassSpeciesMeta> GrassSpeciesMeta : register(t7);
+Texture2D<float> TexCellWater : register(t8);
 
 uint HashUint(uint v)
 {
@@ -336,7 +352,7 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtid : SV_GroupIndex)
 			const float fade = ComputeDistanceFade(distXY) * cellFade;
 
 			const float2 atlasNorm = (worldXY - AtlasWorldMin) * AtlasInvWorldSize;
-			const bool inAtlas = all(atlasNorm >= 0.0f) && all(atlasNorm <= 1.0f);
+			const bool inAtlas = all(atlasNorm >= 0.0f) && all(atlasNorm < 1.0f);
 
 			if (fade > 0.01f && inAtlas && !IsCellCoveredByCachedCgid(cellCoord)) {
 				// Reject inside CPU-rasterized static building/bridge/wall exclusion footprint mask.
@@ -403,9 +419,8 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtid : SV_GroupIndex)
 									const uint speciesIdx = ExtractLutSpecies(domEntry, pickSlot);
 									if (speciesIdx < SpeciesCount) {
 										const GpuGrassSpeciesMeta sp = GrassSpeciesMeta[speciesIdx];
-										const bool allowUnderwater = (sp.flags & kSpeciesFlagUnderwater) != 0u;
-
-										if (allowUnderwater || worldZ >= DefaultWaterHeight + 8.0f) {
+										const float water = TexCellWater.Load(int3(quadCoord / 2, 0));
+										if (worldZ >= water + 8.0f) {
 											const float2 nRG = TexWorldNormal.SampleLevel(LinearClampSampler, atlasUV, 0.0f);
 											const float2 nxy = nRG * 2.0f - 1.0f;
 											const float nz = sqrt(saturate(1.0f - dot(nxy, nxy)));
@@ -417,7 +432,7 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtid : SV_GroupIndex)
 												if (uDensity <= survivalProb) {
 													const float yawRad = (float)(h.z & 0xFFFFu) * (6.2831853f / 65535.0f);
 													const float scale = lerp(0.80f, 1.26f, (float)(h.z >> 16u) * (1.0f / 65535.0f));
-													const float brightness = lerp(0.84f, 1.12f, (float)(h.w & 0xFFFFu) * (1.0f / 65535.0f));
+													const float brightness = lerp(0.84f, 1.0f, (float)(h.w & 0xFFFFu) * (1.0f / 65535.0f));
 													const uint windSeed = (h.w >> 24u) & 0xFFu;
 
 													const uint nxU8 = PackUnorm8(nRG.x);
@@ -425,8 +440,9 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtid : SV_GroupIndex)
 													const uint brU8 = PackUnorm8(brightness * 0.5f);
 													const uint fdU8 = PackUnorm8(fade);
 
-													// Subtle per-blade organic tint blended with terrain VCLR.
-													const float3 bladeTint = saturate(lerp(float3(1.0f, 1.0f, 1.0f), vclr.rgb, 0.35f));
+													// Match the cache's scalar VCLR brightness. The draw shader
+													// applies chroma separately for both sources.
+													const float3 bladeTint = dot(vclr.rgb, float3(0.2126f, 0.7152f, 0.0722f)).xxx;
 													const uint packedTint =
 														PackUnorm8(bladeTint.r) |
 														(PackUnorm8(bladeTint.g) << 8u) |
@@ -454,25 +470,7 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtid : SV_GroupIndex)
 		}
 	}
 
-	uint localSlot = 0u;
-	if (survive) {
-		InterlockedAdd(sGroupCount, 1u, localSlot);
-	}
-	GroupMemoryBarrierWithGroupSync();
-
-	if (gtid == 0u && sGroupCount > 0u) {
-		uint groupBase = 0u;
-		IndirectInstanceCount.InterlockedAdd(0u, sGroupCount, groupBase);
-		sGroupBase = groupBase;
-	}
-	GroupMemoryBarrierWithGroupSync();
-
-	if (survive) {
-		const uint dstIdx = sGroupBase + localSlot;
-		if (dstIdx < MaxOutputBlades) {
-			OutBlades[dstIdx] = outBlade;
-		}
-	}
+	EmitBlade(survive, outBlade, gtid);
 }
 
 #endif // CULL_CACHED_BLADES

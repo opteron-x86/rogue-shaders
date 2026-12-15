@@ -1026,7 +1026,6 @@ namespace streamlod::adapter
 		config_.targetSurfelsPerTree = std::clamp(config_.targetSurfelsPerTree, 64u, 512u);
 		config_.maxModels = (config_.maxModels == 0u) ? 1024u : std::clamp(config_.maxModels, 64u, 2048u);
 		config_.maxUploadsPerFrame = std::clamp(config_.maxUploadsPerFrame, 1u, 32u);
-		diskCache_ = std::make_unique<DiskCache>(config_.ddcRoot, kSurfelDdcFormatVersion);
 
 		auto* device = globals::d3d::device;
 		if (!device) {
@@ -1063,6 +1062,7 @@ namespace streamlod::adapter
 
 	void GpuSurfelBaker::StopWorker()
 	{
+		bakeStop_.request_stop();
 		if (worker_.joinable()) {
 			worker_.request_stop();
 			queueCv_.notify_all();
@@ -1186,15 +1186,20 @@ namespace streamlod::adapter
 		}
 
 		const std::uint64_t newGen = generation_.fetch_add(1u, std::memory_order_acq_rel) + 1u;
-		StopWorker();
+		bakeStop_.request_stop();
+		bakeStop_ = std::stop_source{};
+		{
+			std::scoped_lock lk(queueMutex_);
+			prepareQueue_.clear();
+			uploadQueue_.clear();
+		}
 
 		config_ = config;
 		config_.targetSurfelsPerTree = std::clamp(config_.targetSurfelsPerTree, 64u, 512u);
 		config_.maxModels = (config_.maxModels == 0u) ? 1024u : std::clamp(config_.maxModels, 64u, 2048u);
 		config_.maxUploadsPerFrame = std::clamp(config_.maxUploadsPerFrame, 1u, 32u);
-		diskCache_ = std::make_unique<DiskCache>(config_.ddcRoot, kSurfelDdcFormatVersion);
-		vfs_ = std::move(vfs);
-		pbrCatalog_ = std::move(pbrCatalog);
+		auto inputs = std::make_shared<const BakeInputs>(BakeInputs{ config_, std::move(vfs), std::move(pbrCatalog),
+			DiskCache(config_.ddcRoot, kSurfelDdcFormatVersion), bakeStop_.get_token() });
 
 		if (!drawParamsCB_ || !indirectArgsBuf_) {
 			SetupResources(config_);
@@ -1226,6 +1231,7 @@ namespace streamlod::adapter
 			}
 
 			PrepareJob job{};
+			job.inputs = inputs;
 			job.generation = newGen;
 			job.slotIndex = static_cast<std::uint32_t>(jobs.size());
 			job.modelPath = normPath;
@@ -1258,14 +1264,14 @@ namespace streamlod::adapter
 
 		{
 			std::scoped_lock lk(queueMutex_);
-			prepareQueue_.clear();
-			uploadQueue_.clear();
 			for (auto& j : jobs) {
 				prepareQueue_.push_back(std::move(j));
 			}
 		}
 
-		worker_ = std::jthread([this](std::stop_token st) { WorkerLoop(st); });
+		if (!worker_.joinable())
+			worker_ = std::jthread([this](std::stop_token st) { WorkerLoop(st); });
+		queueCv_.notify_one();
 		return true;
 	}
 
@@ -1294,30 +1300,36 @@ namespace streamlod::adapter
 
 	void GpuSurfelBaker::ProcessPrepareJob(PrepareJob&& job)
 	{
-		if (!vfs_ || !diskCache_) {
+		const auto& inputs = *job.inputs;
+		const auto cancelled = [&] { return inputs.stop.stop_requested(); };
+		const auto recordSkipped = [&] {
+			std::scoped_lock lk(queueMutex_);
+			if (job.generation == generation_.load(std::memory_order_acquire))
+				skippedSmall_.fetch_add(1u, std::memory_order_relaxed);
+		};
+		if (cancelled())
 			return;
-		}
 
 		const auto t0 = std::chrono::steady_clock::now();
 
-		auto nifBytesOpt = vfs_->ReadFile(job.modelPath);
+		auto nifBytesOpt = inputs.vfs->ReadFile(job.modelPath);
 		if (!nifBytesOpt || nifBytesOpt->empty()) {
-			skippedSmall_.fetch_add(1u, std::memory_order_relaxed);
+			recordSkipped();
 			return;
 		}
 
 		NifLoader loader;
-		auto modelOpt = loader.LoadFromMemory(*nifBytesOpt, job.modelPath, pbrCatalog_.get());
+		auto modelOpt = loader.LoadFromMemory(*nifBytesOpt, job.modelPath, inputs.pbr.get());
 		if (!modelOpt || modelOpt->submeshes.empty() || !modelOpt->bounds.IsValid()) {
-			skippedSmall_.fetch_add(1u, std::memory_order_relaxed);
+			recordSkipped();
 			return;
 		}
 
 		const NifModel& model = *modelOpt;
 		const Vec3 size = model.bounds.max - model.bounds.min;
 		const float maxSpan = std::max({ size.x, size.y, size.z });
-		if (maxSpan < config_.minTreeSpan) {
-			skippedSmall_.fetch_add(1u, std::memory_order_relaxed);
+		if (maxSpan < inputs.config.minTreeSpan) {
+			recordSkipped();
 			return;
 		}
 
@@ -1326,22 +1338,51 @@ namespace streamlod::adapter
 		hasher.UpdateU32(SurfelAssetBlob::kMagic);
 		hasher.UpdateU32(SurfelAssetBlob::kVersion);
 		hasher.UpdateU32(kSurfelDdcFormatVersion);
-		hasher.UpdateU32(config_.targetSurfelsPerTree);
+		hasher.UpdateU32(inputs.config.targetSurfelsPerTree);
 		hasher.Update(job.modelPath);
 		hasher.Update(*nifBytesOpt);
 
+		// Loose replacers have an inexpensive file stamp. Archive members
+		// have no individual timestamps, so hash the VFS data and reuse it on misses.
+		std::unordered_map<std::string, std::vector<std::uint8_t>> archived;
+		const auto hashTexture = [&](const std::string& path) {
+			hasher.UpdateU64(path.size());
+			hasher.Update(path);
+			if (path.empty())
+				return;
+			std::error_code ec;
+			const auto loose = std::filesystem::path("Data") / NormalizeVfsPath(path);
+			const auto sizeBytes = std::filesystem::file_size(loose, ec);
+			if (!ec) {
+				const auto stamp = std::filesystem::last_write_time(loose, ec);
+				if (!ec) {
+					hasher.UpdateU64(sizeBytes);
+					hasher.UpdateU64(static_cast<std::uint64_t>(stamp.time_since_epoch().count()));
+					return;
+				}
+			}
+			auto [it, inserted] = archived.try_emplace(path);
+			if (inserted) {
+				if (auto bytes = inputs.vfs->ReadFile(path))
+					it->second = std::move(*bytes);
+				hasher.UpdateU64(it->second.size());
+				hasher.Update(it->second);
+			}
+		};
 		bool anyTruePbr = false;
 		for (const NifSubmesh& sm : model.submeshes) {
+			if (cancelled())
+				return;
 			anyTruePbr = anyTruePbr || sm.material.pbr.isTruePbr;
-			hasher.Update(sm.material.textureSlots[0]);
+			hashTexture(sm.material.textureSlots[0]);
 			const std::string rmaosPath = ResolveRmaosTexturePath(sm.material, sm.material.pbr.rmaosPath);
-			hasher.Update(rmaosPath);
+			hashTexture(rmaosPath);
 			hasher.UpdateU32(sm.material.pbr.isTruePbr ? 1u : 0u);
 		}
 		const ContentHash cacheKey = hasher.Finalize();
 
 		// 1. Check DDC cache first (`StreamLOD/DDC/surfels/<hh>/<hash>.srf`).
-		if (auto cachedBytes = diskCache_->Get("surfels", cacheKey, "srf")) {
+		if (auto cachedBytes = inputs.cache.Get("surfels", cacheKey, "srf")) {
 			if (auto blob = SurfelAssetBlob::Deserialize(*cachedBytes)) {
 				if (!blob->surfels.empty()) {
 					ReadyUploadJob ready{};
@@ -1371,7 +1412,10 @@ namespace streamlod::adapter
 				return it->second.IsValid() ? &it->second : nullptr;
 			}
 			Rgba8Image img{};
-			if (auto bytes = vfs_->ReadFile(path); bytes && !bytes->empty()) {
+			const auto member = archived.find(path);
+			auto bytes = member == archived.end() ? inputs.vfs->ReadFile(path) :
+			                                        std::optional{ std::move(member->second) };
+			if (bytes && !bytes->empty()) {
 				if (auto dec = DecodeDdsToSmallRgba8(*bytes)) {
 					img = std::move(*dec);
 				}
@@ -1398,7 +1442,7 @@ namespace streamlod::adapter
 		}
 
 		if (foliageSubmeshes.empty() && woodSubmeshes.empty()) {
-			skippedSmall_.fetch_add(1u, std::memory_order_relaxed);
+			recordSkipped();
 			return;
 		}
 
@@ -1413,6 +1457,8 @@ namespace streamlod::adapter
 				256u,
 				kMaxFoliageSamples / static_cast<std::uint32_t>(foliageSubmeshes.size()));
 			for (const NifSubmesh* sm : foliageSubmeshes) {
+				if (cancelled())
+					return;
 				const Rgba8Image* diffImg = loadSmallTexture(sm->material.textureSlots[0]);
 				const std::string rmaosPath = ResolveRmaosTexturePath(sm->material, sm->material.pbr.rmaosPath);
 				const Rgba8Image* rmaosImg = loadSmallTexture(rmaosPath);
@@ -1434,6 +1480,8 @@ namespace streamlod::adapter
 				128u,
 				kMaxWoodSamples / static_cast<std::uint32_t>(woodSubmeshes.size()));
 			for (const NifSubmesh* sm : woodSubmeshes) {
+				if (cancelled())
+					return;
 				// Distill woody trunk/branches through MeshSimplifier for ultra-compact proxy geometry
 				// before sampling wood-fallback surfels.
 				MeshSimplifyOptions simpOpts{};
@@ -1463,7 +1511,7 @@ namespace streamlod::adapter
 		}
 
 		// Allocate surfel budget: ~84% foliage canopy + ~16% woody trunk/boughs (or 100% if single-category).
-		const std::uint32_t totalBudget = config_.targetSurfelsPerTree;
+		const std::uint32_t totalBudget = inputs.config.targetSurfelsPerTree;
 		std::uint32_t foliageBudget = 0u;
 		std::uint32_t woodBudget = 0u;
 		if (!foliageSamples.empty() && !woodSamples.empty()) {
@@ -1482,14 +1530,18 @@ namespace streamlod::adapter
 		blob.simplifiedTrunkTriangles = simplifiedTrunkTris;
 		blob.surfels.reserve(totalBudget);
 
+		if (cancelled())
+			return;
 		DistillSamplesToSurfels(foliageSamples, foliageBudget, true, model.bounds, framingSphere, blob.surfels);
 		blob.foliageSurfelCount = static_cast<std::uint32_t>(blob.surfels.size());
 
+		if (cancelled())
+			return;
 		DistillSamplesToSurfels(woodSamples, woodBudget, false, model.bounds, framingSphere, blob.surfels);
 		blob.woodSurfelCount = static_cast<std::uint32_t>(blob.surfels.size()) - blob.foliageSurfelCount;
 
 		if (blob.surfels.empty()) {
-			skippedSmall_.fetch_add(1u, std::memory_order_relaxed);
+			recordSkipped();
 			return;
 		}
 
@@ -1516,11 +1568,13 @@ namespace streamlod::adapter
 			blob.meanLinearAlbedo[2] = static_cast<float>(sumLinB / sumW);
 		}
 
+		if (cancelled())
+			return;
 		// 4. Persist compact binary blob into StreamLOD's content-addressed DDC (`surfels/<hh>/<hash>.srf`).
 		const std::vector<std::uint8_t> serialized = blob.Serialize();
-		if (!diskCache_->Put("surfels", cacheKey, serialized, "srf")) {
+		if (!inputs.cache.Put("surfels", cacheKey, serialized, "srf")) {
 			if (!warnedDdcWriteFail_.exchange(true, std::memory_order_relaxed)) {
-				logger::warn("[StreamLOD] Failed to persist Gaussian surfel DDC entry to '{}'", config_.ddcRoot.string());
+				logger::warn("[StreamLOD] Failed to persist Gaussian surfel DDC entry to '{}'", inputs.config.ddcRoot.string());
 			}
 		}
 

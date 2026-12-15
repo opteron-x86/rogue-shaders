@@ -189,6 +189,7 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 	float3 speciesMedianRgb = float3(1.0f, 1.0f, 1.0f);
 	float alphaCutoff = DefaultAlphaCutoff;
 	bool fitToSlope = (bladeFlags & kBladeFlagFitToSlope) != 0u;
+	bool uniformScaling = true;
 
 	if (speciesIdx < SpeciesCount) {
 		const GpuGrassSpeciesMeta sp = GrassSpeciesMeta[speciesIdx];
@@ -199,6 +200,7 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 		speciesMedianRgb = med.rgb;
 		alphaCutoff = clamp(med.a, 0.20f, 0.65f);
 		fitToSlope = fitToSlope || ((sp.flags & 1u) != 0u);
+		uniformScaling = (sp.flags & 2u) != 0u;
 	}
 
 	// Reconstruct terrain world normal from packed RG8.
@@ -234,7 +236,7 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 
 	// True 1:1 NIF world dimensions (never bloat small grass/flowers into giant blocks!).
 	const float bladeScale = clamp(blade.scale, 0.25f, 1.8f);
-	const float clumpWidth = clamp(meshW, 14.0f, 140.0f) * bladeScale * BladeWidthScale;
+	const float clumpWidth = clamp(meshW, 14.0f, 140.0f) * (uniformScaling ? bladeScale : 1.0f) * BladeWidthScale;
 	const float clumpHeight = clamp(meshH, 10.0f, 110.0f) * bladeScale * BladeHeightScale * lerp(0.75f, 1.0f, fade);
 
 	// Slight root sink (-3u) prevents floating grass on convex CDLOD terrain ridges.
@@ -258,7 +260,7 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 	const float3 cardFace = normalize(cross(rightAxis, upAxis));
 	const float3 softNormal = normalize(lerp(terrainNormal, normalize(float3(0.0f, 0.0f, 1.0f) + cardFace * 0.22f), 0.55f));
 
-	const float brightness = clamp(nf.z * 2.0f, 0.35f, 1.65f);
+	const float brightness = saturate(nf.z * 2.0f);
 	const float3 combinedTint = saturate(speciesMedianRgb * seedTint.rgb * brightness);
 
 	const float2 atlasNorm = (blade.posAndYaw.xy - AtlasWorldMin) * AtlasInvWorldSize;
@@ -305,10 +307,17 @@ Texture2D<float4> TexVertexColor : register(t2);
 #		include "IBL/IBL.hlsli"
 #	endif
 
+#	if !defined(SampColorSampler)
+#		define SampColorSampler LinearSampler
+#	endif
+#	if defined(SNOW_COVER)
+#		define BASIC_SNOW_COVER
+#		include "SnowCover/SnowCover.hlsli"
+#		define STREAMLOD_USE_SNOW_COVER 1
+#	endif
 #	include "StreamLOD/HostBridge.hlsli"
 
 #	if defined(EXP_HEIGHT_FOG)
-#		define SampColorSampler LinearSampler
 #		include "ExponentialHeightFog/ExponentialHeightFog.hlsli"
 #	endif
 
@@ -357,7 +366,12 @@ PS_OUTPUT main(VS_OUTPUT input)
 	const float viewDist = length(input.WorldPosition.xyz);
 	const float distT = saturate((viewDist - 6000.0f) / 14000.0f);
 
-	float3 rawAlbedo = saturate(grassTex.rgb * input.TintAndFade.rgb);
+	float3 bladeTint = input.TintAndFade.rgb;
+#	if defined(LOD_BLENDING)
+	if (SharedData::lodBlendingSettings.DisableTerrainVertexColors)
+		bladeTint = 1.0f;
+#	endif
+	float3 rawAlbedo = saturate(grassTex.rgb * bladeTint);
 
 	// Softly mute high-chroma distant flower/tip pixels at far range so sub-pixel blooms average
 	// naturally into tundra/meadow turf instead of popping as neon confetti.
@@ -383,8 +397,9 @@ PS_OUTPUT main(VS_OUTPUT input)
 #	endif
 		const float vMax = max(max(vclrTint.r, vclrTint.g), vclrTint.b);
 		const float3 normVclr = (vMax > 1e-4f) ? (vclrTint / vMax) : float3(1.0f, 1.0f, 1.0f);
-		terrainColor = hasTerrainColor ? saturate(terrainColor * lerp(float3(1.0f, 1.0f, 1.0f), normVclr, 0.5f)) : vclrTint;
-		hasTerrainColor = true;
+		// Only mix chroma into the blade. Blending white VCLR as albedo
+		// washes out grass before the macro atlas has streamed in.
+		rawAlbedo *= lerp(float3(1.0f, 1.0f, 1.0f), normVclr, 0.5f);
 	}
 	if (hasTerrainColor) {
 		// Progressive terrain harmonization: match baked species near active edge, melt cleanly into M2 turf far away.
@@ -403,23 +418,28 @@ PS_OUTPUT main(VS_OUTPUT input)
 	float3 baseAlbedo = StreamLODHost::AlbedoToWorking(rawAlbedo) * rootAO;
 
 #	if defined(SNOW_COVER)
-	// Optional Bottled-Shaders seasonal/weather snow cover tint (100% safe if SNOW_COVER is undefined).
-	if (SharedData::snowCoverSettings.EnableSnowCover) {
+	// Use the active grass snow line, seasonal tint, weather and melt data.
+	// Sample explicit distance mips after alpha discard, as for distant trees.
+	if (SharedData::snowCoverSettings.EnableSnowCover && !SharedData::InInterior) {
 		const float3 absPos = input.WorldPosition.xyz + StreamLODCameraPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz;
-		const float envMult = (absPos.z - SharedData::snowCoverSettings.SnowHeightOffset +
-			SharedData::snowCoverSettings.SeasonalAltitude) / max(SharedData::snowCoverSettings.BlendSmoothness, 1.0f);
-		const float fadeStart = SharedData::snowCoverSettings.WeatherFadeStart;
-		const float fadeEnd = max(fadeStart + 1.0f, SharedData::snowCoverSettings.WeatherFadeEnd);
-		const float weatherRange = 1.0f - smoothstep(fadeStart, fadeEnd, viewDist);
-		const float weatherMult = weatherRange * saturate(SharedData::snowCoverSettings.TimeSnowing) *
-			max(500.0f, SharedData::snowCoverSettings.SnowingDensity) * 0.002f;
-		const float snowAmount = saturate(SharedData::snowCoverSettings.MainTint.a * saturate(envMult) + weatherMult) *
-			smoothstep(SharedData::snowCoverSettings.minAngle, SharedData::snowCoverSettings.maxAngle, max(normalWS.z, 0.72f)) *
-			lerp(0.35f, 0.75f, heightT);
-		if (snowAmount > 0.01f) {
-			const float3 snowWorking = StreamLODHost::AlbedoToWorking(saturate(SharedData::snowCoverSettings.MainTint.rgb * 0.88f));
-			baseAlbedo = lerp(baseAlbedo, snowWorking, snowAmount);
-			roughness = lerp(roughness, 0.70f, snowAmount);
+		const float3 snowNormal = float3(input.TexCoord, normalWS.z * 0.5f + 0.5f);
+		float environment;
+		float amount = SnowCover::GetFoliageSnowBase(snowNormal, absPos, viewDist, 1.0f, environment);
+		if (SharedData::snowCoverSettings.AffectGrassTint)
+			SnowCover::ApplyFoliageColor(baseAlbedo, environment);
+		amount *= 0.55f * saturate(input.WorldPosition.z - SharedData::GetWaterData(input.WorldPosition.xyz).w);
+		if (amount > 0.01f && viewDist < 12000.0f && SharedData::snowCoverSettings.FireMeltCount > 0u)
+			amount *= 1.0f - SnowCover::GetFireMelt(absPos);
+		if (amount > 0.01f) {
+			uint width, height;
+			SnowCover::SnowAlbedo.GetDimensions(width, height);
+			if (width && height) {
+				const float mip = StreamLODHost::ComputeDistantSnowMip(viewDist, max(width, height));
+				const float2 uv = SnowCover::GetFoliageSnowUV(snowNormal, absPos);
+				const float3 snow = SnowCover::SnowAlbedo.SampleLevel(LinearSampler, uv, mip).rgb;
+				baseAlbedo = lerp(baseAlbedo, StreamLODHost::DecodeSnowCoverAlbedo(snow, SharedData::snowCoverSettings.MainTint.rgb), saturate(amount));
+				roughness = lerp(roughness, 0.70f, saturate(amount));
+			}
 		}
 	}
 #	endif

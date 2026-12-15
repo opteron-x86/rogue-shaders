@@ -18,8 +18,7 @@ namespace streamlod::adapter
 namespace
 {
 constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
-constexpr float kBuildingPadWorldUnits = 32.0f;
-constexpr float kBuildingMaskTexelWorldUnits = 256.0f;
+constexpr float kBuildingMaskTexelWorldUnits = 96.0f;
 constexpr std::uint32_t kProceduralGridDim = 512u; // 64x64 groups of 8x8 threads = 262,144 candidates (world-snapped, frustum-culled)
 constexpr std::uint32_t kProceduralGroupDim = 64u;
 constexpr std::uint32_t kCachedCellGroupThreads = 64u;
@@ -77,8 +76,9 @@ struct DrawInstancedIndirectArgs
 	std::uint32_t instanceCount = 0u;
 	std::uint32_t startVertexLocation = 0u;
 	std::uint32_t startInstanceLocation = 0u;
+	std::uint32_t proceduralCount = 0u;  // Diagnostic counter following the four indirect arguments
 };
-static_assert(sizeof(DrawInstancedIndirectArgs) == 16);
+static_assert(sizeof(DrawInstancedIndirectArgs) == 20);
 
 [[nodiscard]] std::uint8_t FloatToU8(float v) noexcept
 {
@@ -162,6 +162,10 @@ static_assert(sizeof(DrawInstancedIndirectArgs) == 16);
 			srv.put()))) {
 		return nullptr;
 	}
+	winrt::com_ptr<ID3D11Resource> texture;
+	srv->GetResource(texture.put());
+	Util::SetResourceName(texture.get(), "StreamLOD::GrassBakeDiffuse");
+	Util::SetResourceName(srv.get(), "StreamLOD::GrassBakeDiffuseSRV");
 	return srv;
 }
 
@@ -182,7 +186,8 @@ static_assert(sizeof(DrawInstancedIndirectArgs) == 16);
 	winrt::com_ptr<ID3D11ShaderResourceView> srv;
 	if (SUCCEEDED(device->CreateTexture2D(&td, &init, tex.put())) && tex) {
 		Util::SetResourceName(tex.get(), "StreamLOD::DistantGrassFallbackWhite");
-		(void)device->CreateShaderResourceView(tex.get(), nullptr, srv.put());
+		if (SUCCEEDED(device->CreateShaderResourceView(tex.get(), nullptr, srv.put())))
+			Util::SetResourceName(srv.get(), "StreamLOD::DistantGrassFallbackWhiteSRV");
 	}
 	return srv;
 }
@@ -305,9 +310,7 @@ static_assert(sizeof(DrawInstancedIndirectArgs) == 16);
 			std::isfinite(src.normalZ) ? std::max(src.normalZ, 0.05f) : 1.0f
 		},
 		{ 0.0f, 0.0f, 1.0f });
-	const float bright = (std::isfinite(src.tintBrightness) && src.tintBrightness > 0.05f)
-		? std::clamp(src.tintBrightness, 0.35f, 1.65f)
-		: 1.0f;
+	const float bright = std::isfinite(src.tintBrightness) ? std::clamp(src.tintBrightness, 0.0f, 1.0f) : 1.0f;
 	dst.packedNormalFade = PackBladeNormalBrightnessFade(n.x, n.y, bright, 1.0f);
 
 	const std::uint32_t spFlags = (static_cast<std::uint32_t>(src.flags) | kBladeFlagFromCache) & 0xFFFFu;
@@ -353,9 +356,9 @@ void GpuDistantGrassManager::SetupResources()
 	initialized_ = staticOk && bakeOk && procOk;
 
 	logger::info(
-		"[StreamLOD] M7 GpuDistantGrassManager SetupResources (ready={}, maxProcBlades={}, maxRenderedBlades={}, atlas={}x{}@{}max)",
+		"[StreamLOD] M7 GpuDistantGrassManager SetupResources (ready={}, candidates={}, maxRenderedBlades={}, atlas={}x{}@{}max)",
 		initialized_,
-		kMaxProceduralBlades,
+		kProceduralGridDim * kProceduralGridDim,
 		kMaxRenderedBlades,
 		kAtlasResolution,
 		kAtlasResolution,
@@ -522,9 +525,11 @@ bool GpuDistantGrassManager::CreateBakeResources(ID3D11Device* device)
 		if (FAILED(device->CreateRenderTargetView(bakeColorTex_.get(), nullptr, bakeColorRTV_.put())) || !bakeColorRTV_) {
 			return false;
 		}
+		Util::SetResourceName(bakeColorRTV_.get(), "StreamLOD::GrassBakeColorRTV");
 		if (FAILED(device->CreateShaderResourceView(bakeColorTex_.get(), nullptr, bakeColorSRV_.put())) || !bakeColorSRV_) {
 			return false;
 		}
+		Util::SetResourceName(bakeColorSRV_.get(), "StreamLOD::GrassBakeColorSRV");
 	}
 
 	if (!bakeDepthTex_) {
@@ -544,6 +549,7 @@ bool GpuDistantGrassManager::CreateBakeResources(ID3D11Device* device)
 		if (FAILED(device->CreateDepthStencilView(bakeDepthTex_.get(), nullptr, bakeDepthDSV_.put())) || !bakeDepthDSV_) {
 			return false;
 		}
+		Util::SetResourceName(bakeDepthDSV_.get(), "StreamLOD::GrassBakeDepthDSV");
 	}
 
 	if (!bakeMipTex_) {
@@ -569,6 +575,7 @@ bool GpuDistantGrassManager::CreateBakeResources(ID3D11Device* device)
 			if (FAILED(device->CreateShaderResourceView(bakeMipTex_.get(), &srvd, bakeMipSRVs_[m].put()))) {
 				return false;
 			}
+			Util::SetResourceName(bakeMipSRVs_[m].get(), "StreamLOD::GrassBakeMipSRVs");
 			D3D11_UNORDERED_ACCESS_VIEW_DESC uavd{};
 			uavd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
 			uavd.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
@@ -576,6 +583,7 @@ bool GpuDistantGrassManager::CreateBakeResources(ID3D11Device* device)
 			if (FAILED(device->CreateUnorderedAccessView(bakeMipTex_.get(), &uavd, bakeMipUAVs_[m].put()))) {
 				return false;
 			}
+			Util::SetResourceName(bakeMipUAVs_[m].get(), "StreamLOD::GrassBakeMipUAVs");
 		}
 	}
 
@@ -632,13 +640,13 @@ bool GpuDistantGrassManager::CreateProceduralBuffers(ID3D11Device* device)
 			D3D11_SUBRESOURCE_DATA initData{ &initArgs, 0u, 0u };
 			indirectArgsBuf_ = std::make_unique<Buffer>(bd, &initData, "StreamLOD::DistantGrassIndirectArgs");
 
-			// Window raw UAV onto element 1 (byte offset 4 = InstanceCount) so ClearUnorderedAccessViewUint
-			// clears InstanceCount to 0 every frame without disturbing VertexCountPerInstance = 12 at element 0.
+			// Raw views start on a 16-byte boundary. The first four words
+			// are indirect arguments and the fifth tracks procedural coverage.
 			D3D11_UNORDERED_ACCESS_VIEW_DESC uavd{};
 			uavd.Format = DXGI_FORMAT_R32_TYPELESS;
 			uavd.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-			uavd.Buffer.FirstElement = 1u;
-			uavd.Buffer.NumElements = 1u;
+			uavd.Buffer.FirstElement = 0u;
+			uavd.Buffer.NumElements = sizeof(DrawInstancedIndirectArgs) / sizeof(std::uint32_t);
 			uavd.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
 			if (FAILED(device->CreateUnorderedAccessView(
 					indirectArgsBuf_->resource.get(),
@@ -654,7 +662,7 @@ bool GpuDistantGrassManager::CreateProceduralBuffers(ID3D11Device* device)
 		for (std::size_t i = 0u; i < countReadbackBufs_.size(); ++i) {
 			if (!countReadbackBufs_[i]) {
 				D3D11_BUFFER_DESC rbd{};
-				rbd.ByteWidth = sizeof(std::uint32_t);
+				rbd.ByteWidth = sizeof(DrawInstancedIndirectArgs);
 				rbd.Usage = D3D11_USAGE_STAGING;
 				rbd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
 				if (SUCCEEDED(device->CreateBuffer(&rbd, nullptr, countReadbackBufs_[i].put())) && countReadbackBufs_[i]) {
@@ -746,6 +754,7 @@ void GpuDistantGrassManager::Release()
 	materialLutBuf_.reset();
 	terrainLayerCount_ = 0u;
 
+	waterHeightSRV_ = nullptr;
 	buildingMaskSRV_ = nullptr;
 	buildingMaskTex_ = nullptr;
 	buildingFootprintsRasterized_ = 0u;
@@ -789,6 +798,7 @@ void GpuDistantGrassManager::Release()
 	usedCachedMode_.store(false, std::memory_order_relaxed);
 	lastDrawCalls_.store(0u, std::memory_order_relaxed);
 	lastEmittedBlades_.store(0u, std::memory_order_relaxed);
+	proceduralBlades_.store(0u, std::memory_order_relaxed);
 	initialized_ = false;
 }
 
@@ -973,6 +983,7 @@ bool GpuDistantGrassManager::BakeSpeciesNifToSlice(
 		if (FAILED(device->CreateBuffer(&vbd, &vinit, vb.put())) || !vb) {
 			continue;
 		}
+		Util::SetResourceName(vb.get(), "StreamLOD::GrassBakeVertices");
 		D3D11_SHADER_RESOURCE_VIEW_DESC vsrvd{};
 		vsrvd.Format = DXGI_FORMAT_UNKNOWN;
 		vsrvd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
@@ -982,6 +993,7 @@ bool GpuDistantGrassManager::BakeSpeciesNifToSlice(
 		if (FAILED(device->CreateShaderResourceView(vb.get(), &vsrvd, vbSRV.put())) || !vbSRV) {
 			continue;
 		}
+		Util::SetResourceName(vbSRV.get(), "StreamLOD::GrassBakeVerticesSRV");
 
 		D3D11_BUFFER_DESC ibd{};
 		ibd.ByteWidth = static_cast<UINT>(sm.indices.size() * sizeof(std::uint32_t));
@@ -992,6 +1004,7 @@ bool GpuDistantGrassManager::BakeSpeciesNifToSlice(
 		if (FAILED(device->CreateBuffer(&ibd, &iinit, ib.put())) || !ib) {
 			continue;
 		}
+		Util::SetResourceName(ib.get(), "StreamLOD::GrassBakeIndices");
 
 		ID3D11ShaderResourceView* vsSRVs[1]{ vbSRV.get() };
 		ID3D11ShaderResourceView* psSRVs[1]{ diffSRV.get() };
@@ -1156,13 +1169,44 @@ bool GpuDistantGrassManager::RasterizeBuildingMask(
 	ID3D11Device* device,
 	const DistantGrassWorldInput& input)
 {
+	waterHeightSRV_ = nullptr;
 	buildingMaskSRV_ = nullptr;
 	buildingMaskTex_ = nullptr;
 	buildingFootprintsRasterized_ = 0u;
 
-	if (!device) {
+	if (!device || !input.context || !input.context->world)
 		return false;
+	const auto& world = *input.context;
+	const CellCoord origin = WorldToCell(input.atlasMinX, input.atlasMinY);
+	const auto cellsX = static_cast<UINT>(input.atlasExtentX * kInvCellSize);
+	const auto cellsY = static_cast<UINT>(input.atlasExtentY * kInvCellSize);
+	if (!cellsX || !cellsY || cellsX > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
+		cellsY > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION)
+		return false;
+	std::vector<float> water(static_cast<size_t>(cellsX) * cellsY, world.world->defaultWaterHeight);
+	for (const auto& [coord, cell] : world.cells) {
+		const auto x = static_cast<UINT>(coord.x - origin.x);
+		const auto y = static_cast<UINT>(coord.y - origin.y);
+		if (x < cellsX && y < cellsY)
+			water[static_cast<size_t>(y) * cellsX + x] = cell.water;
 	}
+	D3D11_TEXTURE2D_DESC wd{};
+	wd.Width = cellsX;
+	wd.Height = cellsY;
+	wd.MipLevels = wd.ArraySize = wd.SampleDesc.Count = 1u;
+	wd.Format = DXGI_FORMAT_R32_FLOAT;
+	wd.Usage = D3D11_USAGE_IMMUTABLE;
+	wd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+	D3D11_SUBRESOURCE_DATA waterData{ water.data(), cellsX * static_cast<UINT>(sizeof(float)), 0u };
+	winrt::com_ptr<ID3D11Texture2D> waterTex;
+	if (FAILED(device->CreateTexture2D(&wd, &waterData, waterTex.put())))
+		return false;
+	Util::SetResourceName(waterTex.get(), "StreamLOD::GrassCellWater");
+	if (FAILED(device->CreateShaderResourceView(waterTex.get(), nullptr, waterHeightSRV_.put())))
+		return false;
+	Util::SetResourceName(waterHeightSRV_.get(), "StreamLOD::GrassCellWaterSRV");
+	if (world.footprints.empty())
+		return true;
 
 	const float extentX = std::max(1.0f, input.atlasExtentX);
 	const float extentY = std::max(1.0f, input.atlasExtentY);
@@ -1183,17 +1227,20 @@ bool GpuDistantGrassManager::RasterizeBuildingMask(
 	const float fH = static_cast<float>(maskH);
 	std::uint32_t rasterized = 0u;
 
-	for (const GrassBuildingFootprint& fp : input.buildingFootprints) {
-		if (!std::isfinite(fp.minX) || !std::isfinite(fp.minY) ||
-			!std::isfinite(fp.maxX) || !std::isfinite(fp.maxY) ||
-			fp.maxX < fp.minX || fp.maxY < fp.minY) {
-			continue;
-		}
-
-		const float u0 = (fp.minX - kBuildingPadWorldUnits - input.atlasMinX) * invExtentX;
-		const float u1 = (fp.maxX + kBuildingPadWorldUnits - input.atlasMinX) * invExtentX;
-		const float v0 = (fp.minY - kBuildingPadWorldUnits - input.atlasMinY) * invExtentY;
-		const float v1 = (fp.maxY + kBuildingPadWorldUnits - input.atlasMinY) * invExtentY;
+	// Expand along the OBB axes by the projected half-texel, so thin
+	// diagonal walls survive rasterization even on a capped world mask.
+	const float dx = extentX / fW;
+	const float dy = extentY / fH;
+	for (const auto& fp : world.footprints) {
+		auto maskOptions = input.options;
+		maskOptions.exclusionPadding += 0.5f * std::max(
+												   std::abs(fp.axis.x) * dx + std::abs(fp.axis.y) * dy,
+												   std::abs(fp.axis.y) * dx + std::abs(fp.axis.x) * dy);
+		const Vec2 reach = fp.Reach(maskOptions.exclusionPadding);
+		const float u0 = (fp.center.x - reach.x - input.atlasMinX) * invExtentX;
+		const float u1 = (fp.center.x + reach.x - input.atlasMinX) * invExtentX;
+		const float v0 = (fp.center.y - reach.y - input.atlasMinY) * invExtentY;
+		const float v1 = (fp.center.y + reach.y - input.atlasMinY) * invExtentY;
 		if (u1 < 0.0f || u0 > 1.0f || v1 < 0.0f || v0 > 1.0f) {
 			continue;
 		}
@@ -1203,9 +1250,17 @@ bool GpuDistantGrassManager::RasterizeBuildingMask(
 		const auto ty0 = static_cast<std::uint32_t>(std::clamp(static_cast<int>(std::floor(v0 * fH)), 0, static_cast<int>(maskH) - 1));
 		const auto ty1 = static_cast<std::uint32_t>(std::clamp(static_cast<int>(std::floor(v1 * fH)), 0, static_cast<int>(maskH) - 1));
 
-		const std::size_t spanX = static_cast<std::size_t>(tx1 - tx0) + 1u;
-		for (std::uint32_t ty = ty0; ty <= ty1; ++ty) {
-			std::memset(mask.data() + static_cast<std::size_t>(ty) * maskW + tx0, 255, spanX);
+		for (auto ty = ty0; ty <= ty1; ++ty) {
+			const float wy = input.atlasMinY + (static_cast<float>(ty) + 0.5f) * dy;
+			for (auto tx = tx0; tx <= tx1; ++tx) {
+				auto& pixel = mask[static_cast<std::size_t>(ty) * maskW + tx];
+				if (pixel)
+					continue;
+				const float wx = input.atlasMinX + (static_cast<float>(tx) + 0.5f) * dx;
+				const auto z = world.HeightAt(wx, wy);
+				if (z && fp.Intersects({ wx, wy, *z }, maskOptions))
+					pixel = 255u;
+			}
 		}
 		++rasterized;
 	}
@@ -1292,14 +1347,44 @@ bool GpuDistantGrassManager::EnsureCachedRingBuffer(ID3D11Device* device)
 	return cachedBladesBuf_ != nullptr && activeCachedSlotsBuf_ != nullptr;
 }
 
-bool GpuDistantGrassManager::BeginWorldspace(
-	ID3D11Device* device,
-	std::shared_ptr<const VirtualFileSystem> vfs,
-	WorldspaceId worldspaceId,
-	const DistantGrassWorldInput& input)
+void GpuDistantGrassManager::SetCellLoader(CachedCellLoaderFn loader)
 {
-	StopWorker();
+	cellGeneration_.fetch_add(1u, std::memory_order_acq_rel);
+	{
+		std::scoped_lock lk(queueMutex_);
+		cachedCellLoadQueue_.clear();
+		cachedCellReadyQueue_.clear();
+	}
+	for (CachedCellSlot& slot : cachedSlots_) {
+		slot = {};
+	}
+	cachedCellState_.clear();
+	cachedCellsResidentCount_ = 0u;
+	cachedBladesResidentCount_ = 0u;
+	cachedCellLoader_ = loader ? std::make_shared<const CachedCellLoaderFn>(std::move(loader)) : nullptr;
+	if (cachedCellLoader_ && !worker_.joinable())
+		worker_ = std::jthread([this](std::stop_token st) { WorkerLoop(st); });
+}
 
+void GpuDistantGrassManager::RetryMissingCells()
+{
+	std::erase_if(cachedCellState_, [](const auto& entry) { return entry.second == -2; });
+}
+
+void GpuDistantGrassManager::EndWorldspace()
+{
+	generation_.fetch_add(1u, std::memory_order_acq_rel);
+	SetCellLoader({});
+	{
+		std::scoped_lock lk(queueMutex_);
+		speciesPrepareQueue_.clear();
+		speciesReadyQueue_.clear();
+	}
+	vfs_.reset();
+	cachedBladesBuf_.reset();
+	activeCachedSlotsBuf_.reset();
+	speciesDescsCPU_.clear();
+	speciesQueuedFlags_.clear();
 	worldReady_ = false;
 	activeWorldspaceId_ = kInvalidFormId;
 	atlasSRV_ = nullptr;
@@ -1314,20 +1399,26 @@ bool GpuDistantGrassManager::BeginWorldspace(
 	materialLutBuf_.reset();
 	terrainLayerCount_ = 0u;
 
+	waterHeightSRV_ = nullptr;
 	buildingMaskSRV_ = nullptr;
 	buildingMaskTex_ = nullptr;
 	buildingFootprintsRasterized_ = 0u;
 
-	for (CachedCellSlot& slot : cachedSlots_) {
-		slot = {};
-	}
-	cachedCellState_.clear();
-	cachedCellsResidentCount_ = 0u;
-	cachedBladesResidentCount_ = 0u;
-	cachedCellLoader_ = nullptr;
 	speciesResident_.store(0u, std::memory_order_relaxed);
 	usedCachedMode_.store(false, std::memory_order_relaxed);
 	lastDrawCalls_.store(0u, std::memory_order_relaxed);
+	lastEmittedBlades_.store(0u, std::memory_order_relaxed);
+	proceduralBlades_.store(0u, std::memory_order_relaxed);
+	readbackPrimed_ = false;
+}
+
+bool GpuDistantGrassManager::BeginWorldspace(
+	ID3D11Device* device,
+	std::shared_ptr<const VirtualFileSystem> vfs,
+	WorldspaceId worldspaceId,
+	const DistantGrassWorldInput& input)
+{
+	EndWorldspace();
 
 	if (!device) {
 		return false;
@@ -1339,12 +1430,11 @@ bool GpuDistantGrassManager::BeginWorldspace(
 		}
 	}
 
-	if (input.species.empty() && !input.cachedCellLoader) {
+	if (input.species.empty()) {
 		return false;
 	}
 
 	vfs_ = std::move(vfs);
-	cachedCellLoader_ = input.cachedCellLoader;
 
 	const std::uint32_t sliceNeed = static_cast<std::uint32_t>(std::min<std::size_t>(
 		input.species.size() + 1u,
@@ -1369,7 +1459,7 @@ bool GpuDistantGrassManager::BeginWorldspace(
 		meta.meshHeight = 42.0f * (desc.uniformScaling ? wScale : hScale);
 
 		const float minDeg = std::clamp(desc.minSlopeDeg, 0.0f, 89.0f);
-		const float maxDeg = std::clamp(std::max(desc.maxSlopeDeg, minDeg + 1.0f), 1.0f, 90.0f);
+		const float maxDeg = std::clamp(desc.maxSlopeDeg, 0.0f, 90.0f);
 		meta.minSlopeCos = std::cos(minDeg * kDegToRad);
 		meta.maxSlopeCos = std::cos(maxDeg * kDegToRad);
 
@@ -1473,11 +1563,9 @@ bool GpuDistantGrassManager::BeginWorldspace(
 	activeWorldspaceId_ = worldspaceId;
 	worldReady_ = true;
 
-	const std::uint64_t gen = generation_.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+	const std::uint64_t gen = generation_.load(std::memory_order_acquire);
 	speciesDescsCPU_ = input.species;
 	speciesQueuedFlags_.assign(input.species.size(), 0u);
-	lastEmittedBlades_.store(0u, std::memory_order_relaxed);
-	readbackPrimed_ = false;
 
 	// Only prioritize GRAS species actually referenced by this worldspace's terrain LTEX layers
 	// (~40-120 species in Tamriel instead of all 896 across DLCs/other worlds!) so real textures
@@ -1494,7 +1582,7 @@ bool GpuDistantGrassManager::BeginWorldspace(
 		}
 	}
 
-	bool needWorker = static_cast<bool>(cachedCellLoader_);
+	bool needWorker = false;
 	std::size_t queuedTerrainSpecies = 0u;
 	if (vfs_) {
 		std::scoped_lock lk(queueMutex_);
@@ -1502,6 +1590,7 @@ bool GpuDistantGrassManager::BeginWorldspace(
 			if (referencedByTerrain[i] && !input.species[i].modelPath.empty()) {
 				SpeciesPrepareJob job{};
 				job.generation = gen;
+				job.vfs = vfs_;
 				job.speciesIndex = i;
 				job.modelPath = input.species[i].modelPath;
 				job.widthScale = input.species[i].widthScale;
@@ -1517,17 +1606,18 @@ bool GpuDistantGrassManager::BeginWorldspace(
 	}
 
 	if (needWorker) {
-		worker_ = std::jthread([this](std::stop_token st) { WorkerLoop(st); });
+		if (!worker_.joinable())
+			worker_ = std::jthread([this](std::stop_token st) { WorkerLoop(st); });
+		queueCv_.notify_one();
 	}
 
 	logger::info(
-		"[StreamLOD] M7 Distant Grass ready for worldspace 0x{:08X}: {} species ({} active terrain species), {} terrain layers, {} building footprints, cgidLoader={}",
+		"[StreamLOD] M7 Distant Grass ready for worldspace 0x{:08X}: {} species ({} active terrain species), {} terrain layers, {} building footprints",
 		worldspaceId,
 		input.species.size(),
 		queuedTerrainSpecies,
 		input.terrainLayers.size(),
-		buildingFootprintsRasterized_,
-		cachedCellLoader_ ? "active" : "procedural-only");
+		buildingFootprintsRasterized_);
 	return true;
 }
 
@@ -1546,27 +1636,24 @@ void GpuDistantGrassManager::WorkerLoop(std::stop_token st)
 
 		{
 			std::unique_lock lk(queueMutex_);
-			queueCv_.wait(lk, st, [&]() {
-				return !speciesPrepareQueue_.empty() || !cachedCellLoadQueue_.empty();
-			});
+			// Bound pending NIF/DDS payloads even when rendering is paused.
+			const auto canPrepare = [&] { return !speciesPrepareQueue_.empty() && speciesReadyQueue_.size() < 8u; };
+			const auto canLoad = [&] { return !cachedCellLoadQueue_.empty() && cachedCellReadyQueue_.size() < 16u; };
+			queueCv_.wait(lk, st, [&] { return canPrepare() || canLoad(); });
 			if (st.stop_requested()) {
 				break;
 			}
 			// Interleave .cgid cached cell loading with grass species NIF loading so neither starves!
-			if (preferCellNext && !cachedCellLoadQueue_.empty()) {
-				cellJob = cachedCellLoadQueue_.front();
+			if (canLoad() && (preferCellNext || !canPrepare())) {
+				cellJob = std::move(cachedCellLoadQueue_.front());
 				cachedCellLoadQueue_.pop_front();
 				hasCellJob = true;
-			} else if (!speciesPrepareQueue_.empty()) {
+			} else {
 				speciesJob = std::move(speciesPrepareQueue_.front());
 				speciesPrepareQueue_.pop_front();
 				hasSpeciesJob = true;
-			} else if (!cachedCellLoadQueue_.empty()) {
-				cellJob = cachedCellLoadQueue_.front();
-				cachedCellLoadQueue_.pop_front();
-				hasCellJob = true;
 			}
-			preferCellNext = !preferCellNext;
+			preferCellNext = hasSpeciesJob;
 		}
 
 		const std::uint64_t liveGen = generation_.load(std::memory_order_acquire);
@@ -1576,7 +1663,7 @@ void GpuDistantGrassManager::WorkerLoop(std::stop_token st)
 		}
 
 		if (hasSpeciesJob) {
-			if (speciesJob.generation != liveGen || !vfs_) {
+			if (speciesJob.generation != liveGen || !speciesJob.vfs) {
 				continue;
 			}
 
@@ -1589,7 +1676,7 @@ void GpuDistantGrassManager::WorkerLoop(std::stop_token st)
 			// Real NIF vertex colors are baked directly into the 3D ortho card; keep runtime tint neutral white + 0.32 cutoff.
 			ready.packedMedianRgb = PackRgba8(1.0f, 1.0f, 1.0f, 0.32f);
 
-			const auto modelOpt = nifLoader.LoadFromVfs(*vfs_, speciesJob.modelPath, nullptr);
+			const auto modelOpt = nifLoader.LoadFromVfs(*speciesJob.vfs, speciesJob.modelPath, nullptr);
 			if (modelOpt && !modelOpt->submeshes.empty() && modelOpt->bounds.IsValid()) {
 				ready.modelBounds = modelOpt->bounds;
 				const float dx = std::max(0.0f, modelOpt->bounds.max.x - modelOpt->bounds.min.x);
@@ -1610,7 +1697,7 @@ void GpuDistantGrassManager::WorkerLoop(std::stop_token st)
 						if (sm.vertices.empty() || sm.indices.size() < 3u || sm.material.textureSlots[0].empty()) {
 							continue;
 						}
-						auto ddsOpt = vfs_->ReadFile(sm.material.textureSlots[0]);
+						auto ddsOpt = speciesJob.vfs->ReadFile(sm.material.textureSlots[0]);
 						if (!ddsOpt || ddsOpt->empty()) {
 							continue;
 						}
@@ -1635,12 +1722,12 @@ void GpuDistantGrassManager::WorkerLoop(std::stop_token st)
 				}
 			}
 
+			std::scoped_lock lk(queueMutex_);
 			if (speciesJob.generation == generation_.load(std::memory_order_acquire)) {
-				std::scoped_lock lk(queueMutex_);
 				speciesReadyQueue_.push_back(std::move(ready));
 			}
 		} else if (hasCellJob) {
-			if (cellJob.generation != liveGen || !cachedCellLoader_) {
+			if (cellJob.generation != cellGeneration_.load(std::memory_order_acquire) || !cellJob.loader) {
 				continue;
 			}
 
@@ -1651,12 +1738,12 @@ void GpuDistantGrassManager::WorkerLoop(std::stop_token st)
 			std::vector<CachedGrassBlade> rawBlades;
 			bool ok = false;
 			try {
-				ok = cachedCellLoader_(cellJob.cell.x, cellJob.cell.y, rawBlades);
+				ok = (*cellJob.loader)(cellJob.cell.x, cellJob.cell.y, rawBlades);
 			} catch (...) {
 				ok = false;
 			}
 
-			if (ok && !rawBlades.empty()) {
+			if (ok) {
 				ready.hasData = true;
 				const std::size_t n = rawBlades.size();
 				if (n <= kMaxBladesPerCachedCell) {
@@ -1677,8 +1764,8 @@ void GpuDistantGrassManager::WorkerLoop(std::stop_token st)
 				}
 			}
 
-			if (cellJob.generation == generation_.load(std::memory_order_acquire)) {
-				std::scoped_lock lk(queueMutex_);
+			std::scoped_lock lk(queueMutex_);
+			if (cellJob.generation == cellGeneration_.load(std::memory_order_acquire)) {
 				cachedCellReadyQueue_.push_back(std::move(ready));
 			}
 		}
@@ -1769,7 +1856,8 @@ void GpuDistantGrassManager::RequestCachedCellsAround(const Vec3& cameraPos, flo
 	for (std::int32_t dy = -radiusCells; dy <= radiusCells; ++dy) {
 		for (std::int32_t dx = -radiusCells; dx <= radiusCells; ++dx) {
 			const std::int32_t d2 = dx * dx + dy * dy;
-			if (d2 > (radiusCells + 1) * (radiusCells + 1)) {
+			// Radius six contains 113 cells. Keep the working set below ring capacity.
+			if (d2 > radiusCells * radiusCells) {
 				continue;
 			}
 			const CellCoord c{ camCell.x + dx, camCell.y + dy };
@@ -1787,13 +1875,13 @@ void GpuDistantGrassManager::RequestCachedCellsAround(const Vec3& cameraPos, flo
 		return a.distSq < b.distSq;
 	});
 
-	const std::uint64_t liveGen = generation_.load(std::memory_order_acquire);
+	const std::uint64_t liveGen = cellGeneration_.load(std::memory_order_acquire);
 	const std::size_t submitCount = std::min<std::size_t>(missing.size(), kCachedCellRequestBudgetPerFrame);
 	{
 		std::scoped_lock lk(queueMutex_);
 		for (std::size_t i = 0u; i < submitCount; ++i) {
 			cachedCellState_.emplace(missing[i].cell, -1); // Marked queued
-			cachedCellLoadQueue_.push_back({ liveGen, missing[i].cell });
+			cachedCellLoadQueue_.push_back({ cachedCellLoader_, liveGen, missing[i].cell });
 		}
 	}
 	queueCv_.notify_one();
@@ -1824,6 +1912,7 @@ bool GpuDistantGrassManager::Tick(
 			job = std::move(speciesReadyQueue_.front());
 			speciesReadyQueue_.pop_front();
 		}
+		queueCv_.notify_one();
 
 		if (job.generation != curGen || job.speciesIndex >= speciesMetaCPU_.size()) {
 			continue;
@@ -1870,17 +1959,19 @@ bool GpuDistantGrassManager::Tick(
 			job = std::move(cachedCellReadyQueue_.front());
 			cachedCellReadyQueue_.pop_front();
 		}
+		queueCv_.notify_one();
 
-		if (job.generation != curGen) {
+		if (job.generation != cellGeneration_.load(std::memory_order_acquire)) {
 			continue;
 		}
 
-		if (!job.hasData || job.blades.empty()) {
+		if (!job.hasData) {
 			cachedCellState_[job.cell] = -2; // Absent -> procedural scatter handles seamlessly
 			continue;
 		}
 
 		if (!EnsureCachedRingBuffer(device)) {
+			cachedCellState_.erase(job.cell);
 			break;
 		}
 
@@ -1897,7 +1988,8 @@ bool GpuDistantGrassManager::Tick(
 		box.bottom = 1u;
 		box.front = 0u;
 		box.back = 1u;
-		ctx->UpdateSubresource(cachedBladesBuf_->resource.get(), 0u, &box, job.blades.data(), 0u, 0u);
+		if (bladeCount)
+			ctx->UpdateSubresource(cachedBladesBuf_->resource.get(), 0u, &box, job.blades.data(), 0u, 0u);
 
 		CachedCellSlot& slot = cachedSlots_[slotIdx];
 		if (slot.occupied) {
@@ -1924,6 +2016,7 @@ bool GpuDistantGrassManager::Tick(
 					!speciesDescsCPU_[spIdx].modelPath.empty()) {
 					SpeciesPrepareJob sjob{};
 					sjob.generation = curGen;
+					sjob.vfs = vfs_;
 					sjob.speciesIndex = spIdx;
 					sjob.modelPath = speciesDescsCPU_[spIdx].modelPath;
 					sjob.widthScale = speciesDescsCPU_[spIdx].widthScale;
@@ -1992,7 +2085,7 @@ bool GpuDistantGrassManager::GenerateAndRender(
 	const std::int32_t cachedOriginX = camCell.x - 8;
 	const std::int32_t cachedOriginY = camCell.y - 8;
 
-	const bool useCached = input.preferCachedCgid && static_cast<bool>(cachedCellLoader_);
+	const bool useCached = static_cast<bool>(cachedCellLoader_);
 	if (useCached) {
 		RequestCachedCellsAround(input.cameraPos, maxDist);
 
@@ -2004,7 +2097,7 @@ bool GpuDistantGrassManager::GenerateAndRender(
 
 			for (std::uint32_t s = 0u; s < kMaxCachedCells; ++s) {
 				CachedCellSlot& slot = cachedSlots_[s];
-				if (!slot.occupied || slot.bladeCount == 0u) {
+				if (!slot.occupied) {
 					continue;
 				}
 
@@ -2014,7 +2107,11 @@ bool GpuDistantGrassManager::GenerateAndRender(
 					const std::uint32_t bit = static_cast<std::uint32_t>(ly * 16 + lx);
 					cachedMask[bit >> 5u] |= (1u << (bit & 31u));
 					slot.lastUsedFrame = frameCounter_;
+				} else {
+					continue;  // Outside the procedural suppression mask.
 				}
+				if (!slot.bladeCount)
+					continue;
 
 				// Coarse cell XY distance & frustum cull before GPU compaction dispatch.
 				const float minX = static_cast<float>(slot.cell.x) * kCellSize;
@@ -2053,7 +2150,17 @@ bool GpuDistantGrassManager::GenerateAndRender(
 		input.splatHeight > 0u &&
 		terrainLayerCount_ > 0u;
 
-	const bool canRunCached = !activeCachedSlots.empty() && cachedBladesBuf_ && activeCachedSlotsBuf_;
+	ID3D11ComputeShader* cullCachedCS = activeCachedSlots.empty() ? nullptr : GetCullCachedCS();
+	if (cullCachedCS) {
+		D3D11_MAPPED_SUBRESOURCE mapped{};
+		if (SUCCEEDED(ctx->Map(activeCachedSlotsBuf_->resource.get(), 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped))) {
+			std::memcpy(mapped.pData, activeCachedSlots.data(), activeCachedSlots.size() * sizeof(GpuActiveCachedSlot));
+			ctx->Unmap(activeCachedSlotsBuf_->resource.get(), 0u);
+		} else {
+			cullCachedCS = nullptr;
+		}
+	}
+	const bool canRunCached = cullCachedCS != nullptr;
 	if (!canRunProcedural && !canRunCached) {
 		usedCachedMode_.store(false, std::memory_order_relaxed);
 		lastDrawCalls_.store(0u, std::memory_order_relaxed);
@@ -2130,7 +2237,7 @@ bool GpuDistantGrassManager::GenerateAndRender(
 		(input.enableFrustumCull ? kGenFlagFrustumCull : 0u) |
 		((input.enableActiveCellCull && input.activeCells.valid && input.activeCells.gridLength > 0u) ? kGenFlagActiveCellCull : 0u) |
 		(buildingMaskSRV_ ? kGenFlagHasBuildingMask : 0u) |
-		(canRunCached ? kGenFlagHasCachedCells : 0u) |
+		((canRunCached || activeCachedSlots.empty()) && cachedCellsResidentCount_ ? kGenFlagHasCachedCells : 0u) |
 		(input.cellFadeCB ? kGenFlagHasCellFadeCB : 0u);
 
 	genCB.activeMaskLo = input.activeCells.MaskLo();
@@ -2147,9 +2254,9 @@ bool GpuDistantGrassManager::GenerateAndRender(
 	}
 	genParamsCB_->Update(genCB);
 
-	// 3. Reset DrawInstancedIndirect::InstanceCount to 0 on GPU (preserves VertexCountPerInstance = 12).
-	const UINT clearZero[4]{ 0u, 0u, 0u, 0u };
-	ctx->ClearUnorderedAccessViewUint(instanceCountUAV_.get(), clearZero);
+	// Reset both counters and preserve the 12 vertices per instance.
+	const DrawInstancedIndirectArgs args{};
+	ctx->UpdateSubresource(indirectArgsBuf_->resource.get(), 0u, nullptr, &args, 0u, 0u);
 
 	// Unbind VS SRVs first to prevent any D3D11 SRV->UAV hazard on renderedBladesBuf_.
 	ID3D11ShaderResourceView* nullVs2[2]{ nullptr, nullptr };
@@ -2170,7 +2277,7 @@ bool GpuDistantGrassManager::GenerateAndRender(
 
 	// 4a. Dispatch 1: World-snapped GPU procedural scatter (skips any cell covered by resident .cgid cache).
 	if (canRunProcedural) {
-		ID3D11ShaderResourceView* csSRVs[8]{
+		ID3D11ShaderResourceView* csSRVs[9]{
 			input.srvHeightmap,
 			input.srvWorldNormal,
 			input.srvVertexColor,
@@ -2178,36 +2285,21 @@ bool GpuDistantGrassManager::GenerateAndRender(
 			input.srvSplatWeights,
 			buildingMaskSRV_.get(),
 			materialLutBuf_->srv.get(),
-			speciesMetaBuf_->srv.get()
+			speciesMetaBuf_->srv.get(),
+			waterHeightSRV_.get()
 		};
 		ctx->CSSetShader(genCS, nullptr, 0);
-		ctx->CSSetShaderResources(0, 8, csSRVs);
+		ctx->CSSetShaderResources(0, 9, csSRVs);
 		ctx->Dispatch(kProceduralGroupDim, kProceduralGroupDim, 1u);
 	}
 
 	// 4b. Dispatch 2 (optional): Compact visible NGIO .cgid cached blades into the exact same output buffer.
-	bool ranCached = false;
 	if (canRunCached) {
-		if (ID3D11ComputeShader* cullCachedCS = GetCullCachedCS()) {
-			D3D11_MAPPED_SUBRESOURCE mapped{};
-			if (SUCCEEDED(ctx->Map(activeCachedSlotsBuf_->resource.get(), 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped)) && mapped.pData) {
-				std::memcpy(
-					mapped.pData,
-					activeCachedSlots.data(),
-					activeCachedSlots.size() * sizeof(GpuActiveCachedSlot));
-				ctx->Unmap(activeCachedSlotsBuf_->resource.get(), 0u);
-
-				ID3D11ShaderResourceView* cachedSRVs[2]{
-					cachedBladesBuf_->srv.get(),
-					activeCachedSlotsBuf_->srv.get()
-				};
-				ctx->CSSetShader(cullCachedCS, nullptr, 0);
-				ctx->CSSetShaderResources(8, 2, cachedSRVs);
-				const std::uint32_t groupsX = (kMaxBladesPerCachedCell + kCachedCellGroupThreads - 1u) / kCachedCellGroupThreads;
-				ctx->Dispatch(groupsX, static_cast<UINT>(activeCachedSlots.size()), 1u);
-				ranCached = true;
-			}
-		}
+		ID3D11ShaderResourceView* cachedSRVs[2]{ cachedBladesBuf_->srv.get(), activeCachedSlotsBuf_->srv.get() };
+		ctx->CSSetShader(cullCachedCS, nullptr, 0);
+		ctx->CSSetShaderResources(8, 2, cachedSRVs);
+		const std::uint32_t groupsX = (kMaxBladesPerCachedCell + kCachedCellGroupThreads - 1u) / kCachedCellGroupThreads;
+		ctx->Dispatch(groupsX, static_cast<UINT>(activeCachedSlots.size()), 1u);
 	}
 
 	// Unbind CS UAVs & SRVs before binding renderedBladesBuf_ as VS SRV (zero D3D11 hazard!).
@@ -2293,21 +2385,21 @@ bool GpuDistantGrassManager::GenerateAndRender(
 
 	ctx->DrawInstancedIndirect(indirectArgsBuf_->resource.get(), 0u);
 
-	// Non-blocking 2-frame ring readback of IndirectArgs.InstanceCount (4 bytes @ offset 4).
+	// Non-blocking readback of total and procedural counts from the same frame.
 	if (countReadbackBufs_[0] && countReadbackBufs_[1]) {
 		const std::uint32_t writeIdx = readbackWriteIdx_ & 1u;
 		const std::uint32_t readIdx = writeIdx ^ 1u;
 		if (readbackPrimed_ && countCopied_[readIdx].Ready(ctx)) {
 			D3D11_MAPPED_SUBRESOURCE mapped{};
 			if (SUCCEEDED(ctx->Map(countReadbackBufs_[readIdx].get(), 0u, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped)) && mapped.pData) {
-				std::uint32_t emitted = 0u;
-				std::memcpy(&emitted, mapped.pData, sizeof(std::uint32_t));
+				DrawInstancedIndirectArgs counts{};
+				std::memcpy(&counts, mapped.pData, sizeof(counts));
 				ctx->Unmap(countReadbackBufs_[readIdx].get(), 0u);
-				lastEmittedBlades_.store(std::min(emitted, kMaxRenderedBlades), std::memory_order_relaxed);
+				lastEmittedBlades_.store(counts.instanceCount, std::memory_order_relaxed);
+				proceduralBlades_.store(counts.proceduralCount, std::memory_order_relaxed);
 			}
 		}
-		D3D11_BOX srcBox{ 4u, 0u, 0u, 8u, 1u, 1u };
-		ctx->CopySubresourceRegion(countReadbackBufs_[writeIdx].get(), 0u, 0u, 0u, 0u, indirectArgsBuf_->resource.get(), 0u, &srcBox);
+		ctx->CopyResource(countReadbackBufs_[writeIdx].get(), indirectArgsBuf_->resource.get());
 		countCopied_[writeIdx].Signal(ctx);
 		readbackWriteIdx_ = readIdx;
 		readbackPrimed_ = true;
@@ -2320,7 +2412,7 @@ bool GpuDistantGrassManager::GenerateAndRender(
 	ctx->VSSetShader(nullptr, nullptr, 0);
 	ctx->PSSetShader(nullptr, nullptr, 0);
 
-	usedCachedMode_.store(ranCached, std::memory_order_relaxed);
+	usedCachedMode_.store(canRunCached, std::memory_order_relaxed);
 	lastDrawCalls_.store(1u, std::memory_order_relaxed);
 	return true;
 }
@@ -2335,7 +2427,8 @@ DistantGrassStats GpuDistantGrassManager::GetStats() const noexcept
 		buildingFootprintsRasterized_,
 		usedCachedMode_.load(std::memory_order_relaxed),
 		lastDrawCalls_.load(std::memory_order_relaxed),
-		lastEmittedBlades_.load(std::memory_order_relaxed)
+		lastEmittedBlades_.load(std::memory_order_relaxed),
+		proceduralBlades_.load(std::memory_order_relaxed)
 	};
 }
 

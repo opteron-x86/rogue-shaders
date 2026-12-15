@@ -33,6 +33,7 @@ add_library(streamlod_core STATIC
     core/src/Decompress.cpp
     core/src/DiskCache.cpp
     core/src/FoliageAlpha.cpp
+    core/src/GrassCacheGenerator.cpp
     core/src/GrassCacheReader.cpp
     core/src/ImpostorCacheFormat.cpp
     core/src/MeshOptimizerImpl.cpp
