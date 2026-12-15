@@ -32,7 +32,7 @@ enum class GrassWaterRelation : std::uint32_t
     EitherAtMostBelow = 7u,
 };
 
-// Indexed Skyrim GRAS base form parsed by PluginScanner and stored in WorldIndex v4.
+// Indexed Skyrim GRAS base form parsed by PluginScanner and stored in WorldIndex.
 struct GrassFormRecord
 {
     FormId formId = kInvalidFormId;
@@ -80,7 +80,8 @@ struct CachedGrassInstance
     Vec3 basisY{ 0.0f, 1.0f, 0.0f };
     Vec3 normal{ 0.0f, 0.0f, 1.0f }; // Basis Z / surface up normal = ([12], [7], [11])
     float yawRad = 0.0f;             // atan2(basisX.y, basisX.x)
-    float brightness = 0.0f;         // half[13] color/brightness modulation
+    float brightness = 1.0f;         // half[3]; half[13] is scale - 1
+    std::array<std::uint16_t, 2> reserved{}; // Preserve the final two engine half lanes.
 };
 
 // Spatial cluster inside a `.cgid` grass shape.

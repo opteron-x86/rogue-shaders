@@ -11,6 +11,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -19,7 +20,6 @@
 #include <utility>
 #include <vector>
 
-#include "Utils/ReadbackEvent.h"
 #include "StreamLOD/GpuCullPipeline.h"
 #include "StreamLOD/GpuDistantGrassManager.h"
 #include "StreamLOD/GpuDistantLightManager.h"
@@ -31,10 +31,12 @@
 #include "StreamLOD/GpuTree3DManager.h"
 #include "StreamLOD/HostBridge.h"
 #include "StreamLOD/WorldSceneProxy.h"
+#include "Utils/ReadbackEvent.h"
 #include "streamlod/AdaptiveLodController.h"
 #include "streamlod/BosSwapCatalog.h"
 #include "streamlod/BsaArchive.h"
 #include "streamlod/DiskCache.h"
+#include "streamlod/GrassCacheGenerator.h"
 #include "streamlod/GrassCacheReader.h"
 #include "streamlod/GrassTypes.h"
 #include "streamlod/PbrCatalog.h"
@@ -191,8 +193,9 @@ public:
 		uint32_t SeasonOverride = 0u;                       // 0=Auto (Calendar), 1=Spring, 2=Summer, 3=Autumn, 4=Winter
 		bool EnableWorldMapLOD = false;                     // Opt-in: render M2 CDLOD + 4K Macro Atlas in 3D World Map (preserves authored map mods by default)
 
-		// Experimental — Distant Grass LOD (off by default)
-		bool EnableDistantGrassLOD = false;
+		// Distant Grass LOD
+		bool EnableDistantGrassLOD = true;
+		bool AutoGenerateGrassCache = true;
 		bool PreferGrassCacheCgid = true;  // Auto-stream Data/Grass/*.cgid cells when installed, procedural fallback otherwise
 		float DistantGrassMaxDistance = 28000.0f;
 		float DistantGrassMinDistanceOverride = 0.0f;  // 0 = Auto-align with GrassOptimizations / INI fGrassStartFadeDistance
@@ -498,12 +501,10 @@ private:
 	static TreePlacements PrepareTrees(const streamlod::WorldIndex& index,
 		const streamlod::WorldspaceSection& world, const streamlod::BosWorldspaceEvaluator& bosEval,
 		streamlod::adapter::SeasonalModels& seasonalModels);
-	static void CollectBuildingFootprints(const WorldDataBundle& source, const streamlod::WorldspaceSection& world,
-		std::vector<streamlod::adapter::GrassBuildingFootprint>& out);
 	struct PreparedScene
 	{
 		TreePlacements trees;
-		std::vector<streamlod::adapter::GrassBuildingFootprint> footprints;
+		std::shared_ptr<const streamlod::GrassCacheWorldContext> grass;
 		std::shared_ptr<streamlod::adapter::GpuStaticObjectManager::PreparedWorld> statics;
 		streamlod::adapter::WorldSceneProxy::SpatialIndex proxy;
 	};
@@ -792,7 +793,31 @@ private:
 	uint64_t terrainShadowsFedAtlasGen_ = 0u;
 	bool terrainShadowsLiveActive_ = false;
 	uint64_t grassInitializedAtlasGen_ = 0u;
-	std::vector<streamlod::adapter::GrassBuildingFootprint> activeBuildingFootprints_;
+	streamlod::Season grassInitializedSeason_ = streamlod::Season::Default;
+	bool grassConfigDirty_ = true;
+	std::shared_ptr<const streamlod::GrassCacheWorldContext> grassContext_;
+	std::shared_ptr<const WorldDataBundle> grassSource_;
+	struct GrassCacheAccess
+	{
+		std::shared_mutex disk;
+		std::atomic<bool> retired{ false };
+		std::atomic<uint32_t> ddcHits{ 0 }, generated{ 0 }, ngioHits{ 0 }, writeFailures{ 0 };
+	};
+	std::shared_ptr<GrassCacheAccess> grassAccess_ = std::make_shared<GrassCacheAccess>();
+	struct GrassBatch
+	{
+		streamlod::GrassCacheProgress progress;
+		bool refreshed = false;
+		bool retired = false;
+		size_t total = 0;
+		std::atomic<bool> running{ true };
+	};
+	std::shared_ptr<GrassBatch> grassBatch_;
+	std::jthread grassBatchWorker_;
+	void ConfigureGrassLoader();
+	void StartGrassBatch(bool exportFiles);
+	void RetireGrassBatch();
+	void InvalidateBuildInputs(const Settings& previous);
 
 	void SyncTerrainShadowsAndGrassAfterAtlasReady(ID3D11Device* device);
 	[[nodiscard]] streamlod::Season ComputeDesiredSeason(const streamlod::SeasonConfig* seasonCfg = nullptr) const noexcept;

@@ -104,6 +104,7 @@ inline void to_json(nlohmann::json& j, const StreamLOD::Settings& s)
 		{ "EnableWorldMapLOD", s.EnableWorldMapLOD },
 		{ "EnableDistantGrassLOD", s.EnableDistantGrassLOD },
 		{ "PreferGrassCacheCgid", s.PreferGrassCacheCgid },
+		{ "AutoGenerateGrassCache", s.AutoGenerateGrassCache },
 		{ "DistantGrassMaxDistance", s.DistantGrassMaxDistance },
 		{ "DistantGrassMinDistanceOverride", s.DistantGrassMinDistanceOverride },
 		{ "DistantGrassDensity", s.DistantGrassDensity },
@@ -228,6 +229,7 @@ inline void from_json(const nlohmann::json& j, StreamLOD::Settings& s)
 	read("EnableWorldMapLOD", s.EnableWorldMapLOD, def.EnableWorldMapLOD);
 	read("EnableDistantGrassLOD", s.EnableDistantGrassLOD, def.EnableDistantGrassLOD);
 	read("PreferGrassCacheCgid", s.PreferGrassCacheCgid, def.PreferGrassCacheCgid);
+	read("AutoGenerateGrassCache", s.AutoGenerateGrassCache, def.AutoGenerateGrassCache);
 	read("DistantGrassMaxDistance", s.DistantGrassMaxDistance, def.DistantGrassMaxDistance);
 	read("DistantGrassMinDistanceOverride", s.DistantGrassMinDistanceOverride, def.DistantGrassMinDistanceOverride);
 	read("DistantGrassDensity", s.DistantGrassDensity, def.DistantGrassDensity);
@@ -692,46 +694,43 @@ void StreamLOD::Hooks::BSBatchRenderer__RenderPassImmediately<N>::thunk(
 	func(a_pass, a_technique, a_alphaTest, a_renderFlags);
 }
 
-namespace
+// Compare only the inputs used to build each pool. Draw-time values (including
+// grass wind, distances, height, surfel scale and opacity) take effect in place.
+// PollWorldDataAndActivateWorldspace resolves season changes against the actual
+// swap catalog, including calendar changes that do not edit settings.
+void StreamLOD::InvalidateBuildInputs(const Settings& prev)
 {
-	// These values are consumed directly at draw/cull time. All other
-	// differences, including newly added fields, still request a rebuild.
-	bool SameBuildInputs(StreamLOD::Settings previous, const StreamLOD::Settings& current)
-	{
-		previous.EnableDepthPrepass = current.EnableDepthPrepass;
-		previous.DepthPrepassMode = current.DepthPrepassMode;
-		previous.EnableOpaqueDepthCompaction = current.EnableOpaqueDepthCompaction;
-		previous.EnableZeroInstanceDrawSkip = current.EnableZeroInstanceDrawSkip;
-		previous.EnableMaterialArrayBatching = current.EnableMaterialArrayBatching;
-		previous.EnableFrustumCulling = current.EnableFrustumCulling;
-		previous.EnableActiveCellCulling = current.EnableActiveCellCulling;
-		previous.EnableHiZCulling = current.EnableHiZCulling;
-		previous.OcclusionBias = current.OcclusionBias;
-		previous.StaticMinPixelSize = current.StaticMinPixelSize;
-		previous.StaticMaxDistance = current.StaticMaxDistance;
-		previous.MinPixelSize = current.MinPixelSize;
-		previous.MaxRenderDistance = current.MaxRenderDistance;
-		previous.EnableReflectionsPass = current.EnableReflectionsPass;
-		previous.RenderTree3DInReflections = current.RenderTree3DInReflections;
-		previous.RenderStaticsInReflections = current.RenderStaticsInReflections;
-		previous.ReflectionTreeDistanceScale = current.ReflectionTreeDistanceScale;
-		previous.TreeBrightness = current.TreeBrightness;
-		previous.TreeGamma = current.TreeGamma;
-		previous.ApplyTreeBrightnessTo3D = current.ApplyTreeBrightnessTo3D;
-		previous.ActiveCellFadeSeconds = current.ActiveCellFadeSeconds;
-		previous.DebugColorByCell = current.DebugColorByCell;
-		previous.DistantLightsIntensity = current.DistantLightsIntensity;
-		previous.DistantLightsSize = current.DistantLightsSize;
-		previous.DistantLightsMaxDistance = current.DistantLightsMaxDistance;
-		previous.DistantVfxMaxDistance = current.DistantVfxMaxDistance;
-		previous.DistantVfxAlpha = current.DistantVfxAlpha;
-		previous.EnableAdaptiveLOD = current.EnableAdaptiveLOD;
-		previous.AdaptiveLodMode = current.AdaptiveLodMode;
-		previous.AdaptiveTargetFps = current.AdaptiveTargetFps;
-		previous.AdaptiveTargetGpuMs = current.AdaptiveTargetGpuMs;
-		previous.AdaptiveLodAggressive = current.AdaptiveLodAggressive;
-		return previous == current;
-	}
+	const auto& cur = settings;
+	const bool prewarm = cur.PrewarmCurrentWorldspace != prev.PrewarmCurrentWorldspace;
+	const bool trees = prewarm || cur.MinTreeSpan != prev.MinTreeSpan;
+	const bool farTrees = trees || cur.MaxImpostorSlices != prev.MaxImpostorSlices ||
+	                      cur.TreeFarLodMode != prev.TreeFarLodMode || cur.EnableTreeImpostors != prev.EnableTreeImpostors;
+	worldspaceDirty_ |= cur.EnableBosSwaps != prev.EnableBosSwaps ||
+	                    cur.EnableChildWorldspaceParentLOD != prev.EnableChildWorldspaceParentLOD;
+	testSceneDirty_ |= cur.EnableTestScene != prev.EnableTestScene || cur.TestInstanceCount != prev.TestInstanceCount ||
+	                   cur.AnchorTestSceneToWhiterun != prev.AnchorTestSceneToWhiterun || cur.IncludeCellBeacons != prev.IncludeCellBeacons;
+	bakerConfigDirty_ |= farTrees || cur.ImpostorQualityPreset != prev.ImpostorQualityPreset ||
+	                     cur.MaxBakesPerFrame != prev.MaxBakesPerFrame;
+	surfelConfigDirty_ |= farTrees || cur.SurfelBudgetPerTree != prev.SurfelBudgetPerTree;
+	tree3DConfigDirty_ |= trees || cur.EnableTree3DMeshes != prev.EnableTree3DMeshes ||
+	                      cur.Tree3DTriangleRatio != prev.Tree3DTriangleRatio || cur.MaxTree3DModels != prev.MaxTree3DModels;
+	terrainConfigDirty_ |= prewarm || cur.EnableTerrainLOD != prev.EnableTerrainLOD ||
+	                       cur.TerrainClipmapGridSize != prev.TerrainClipmapGridSize || cur.TerrainMacroAtlasMode != prev.TerrainMacroAtlasMode ||
+	                       cur.TerrainRvtPageCount != prev.TerrainRvtPageCount || cur.EnableNearTerrainRvt != prev.EnableNearTerrainRvt ||
+	                       cur.TerrainNearRvtResolution != prev.TerrainNearRvtResolution || cur.TerrainNearRvtPageCount != prev.TerrainNearRvtPageCount ||
+	                       cur.TerrainMicroDetailStrength != prev.TerrainMicroDetailStrength || cur.TerrainRvtBakesPerFrame != prev.TerrainRvtBakesPerFrame;
+	staticConfigDirty_ |= prewarm || cur.EnableStaticObjectLOD != prev.EnableStaticObjectLOD ||
+	                      cur.EnableRulesEngine != prev.EnableRulesEngine || cur.MaxStaticModels != prev.MaxStaticModels ||
+	                      cur.StaticTriangleRatio != prev.StaticTriangleRatio || cur.StaticFarLodRatio != prev.StaticFarLodRatio ||
+	                      cur.StaticUltraFarLodRatio != prev.StaticUltraFarLodRatio || cur.StaticFarLodDistance != prev.StaticFarLodDistance ||
+	                      cur.StaticUltraFarLodDistance != prev.StaticUltraFarLodDistance || cur.StaticOccluderMinRadius != prev.StaticOccluderMinRadius ||
+	                      cur.PreferAuthoredStaticLod != prev.PreferAuthoredStaticLod;
+	grassConfigDirty_ |= cur.EnableDistantGrassLOD != prev.EnableDistantGrassLOD ||
+	                     cur.PreferGrassCacheCgid != prev.PreferGrassCacheCgid || cur.AutoGenerateGrassCache != prev.AutoGenerateGrassCache ||
+	                     cur.DistantGrassDensity != prev.DistantGrassDensity;
+	if (cur.EnableLiveTerrainShadowsFeed != prev.EnableLiveTerrainShadowsFeed ||
+		cur.PreferLiveTerrainShadowsOverDisk != prev.PreferLiveTerrainShadowsOverDisk)
+		terrainShadowsFedAtlasGen_ = 0u;
 }
 
 void StreamLOD::LoadSettings(json& o_json)
@@ -752,16 +751,7 @@ void StreamLOD::LoadSettings(json& o_json)
 	if (settings.QualityPreset == static_cast<uint32_t>(streamlod::QualityPreset::Auto)) {
 		ApplyQualityPreset(streamlod::QualityPreset::Auto, false);
 	}
-	// A settings refresh must not drop queued work from an earlier change.
-	if (resourcesReady_ && SameBuildInputs(previous, settings))
-		return;
-	testSceneDirty_ = true;
-	worldspaceDirty_ = true;
-	bakerConfigDirty_ = true;
-	surfelConfigDirty_ = true;
-	tree3DConfigDirty_ = true;
-	terrainConfigDirty_ = true;
-	staticConfigDirty_ = true;
+	InvalidateBuildInputs(previous);
 }
 
 void StreamLOD::SaveSettings(json& o_json)
@@ -850,6 +840,7 @@ void StreamLOD::ApplyQualityPreset(streamlod::QualityPreset preset, bool invalid
 	ClampStreamLODSettings(settings);
 	if (invalidate) {
 		bakerConfigDirty_ = true;
+		surfelConfigDirty_ = true;
 		tree3DConfigDirty_ = true;
 		terrainConfigDirty_ = true;
 		staticConfigDirty_ = true;
@@ -966,7 +957,7 @@ void StreamLOD::ClearCacheBucket(std::string_view bucket)
 	} else if (bucket == "statics") {
 		staticObjectManager_.PauseForCacheClear();
 		rebuildMask = kRebuildStatics;
-	} else if (bucket == "other") {
+	} else if (bucket == "other" || bucket == "grass") {
 		rebuildMask = 0u;
 	} else if (bucket == "all") {
 		impostorBaker_.PauseForCacheClear();
@@ -980,10 +971,20 @@ void StreamLOD::ClearCacheBucket(std::string_view bucket)
 		return;
 	}
 
+	std::shared_ptr<GrassCacheAccess> retiring;
+	if (bucket == "grass" || bucket == "all") {
+		RetireGrassBatch();
+		retiring = std::exchange(grassAccess_, std::make_shared<GrassCacheAccess>());
+		retiring->retired.store(true);
+		distantGrassManager_.SetCellLoader({});
+		grassConfigDirty_ = true;
+	}
+
 	confirmClearAllCache_ = false;
 	{
 		std::scoped_lock lk(cacheInventoryMutex_);
-		cacheActionStatus_ = std::format("Clearing '{}' cache in background...", bucket);
+		cacheActionStatus_ = bucket == "grass" ? T(TKEY("grass_clearing"), "Clearing the built-in grass cache...") :
+		                                         std::format("Clearing '{}' cache in background...", bucket);
 	}
 
 	if (cacheClearThread_.joinable()) {
@@ -992,7 +993,13 @@ void StreamLOD::ClearCacheBucket(std::string_view bucket)
 
 	const std::filesystem::path cacheDir = streamlod::host::GetStreamLODCacheDir();
 	const std::string bucketOwned(bucket);
-	cacheClearThread_ = std::jthread([this, cacheDir, bucketOwned, rebuildMask](std::stop_token) {
+	const std::string grassCleared = T(TKEY("grass_cache_cleared"), "Cleared the built-in grass cache.");
+	cacheClearThread_ = std::jthread([this, cacheDir, bucketOwned, rebuildMask, retiring, grassCleared](std::stop_token) {
+		// Drain in-flight writes off the render thread. Retired loaders cannot
+		// enter the cache again, even if a cell was already dequeued.
+		std::unique_lock<std::shared_mutex> drain;
+		if (retiring)
+			drain = std::unique_lock(retiring->disk);
 		const streamlod::DiskCache ddc(cacheDir / "DDC", 0u);
 		std::uint64_t removed = 0u;
 		std::error_code ec;
@@ -1018,8 +1025,11 @@ void StreamLOD::ClearCacheBucket(std::string_view bucket)
 		} else if (bucketOwned == "statics") {
 			removed = ddc.ClearCategory("statics");
 			statusMsg = std::format("Cleared {} static object cache files; rebuilding on demand.", removed);
+		} else if (bucketOwned == "grass") {
+			removed = ddc.ClearCategory("grass");
+			statusMsg = grassCleared;
 		} else if (bucketOwned == "other") {
-			static constexpr std::string_view kKnownCats[] = { "trees", "trees3d", "terrain", "statics", "surfels" };
+			static constexpr std::string_view kKnownCats[] = { "trees", "trees3d", "terrain", "statics", "surfels", "grass" };
 			removed = ddc.ClearOtherCategories(kKnownCats);
 			statusMsg = std::format("Cleared {} other cached files.", removed);
 		} else if (bucketOwned == "all") {
@@ -2044,9 +2054,7 @@ void StreamLOD::DrawWorldAndEffectsTab()
 							  "Keeps authored borderland terrain and objects intact outside playable LAND cells (for example, Cyrodiil borderlands in Beyond Skyrim: Bruma)."));
 	}
 
-	if (ImGui::Checkbox(T(TKEY("enable_seasons"), "Seasons of Skyrim Support"), &settings.EnableSeasonsOfSkyrim)) {
-		worldspaceDirty_ = true;
-	}
+	ImGui::Checkbox(T(TKEY("enable_seasons"), "Seasons of Skyrim Support"), &settings.EnableSeasonsOfSkyrim);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("enable_seasons_tooltip"),
 							  "Automatically swaps seasonal trees, snowy ground, and props to match Seasons of Skyrim's active season."));
@@ -2056,7 +2064,6 @@ void StreamLOD::DrawWorldAndEffectsTab()
 		int seasonIdx = static_cast<int>(std::min(settings.SeasonOverride, 4u));
 		if (ImGui::Combo(T(TKEY("season_override"), "Season Selection"), &seasonIdx, seasonItems, 5)) {
 			settings.SeasonOverride = static_cast<uint32_t>(seasonIdx);
-			worldspaceDirty_ = true;
 		}
 
 		std::shared_ptr<WorldDataBundle> bundleSnap;
@@ -2152,21 +2159,42 @@ void StreamLOD::DrawWorldAndEffectsTab()
 		ImGui::TreePop();
 	}
 
-	if (ImGui::TreeNodeEx(T(TKEY("experimental"), "Experimental"), ImGuiTreeNodeFlags_SpanAvailWidth)) {
-		ImGui::TextDisabled("%s", T(TKEY("experimental_hint"), "Work-in-progress features disabled by default."));
-		if (ImGui::Checkbox(T(TKEY("enable_distant_grass"), "Enable Distant Grass LOD (Experimental)"), &settings.EnableDistantGrassLOD)) {
-			if (settings.EnableDistantGrassLOD) {
-				grassInitializedAtlasGen_ = 0u;
-			}
-		}
+	if (ImGui::TreeNodeEx(T(TKEY("grass_section"), "Distant Grass LOD"), ImGuiTreeNodeFlags_SpanAvailWidth)) {
+		grassConfigDirty_ |= ImGui::Checkbox(T(TKEY("enable_distant_grass"), "Enable Distant Grass LOD"), &settings.EnableDistantGrassLOD);
 		ImGui::BeginDisabled(!settings.EnableDistantGrassLOD);
-		ImGui::Checkbox(T(TKEY("prefer_cgid"), "Use NGIO .cgid Grass Cache When Installed"), &settings.PreferGrassCacheCgid);
-		ImGui::SliderFloat(T(TKEY("grass_max_dist"), "Grass Max Distance"), &settings.DistantGrassMaxDistance, 8192.0f, 56000.0f, "%.0f units");
+		grassConfigDirty_ |= ImGui::Checkbox(T(TKEY("prefer_cgid"), "Use NGIO .cgid Grass Cache When Installed"), &settings.PreferGrassCacheCgid);
+		grassConfigDirty_ |= ImGui::Checkbox(T(TKEY("grass_auto_generate"), "Auto-Generate Grass Cache (Built-In)"), &settings.AutoGenerateGrassCache);
+		ImGui::SliderFloat(T(TKEY("grass_max_dist"), "Grass Max Distance"), &settings.DistantGrassMaxDistance, 8192.0f, 64000.0f, T(TKEY("grass_units"), "%.0f units"));
 		ImGui::SliderFloat(T(TKEY("grass_min_dist"), "Grass Start Distance (0 = Auto)"), &settings.DistantGrassMinDistanceOverride, 0.0f, 20000.0f,
-			settings.DistantGrassMinDistanceOverride <= 0.0f ? "Auto (Active Grass Edge)" : "%.0f units");
-		ImGui::SliderFloat(T(TKEY("grass_density"), "Grass Density"), &settings.DistantGrassDensity, 0.25f, 2.0f, "%.2fx");
-		ImGui::SliderFloat(T(TKEY("grass_height"), "Grass Height Scale"), &settings.DistantGrassHeightScale, 0.5f, 2.0f, "%.2fx");
-		ImGui::SliderFloat(T(TKEY("grass_wind"), "Grass Wind Strength"), &settings.DistantGrassWindStrength, 0.0f, 2.0f, "%.2fx");
+			settings.DistantGrassMinDistanceOverride <= 0.0f ? T(TKEY("grass_auto_edge"), "Auto (Active Grass Edge)") : T(TKEY("grass_units"), "%.0f units"));
+		ImGui::SliderFloat(T(TKEY("grass_density"), "Grass Density"), &settings.DistantGrassDensity, 0.25f, 2.0f, T(TKEY("grass_multiplier"), "%.2fx"));
+		grassConfigDirty_ |= ImGui::IsItemDeactivatedAfterEdit();
+		ImGui::SliderFloat(T(TKEY("grass_height"), "Grass Height Scale"), &settings.DistantGrassHeightScale, 0.5f, 2.0f, T(TKEY("grass_multiplier"), "%.2fx"));
+		ImGui::SliderFloat(T(TKEY("grass_wind"), "Grass Wind Strength"), &settings.DistantGrassWindStrength, 0.0f, 2.0f, T(TKEY("grass_multiplier"), "%.2fx"));
+		const bool busy = grassBatch_ && grassBatch_->running.load(std::memory_order_acquire);
+		if (grassBatch_) {
+			ImGui::Text(T(TKEY("grass_batch_progress"), "%zu / %zu cells, %zu errors"),
+				grassBatch_->progress.done.load(), grassBatch_->total, grassBatch_->progress.failed.load());
+		}
+		if (busy) {
+			if (Util::Button(T(TKEY("grass_cancel"), "Cancel")))
+				grassBatchWorker_.request_stop();
+		} else {
+			Util::DisableGuard noWorld(!grassContext_ || grassContext_->cells.empty() || cacheClearInProgress_.load());
+			if (Util::Button(T(TKEY("grass_pre_generate"), "Pre-Generate Worldspace Grass Cache")))
+				StartGrassBatch(false);
+			if (Util::Button(T(TKEY("grass_export"), "Export Grass Cache (.cgid)")))
+				StartGrassBatch(true);
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::TextUnformatted(T(TKEY("grass_export_tip"), "Write missing files to Data/Grass for the current season. Existing files are preserved."));
+		}
+		{
+			Util::DisableGuard clearing(cacheClearInProgress_.load());
+			if (Util::Button(T(TKEY("grass_clear"), "Clear Grass Cache")))
+				ClearCacheBucket("grass");
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::TextUnformatted(T(TKEY("grass_clear_tip"), "Clear generated cells for all worlds and seasons. Files in Data/Grass are preserved."));
+		}
 		ImGui::EndDisabled();
 		ImGui::TreePop();
 	}
@@ -2522,12 +2550,12 @@ void StreamLOD::DrawCacheAndStatsTab()
 			vStats.totalModels,
 			vStats.totalInstances);
 
-		// Experimental Distant Grass (only shown when enabled)
+		// Distant grass
 		if (settings.EnableDistantGrassLOD) {
 			const auto gStats = distantGrassManager_.GetStats();
 			ImGui::TableNextRow();
 			ImGui::TableNextColumn();
-			ImGui::TextUnformatted(T(TKEY("diag_grass_experimental"), "Grass (Exp.)"));
+			ImGui::TextUnformatted(T(TKEY("diag_grass"), "Grass"));
 			ImGui::TableNextColumn();
 			ImGui::Text("%u", lastGrassDraws_);
 			ImGui::TableNextColumn();
@@ -2537,7 +2565,7 @@ void StreamLOD::DrawCacheAndStatsTab()
 				gStats.lastEmittedBlades,
 				gStats.speciesResident,
 				gStats.speciesTotal,
-				gStats.usedCachedMode ? "Hybrid .cgid" : "Procedural");
+				gStats.usedCachedMode ? T(TKEY("grass_hybrid"), "Hybrid .cgid") : T(TKEY("grass_procedural"), "Procedural"));
 		}
 
 		// Total
@@ -2724,6 +2752,14 @@ void StreamLOD::DrawDebugSection()
 		static_cast<float>(proxyStats.gpuBytes) / 1024.0f);
 
 	ImGui::Spacing();
+	const auto grassStats = distantGrassManager_.GetStats();
+	ImGui::SeparatorText(T(TKEY("debug_grass_header"), "Distant Grass LOD"));
+	ImGui::Text(T(TKEY("debug_grass_cache"), "%u resident cells | %u DDC hits | %u generated | %u NGIO hits | %u write failures"),
+		grassStats.cachedCellsResident, grassAccess_->ddcHits.load(), grassAccess_->generated.load(),
+		grassAccess_->ngioHits.load(), grassAccess_->writeFailures.load());
+	ImGui::Text(T(TKEY("debug_grass_blades"), "%u procedural blades | %u cached blades"),
+		grassStats.proceduralBlades, grassStats.lastEmittedBlades >= grassStats.proceduralBlades ? grassStats.lastEmittedBlades - grassStats.proceduralBlades : 0u);
+
 	ImGui::SeparatorText(T(TKEY("debug_surfel_header"), "2D Gaussian Surfel Foliage LOD"));
 	const char* activeModeName = T(TKEY("debug_mode_impostors"), "Octahedral Impostors");
 	if (settings.TreeFarLodMode == static_cast<uint32_t>(TreeLodVisualMode::GaussianSurfels)) {
@@ -3333,193 +3369,186 @@ void StreamLOD::SyncTerrainShadowsAndGrassAfterAtlasReady(ID3D11Device* device)
 		}
 	}
 
-	// 2. Milestone 7 — Hybrid Distant Grass LOD initialization (GPU procedural + optional NGIO .cgid)
-	if (settings.EnableDistantGrassLOD && gen != grassInitializedAtlasGen_) {
+	if (!settings.EnableDistantGrassLOD || !grassContext_ || !grassSource_ || !grassSource_->vfs ||
+		cacheClearInProgress_.load(std::memory_order_acquire))
+		return;
+
+	if (gen != grassInitializedAtlasGen_ || activeSeason_ != grassInitializedSeason_) {
 		grassInitializedAtlasGen_ = gen;
-
-		std::shared_ptr<WorldDataBundle> bundle;
-		{
-			std::scoped_lock lk(worldDataMutex_);
-			bundle = worldData_;
-		}
-		if (!bundle || !bundle->vfs) {
-			return;
-		}
-
+		grassInitializedSeason_ = activeSeason_;
+		grassConfigDirty_ = true;
 		const auto& meta = terrainManager_.GetAtlasMeta();
 		streamlod::adapter::DistantGrassWorldInput gi{};
+		gi.context = grassContext_.get();
 		gi.atlasMinX = meta.WorldOriginX();
 		gi.atlasMinY = meta.WorldOriginY();
 		gi.atlasExtentX = meta.WorldExtentX();
 		gi.atlasExtentY = meta.WorldExtentY();
-		gi.buildingFootprints = activeBuildingFootprints_;
-
-		std::unordered_map<streamlod::FormId, uint16_t> grassFormToIdx;
-		std::unordered_map<std::string, uint16_t> grassPathToIdx;
-		grassFormToIdx.reserve(bundle->index.grassForms.size());
-		grassPathToIdx.reserve(bundle->index.grassForms.size());
-
-		for (const streamlod::GrassFormRecord& gf : bundle->index.grassForms) {
-			if (gf.modelPath.empty()) {
-				continue;
-			}
-			const uint16_t idx = static_cast<uint16_t>(gi.species.size());
+		gi.species.reserve(grassContext_->species.size());
+		for (const auto& gf : grassContext_->species) {
+			if (gi.species.size() >= 0xFFFFu)
+				break;
 			streamlod::adapter::GrassSpeciesDesc desc{};
 			desc.formId = gf.formId;
 			desc.modelPath = gf.modelPath;
-			desc.density = static_cast<float>(std::max<uint8_t>(gf.density, 1u));
+			desc.density = static_cast<float>(gf.density);
 			desc.minSlopeDeg = static_cast<float>(gf.minSlope);
-			desc.maxSlopeDeg = static_cast<float>(std::max<uint8_t>(gf.maxSlope, 15u));
-			desc.widthScale = 1.0f;
-			desc.heightScale = 1.0f + std::clamp(gf.heightRange * 0.25f, 0.0f, 0.5f);
-			desc.uniformScaling = (gf.flags & static_cast<uint8_t>(streamlod::GrassFlags::UniformScaling)) != 0u;
-			desc.fitToSlope = (gf.flags & static_cast<uint8_t>(streamlod::GrassFlags::FitToSlope)) != 0u;
-			desc.underwater = (gf.unitsFromWaterType == static_cast<uint32_t>(streamlod::GrassWaterRelation::BelowAtLeast)) ||
-			                  (gf.unitsFromWaterType == static_cast<uint32_t>(streamlod::GrassWaterRelation::BelowAtMost));
+			desc.maxSlopeDeg = static_cast<float>(gf.maxSlope);
+			desc.uniformScaling = gf.UniformScaling();
+			desc.fitToSlope = gf.FitToSlope();
+			desc.underwater = gf.IsUnderwater();
 			gi.species.push_back(std::move(desc));
-			grassFormToIdx.emplace(gf.formId, idx);
-			grassPathToIdx.emplace(ToLowerAsciiStr(gf.modelPath), idx);
 		}
-
-		// Map each WorldTerrainAtlas LTEX material -> up to 4 GRAS species + automatic road/exclusion mask!
-		auto isRoadOrNonGrassName = [](std::string_view s) -> bool {
-			const std::string lo = ToLowerAsciiStr(s);
-			return lo.find("road") != std::string::npos ||
-			       lo.find("cobble") != std::string::npos ||
-			       lo.find("stonefloor") != std::string::npos ||
-			       lo.find("dirtpath") != std::string::npos ||
-			       lo.find("walkway") != std::string::npos ||
-			       lo.find("pave") != std::string::npos ||
-			       lo.find("plaza") != std::string::npos ||
-			       lo.find("flagstone") != std::string::npos ||
-			       lo.find("brick") != std::string::npos ||
-			       lo.find("bridge") != std::string::npos ||
-			       lo.find("ice") != std::string::npos ||
-			       lo.find("glacier") != std::string::npos ||
-			       lo.find("riverbed") != std::string::npos ||
-			       lo.find("seabed") != std::string::npos;
-		};
 
 		gi.terrainLayers.resize(meta.materials.size());
 		for (size_t mi = 0; mi < meta.materials.size(); ++mi) {
-			const auto& mat = meta.materials[mi];
+			const auto it = grassContext_->materials.find(meta.materials[mi].landTextureFormId);
+			if (it == grassContext_->materials.end())
+				continue;
 			auto& link = gi.terrainLayers[mi];
-			link.isRoadOrExclusion = isRoadOrNonGrassName(mat.diffusePath);
+			link.isRoadOrExclusion = it->second.excluded;
+			size_t slot = 0;
+			for (const auto idx : it->second.species) {
+				if (slot == link.speciesIndices.size())
+					break;
+				if (idx >= gi.species.size() || gi.species[idx].underwater)
+					continue;
+				link.speciesIndices[slot] = static_cast<uint16_t>(idx);
+				link.speciesWeights[slot++] = gi.species[idx].density;
+			}
+		}
+		if (!distantGrassManager_.BeginWorldspace(device, grassSource_->vfs, activeWorldspaceId_, gi))
+			return;
+	}
+	if (grassBatch_ && !grassBatch_->running.load(std::memory_order_acquire)) {
+		if (grassBatch_->retired) {
+			grassBatch_.reset();
+		} else if (!grassBatch_->refreshed) {
+			distantGrassManager_.RetryMissingCells();
+			grassBatch_->refreshed = true;
+		}
+	}
+	if (grassConfigDirty_ && distantGrassManager_.IsReady())
+		ConfigureGrassLoader();
+}
 
-			if (auto itLt = bundle->index.landTextures.find(mat.landTextureFormId);
-				itLt != bundle->index.landTextures.end()) {
-				if (!link.isRoadOrExclusion && isRoadOrNonGrassName(itLt->second.editorId)) {
-					link.isRoadOrExclusion = true;
-				}
-				if (!link.isRoadOrExclusion) {
-					uint32_t slot = 0u;
-					float weightSum = 0.0f;
-					for (streamlod::FormId gfid : itLt->second.grassFormIds) {
-						if (slot >= 4u)
-							break;
-						if (auto itSp = grassFormToIdx.find(gfid); itSp != grassFormToIdx.end()) {
-							const auto& sp = gi.species[itSp->second];
-							if (sp.underwater)
-								continue;
-							link.speciesIndices[slot] = itSp->second;
-							// Higher GRAS.DATA.density byte = denser species in Skyrim CK (1..100).
-							const float w = std::max(sp.density, 5.0f);
-							link.speciesWeights[slot] = w;
-							weightSum += w;
-							++slot;
-						}
-					}
-					if (slot > 0u && weightSum > 1e-6f) {
-						for (uint32_t s = 0u; s < slot; ++s) {
-							link.speciesWeights[s] /= weightSum;
-						}
-					}
-					// NOTE: Do NOT mark bare dirt/rock LTEX layers (with zero GRAS links) as isRoadOrExclusion!
-					// Leaving them with unset speciesIndices (kLutFlagHasValidSpecies = 0) prevents grass when
-					// rock/dirt is dominant, without suppressing grass on lush tundra blended with 30% dirt/rock.
+void StreamLOD::ConfigureGrassLoader()
+{
+	const auto context = grassContext_;
+	const auto vfs = grassSource_->vfs;
+	const streamlod::GrassGenOptions options{ settings.DistantGrassDensity };
+	const auto directory = streamlod::GrassCacheGenerator::CacheDirectory(
+		streamlod::host::GetStreamLODCacheDir() / "DDC", *context, options);
+	std::shared_ptr<const streamlod::WorldspaceSection> child;
+	streamlod::Vec3 parentOffset{};
+	if (context->landEditorId != context->editorId &&
+		grassSource_->index.ResolveParentWorldspace(activeWorldspaceId_, parentOffset)) {
+		child = { grassSource_, grassSource_->index.FindWorldspace(activeWorldspaceId_) };
+	}
+	std::unordered_map<streamlod::FormId, uint16_t> forms;
+	std::unordered_map<std::string, uint16_t> paths;
+	for (size_t idx = 0; idx < context->species.size() && idx < 0xFFFFu; ++idx) {
+		const auto& gf = context->species[idx];
+		forms.emplace(gf.formId, static_cast<uint16_t>(idx));
+		paths.emplace(streamlod::NormalizeVfsPath(gf.modelPath), static_cast<uint16_t>(idx));
+	}
+
+	// Only immutable, lifetime-owned data crosses to the cell worker. The
+	// preference controls the external tier independently of built-in caching.
+	distantGrassManager_.SetCellLoader([context, vfs, directory, options, child, parentOffset, access = grassAccess_,
+										   prefer = settings.PreferGrassCacheCgid, generate = settings.AutoGenerateGrassCache,
+										   forms = std::move(forms), paths = std::move(paths)](
+										   int32_t cx, int32_t cy, std::vector<streamlod::adapter::CachedGrassBlade>& out) {
+		std::shared_lock lock(access->disk);
+		if (access->retired.load())
+			return false;
+		std::optional<streamlod::CachedCellGrass> data;
+		streamlod::Vec3 offset{};
+		if (prefer) {
+			data = streamlod::GrassCacheReader::LoadCellFromVfs(*vfs, context->editorId, cx, cy, context->season);
+			if (!data && child && !child->FindLandCell({ cx, cy })) {
+				// Match BuildCompositedWorldspace's whole-cell LAND translation.
+				const auto dx = static_cast<int32_t>(std::lround(parentOffset.x * streamlod::kInvCellSize));
+				const auto dy = static_cast<int32_t>(std::lround(parentOffset.y * streamlod::kInvCellSize));
+				data = streamlod::GrassCacheReader::LoadCellFromVfs(*vfs, context->landEditorId, cx + dx, cy + dy, context->season);
+				if (data)
+					offset = { static_cast<float>(dx) * streamlod::kCellSize, static_cast<float>(dy) * streamlod::kCellSize, parentOffset.z };
+			}
+			if (data)
+				++access->ngioHits;
+		}
+		if (!data) {
+			const auto path = directory / streamlod::GrassCacheReader::BuildCgidFilename(context->editorId, cx, cy, context->season);
+			data = streamlod::GrassCacheReader::LoadCellFromFile(path);
+			if (data) {
+				++access->ddcHits;
+			} else if (generate) {
+				data = streamlod::GrassCacheGenerator::GenerateCell(*context, { cx, cy }, options);
+				if (data) {
+					++access->generated;
+					if (!streamlod::GrassCacheGenerator::SaveAtomic(path, *data))
+						++access->writeFailures;
 				}
 			}
 		}
-
-		// Optional NGIO Data/Grass/*.cgid cell streaming callback (auto-falls back to procedural when absent!)
-		const std::string grassWsEdid = !activeLandWorldspaceEdid_.empty() ? activeLandWorldspaceEdid_ : activeWorldspaceName_;
-		const auto vfsRef = bundle->vfs;
-		const streamlod::Season seasonForCgid = activeSeason_;
-		if (!grassWsEdid.empty() && vfsRef) {
-			gi.cachedCellLoader = [vfsRef, grassWsEdid, seasonForCgid, grassFormToIdx, grassPathToIdx](
-									  int32_t cx,
-									  int32_t cy,
-									  std::vector<streamlod::adapter::CachedGrassBlade>& outBlades) -> bool {
-				auto cachedOpt = streamlod::GrassCacheReader::LoadCellFromVfs(*vfsRef, grassWsEdid, cx, cy, seasonForCgid);
-				if (!cachedOpt || cachedOpt->shapes.empty()) {
-					return false;
+		if (!data)
+			return false;
+		out.reserve(data->TotalInstanceCount());
+		for (const auto& shape : data->shapes) {
+			const auto form = forms.find(shape.grassFormId);
+			const auto path = paths.find(shape.nifPath);
+			if (form == forms.end() && path == paths.end())
+				continue;
+			// A load-order change can remap FormIDs while the NIF path remains stable.
+			const auto idx = form != forms.end() && (path == paths.end() || context->species[form->second].modelPath == shape.nifPath) ?
+			                     form->second :
+			                     path->second;
+			for (const auto& group : shape.groups) {
+				for (const auto& inst : group.instances) {
+					const auto pos = inst.position - offset;
+					out.push_back({ pos.x, pos.y, pos.z, inst.scale, inst.yawRad,
+						inst.brightness, inst.normal.x, inst.normal.y, inst.normal.z, idx, 0u });
 				}
-				outBlades.clear();
-				for (const auto& shape : cachedOpt->shapes) {
-					uint16_t spIdx = 0u;
-					if (auto it = grassFormToIdx.find(shape.grassFormId); it != grassFormToIdx.end()) {
-						spIdx = it->second;
-					} else if (!shape.nifPath.empty()) {
-						std::string lp = ToLowerAsciiStr(shape.nifPath);
-						if (!lp.starts_with("meshes\\")) {
-							lp = "meshes\\" + lp;
-						}
-						if (auto it2 = grassPathToIdx.find(lp); it2 != grassPathToIdx.end()) {
-							spIdx = it2->second;
-						}
-					}
-					for (const auto& grp : shape.groups) {
-						for (const auto& inst : grp.instances) {
-							streamlod::adapter::CachedGrassBlade b{};
-							b.posX = inst.position.x;
-							b.posY = inst.position.y;
-							b.posZ = inst.position.z;
-							b.scale = inst.scale;
-							b.yawRad = inst.yawRad;
-							b.tintBrightness = std::clamp(inst.brightness > 0.01f ? inst.brightness : 1.0f, 0.35f, 1.5f);
-							b.normalX = inst.normal.x;
-							b.normalY = inst.normal.y;
-							b.normalZ = inst.normal.z;
-							b.speciesIndex = spIdx;
-							b.flags = 0u;
-							outBlades.push_back(b);
-						}
-					}
-				}
-				return !outBlades.empty();
-			};
+			}
 		}
-
-		(void)distantGrassManager_.BeginWorldspace(device, bundle->vfs, activeWorldspaceId_, gi);
-	}
+		// Empty generated cells are authoritative. Unknown external species
+		// instead leave procedural scatter enabled.
+		return !out.empty() || data->TotalInstanceCount() == 0;
+	});
+	grassConfigDirty_ = false;
 }
 
-// Keep procedural grass out of building footprints. These use the
-// indexed architecture bounds in both the live and staged scene paths.
-void StreamLOD::CollectBuildingFootprints(const WorldDataBundle& source, const streamlod::WorldspaceSection& world,
-	std::vector<streamlod::adapter::GrassBuildingFootprint>& out)
+void StreamLOD::RetireGrassBatch()
 {
-	out.clear();
-	out.reserve(std::min<size_t>(world.staticPlacements.size() / 6u, 16384u));
-	for (const streamlod::WorldPlacement& pl : world.staticPlacements) {
-		if ((pl.flags & static_cast<uint16_t>(streamlod::PlacementFlags::Deleted)) != 0u)
-			continue;
-		if ((pl.flags & static_cast<uint16_t>(streamlod::PlacementFlags::InitiallyDisabled)) != 0u)
-			continue;
-		if (pl.modelIndex >= source.staticModels.size() || !source.staticModels[pl.modelIndex].building)
-			continue;
-		const auto& bm = source.index.models[pl.modelIndex];
-		const float sc = std::max(pl.scale, 0.1f);
-		const float extX = (bm.localBounds.max.x - bm.localBounds.min.x) * 0.5f * sc;
-		const float extY = (bm.localBounds.max.y - bm.localBounds.min.y) * 0.5f * sc;
-		const float rXY = std::sqrt(extX * extX + extY * extY);
-		if (rXY < 192.0f || rXY > 2500.0f)
-			continue;
-		out.push_back({ pl.position.x - rXY,
-			pl.position.y - rXY,
-			pl.position.x + rXY,
-			pl.position.y + rXY });
-	}
+	// Keep the busy state until the old worker finishes its current cell.
+	// Assigning a new jthread during that interval would join on the UI thread.
+	grassBatchWorker_.request_stop();
+	if (grassBatch_)
+		grassBatch_->retired = true;
+}
+
+void StreamLOD::StartGrassBatch(bool exportFiles)
+{
+	if (!grassContext_ || cacheClearInProgress_.load() || (grassBatch_ && grassBatch_->running.load()))
+		return;
+	const streamlod::GrassGenOptions options{ settings.DistantGrassDensity };
+	const auto directory = streamlod::GrassCacheGenerator::CacheDirectory(
+		streamlod::host::GetStreamLODCacheDir() / "DDC", *grassContext_, options);
+	const auto destination = exportFiles ? std::filesystem::path("Data") / "Grass" : std::filesystem::path{};
+	grassBatch_ = std::make_shared<GrassBatch>();
+	grassBatch_->total = grassContext_->cells.size();
+	grassBatchWorker_ = std::jthread([context = grassContext_, access = grassAccess_, batch = grassBatch_,
+										 options, directory, destination](std::stop_token stop) {
+		try {
+			std::shared_lock lock(access->disk);
+			if (!access->retired.load())
+				streamlod::GrassCacheGenerator::GenerateWorldspace(*context, options, directory, destination, batch->progress, stop);
+		} catch (const std::exception& ex) {
+			++batch->progress.failed;
+			logger::warn("[StreamLOD] Grass cache generation interrupted: {}", ex.what());
+		}
+		batch->running.store(false, std::memory_order_release);
+	});
 }
 
 StreamLOD::TreePlacements StreamLOD::PrepareTrees(const streamlod::WorldIndex& index,
@@ -3676,7 +3705,9 @@ bool StreamLOD::PrepareScene(const std::shared_ptr<WorldDataBundle>& bundle,
 			scene->statics = streamlod::adapter::GpuStaticObjectManager::PrepareWorldspace(
 				source.index, *ws, source.staticModels, config, models,
 				bos.Empty() ? nullptr : &bos, key.rules ? source.ruleCatalog.get() : nullptr, named);
-			CollectBuildingFootprints(source, *ws, scene->footprints);
+			scene->grass = std::make_shared<streamlod::GrassCacheWorldContext>(streamlod::GrassCacheGenerator::BuildContext(
+				source.index, std::shared_ptr<const streamlod::WorldspaceSection>(key.bundle, ws),
+				key.season, key.seasons ? source.seasonCatalog.get() : nullptr));
 			scene->proxy = streamlod::adapter::WorldSceneProxy::BuildIndex(source.index, *ws, scene->trees.instances);
 			return scene;
 		});
@@ -3718,6 +3749,11 @@ void StreamLOD::PollWorldDataAndActivateWorldspace(ID3D11Device* device, ID3D11D
 		cachedSeasonConfigSource_ = bundle->seasonCatalog.get();
 	}
 
+	if (!settings.EnableDistantGrassLOD && grassInitializedAtlasGen_) {
+		RetireGrassBatch();
+		distantGrassManager_.EndWorldspace();
+		grassInitializedAtlasGen_ = 0;
+	}
 	const streamlod::Season desiredSeason = ComputeDesiredSeason();
 	if (currentWs == activeWorldspaceId_ && desiredSeason != activeSeason_) {
 		const bool hasSeasonEffect =
@@ -3728,6 +3764,12 @@ void StreamLOD::PollWorldDataAndActivateWorldspace(ID3D11Device* device, ID3D11D
 			worldspaceDirty_ = true;
 		} else {
 			activeSeason_ = desiredSeason;
+			// NGIO seasonal filenames change even without any form swaps.
+			if (grassContext_ && grassSource_) {
+				RetireGrassBatch();
+				grassContext_ = std::make_shared<streamlod::GrassCacheWorldContext>(streamlod::GrassCacheGenerator::BuildContext(
+					grassSource_->index, grassContext_->world, activeSeason_, nullptr, activeLandWorldspaceEdid_));
+			}
 		}
 	}
 	if (cacheClearInProgress_.load(std::memory_order_acquire)) {
@@ -3888,6 +3930,11 @@ void StreamLOD::ActivateWorldspace(
 		return;
 	}
 
+	RetireGrassBatch();
+	grassContext_.reset();
+	grassSource_.reset();
+	distantGrassManager_.EndWorldspace();
+	grassInitializedAtlasGen_ = 0;
 	activeWorldspaceId_ = worldspaceId;
 	activeWorldspaceName_.clear();
 	activeModelIndices_.clear();
@@ -3928,12 +3975,12 @@ void StreamLOD::ActivateWorldspace(
 	// M6: Child-worldspace parent-LOD compositing (inside Solitude, Whiterun, Windhelm, Riften, modded walled cities!)
 	activeWorldspaceCompositedParent_ = false;
 	activeLandWorldspaceEdid_ = rawWs->editorId;
-	std::optional<streamlod::WorldspaceSection> compositedWsOpt;
+	std::shared_ptr<const streamlod::WorldspaceSection> grassWorld(bundle, rawWs);
 	const streamlod::WorldspaceSection* ws = rawWs;
 	if (settings.EnableChildWorldspaceParentLOD && bundle->index.NeedsParentCompositing(worldspaceId)) {
-		compositedWsOpt = bundle->index.BuildCompositedWorldspace(worldspaceId);
-		if (compositedWsOpt) {
-			ws = &*compositedWsOpt;
+		if (auto composite = bundle->index.BuildCompositedWorldspace(worldspaceId)) {
+			grassWorld = std::make_shared<const streamlod::WorldspaceSection>(std::move(*composite));
+			ws = grassWorld.get();
 			activeWorldspaceCompositedParent_ = true;
 			streamlod::Vec3 parentOff{};
 			if (const auto* parentWs = bundle->index.ResolveParentWorldspace(worldspaceId, parentOff)) {
@@ -4079,10 +4126,11 @@ void StreamLOD::ActivateWorldspace(
 		&hybridFires,
 		prepared ? std::move(prepared->statics) : nullptr);
 
-	if (prepared)
-		activeBuildingFootprints_ = std::move(prepared->footprints);
-	else
-		CollectBuildingFootprints(*bundle, *ws, activeBuildingFootprints_);
+	grassSource_ = bundle;
+	grassContext_ = prepared ? std::move(prepared->grass) :
+	                           std::make_shared<streamlod::GrassCacheWorldContext>(streamlod::GrassCacheGenerator::BuildContext(
+								   bundle->index, std::move(grassWorld), activeSeason_,
+								   settings.EnableSeasonsOfSkyrim ? bundle->seasonCatalog.get() : nullptr, activeLandWorldspaceEdid_));
 
 	timings.Mark("World.Statics");
 	// 4. Milestone 5A — Distant Point-Light Glow Sprites ("Fake Lights", parent-composited inside walled cities)
@@ -4122,7 +4170,7 @@ void StreamLOD::ActivateWorldspace(
 		ws->landCells.size(),
 		staticObjectManager_.GetInstanceCount(),
 		staticObjectManager_.GetStats().totalModelsQueued,
-		activeBuildingFootprints_.size(),
+		grassContext_->footprints.size(),
 		distantLightManager_.GetLightCount(),
 		distantVfxManager_.GetTotalInstances(),
 		distantVfxManager_.GetStats().totalModels,
@@ -5600,7 +5648,7 @@ void StreamLOD::RenderWorldPass(
 	// Tick GPU streaming, RVT page baking, static/3D mesh uploads & EnableParent polling once
 	// per primary frame (inside DepthPrepass when active, or DeferredColor otherwise).
 	if (isPrimaryView && !hasPrepassDepthThisFrame) {
-		if ((settings.EnableTerrainLOD || autotest_.phase == AutotestPhase::WaitResident) && terrainManager_.IsInitialized()) {
+		if ((settings.EnableTerrainLOD || settings.EnableDistantGrassLOD || autotest_.phase == AutotestPhase::WaitResident) && terrainManager_.IsInitialized()) {
 			const auto& p = cam->world.translate;
 			const auto tickFrustum = streamlod::host::ComputeWorldCameraFrustum(*cam, 256.0f);
 			terrainManager_.Tick(device, ctx, { p.x, p.y, p.z }, settings.TerrainRvtBakesPerFrame, &tickFrustum);
@@ -5671,6 +5719,11 @@ void StreamLOD::RenderWorldPass(
 		return;
 	}
 
+	const bool drawGrass = isDeferredColor &&
+	                       !lodVis.terrainHidden &&
+	                       settings.EnableDistantGrassLOD &&
+	                       distantGrassManager_.IsReady() &&
+	                       terrainManager_.IsAtlasReady();
 	const bool drawTerrain =
 		!lodVis.terrainHidden &&
 		settings.EnableTerrainLOD &&
@@ -5720,7 +5773,7 @@ void StreamLOD::RenderWorldPass(
 	bool drawImpostors = useImpostors && impVS && impPS && !reflNoTrees;
 	bool drawSurfels = useSurfels && surfelVS && surfelPS && !reflNoTrees;
 	bool draw3DMeshes = use3DMeshes && mesh3DVS && mesh3DPS && !reflNoTrees;
-	if (!drawTerrain && !drawStatics && !drawImpostors && !drawSurfels && !draw3DMeshes) {
+	if (!drawGrass && !drawTerrain && !drawStatics && !drawImpostors && !drawSurfels && !draw3DMeshes) {
 		return;
 	}
 
@@ -5808,7 +5861,7 @@ void StreamLOD::RenderWorldPass(
 
 	if (hasPrepassDepthThisFrame && !needTreeCull && !needStaticCull) {
 		frustum = prepassFrustum_;
-	} else if (needTreeCull || needStaticCull || drawTerrain || drawStatics || draw3DMeshes) {
+	} else if (needTreeCull || needStaticCull || drawGrass || drawTerrain || drawStatics || draw3DMeshes) {
 		frustum = streamlod::host::ComputeWorldCameraFrustum(*cam, 256.0f);
 	}
 
@@ -6091,11 +6144,6 @@ void StreamLOD::RenderWorldPass(
 	const bool wantPostDeferred = isDeferredColor &&
 	                              ((settings.EnableDistantLights && distantLightManager_.IsReady()) ||
 									  (settings.EnableDistantVfx && distantVfxManager_.IsReady()));
-	const bool drawGrass = isDeferredColor &&
-	                       !lodVis.terrainHidden &&
-	                       settings.EnableDistantGrassLOD &&
-	                       distantGrassManager_.IsReady() &&
-	                       terrainManager_.IsAtlasReady();
 	const bool anythingToDraw = (drawTerrain && !drewTerrainInPrepass) || (staticsCulled && drawStatics) || (treesCulled && (has3DResident || drawImpostors || drawSurfels)) || drawGrass;
 	bool drewSuccessfully = drewTerrainInPrepass;
 	if (anythingToDraw || wantPostDeferred) {
@@ -6450,10 +6498,7 @@ void StreamLOD::RenderWorldPass(
 			}
 
 			// Pass 4 (Milestone 7): Hybrid Distant Grass LOD (GPU Procedural + optional NGIO .cgid, 1 indirect draw)
-			if (isDeferredColor &&
-				settings.EnableDistantGrassLOD &&
-				distantGrassManager_.IsReady() &&
-				terrainManager_.IsAtlasReady()) {
+			if (drawGrass) {
 				const auto& meta = terrainManager_.GetAtlasMeta();
 				streamlod::adapter::DistantGrassRenderInput gi{};
 				gi.renderParamsCB = renderParamsCB_->CB();
@@ -6485,20 +6530,23 @@ void StreamLOD::RenderWorldPass(
 				gi.enableFrustumCull = settings.EnableFrustumCulling;
 				gi.reverseZ = reverseZ;
 				gi.deferredPass = true;
-				gi.preferCachedCgid = settings.PreferGrassCacheCgid;
 
 				// Align M7 Distant Grass near handoff with the TRUE active-cell grass extent:
 				// When GrassOptimizations.RenderDistanceOverride is huge (e.g. 100000 = unlimited within uGrids),
 				// native grass still stops at the 5x5 attached active-cell border (~10240u). Using active-cell
 				// culling + CellFade seamlessly starts distant grass immediately outside attached cells with
 				// zero bare gap and zero double-grass overlap!
-				const float activeGridHalfSpan = (terrainCullGrid.valid && terrainCullGrid.gridLength > 0u) ? (static_cast<float>(terrainCullGrid.gridLength) * 0.5f * 4096.0f) : 10240.0f;
+				// The padded handoff grid includes a detached ring. Only the live
+				// grid describes the native grass edge.
+				const float activeGridHalfSpan = (liveGrid.valid && liveGrid.gridLength > 0u) ?
+				                                     static_cast<float>(liveGrid.gridLength) * 0.5f * streamlod::kCellSize :
+				                                     10240.0f;
 				const float autoGrassDist = streamlod::host::QueryActiveGrassFadeDistance();
 				if (settings.DistantGrassMinDistanceOverride > 0.0f) {
 					gi.enableActiveCellCull = false;
 					gi.minDistance = settings.DistantGrassMinDistanceOverride;
 				} else if (autoGrassDist >= activeGridHalfSpan - 1024.0f) {
-					gi.enableActiveCellCull = true;
+					gi.enableActiveCellCull = settings.EnableActiveCellCulling;
 					gi.minDistance = std::max(2048.0f, activeGridHalfSpan - 3072.0f);
 				} else {
 					gi.enableActiveCellCull = false;
@@ -6730,43 +6778,7 @@ void StreamLOD::ApplyAutotestSettings(const json& mergedJson)
 	ClampStreamLODSettings(next);
 	settings = next;
 
-	// Only dirty heavy caches when settings that affect world/atlas/3D mesh builds actually changed;
-	// pure render toggles like EnableDepthPrepass, EnableHiZCulling, or SuppressVanilla* take effect live!
-	if (settings.EnableBosSwaps != prev.EnableBosSwaps) {
-		worldspaceDirty_ = true;
-	}
-	if (settings.ImpostorQualityPreset != prev.ImpostorQualityPreset ||
-		settings.MaxImpostorSlices != prev.MaxImpostorSlices ||
-		std::abs(settings.MinTreeSpan - prev.MinTreeSpan) > 1e-3f) {
-		bakerConfigDirty_ = true;
-	}
-	if (std::abs(settings.Tree3DTriangleRatio - prev.Tree3DTriangleRatio) > 1e-4f ||
-		settings.MaxTree3DModels != prev.MaxTree3DModels ||
-		std::abs(settings.MinTreeSpan - prev.MinTreeSpan) > 1e-3f) {
-		tree3DConfigDirty_ = true;
-	}
-	if (settings.TerrainClipmapGridSize != prev.TerrainClipmapGridSize ||
-		settings.TerrainMacroAtlasMode != prev.TerrainMacroAtlasMode ||
-		settings.TerrainRvtPageCount != prev.TerrainRvtPageCount ||
-		settings.EnableNearTerrainRvt != prev.EnableNearTerrainRvt ||
-		settings.TerrainNearRvtResolution != prev.TerrainNearRvtResolution ||
-		settings.TerrainNearRvtPageCount != prev.TerrainNearRvtPageCount ||
-		std::abs(settings.TerrainMicroDetailStrength - prev.TerrainMicroDetailStrength) > 1e-3f) {
-		terrainConfigDirty_ = true;
-	}
-	if (settings.MaxStaticModels != prev.MaxStaticModels ||
-		std::abs(settings.StaticTriangleRatio - prev.StaticTriangleRatio) > 1e-4f ||
-		std::abs(settings.StaticFarLodRatio - prev.StaticFarLodRatio) > 1e-4f ||
-		std::abs(settings.StaticUltraFarLodRatio - prev.StaticUltraFarLodRatio) > 1e-4f ||
-		settings.PreferAuthoredStaticLod != prev.PreferAuthoredStaticLod) {
-		staticConfigDirty_ = true;
-	}
-	if (settings.EnableTestScene != prev.EnableTestScene ||
-		settings.TestInstanceCount != prev.TestInstanceCount ||
-		settings.AnchorTestSceneToWhiterun != prev.AnchorTestSceneToWhiterun ||
-		settings.IncludeCellBeacons != prev.IncludeCellBeacons) {
-		testSceneDirty_ = true;
-	}
+	InvalidateBuildInputs(prev);
 	if (settings.EnableDepthPrepass && !prev.EnableDepthPrepass) {
 		prepassDiagLogged_ = false;
 		prepassGuardSkipLogged_ = false;

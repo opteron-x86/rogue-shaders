@@ -1,5 +1,6 @@
 #include "streamlod/GrassCacheReader.h"
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstdio>
@@ -12,6 +13,16 @@ namespace streamlod
 {
 namespace
 {
+bool Finite(float value) noexcept
+{
+    return (std::bit_cast<std::uint32_t>(value) & 0x7f800000u) != 0x7f800000u;
+}
+
+bool Finite(Vec3 value) noexcept
+{
+    return Finite(value.x) && Finite(value.y) && Finite(value.z);
+}
+
 class CgidReader
 {
 public:
@@ -166,7 +177,7 @@ std::uint16_t FloatToHalf(float value) noexcept
     // Subnormal or underflow
     if (exp < -14)
     {
-        if (exp < -24)
+        if (exp < -25)
         {
             return sign;
         }
@@ -227,7 +238,7 @@ std::optional<CachedCellGrass> GrassCacheReader::ParseCgidBytes(
 {
     CgidReader reader(bytes);
     std::uint32_t shapeCount = 0u;
-    if (!reader.ReadPod(shapeCount) || shapeCount > 100000u)
+    if (!reader.ReadPod(shapeCount) || shapeCount > 100000u || shapeCount > reader.Remaining() / 19u)
     {
         return std::nullopt;
     }
@@ -260,7 +271,7 @@ std::optional<CachedCellGrass> GrassCacheReader::ParseCgidBytes(
             !reader.ReadPod(shape.grassFormId) ||
             !reader.ReadBytes(shape.flags.data(), shape.flags.size()) ||
             !reader.ReadPod(groupCount) ||
-            groupCount > 100000u)
+            groupCount > 100000u || groupCount > reader.Remaining() / 36u)
         {
             return std::nullopt;
         }
@@ -302,13 +313,19 @@ std::optional<CachedCellGrass> GrassCacheReader::ParseCgidBytes(
                     return std::nullopt;
                 }
                 CachedGrassInstance& inst = grp.instances[i];
-                inst.position = { HalfToFloat(halves[0]), HalfToFloat(halves[1]), HalfToFloat(halves[2]) };
-                inst.scale = HalfToFloat(halves[3]);
+                inst.position = grp.center + Vec3{ HalfToFloat(halves[0]), HalfToFloat(halves[1]), HalfToFloat(halves[2]) };
+                inst.brightness = HalfToFloat(halves[3]);
                 inst.basisX = { HalfToFloat(halves[4]), HalfToFloat(halves[5]), HalfToFloat(halves[6]) };
                 inst.basisY = { HalfToFloat(halves[8]), HalfToFloat(halves[9]), HalfToFloat(halves[10]) };
                 inst.normal = { HalfToFloat(halves[12]), HalfToFloat(halves[7]), HalfToFloat(halves[11]) };
                 inst.yawRad = std::atan2(inst.basisX.y, inst.basisX.x);
-                inst.brightness = HalfToFloat(halves[13]);
+                inst.scale = 1.0f + HalfToFloat(halves[13]);
+                inst.reserved = { halves[14], halves[15] };
+                if (!Finite(inst.position) || !Finite(inst.scale) || !Finite(inst.brightness) ||
+                    !Finite(inst.normal) || !Finite(inst.basisX) || !Finite(inst.basisY))
+                {
+                    return std::nullopt;
+                }
             }
         }
     }
@@ -336,39 +353,76 @@ std::vector<std::uint8_t> GrassCacheReader::SerializeCgidBytes(const CachedCellG
         AppendPod(out, shape.maxDistance);
         AppendPod(out, shape.grassFormId);
         out.insert(out.end(), shape.flags.begin(), shape.flags.end());
-        AppendPod<std::uint32_t>(out, static_cast<std::uint32_t>(shape.groups.size()));
+        const std::size_t countOffset = out.size();
+        std::uint32_t groupCount = 0u;
+        AppendPod(out, groupCount);
 
         for (const CachedGrassGroup& grp : shape.groups)
         {
-            AppendPod(out, grp.center);
-            AppendPod(out, grp.halfExtent);
-            AppendPod(out, grp.quadOrFlags);
-            AppendPod<std::uint32_t>(out, static_cast<std::uint32_t>(grp.instances.size()));
-            AppendPod<std::uint32_t>(out, 16u);
-
-            for (const CachedGrassInstance& inst : grp.instances)
+            // Keep authored clusters intact when possible. Split oversized input at
+            // instance boundaries and recenter stale/missing origins before quantizing.
+            std::size_t first = 0u;
+            do
             {
-                std::uint16_t h[16]{};
-                h[0] = FloatToHalf(inst.position.x);
-                h[1] = FloatToHalf(inst.position.y);
-                h[2] = FloatToHalf(inst.position.z);
-                h[3] = FloatToHalf(inst.scale);
-                h[4] = FloatToHalf(inst.basisX.x);
-                h[5] = FloatToHalf(inst.basisX.y);
-                h[6] = FloatToHalf(inst.basisX.z);
-                h[7] = FloatToHalf(inst.normal.y);
-                h[8] = FloatToHalf(inst.basisY.x);
-                h[9] = FloatToHalf(inst.basisY.y);
-                h[10] = FloatToHalf(inst.basisY.z);
-                h[11] = FloatToHalf(inst.normal.z);
-                h[12] = FloatToHalf(inst.normal.x);
-                h[13] = FloatToHalf(inst.brightness);
-                h[14] = 0u;
-                h[15] = 0u;
-                const auto* p = reinterpret_cast<const std::uint8_t*>(h);
-                out.insert(out.end(), p, p + sizeof(h));
-            }
+                std::size_t end = first;
+                Aabb box;
+                while (end < grp.instances.size())
+                {
+                    const auto& position = grp.instances[end].position;
+                    if (!Finite(position)) return {};
+                    Aabb next = box;
+                    next.Expand(position);
+                    const Vec3 radius = next.Extents();
+                    if (std::max({ radius.x, radius.y, radius.z }) > 2048.0f) break;
+                    box = next;
+                    ++end;
+                }
+                Vec3 center = grp.center;
+                Vec3 extent = grp.halfExtent;
+                if (end > first)
+                {
+                    const Vec3 lo = center - box.min;
+                    const Vec3 hi = box.max - center;
+                    const float limit = std::max({ lo.x, lo.y, lo.z, hi.x, hi.y, hi.z });
+                    if (!Finite(center) || limit > 2048.0f || first != 0u || end != grp.instances.size())
+                    {
+                        extent = box.Extents();
+                        center = box.min + extent;
+                    }
+                }
+                AppendPod(out, center);
+                AppendPod(out, extent);
+                AppendPod(out, grp.quadOrFlags);
+                AppendPod<std::uint32_t>(out, static_cast<std::uint32_t>(end - first));
+                AppendPod<std::uint32_t>(out, 16u);
+                ++groupCount;
+                for (; first < end; ++first)
+                {
+                    const auto& inst = grp.instances[first];
+                    const Vec3 local = inst.position - center;
+                    std::uint16_t h[16]{};
+                    h[0] = FloatToHalf(local.x);
+                    h[1] = FloatToHalf(local.y);
+                    h[2] = FloatToHalf(local.z);
+                    h[3] = FloatToHalf(std::clamp(inst.brightness, 0.0f, 1.0f));
+                    h[4] = FloatToHalf(inst.basisX.x);
+                    h[5] = FloatToHalf(inst.basisX.y);
+                    h[6] = FloatToHalf(inst.basisX.z);
+                    h[7] = FloatToHalf(inst.normal.y);
+                    h[8] = FloatToHalf(inst.basisY.x);
+                    h[9] = FloatToHalf(inst.basisY.y);
+                    h[10] = FloatToHalf(inst.basisY.z);
+                    h[11] = FloatToHalf(inst.normal.z);
+                    h[12] = FloatToHalf(inst.normal.x);
+                    h[13] = FloatToHalf(inst.scale - 1.0f);
+                    h[14] = inst.reserved[0];
+                    h[15] = inst.reserved[1];
+                    const auto* p = reinterpret_cast<const std::uint8_t*>(h);
+                    out.insert(out.end(), p, p + sizeof(h));
+                }
+            } while (first < grp.instances.size());
         }
+        std::memcpy(out.data() + countOffset, &groupCount, sizeof(groupCount));
     }
 
     return out;
