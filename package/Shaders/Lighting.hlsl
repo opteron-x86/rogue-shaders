@@ -1075,34 +1075,34 @@ bool UseSkylightingShadowVisibility()
 
 float GetWindowVisibility(float3 position)
 {
-	[branch] if (!SharedData::InInterior || !SharedData::HasDirectionalShadows)
-		return 1.0;
-	uint width, height;
-	WindowShadow::NearEntry.GetDimensions(width, height);
-	[branch] if (width == 0)
-		return 1.0;
-
-	const DirectionalShadowLightData sun = DirectionalShadowLights[0];
-	const float depth = SharedData::GetScreenDepth(FrameBuffer::GetShadowDepth(position));
-	const float4 world = float4(position + FrameBuffer::CameraPosAdjust.xyz, 1);
-	[branch] if (depth < sun.EndSplitDistances.y)
-	{
-		const uint cascade = uint(depth >= sun.EndSplitDistances.x);
-		float visibility = WindowShadow::Visibility(cascade, mul(sun.ShadowProj[cascade], world).xyz);
-		[branch] if (cascade == 0 && depth > sun.StartSplitDistances.y)
-		{
-			const float farVisibility = WindowShadow::Visibility(1, mul(sun.ShadowProj[1], world).xyz);
-			const float blend = smoothstep(sun.StartSplitDistances.y, sun.EndSplitDistances.x, depth);
-			visibility = lerp(visibility, farVisibility, blend);
+	float result = 1.0;
+	[branch] if (SharedData::InInterior && SharedData::HasDirectionalShadows) {
+		uint width, height;
+		WindowShadow::NearEntry.GetDimensions(width, height);
+		[branch] if (width != 0) {
+			const DirectionalShadowLightData sun = DirectionalShadowLights[0];
+			const float depth = SharedData::GetScreenDepth(FrameBuffer::GetShadowDepth(position));
+			const float4 world = float4(position + FrameBuffer::CameraPosAdjust.xyz, 1);
+			[branch] if (depth < sun.EndSplitDistances.y) {
+				const uint cascade = uint(depth >= sun.EndSplitDistances.x);
+				float visibility = WindowShadow::Visibility(cascade, mul(sun.ShadowProj[cascade], world).xyz);
+				[branch] if (cascade == 0 && depth > sun.StartSplitDistances.y) {
+					const float farVisibility = WindowShadow::Visibility(1, mul(sun.ShadowProj[1], world).xyz);
+					const float blend = smoothstep(sun.StartSplitDistances.y, sun.EndSplitDistances.x, depth);
+					visibility = lerp(visibility, farVisibility, blend);
+				}
+				result = visibility;
+			} else {
+				result = 0.0;
+				if (depth <= sun.DistantEndSplit) {
+					WindowShadow::DistantEntry.GetDimensions(width, height);
+					if (width != 0)
+						result = WindowShadow::Visibility(2, mul(sun.DistantShadowProj, world).xyz);
+				}
+			}
 		}
-		return visibility;
 	}
-	if (depth <= sun.DistantEndSplit) {
-		WindowShadow::DistantEntry.GetDimensions(width, height);
-		if (width != 0)
-			return WindowShadow::Visibility(2, mul(sun.DistantShadowProj, world).xyz);
-	}
-	return 0.0;
+	return result;
 }
 
 #	if defined(IBL)

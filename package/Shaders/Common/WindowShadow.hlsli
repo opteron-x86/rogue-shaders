@@ -74,27 +74,30 @@ namespace WindowShadow
 
 	float ReceiverVisibility(Texture2D<float> entries, float3 positionLS, bool filtered)
 	{
+		float result = 1.0;
 		uint width, height;
 		entries.GetDimensions(width, height);
-		[branch] if (width == 0)
-			return 1;
-		float2 texel = positionLS.xy * float2(width, height);
-		float receiver = Encode(positionLS.z, false);
-		if (!filtered) {
-			float entry = entries.Load(int3(int2(floor(texel)), 0));
-			return Open(entry) && receiver >= EntryDepth(entry);
+		[branch] if (width != 0) {
+			float2 texel = positionLS.xy * float2(width, height);
+			float receiver = Encode(positionLS.z, false);
+			if (!filtered) {
+				float entry = entries.Load(int3(int2(floor(texel)), 0));
+				result = float(Open(entry) && receiver >= EntryDepth(entry));
+			} else {
+				texel -= 0.5;
+				int2 base = int2(floor(texel));
+				float2 fraction = frac(texel);
+				float4 weightX = float4(1.0 - fraction.x, 1, 1, fraction.x);
+				float4 weightY = float4(1.0 - fraction.y, 1, 1, fraction.y);
+				// A 3x3 PCF footprint has four bilinear contributions per axis.
+				float visibility = 0;
+				[unroll] for (int y = 0; y < 4; ++y)
+					[unroll] for (int x = 0; x < 4; ++x)
+						visibility += weightX[asuint(x)] * weightY[asuint(y)] * TexelVisibility(entries, base + int2(x - 1, y - 1), receiver);
+				result = visibility / 9.0;
+			}
 		}
-		texel -= 0.5;
-		int2 base = int2(floor(texel));
-		float2 fraction = frac(texel);
-		float4 weightX = float4(1.0 - fraction.x, 1, 1, fraction.x);
-		float4 weightY = float4(1.0 - fraction.y, 1, 1, fraction.y);
-		// A 3x3 PCF footprint has four bilinear contributions per axis.
-		float visibility = 0;
-		[unroll] for (int y = 0; y < 4; ++y)
-			[unroll] for (int x = 0; x < 4; ++x)
-				visibility += weightX[asuint(x)] * weightY[asuint(y)] * TexelVisibility(entries, base + int2(x - 1, y - 1), receiver);
-		return visibility / 9.0;
+		return result;
 	}
 
 	float Visibility(uint cascade, float3 positionLS, bool filtered = true)
