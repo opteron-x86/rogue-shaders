@@ -21,7 +21,25 @@ public:
 	void PublishSmoke(const SparseFluidGrid& a_grid);
 	[[nodiscard]] bool Ready() const { return shader && noise && sampler && constants; }
 	[[nodiscard]] auto& Plumes() const { return plumes; }
-	[[nodiscard]] size_t Count() const { return rendered.size() + attached.Count(); }
+	struct Stats
+	{
+		uint32_t hearths;
+		uint32_t torches;
+		uint32_t candles;
+		uint32_t skippedTorchPasses;
+	};
+	/// Snapshot of replacements and torch passes left to the game this frame.
+	[[nodiscard]] Stats GetStats() const
+	{
+		std::scoped_lock lock(mutex);
+		return { static_cast<uint32_t>(rendered.size()), attached.TorchCount(), attached.CandleCount(), skippedTorchPasses };
+	}
+	/// Total number of rendered flame sources.
+	[[nodiscard]] uint32_t Count() const
+	{
+		const auto stats = GetStats();
+		return stats.hearths + stats.torches + stats.candles;
+	}
 
 private:
 	struct Source
@@ -54,7 +72,8 @@ private:
 	winrt::com_ptr<ID3D11SamplerState> sampler;
 	std::vector<VolumetricEmitterCatalog::ActiveEmitter> plumes;
 	std::vector<HearthSource::Key> plumeKeys;
-	std::mutex mutex;
+	mutable std::mutex mutex;
+	uint32_t skippedTorchPasses = 0;
 	std::vector<Source> observed;
 	std::vector<HearthSource::Key> rendered;
 	uint32_t publishedFrame = UINT32_MAX;

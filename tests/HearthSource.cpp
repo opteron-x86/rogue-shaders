@@ -85,6 +85,55 @@ namespace
 	static_assert(!AddOnName("AddOnNode49@#", true));
 	static_assert(!AddOnName("AddOnNode490", true));
 	static_assert(!AddOnName("AddOnNode49@#a", true));
+	static_assert(!AddOnName("AddOnNode46:0", false));
+	static_assert(MasterTorchEmitterName("AddOnNode46"));
+	static_assert(MasterTorchEmitterName("addonnode46@#12"));
+	static_assert(MasterTorchEmitterName("AddOnNode46:0"));
+	static_assert(MasterTorchEmitterName("ADDONNODE46:123"));
+	static_assert(MasterTorchEmitterName("TorchFire"));
+	static_assert(!MasterTorchEmitterName("AddOnNode46:"));
+	static_assert(!MasterTorchEmitterName("AddOnNode46:1a"));
+	static_assert(!MasterTorchEmitterName("AddOnNode46@#"));
+	static_assert(!MasterTorchEmitterName("AddOnNode460"));
+	static_assert(!MasterTorchEmitterName("AddOnNode49"));
+	static_assert(!MasterTorchEmitterName("TorchFireSpell"));
+
+	constexpr auto stockTorch = R"(Meshes\Weapons\Torch\Torch.nif)";
+	constexpr auto embersTorch = R"(Meshes\_PGPatcher_Dups\4\EmbersXD\MX_Torch01.nif)";
+	constexpr auto wallTorch = R"(Clutter\Common\TorchSconce01.nif)";
+	static_assert(IsTorchModelPath(stockTorch, true) && IsTorchModelPath(stockTorch, false));
+	static_assert(IsTorchModelPath(embersTorch, true) && !IsTorchModelPath(embersTorch, false));
+	static_assert(IsTorchModelPath(wallTorch, false) && !IsTorchModelPath(wallTorch, true));
+	static_assert(IsTorchModelPath("clutter/common/torchpermanent01.nif", false));
+	static_assert(IsTorchModelPath("clutter/common/removabletorch01.nif", false));
+	static_assert(IsTorchModelPath("Lux/WallTorch02.nif", false));
+	static_assert(IsTorchModelPath("SMIM/Weapons/Torch/alternate.nif", false));
+	static_assert(!IsTorchModelPath("weapons/torch/lantern.nif", true));
+	static_assert(!IsTorchModelPath("clutter/torchlamp.nif", true));
+	static_assert(!IsTorchModelPath("clutter/candletorch.nif", true));
+	static_assert(!IsTorchModelPath("clutter/common/walltorchlantern.nif", false));
+	static_assert(!IsTorchModelPath("clutter/common/sconce.nif", false));
+	static_assert(!IsTorchModelPath("", true));
+
+	constexpr auto embersFlame = R"(Textures\EmbersHD\MX_TorchFire01.dds)";
+	static_assert(Attached(embersFlame, "TorchFire", "TorchFire01", "", true) == Attachment::Sconce);
+	static_assert(IsTorchFlameFallback(embersFlame, "TorchFire01", false));
+	static_assert(IsTorchFlameFallback("textures/Inferno/FireAtlas.dds", "Particles", true));
+	static_assert(IsTorchFlameFallback("Textures/Lux/GlowSoft.dds", "Billboard01", false));
+	static_assert(IsTorchFlameFallback("textures/rudy/torch.dds", "Flame01", false));
+	static_assert(IsTorchFlameFallback("textures/effects/flame.dds", "", true));
+	static_assert(!IsTorchFlameFallback("textures/effects/torch.dds", "Shaft", false));
+	static_assert(!IsTorchFlameFallback("textures/effects/dust.dds", "TorchFire", true));
+	static_assert(!IsTorchFlameFallback("textures/magic/fire.dds", "Flames", true));
+	static_assert(!IsTorchFlameFallback("textures/effects/fireSmoke.dds", "Flame", false));
+	static_assert(!IsTorchFlameFallback("textures/EmbersHD/mx_TorchEmbers.dds", "Flame", true));
+	static_assert(!IsTorchFlameFallback("textures/effects/glowsoft01.dds", "pFireEmberCloud01", true));
+	static_assert([] {
+		for (auto shape : { "Smoke", "Ash", "Spark", "Ember", "Distortion", "Refraction", "Heat", "Vapor", "Magic", "Spell", "Ward", "Water" })
+			if (IsTorchFlameFallback(embersFlame, shape, true))
+				return false;
+		return true;
+	}());
 	constexpr auto fire = R"(textures\effects\gradients\GradFireExplosion.dds)";
 	constexpr auto torch = R"(textures\effects\gradients\GradFlame01.dds)";
 	static_assert(Attached(hand, "BillBoardNode", "pFireballCore04", fire, true) == Attachment::Hand);

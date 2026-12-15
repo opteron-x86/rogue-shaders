@@ -24,6 +24,9 @@ namespace
 		winrt::com_ptr<ID3D11InputLayout> layout;
 		D3D11_PRIMITIVE_TOPOLOGY topology{};
 		winrt::com_ptr<ID3D11VertexShader> vs;
+		winrt::com_ptr<ID3D11GeometryShader> gs;
+		winrt::com_ptr<ID3D11HullShader> hs;
+		winrt::com_ptr<ID3D11DomainShader> ds;
 		winrt::com_ptr<ID3D11PixelShader> ps;
 		winrt::com_ptr<ID3D11Buffer> vsCB;
 		winrt::com_ptr<ID3D11Buffer> psCB;
@@ -41,6 +44,9 @@ namespace
 			ctx->IAGetInputLayout(layout.put());
 			ctx->IAGetPrimitiveTopology(&topology);
 			ctx->VSGetShader(vs.put(), nullptr, nullptr);
+			ctx->GSGetShader(gs.put(), nullptr, nullptr);
+			ctx->HSGetShader(hs.put(), nullptr, nullptr);
+			ctx->DSGetShader(ds.put(), nullptr, nullptr);
 			ctx->PSGetShader(ps.put(), nullptr, nullptr);
 			ctx->VSGetConstantBuffers(0, 1, vsCB.put());
 			ctx->PSGetConstantBuffers(0, 1, psCB.put());
@@ -59,6 +65,9 @@ namespace
 			ctx->IASetInputLayout(layout.get());
 			ctx->IASetPrimitiveTopology(topology);
 			ctx->VSSetShader(vs.get(), nullptr, 0);
+			ctx->GSSetShader(gs.get(), nullptr, 0);
+			ctx->HSSetShader(hs.get(), nullptr, 0);
+			ctx->DSSetShader(ds.get(), nullptr, 0);
 			ctx->PSSetShader(ps.get(), nullptr, 0);
 			ctx->VSSetConstantBuffers(0, 1, &vCB);
 			ctx->PSSetConstantBuffers(0, 1, &pCB);
@@ -73,36 +82,28 @@ namespace
 		}
 	};
 
-	const RE::NiAVObject* TorchNode(const RE::NiAVObject& a_node)
+	bool IsTorch(RE::TESObjectREFR& a_ref, const RE::Actor* a_actor)
 	{
-		auto* parent = a_node.parent;
-		for (unsigned i = 0; i < 4 && parent; ++i, parent = parent->parent) {
-			if (!parent->name.empty() && PathEquals(parent->name.c_str(), "torchfire"))
-				return parent;
-		}
-		return nullptr;
-	}
-
-	bool IsTorch(RE::TESObjectREFR* a_ref, Attachment a_kind)
-	{
-		if (!a_ref)
+		if (a_ref.IsDisabled() || a_ref.IsDeleted())
 			return false;
-		RE::TESForm* base = a_ref->GetBaseObject();
-		if (auto* actor = a_ref->As<RE::Actor>()) {
-			if (a_kind != Attachment::Hand)
-				return false;
-			base = actor->GetEquippedObject(true);
-		}
+		if (a_actor)
+			return VolumetricEmitterCatalog::EquippedTorchHand(*a_actor) != nullptr;
+		const auto* base = a_ref.GetBaseObject();
 		const auto* model = base ? base->As<RE::TESModel>() : nullptr;
 		const auto* path = model ? model->GetModel() : nullptr;
-		if (!path)
-			return false;
-		const auto mesh = HearthSource::ModelPath(path);
-		if (a_kind == Attachment::Hand)
-			return base->Is(RE::FormType::Light) && PathEquals(mesh, "weapons/torch/torch.nif");
-		return PathEquals(mesh, "clutter/common/torchsconce01.nif") ||
-		       PathEquals(mesh, "clutter/common/torchpermanent01.nif") ||
-		       PathEquals(mesh, "clutter/common/removabletorch01.nif");
+		const auto* light = base ? base->As<RE::TESObjectLIGH>() : nullptr;
+		const bool carryable = light && light->CanBeCarried();
+		return path && (HearthSource::IsTorchModelPath(path, false) || (carryable && HearthSource::IsTorchModelPath(path, true)));
+	}
+
+	bool HasCulledAncestor(const RE::NiAVObject& a_node)
+	{
+		const auto* parent = a_node.parent;
+		for (unsigned i = 0; i < 64 && parent; ++i, parent = parent->parent) {
+			if (parent->GetAppCulled())
+				return true;
+		}
+		return false;
 	}
 
 	// An emitter's position and reference distinguish adjacent wicks on
@@ -118,6 +119,16 @@ namespace
 		auto cell = [](float x) { return static_cast<uint32_t>(std::lround(x * 4.f)); };
 		return float(mix(id ^ mix(cell(p.x)) ^ (mix(cell(p.y)) << 1u) ^ (mix(cell(p.z)) << 2u)) & 0xffffu) / 65536.f;
 	}
+}
+
+const RE::NiAVObject* AttachedFlames::TorchNode(const RE::NiAVObject& a_node)
+{
+	auto* parent = a_node.parent;
+	for (unsigned i = 0; i < 64 && parent; ++i, parent = parent->parent) {
+		if (PathEquals(parent->name, "torchfire"))
+			return parent;
+	}
+	return nullptr;
 }
 
 void AttachedFlames::Setup()
@@ -176,7 +187,7 @@ void AttachedFlames::Reset()
 	torches.clear();
 	previousTorches.clear();
 	frame = UINT32_MAX;
-	renderThread = count = 0;
+	renderThread = torchCount = candleCount = 0;
 	windField = nullptr;
 }
 
@@ -190,7 +201,7 @@ void AttachedFlames::BeginFrame(const SparseFluidGrid::RenderFrameInputs& a_fram
 	torches.clear();
 	frame = a_frame.frameIndex;
 	renderThread = GetCurrentThreadId();
-	count = 0;
+	torchCount = candleCount = 0;
 	pixelBudget = uint64_t(a_frame.activeWidth) * a_frame.activeHeight * 2u;
 	eye = a_frame.eyePosWS;
 	const auto& params = a_wind.GetWindParams();
@@ -204,15 +215,16 @@ void AttachedFlames::BeginFrame(const SparseFluidGrid::RenderFrameInputs& a_fram
 		windField.copy_from(srv);
 }
 
-bool AttachedFlames::Replace(RE::BSGeometry& a_geometry, Attachment a_kind,
+bool AttachedFlames::Replace(RE::BSGeometry& a_geometry, Attachment a_kind, const RE::NiAVObject* a_torch, std::string_view a_texture,
 	ID3D11ShaderResourceView* a_noise, ID3D11SamplerState* a_sampler)
 {
 	if (frame != globals::state->frameCount || GetCurrentThreadId() != renderThread ||
 		!vertex || !pixel || !forwardDepth || !buffer || !a_noise || !a_sampler)
 		return false;
 	const bool candles = a_kind == Attachment::Candles;
-	const bool shared = candles || a_kind == Attachment::Torches;
-	const RE::NiAVObject* torch = nullptr;
+	const bool shared = candles || (!a_torch && a_kind == Attachment::Torches);
+	bool isHeld = false;
+	RE::FormID ownerID = 0;
 	RE::BSMasterParticleSystem* master = nullptr;
 	if (shared) {
 		auto* root = a_geometry.parent->parent;
@@ -223,9 +235,20 @@ bool AttachedFlames::Replace(RE::BSGeometry& a_geometry, Attachment a_kind,
 			!PathEquals(master->name.c_str(), candles ? "mpscandleflame01.nif" : "mpstorchfire01.nif"))
 			return false;
 	} else {
-		torch = TorchNode(a_geometry);
-		if (!torch || !IsTorch(a_geometry.GetUserData(), a_kind))
+		auto* owner = a_geometry.GetUserData();
+		if (!a_torch || !owner)
 			return false;
+		const auto* actor = owner->As<RE::Actor>();
+		if (!IsTorch(*owner, actor))
+			return false;
+		if (a_kind == Attachment::None) {
+			const bool sprite = a_geometry.GetType().get() == RE::BSGeometry::Type::kParticles ||
+			                    netimmerse_cast<RE::NiBillboardNode*>(a_geometry.parent) != nullptr;
+			if (!HearthSource::IsTorchFlameFallback(a_texture, a_geometry.name, sprite))
+				return false;
+		}
+		isHeld = actor != nullptr;
+		ownerID = owner->GetFormID();
 	}
 
 	auto* ctx = globals::d3d::context;
@@ -237,7 +260,7 @@ bool AttachedFlames::Replace(RE::BSGeometry& a_geometry, Attachment a_kind,
 	ctx->OMGetRenderTargets(1, target.put(), dsv.put());
 	if (!dsv || !target || target.get() != renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN].RTV)
 		return false;
-	const auto key = torch ? reinterpret_cast<uintptr_t>(torch) : reinterpret_cast<uintptr_t>(master);
+	const auto key = a_torch ? reinterpret_cast<uintptr_t>(a_torch) : reinterpret_cast<uintptr_t>(master);
 	if (a_kind == Attachment::TorchHalo)
 		return std::ranges::find(torches, key) != torches.end() ||
 		       std::ranges::find(previousTorches, key) != previousTorches.end();
@@ -248,16 +271,6 @@ bool AttachedFlames::Replace(RE::BSGeometry& a_geometry, Attachment a_kind,
 	UINT n = 1;
 	ctx->RSGetViewports(&n, &vp);
 	if (n != 1 || vp.TopLeftX != 0.f || vp.TopLeftY != 0.f || vp.Width < 1.f || vp.Height < 1.f || vp.MaxDepth <= vp.MinDepth)
-		return false;
-	// The hook can still see the last draw's optional stages. Do not
-	// feed the flame quad through a tessellated or geometry pass.
-	winrt::com_ptr<ID3D11GeometryShader> geometry;
-	winrt::com_ptr<ID3D11HullShader> hull;
-	winrt::com_ptr<ID3D11DomainShader> domain;
-	ctx->GSGetShader(geometry.put(), nullptr, nullptr);
-	ctx->HSGetShader(hull.put(), nullptr, nullptr);
-	ctx->DSGetShader(domain.put(), nullptr, nullptr);
-	if (geometry || hull || domain)
 		return false;
 
 	const auto& camera = globals::game::frameBufferCached;
@@ -283,12 +296,12 @@ bool AttachedFlames::Replace(RE::BSGeometry& a_geometry, Attachment a_kind,
 	auto add = [&](const RE::NiAVObject& node, uint32_t id) {
 		const auto& p = node.world.translate;
 		const float scale = node.world.scale;
-		if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) || !(scale >= .1f && scale <= 6.f))
+		if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) || !(scale >= .05f && scale <= 6.f))
 			return false;
 		// TorchFire sits halfway along the wrapped cloth, six units from
 		// either end. The handheld model's shaft follows its parent's +Y.
 		RE::NiPoint3 wick{ 0.f, 0.f, 1.f };
-		if (a_kind == Attachment::Hand && node.parent) {
+		if (isHeld && node.parent) {
 			wick = node.parent->world.rotate * RE::NiPoint3{ 0.f, 1.f, 0.f };
 			if (!std::isfinite(wick.x) || !std::isfinite(wick.y) || !std::isfinite(wick.z))
 				return false;
@@ -308,7 +321,7 @@ bool AttachedFlames::Replace(RE::BSGeometry& a_geometry, Attachment a_kind,
 		const float3 rel = base - origin;
 		const auto field = (firstPerson ? eye + rel : base) - fieldOrigin;
 		// Do not derive a carried torch's phase from its moving position.
-		const float phase = Phase(id, shared ? p : RE::NiPoint3{});
+		const float phase = Phase(id, isHeld ? RE::NiPoint3{} : p);
 		source.originRadius = { rel.x, rel.y, rel.z, radius };
 		source.wickAxis = { wick.x, wick.y, wick.z, 0.f };
 		source.shape = { height, height * viewport.y / std::max(1.f, rel.Length()), phase, 0.f };
@@ -316,23 +329,37 @@ bool AttachedFlames::Replace(RE::BSGeometry& a_geometry, Attachment a_kind,
 		source.fieldUV = { field.x * fieldScale.x, field.y * fieldScale.y, field.z * fieldScale.z, windField ? 1.f : 0.f };
 		return true;
 	};
+	// Publish halo suppression only for projected wicks after the entire draw succeeds.
+	std::array<uintptr_t, kMaxSources> anchors;
+	uint32_t anchorCount = 0;
 	if (master) {
-		// Skyrim submits one draw for the whole master. A partial batch
-		// would silently remove the remaining torches or candles, so any
-		// unfamiliar attachment or exceeded budget keeps the original.
+		// Invisible emitters do not participate in the batch. Unknown visible
+		// emitters and over-budget batches must retain the whole vanilla draw.
 		const auto& nodes = master->GetMasterParticleSystemRuntimeData().emitterObjs;
 		if (nodes.size() > 4096)
 			return false;
 		for (const auto& node : nodes) {
-			if (!node || node->GetAppCulled())
+			if (!node || node->GetAppCulled() || !std::isfinite(node->world.scale) || node->world.scale < .05f || HasCulledAncestor(*node))
 				continue;
-			if (node->name.empty() || !HearthSource::AddOnName(node->name.c_str(), candles))
-				return false;
 			const auto* owner = node->GetUserData();
+			if (owner && (owner->IsDisabled() || owner->IsDeleted()))
+				continue;
+			const std::string_view name = node->name;
+			const auto* anchor = candles ? nullptr : TorchNode(*node);
+			const bool known = candles ? HearthSource::AddOnName(name, true) : anchor || HearthSource::MasterTorchEmitterName(name);
+			if (!known) {
+				// Renamed add-ons retain the master ID at offset +4 in the runtime data.
+				const auto* valueNode = netimmerse_cast<RE::BSValueNode*>(node.get());
+				if (!valueNode || REL::RelocateMember<const uint32_t>(&valueNode->GetValueNodeRuntimeData(), 4) != (candles ? 49u : 46u))
+					return false;
+			}
+			const auto before = instances;
 			if (!add(*node, owner ? owner->GetFormID() : 0u))
 				return false;
+			if (instances != before && !candles && (anchor || PathEquals(name, "torchfire")))
+				anchors[anchorCount++] = reinterpret_cast<uintptr_t>(anchor ? anchor : node.get());
 		}
-	} else if (!add(*torch, a_geometry.GetUserData()->GetFormID())) {
+	} else if (!add(*a_torch, ownerID)) {
 		return false;
 	}
 	if (!instances)
@@ -347,6 +374,9 @@ bool AttachedFlames::Replace(RE::BSGeometry& a_geometry, Attachment a_kind,
 		ctx->IASetInputLayout(nullptr);
 		ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
 		ctx->VSSetShader(vertex.get(), nullptr, 0);
+		ctx->GSSetShader(nullptr, nullptr, 0);
+		ctx->HSSetShader(nullptr, nullptr, 0);
+		ctx->DSSetShader(nullptr, nullptr, 0);
 		ctx->PSSetShader(pixel.get(), nullptr, 0);
 		ctx->VSSetConstantBuffers(0, 1, &cb);
 		ctx->PSSetConstantBuffers(0, 1, &cb);
@@ -359,15 +389,15 @@ bool AttachedFlames::Replace(RE::BSGeometry& a_geometry, Attachment a_kind,
 	}
 	globals::profiler->EndPass();
 	pixelBudget -= pixels;
-	count += instances;
 	completed.push_back(key);
-	if (a_kind == Attachment::Torches) {
-		for (const auto& node : master->GetMasterParticleSystemRuntimeData().emitterObjs)
-			if (node && !node->GetAppCulled())
-				if (const auto* anchor = TorchNode(*node))
-					torches.push_back(reinterpret_cast<uintptr_t>(anchor));
-	} else if (torch) {
-		torches.push_back(key);
+	if (candles) {
+		candleCount += instances;
+	} else {
+		torchCount += instances;
+		if (a_torch)
+			torches.push_back(key);
+		else
+			torches.insert(torches.end(), anchors.begin(), anchors.begin() + anchorCount);
 	}
 	return true;
 }

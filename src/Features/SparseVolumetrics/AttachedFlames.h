@@ -15,9 +15,14 @@ public:
 	void Reset();
 	void BeginFrame(const SparseFluidGrid::RenderFrameInputs& a_frame, const SparseFluidGrid::SimParams& a_sim,
 		const SparseFluidGrid& a_wind, float a_seconds, float4 a_fireProfile);
-	bool Replace(RE::BSGeometry& a_geometry, HearthSource::Attachment a_kind,
+	/// Locate the attachment before inspecting custom flame textures.
+	[[nodiscard]] static const RE::NiAVObject* TorchNode(const RE::NiAVObject& a_node);
+	/// Draw an exact match or validate a custom effect under a TorchFire node.
+	bool Replace(RE::BSGeometry& a_geometry, HearthSource::Attachment a_kind, const RE::NiAVObject* a_torch, std::string_view a_texture,
 		ID3D11ShaderResourceView* a_noise, ID3D11SamplerState* a_sampler);
-	[[nodiscard]] uint32_t Count() const { return count; }
+	/// Instances submitted in this frame, excluding duplicate sprite passes.
+	[[nodiscard]] uint32_t TorchCount() const { return torchCount; }
+	[[nodiscard]] uint32_t CandleCount() const { return candleCount; }
 
 private:
 	static constexpr uint32_t kMaxSources = 512;
@@ -55,7 +60,8 @@ private:
 	float3 fieldScale{};
 	uint32_t frame = UINT32_MAX;
 	uint32_t renderThread = 0;
-	uint32_t count = 0;
+	uint32_t torchCount = 0;
+	uint32_t candleCount = 0;
 	uint64_t pixelBudget = 0;
 	// Compared only during the current frame. Never dereferenced.
 	std::vector<uintptr_t> completed;

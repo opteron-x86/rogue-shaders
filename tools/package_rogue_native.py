@@ -19,15 +19,15 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 if __package__:
     from . import fetch_fsr_sdk as fsr
-    from .build_rogue_local import _classify_feature_release_gate
+    from .build_rogue_local import ROGUE_PACK_NAMES, _classify_feature_release_gate
 else:
     import fetch_fsr_sdk as fsr
-    from build_rogue_local import _classify_feature_release_gate
+    from build_rogue_local import ROGUE_PACK_NAMES, _classify_feature_release_gate
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = "SKSE/Plugins/CommunityShaders"
 LUX_PACK = "Rogue Lux"
-PACK_NAMES = ("Rogue Native", "Rogue Native - Darker Interiors", LUX_PACK)
+PACK_NAMES = ROGUE_PACK_NAMES
 PACKS = {f"{PLUGIN}/Presets/{name}": name for name in PACK_NAMES}
 PACK = f"{PLUGIN}/Presets/{PACK_NAMES[0]}"
 FFX = "Shaders/Upscaling/FidelityFX"
@@ -94,6 +94,11 @@ def verify_plugin_payload(image: bytes, name: str) -> None:
     # Only scan our own binary. SDK DLLs can contain upstream debug metadata.
     if re.search(rb"(?i)[/\\](?:home|users)[/\\][^/\\\0]{1,96}[/\\][ -~]{1,512}\.(?:cpp|hpp|h|pdb)\0", image):
         raise ValueError("Remap compiler paths before packaging the release DLL")
+
+
+def verify_hearth_support(image: bytes) -> None:
+    if not all(key in image for key in (b"ReplaceHearths", b"ReplaceTorchFlames", b"ReplaceCandleFlames")):
+        raise ValueError("This plugin does not support hearth replacement")
 
 
 def read_object(source: Path) -> dict:
@@ -354,18 +359,15 @@ def inventory(dll: Path, sdk: Path | None, *, include_hearths: bool = False, inc
             continue
         if feature.is_symlink():
             raise ValueError(f"Linked feature {feature}")
-        if feature.name == "Sparse Volumetrics" and include_hearths:
-            # One explicit preview option. Keep the default alpha exclusions
-            # and the user's own presets intact.
-            plugin = dll.read_bytes()
-            if not all(key in plugin for key in (b"ReplaceHearths", b"ReplaceTorchFlames", b"ReplaceCandleFlames")):
-                raise ValueError("This plugin does not support hearth replacement")
-            runtime(feature)
+        hearths = feature.name == "Sparse Volumetrics"
+        if _classify_feature_release_gate(feature)[0] and not (hearths and include_hearths):
+            continue
+        runtime(feature)
+        if hearths:
+            verify_hearth_support(dll.read_bytes())
             add(feature / "Emitters/defaults.json", f"{PLUGIN}/VolumetricEmitters/defaults.json")
             for pack in PACKS:
                 add(feature / "Presets/Hearths.json", f"{pack}/Baseline/SparseVolumetrics.json")
-        elif not _classify_feature_release_gate(feature)[0]:
-            runtime(feature)
     tree(ROOT / "features/Light Limit Fix/AreaLights", f"{PLUGIN}/AreaLights/")
     for name in ("COPYING.txt", "EXCEPTIONS.md"):
         add(ROOT / name, name)
@@ -404,6 +406,8 @@ def package(files: Files, destination: Path) -> None:
                 payload = source if isinstance(source, bytes) else source.read_bytes()
                 if name == f"{PLUGIN}.dll":
                     verify_plugin_payload(payload, name)
+                    if "Shaders/Features/SparseVolumetrics.ini" in files:
+                        verify_hearth_support(payload)
                 elif name in VENDOR_DLLS:
                     fsr.verify_x64_pe_dll(payload, name)
                 if payload.startswith(b"version https://git-lfs.github.com/spec/v1"):
@@ -427,7 +431,7 @@ def main() -> None:
     parser.add_argument("--fidelityfx", type=Path, help="Verified FidelityFX directory including SDK manifest")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--include-hearths", action="store_true",
-                        help="Include the Sparse Volumetrics preview with local wood fires in the three Rogue presets")
+                        help="Compatibility option. Sparse Volumetrics is included by default.")
     parser.add_argument("--include-effects11", action="store_true",
                         help="Include RS support for player-supplied Effects 11 presets")
     args = parser.parse_args()

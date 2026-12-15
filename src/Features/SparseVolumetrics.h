@@ -44,8 +44,8 @@ public:
 	/** @brief User-configurable settings serialized in Community Shaders settings JSON. */
 	struct Settings
 	{
-		bool Enabled = false;
-		bool ReplaceHearths = false;
+		bool Enabled = true;
+		bool ReplaceHearths = true;
 		bool ReplaceTorchFlames = true;
 		bool ReplaceCandleFlames = true;
 		bool HearthSmoke = false;
@@ -125,7 +125,7 @@ public:
 	 */
 	bool ShouldSuppressEffectPass(RE::BSRenderPass* a_pass);
 
-	/** @brief Reloads VolumetricEmitters/*.json catalogs immediately at runtime. */
+	/** @brief Reloads JSON catalogs from VolumetricEmitters immediately at runtime. */
 	void ReloadEmitterCatalog();
 
 	/** @brief Spawns a roaring interactive test bonfire right in front of the player for live testing. */

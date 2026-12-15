@@ -27,7 +27,8 @@ class NativePackageTests(unittest.TestCase):
                    b"EnableNativeFixtureShadows", b"NativeDaylightBlend", b"NativeCandleIntensity", b"NativeRoomFill",
                    b"PreservePlacedLighting", b"IgnoreCSLightWindows", b"PlacedLightShadows", b"FocusCandlelight",
                    b"UseMillimeterDiffusion", b"EyeSocketOcclusion", b"HideEmbersGlow",
-                   b"EnableWaterOptics", b"EnableCurrentDetail")
+                   b"EnableWaterOptics", b"EnableCurrentDetail", b"ReplaceHearths", b"ReplaceTorchFlames",
+                   b"ReplaceCandleFlames")
         self.plugin.write_bytes(fsr._build_synthetic_x64_dll(signed=False) + b"\0".join(markers))
 
     def sdk(self):
@@ -44,8 +45,14 @@ class NativePackageTests(unittest.TestCase):
         self.assertFalse(any(n.startswith(("Data/", "AreaLights/", "Renderdoc/")) for n in files))
         for word in ("lumina ", "effects11", "settingsuser.json", "meta.ini", ".pdb"):
             self.assertFalse(any(word in n.casefold() for n in files), word)
-        for feature in ("AdaptiveVRS", "RayTracedGI", "SparseVolumetrics", "NeuralTextureCompression"):
+        for feature in ("AdaptiveVRS", "RayTracedGI", "NeuralTextureCompression"):
             self.assertNotIn(f"Shaders/Features/{feature}.ini", files)
+        sparse = release.ROOT / "features/Sparse Volumetrics"
+        self.assertIn("Shaders/Features/SparseVolumetrics.ini", files)
+        self.assertEqual(files[f"{release.PLUGIN}/VolumetricEmitters/defaults.json"], sparse / "Emitters/defaults.json")
+        for shader in (sparse / "Shaders/SparseVolumetrics").rglob("*"):
+            if shader.is_file():
+                self.assertEqual(files[shader.relative_to(sparse).as_posix()], shader)
         for prefix, source in (
             *((prefix, release.ROOT / "package" / prefix) for prefix in release.PACKS),
             (f"{release.PLUGIN}/AreaLights", release.ROOT / "features/Light Limit Fix/AreaLights"),
@@ -53,6 +60,10 @@ class NativePackageTests(unittest.TestCase):
             actual = {n for n in files if n.startswith(prefix + "/")}
             expected = {f"{prefix}/{p.relative_to(source).as_posix()}" for p in source.rglob("*") if p.is_file()}
             self.assertTrue(expected)
+            if prefix in release.PACKS:
+                baseline = f"{prefix}/Baseline/SparseVolumetrics.json"
+                expected.add(baseline)
+                self.assertEqual(files[baseline], sparse / "Presets/Hearths.json")
             self.assertEqual(actual, expected)
         for name in ("TerrainHelper.esp", "Textures/heightmaps/readme.txt", "COPYING.txt", "EXCEPTIONS.md",
                      "THIRDPARTY.txt", "Shaders/DetailMaps/Sets/CREDITS.md", "Shaders/Features/LinearLighting.ini",
@@ -78,17 +89,16 @@ class NativePackageTests(unittest.TestCase):
             self.assertFalse((release.ROOT / "package" / prefix / removed).exists())
             self.assertFalse(release.release_asset(f"{prefix}{removed}/{removed}.json", False))
 
-    def test_opt_in_hearths(self):
-        with self.assertRaisesRegex(ValueError, "hearth replacement"):
-            release.inventory(self.plugin, None, include_hearths=True)
-        with self.plugin.open("ab") as stream:
-            stream.write(b"\0ReplaceHearths\0")
-        with self.assertRaisesRegex(ValueError, "hearth replacement"):
-            release.inventory(self.plugin, None, include_hearths=True)
-        with self.plugin.open("ab") as stream:
-            stream.write(b"\0ReplaceTorchFlames\0ReplaceCandleFlames\0")
-        self.assertNotIn("Shaders/Features/SparseVolumetrics.ini", release.inventory(self.plugin, None))
-        files = release.inventory(self.plugin, None, include_hearths=True)
+    def test_default_hearths_and_legacy_flag(self):
+        files = release.inventory(self.plugin, None)
+        self.assertEqual(files, release.inventory(self.plugin, None, include_hearths=True))
+        valid = self.plugin.read_bytes()
+        for marker in (b"ReplaceHearths", b"ReplaceTorchFlames", b"ReplaceCandleFlames"):
+            self.plugin.write_bytes(valid.replace(marker, b"legacy"))
+            for flag in (False, True):
+                with self.subTest(marker=marker, flag=flag), self.assertRaisesRegex(ValueError, "hearth replacement"):
+                    release.inventory(self.plugin, None, include_hearths=flag)
+        self.plugin.write_bytes(valid)
         self.assertNotIn("Shaders/Features/Effects11.ini", files)
         for pack in release.PACKS:
             config = release.read_object(files[f"{pack}/Baseline/SparseVolumetrics.json"])

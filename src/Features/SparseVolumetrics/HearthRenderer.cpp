@@ -82,6 +82,7 @@ void HearthRenderer::Reset()
 {
 	std::scoped_lock lock(mutex);
 	attached.Reset();
+	skippedTorchPasses = 0;
 	observed.clear();
 	rendered.clear();
 	plumes.clear();
@@ -105,24 +106,29 @@ bool HearthRenderer::Observe(RE::BSRenderPass* a_pass, bool a_torches, bool a_ca
 		(flags & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections)))
 		return false;
 	const auto* parent = a_pass->geometry->parent;
-	if (!parent || parent->name.empty() || a_pass->geometry->name.empty())
+	if (!parent)
 		return false;
 	auto* property = static_cast<RE::BSEffectShaderProperty*>(a_pass->shaderProperty);
 	const auto* material = static_cast<RE::BSEffectShaderMaterial*>(property->GetMaterial());
-	if (property->lightData || !material || material->sourceTexturePath.empty())
+	if (!material || material->sourceTexturePath.empty())
 		return false;
 	const bool particle = a_pass->geometry->GetType().get() == RE::BSGeometry::Type::kParticles;
 	if (a_torches || a_candles) {
 		using Attachment = HearthSource::Attachment;
-		const auto type = HearthSource::Attached(material->sourceTexturePath.c_str(), parent->name.c_str(), a_pass->geometry->name.c_str(),
-			material->greyscaleTexturePath.empty() ? "" : material->greyscaleTexturePath.c_str(), particle);
-		if (type != Attachment::None) {
-			if (!(type == Attachment::Candles ? a_candles : a_torches))
-				return false;
+		const std::string_view texture = material->sourceTexturePath;
+		const auto type = HearthSource::Attached(texture, parent->name, a_pass->geometry->name, material->greyscaleTexturePath, particle);
+		const bool candles = type == Attachment::Candles;
+		const auto* torch = a_torches && !candles ? AttachedFlames::TorchNode(*a_pass->geometry) : nullptr;
+		if ((type != Attachment::None || torch) && (candles ? a_candles : a_torches)) {
 			std::scoped_lock lock(mutex);
-			return attached.Replace(*a_pass->geometry, type, noise.get(), sampler.get());
+			const bool replaced = attached.Replace(*a_pass->geometry, type, torch, texture, noise.get(), sampler.get());
+			if (!replaced && !candles && type != Attachment::TorchHalo)
+				++skippedTorchPasses;
+			return replaced;
 		}
 	}
+	if (property->lightData || parent->name.empty() || a_pass->geometry->name.empty())
+		return false;
 	const bool lite = !particle && !material->greyscaleTexturePath.empty() &&
 	                  HearthSource::LiteFlame(material->sourceTexturePath.c_str(), parent->name.c_str(), a_pass->geometry->name.c_str(), material->greyscaleTexturePath.c_str());
 	const auto layer = lite ? Layer::Flame : HearthSource::Classify(material->sourceTexturePath.c_str(), parent->name.c_str(), a_pass->geometry->name.c_str(), particle);
@@ -212,6 +218,9 @@ void HearthRenderer::Draw(const SparseFluidGrid::RenderFrameInputs& a_frame, con
 	{
 		std::scoped_lock lock(mutex);
 		rendered.clear();
+		skippedTorchPasses = 0;
+		if (!Ready() || !(a_sim.fireIntensity > 0.f))
+			attached.Reset();
 		smoking.clear();
 		publishedFrame = a_frame.frameIndex;
 		std::erase_if(observed, [&](const auto& s) { return a_frame.frameIndex - s.lastSeen > 1u; });

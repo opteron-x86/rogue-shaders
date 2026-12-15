@@ -1,6 +1,7 @@
 #include "EmitterCatalog.h"
 
 #include "Globals.h"
+#include "HearthSource.h"
 #include "State.h"
 #include "Util.h"
 
@@ -383,6 +384,21 @@ namespace
 		}
 
 		if (auto* node = a_obj->AsNode()) {
+			// Master particles are drawn elsewhere. The local add-on is the
+			// only flame evidence left on many otherwise unlit sconces.
+			const auto* valueNode = netimmerse_cast<RE::BSValueNode*>(node);
+			// CommonLib exposes an empty runtime struct. The uint32 value follows the flags at +4 on both layouts.
+			if ((valueNode && REL::RelocateMember<const uint32_t>(&valueNode->GetValueNodeRuntimeData(), 4) == 46u) ||
+				StartsWithCaseInsensitive(nodeName, 0, "addonnode46")) {
+				o_res.hasAnyFireNode = true;
+				const auto& center = node->world.translate;
+				if (!culled && std::isfinite(node->world.scale) && node->world.scale >= kMinValidEmitterScale &&
+					std::isfinite(center.x) && std::isfinite(center.y) && std::isfinite(center.z)) {
+					o_res.hasUnculledFireNode = true;
+					o_res.fireCenterSum = o_res.fireCenterSum + center;
+					++o_res.fireCenterCount;
+				}
+			}
 			const bool nextUnderFire = a_underFireNode || nameIsFire;
 			for (const auto& child : node->GetChildren()) {
 				if (child)
@@ -577,6 +593,12 @@ void VolumetricEmitterCatalog::LoadCatalog()
 						ReadStringList(item, "exclude_models", rule.excludeModels, true);
 						if (rule.matchEditorIds.empty() && rule.matchModels.empty())
 							continue;
+
+						// These stock fixtures share the sconce master but lack "sconce" in their model paths.
+						if (rule.id == "standing_torch_sconce") {
+							rule.matchModels.emplace_back("torchpermanent");
+							rule.matchModels.emplace_back("removabletorch");
+						}
 
 						if (item.contains("kind") && item["kind"].is_string()) {
 							const std::string kind = NormalizeLower(item["kind"].get<std::string>());
@@ -1186,6 +1208,20 @@ void VolumetricEmitterCatalog::DrainPendingBursts(float a_dt)
 	}
 }
 
+const char* VolumetricEmitterCatalog::EquippedTorchHand(const RE::Actor& a_actor)
+{
+	for (bool left : { true, false }) {
+		const auto* equipped = a_actor.GetEquippedObject(left);
+		const auto* light = equipped ? equipped->As<RE::TESObjectLIGH>() : nullptr;
+		if (!light || !light->CanBeCarried())
+			continue;
+		const auto* model = light->GetModel();
+		if (model && HearthSource::IsTorchModelPath(model, true))
+			return left ? "NPC L Hand [LHnd]" : "NPC R Hand [RHnd]";
+	}
+	return nullptr;
+}
+
 void VolumetricEmitterCatalog::GatherDynamicActorAndSpellEmitters(
 	RE::TES* a_tes,
 	RE::PlayerCharacter* a_player,
@@ -1202,11 +1238,14 @@ void VolumetricEmitterCatalog::GatherDynamicActorAndSpellEmitters(
 	std::unordered_map<RE::FormID, float3> nextActorVel;
 
 	auto processActor = [&](RE::Actor* a_actor, bool a_isPlayer) {
-		if (!a_actor || !a_actor->Is3DLoaded() || a_actor->IsDead() || IsRefEffectivelyDisabled(a_actor))
+		if (!a_actor || a_actor->IsDead() || IsRefEffectivelyDisabled(a_actor))
 			return;
 
-		auto* actorRoot = a_actor->Get3D();
-		if (!actorRoot || actorRoot->GetAppCulled())
+		auto* camera = a_isPlayer ? RE::PlayerCamera::GetSingleton() : nullptr;
+		const bool firstPerson = camera && camera->IsInFirstPerson();
+		auto* handRoot = firstPerson ? a_actor->Get3D(true) : nullptr;
+		auto* actorRoot = a_actor->Get3D(false);
+		if (!handRoot && (!actorRoot || (!firstPerson && actorRoot->GetAppCulled())))
 			return;
 
 		const RE::NiPoint3 p = a_actor->GetPosition();
@@ -1251,35 +1290,40 @@ void VolumetricEmitterCatalog::GatherDynamicActorAndSpellEmitters(
 			activeColliders.push_back(col);
 		}
 
-		// Handheld lit torch emitter (left hand)
-		if (auto* equippedLeft = a_actor->GetEquippedObject(true); equippedLeft && equippedLeft->GetFormType() == RE::FormType::Light) {
-			if (auto* lightForm = equippedLeft->As<RE::TESObjectLIGH>(); lightForm && lightForm->CanBeCarried()) {
-				float3 torchPos{ currPos.x, currPos.y, currPos.z + 104.0f };
-				if (auto* root = a_actor->Get3D()) {
-					if (auto* torchNode = root->GetObjectByName("TorchFire")) {
-						torchPos = { torchNode->world.translate.x, torchNode->world.translate.y, torchNode->world.translate.z };
-					} else if (auto* handNode = root->GetObjectByName("NPC L Hand [LHnd]")) {
-						torchPos = { handNode->world.translate.x, handNode->world.translate.y, handNode->world.translate.z + 24.0f };
-					}
+		// The first-person arms can remain visible while the body is culled.
+		if (const auto* handName = EquippedTorchHand(*a_actor)) {
+			float3 torchPos{ currPos.x, currPos.y, currPos.z + 104.0f };
+			for (auto* root : { handRoot, actorRoot }) {
+				if (!root)
+					continue;
+				if (auto* torchNode = root->GetObjectByName("TorchFire")) {
+					const auto& pos = torchNode->world.translate;
+					torchPos = { pos.x, pos.y, pos.z };
+					break;
 				}
-				ActiveEmitter torch{};
-				torch.worldPos = torchPos;
-				torch.velocity = { smoothedVel.x * 0.35f, smoothedVel.y * 0.35f, 92.0f + smoothedVel.z * 0.25f };
-				torch.radius = 15.0f;
-				torch.height = 24.0f;
-				torch.fuelRate = 1.85f;
-				torch.temperature = 2.15f;
-				torch.smokeRate = 0.55f;
-				torch.mediumTint = 0.0f;
-				torch.turbulence = 0.7f;
-				torch.kind = EmitterKind::FireSmoke;
-				torch.flickerPhase = static_cast<float>(id & 0xFFFFu) * 0.031f;
-				torch.plumeHeightBricks = 2u;
-				torch.refID = id;
-				torch.isDynamic = true;
-				activeEmitters.push_back(torch);
-				++lastDynamicCount;
+				if (auto* handNode = root->GetObjectByName(handName)) {
+					const auto& pos = handNode->world.translate;
+					torchPos = { pos.x, pos.y, pos.z + 24.0f };
+					break;
+				}
 			}
+			ActiveEmitter torch{};
+			torch.worldPos = torchPos;
+			torch.velocity = { smoothedVel.x * 0.35f, smoothedVel.y * 0.35f, 92.0f + smoothedVel.z * 0.25f };
+			torch.radius = 15.0f;
+			torch.height = 24.0f;
+			torch.fuelRate = 1.85f;
+			torch.temperature = 2.15f;
+			torch.smokeRate = 0.55f;
+			torch.mediumTint = 0.0f;
+			torch.turbulence = 0.7f;
+			torch.kind = EmitterKind::FireSmoke;
+			torch.flickerPhase = static_cast<float>(id & 0xFFFFu) * 0.031f;
+			torch.plumeHeightBricks = 2u;
+			torch.refID = id;
+			torch.isDynamic = true;
+			activeEmitters.push_back(torch);
+			++lastDynamicCount;
 		}
 
 		// Active concentration / charging fire & frost spells and dragon breath

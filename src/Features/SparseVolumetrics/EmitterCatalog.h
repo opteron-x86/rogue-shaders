@@ -11,8 +11,8 @@
 /**
  * @brief Catalog-driven Skyrim volumetric emitter scanner and opt-in billboard suppression filter.
  *
- * Loads JSON emitter definitions from Data/SKSE/Plugins/CommunityShaders/VolumetricEmitters/*.json
- * (falling back to Data/VolumetricEmitters/*.json) to discover static and movable world emitters
+ * Loads JSON emitter definitions from Data/SKSE/Plugins/CommunityShaders/VolumetricEmitters
+ * (falling back to Data/VolumetricEmitters) to discover static and movable world emitters
  * (campfires, hearths, braziers, torches, forge chimneys, Dwemer steam vents, Eastmarch hot springs,
  * waterfall mist bases), tracks live actor body colliders, handheld torches, active fire/frost spells,
  * shouts, dragon breath, and projectiles via CommonLibSSE-NG SE/AE-safe accessors, and exposes a
@@ -107,6 +107,9 @@ public:
 		uint32_t suppressedPassCount = 0u;
 		bool testBonfireActive = false;
 	};
+
+	/// Return the hand node of a carryable torch, preferring the left hand, or nullptr.
+	[[nodiscard]] static const char* EquippedTorchHand(const RE::Actor& a_actor);
 
 	/** @brief Loads JSON emitter catalogs and sprite suppression lists from Data directories. */
 	void LoadCatalog();

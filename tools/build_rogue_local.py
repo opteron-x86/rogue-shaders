@@ -25,6 +25,7 @@ CS203_AIO_7Z = Path(os.environ.get(
     "/home/hackdirt/.gemini/antigravity/brain/81661117-31df-4970-b9b7-2c5047c4a416/scratch/cs203/CommunityShaders_AIO-2026-12-04T10-32Z.7z",
 ))
 DEFAULT_MO2_MOD = Path(os.environ.get("RS_MO2_MOD", "/mnt/mods/Amaranth/mods/Rogue Shaders"))
+ROGUE_PACK_NAMES = ("Rogue Native", "Rogue Native - Darker Interiors", "Rogue Lux")
 
 _TRUTHY_INI_VALUES = {"true", "1", "yes", "on"}
 _ALPHA_RE = re.compile(r"(?:^|[\r\n])[ \t]*[Aa]lpha[ \t]*=[ \t]*([A-Za-z0-9]+)")
@@ -682,6 +683,11 @@ def deploy_to_mo2(
                 deploy_dir / "SKSE" / "Plugins" / "CommunityShaders" / "VolumetricEmitters",
                 dirs_exist_ok=True,
             )
+        if feat_dir.name == "Sparse Volumetrics":
+            presets = deploy_dir / "SKSE" / "Plugins" / "CommunityShaders" / "Presets"
+            for name in ROGUE_PACK_NAMES:
+                (presets / name / "Baseline").mkdir(parents=True, exist_ok=True)
+                shutil.copy2(feat_dir / "Presets/Hearths.json", presets / name / "Baseline/SparseVolumetrics.json")
     detail_pack_shaders = REPO_ROOT / "packs" / "Detail Maps Pack" / "Shaders"
     if detail_pack_shaders.is_dir():
         shutil.copytree(detail_pack_shaders, deploy_dir / "Shaders", dirs_exist_ok=True)
