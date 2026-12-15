@@ -37,6 +37,26 @@ namespace HearthSource
 									 suffix.find_first_not_of("0123456789", 2) == std::string_view::npos);
 	}
 
+	/// Recognize individual wicks within a verified MPSTorchFire01 master.
+	constexpr bool MasterTorchEmitterName(std::string_view name)
+	{
+		if (AssetPath::PathEquals(name, "torchfire"))
+			return true;
+		constexpr std::string_view prefix = "addonnode46";
+		if (!AssetPath::PathEquals(name.substr(0, prefix.size()), prefix))
+			return false;
+		auto suffix = name.substr(prefix.size());
+		if (suffix.empty())
+			return true;
+		if (suffix.starts_with("@#"))
+			suffix.remove_prefix(2);
+		else if (suffix.starts_with(':'))
+			suffix.remove_prefix(1);
+		else
+			return false;
+		return !suffix.empty() && suffix.find_first_not_of("0123456789") == std::string_view::npos;
+	}
+
 	// A fire atlas and an actor alone are not evidence of a torch.
 	// The caller must also verify the equipped light or the master
 	// particle system that owns these emitters.
@@ -89,6 +109,43 @@ namespace HearthSource
 			path.remove_prefix(end + 1);
 		}
 		return path;
+	}
+
+	constexpr bool Contains(std::string_view path, std::string_view lower)
+	{
+		for (; path.size() >= lower.size(); path.remove_prefix(1))
+			if (AssetPath::PathEquals(path.substr(0, lower.size()), lower))
+				return true;
+		return false;
+	}
+
+	/// Held models also require a carryable light in the actor's equipment.
+	constexpr bool IsTorchModelPath(std::string_view path, bool held)
+	{
+		path = ModelPath(path);
+		if (!Contains(path, "torch") || Contains(path, "lantern") || Contains(path, "lamp") || Contains(path, "candle"))
+			return false;
+		if (held)
+			return !Contains(path, "sconce");
+		return Contains(path, "torchsconce") || Contains(path, "torchpermanent") || Contains(path, "removabletorch") ||
+		       Contains(path, "walltorch") || Contains(path, "weapons/torch/");
+	}
+
+	/// For verified TorchFire descendants only. Exact vanilla matches take precedence.
+	constexpr bool IsTorchFlameFallback(std::string_view texture, std::string_view shape, bool particles)
+	{
+		// EmbersHD and Embers XD are also directory names for ordinary flames.
+		const auto filename = texture.substr(texture.find_last_of("/\\") + 1);
+		if (Contains(filename, "ember") || Contains(shape, "ember"))
+			return false;
+		for (auto token : { "smoke", "ash", "spark", "distort", "refract", "heat", "vapor", "magic", "spell", "ward", "water" })
+			if (Contains(texture, token) || Contains(shape, token))
+				return false;
+		const auto flame = [](std::string_view text) {
+			return Contains(text, "fire") || Contains(text, "flame") || Contains(text, "glow");
+		};
+		return (flame(filename) || Contains(filename, "torch")) &&
+		       (particles || flame(shape) || Contains(shape, "billboard"));
 	}
 
 	constexpr bool IndexedShape(std::string_view parent, std::string_view shape, std::string_view stem, char last)

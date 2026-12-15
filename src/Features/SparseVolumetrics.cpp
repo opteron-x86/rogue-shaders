@@ -63,8 +63,7 @@ namespace
 
 void SparseVolumetrics::RestoreDefaultSettings()
 {
-	settings = {};
-	settings.Enabled = false;
+	settings = Settings{};
 	fluidGrid.ResetGrid();
 }
 
@@ -566,7 +565,7 @@ void SparseVolumetrics::DrawSettings()
 			backendLabel,
 			gridTelemetry.activeBrickCount,
 			gridTelemetry.brickCapacity > 0u ? gridTelemetry.brickCapacity : settings.BrickBudget,
-			settings.ReplaceHearths ? static_cast<uint32_t>(hearths.Count()) : catStats.activeEmitterCount,
+			settings.ReplaceHearths ? hearths.Count() : catStats.activeEmitterCount,
 			lastGpuMs);
 	}
 
@@ -672,6 +671,12 @@ void SparseVolumetrics::DrawDebugSection()
 		return;
 
 	section.Hint(T(TKEY("debug_hint"), "Spawn an interactive test bonfire ahead of the player, reset the sparse 3D brick pool, and inspect live volumetric raymarch buffers."));
+
+	if (settings.Enabled && settings.ReplaceHearths) {
+		const auto stats = hearths.GetStats();
+		ImGui::Text(T(TKEY("debug_hearth_stats"), "Hearths: %u | Torches: %u | Candles: %u | Skipped torch passes: %u"),
+			stats.hearths, stats.torches, stats.candles, stats.skippedTorchPasses);
+	}
 
 	if (settings.Enabled && lastRenderedFrame == UINT32_MAX && !externalWindProvidedThisFrame) {
 		RefreshWindBindingFromTreeWindIfUnset();
