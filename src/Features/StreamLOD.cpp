@@ -879,9 +879,7 @@ void StreamLOD::ApplyCacheDirectoryOverride(const std::string& newPathUtf8)
 	grassSource_.reset();
 	impostorBaker_.PauseForCacheClear();
 	surfelBaker_.PauseForCacheClear();
-	tree3DManager_.PauseForCacheClear();
-	terrainManager_.PauseForCacheClear();
-	staticObjectManager_.PauseForCacheClear();
+	ClearSharedTextures();
 	publish();
 
 	worldspaceDirty_ = true;
@@ -941,6 +939,18 @@ void StreamLOD::StartAsyncCacheInventoryScan()
 	});
 }
 
+void StreamLOD::ClearSharedTextures()
+{
+	// No prepared job may cross the VFS boundary, including jobs that saw a
+	// resident hit and therefore carry no pixels. Live draws own their SRVs.
+	tree3DManager_.PauseForCacheClear();
+	terrainManager_.PauseForCacheClear();
+	staticObjectManager_.PauseForCacheClear();
+	distantVfxManager_.PauseForCacheClear();
+	staticObjectManager_.ClearMaterialArrays();
+	sharedTextureCache_.Clear();
+}
+
 void StreamLOD::ClearCacheBucket(std::string_view bucket)
 {
 	const bool touchesIndex = (bucket == "world_index" || bucket == "all");
@@ -981,9 +991,7 @@ void StreamLOD::ClearCacheBucket(std::string_view bucket)
 	} else if (bucket == "all") {
 		impostorBaker_.PauseForCacheClear();
 		surfelBaker_.PauseForCacheClear();
-		tree3DManager_.PauseForCacheClear();
-		terrainManager_.PauseForCacheClear();
-		staticObjectManager_.PauseForCacheClear();
+		ClearSharedTextures();
 		rebuildMask = kRebuildWorldIndex | kRebuildTrees | kRebuildTrees3D | kRebuildTerrain | kRebuildStatics | kRebuildSurfels;
 	} else {
 		cacheClearInProgress_.store(false, std::memory_order_release);
@@ -1381,6 +1389,11 @@ void StreamLOD::SetupResources()
 		ConstantBufferDesc<CellFadeCB>(),
 		"StreamLOD::PostDeferredCellFadeCB");
 
+	tree3DManager_.SetSharedTextureCache(&sharedTextureCache_);
+	terrainManager_.SetSharedTextureCache(&sharedTextureCache_);
+	staticObjectManager_.SetSharedTextureCache(&sharedTextureCache_);
+	distantVfxManager_.SetSharedTextureCache(&sharedTextureCache_);
+
 	treeCullPipeline_.SetupResources();
 	impostorBaker_.SetupResources(BuildBakerConfig());
 	surfelBaker_.SetupResources(BuildSurfelConfig());
@@ -1410,6 +1423,14 @@ void StreamLOD::SetupResources()
 
 void StreamLOD::Reset()
 {
+	// Reset runs every frame. Retire the world only on return to the main
+	// menu, so a subsequent load of the same world also reactivates it.
+	if (globals::state && globals::state->isMainMenuOpen && activeWorldspaceId_ != streamlod::kInvalidFormId) {
+		ClearSharedTextures();
+		activeWorldspaceId_ = streamlod::kInvalidFormId;
+		worldspaceDirty_ = true;
+	}
+
 	if (pendingCacheDirectoryChange_)
 		SyncCacheDirectory();
 
@@ -2217,6 +2238,7 @@ void StreamLOD::ActivateWorldspace(
 		return;
 	}
 
+	ClearSharedTextures();
 	RetireGrassBatch();
 	grassContext_.reset();
 	grassSource_.reset();
@@ -2300,6 +2322,7 @@ void StreamLOD::ActivateWorldspace(
 	activeBosStats_ = trees.bos;
 	enableParentLinks_ = std::move(trees.links);
 	const auto treeCount = trees.instances.size();
+	bool treeMeshesActive = false;
 	if (treeCount) {
 		if (treeCullPipeline_.UploadInstances(device, trees.instances, 6u)) {
 			// Allocate dynamic GPU visibility bitset (1 bit per tree instance, default all 1 = visible).
@@ -2348,7 +2371,7 @@ void StreamLOD::ActivateWorldspace(
 					activeModelIndices_,
 					BuildSurfelConfig());
 			}
-			(void)tree3DManager_.BeginWorldspaceModels(
+			treeMeshesActive = tree3DManager_.BeginWorldspaceModels(
 				device,
 				bundle->vfs,
 				bundle->pbrCatalog,
@@ -2359,6 +2382,11 @@ void StreamLOD::ActivateWorldspace(
 				activeTreeInstances_);
 		}
 	}
+
+	// Worlds without tree models skip BeginWorldspaceModels entirely.
+	// Drop the previous world's geometry and its references to cached textures.
+	if (!treeMeshesActive && tree3DManager_.IsReady())
+		tree3DManager_.Release();
 
 	timings.Mark("World.Trees");
 

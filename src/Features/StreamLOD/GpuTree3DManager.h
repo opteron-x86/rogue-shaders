@@ -18,10 +18,11 @@
 #include <unordered_set>
 #include <vector>
 
+#include "DistantTextureCache.h"
 #include "GpuCullPipeline.h"
+#include "GpuMeshSlabPool.h"
 #include "HostBridge.h"
 #include "Utils/ReadbackEvent.h"
-#include "DistantTextureCache.h"
 #include "streamlod/BsaArchive.h"
 #include "streamlod/DiskCache.h"
 #include "streamlod/MeshSimplifier.h"
@@ -166,6 +167,9 @@ namespace streamlod::adapter
 	public:
 		~GpuTree3DManager();
 
+		/** Inject before starting workers. The owner must outlive this manager. */
+		void SetSharedTextureCache(DistantTextureCache* cache) { textureCache_ = cache ? cache : &privateTextureCache_; }
+
 		void SetupResources(const Tree3DConfig& config = {});
 		void ClearShaderCache();
 		void Release();
@@ -265,21 +269,6 @@ namespace streamlod::adapter
 		};
 		STATIC_ASSERT_ALIGNAS_16(SubmeshArgDesc);
 
-		struct TreeMegaVertSlab
-		{
-			std::unique_ptr<Buffer> buf;
-			std::uint32_t capacity = 0u;
-			std::uint32_t usedCount = 0u;
-		};
-
-		struct TreeMegaIdxSlab
-		{
-			winrt::com_ptr<ID3D11Buffer> buf;
-			winrt::com_ptr<ID3D11ShaderResourceView> srv;
-			std::uint32_t capacity = 0u;
-			std::uint32_t usedCount = 0u;
-		};
-
 		struct TreeBucketReadbackMeta
 		{
 			bool written = false;
@@ -361,18 +350,6 @@ namespace streamlod::adapter
 		void UploadSubmeshDrawParamsBuffer(ID3D11DeviceContext* ctx);
 		void RebuildSortedSubmeshOrder();
 		static void RecomputeBucketWorldAabb(BucketWorldBounds& bounds) noexcept;
-		bool AllocateMegaVerts(
-			ID3D11Device* device,
-			ID3D11DeviceContext* ctx,
-			std::span<const NifVertex> verts,
-			std::uint32_t& outSlabIdx,
-			std::uint32_t& outBaseVertex);
-		bool AllocateMegaIndices(
-			ID3D11Device* device,
-			ID3D11DeviceContext* ctx,
-			std::span<const std::uint32_t> indices,
-			std::uint32_t& outSlabIdx,
-			std::uint32_t& outStartIndex);
 		void ClearMegaPools();
 		bool UploadReadyModel(ID3D11Device* device, ID3D11DeviceContext* ctx, const ReadyUploadJob& job, float currentTimer);
 
@@ -411,8 +388,8 @@ namespace streamlod::adapter
 		ID3D11PixelShader* compactedDepthDitherPS_ = nullptr;
 
 		// Shared Mega-VB / Mega-IB slab pool & GPU multi-draw compactor for opaque trunk DepthPrepass
-		std::vector<TreeMegaVertSlab> megaVertSlabs_;
-		std::vector<TreeMegaIdxSlab> megaIdxSlabs_;
+		GpuBufferSlabPool<NifVertex> megaVertSlabs_{ kTreeMegaVertSlabCapacity, "StreamLOD::Tree3DMegaVB" };
+		GpuBufferSlabPool<std::uint32_t> megaIdxSlabs_{ kTreeMegaIdxSlabCapacity, "StreamLOD::Tree3DMegaIB" };
 		GpuMeshCompactor meshCompactor_{};
 		std::vector<CompactMeshCandidate> compactCandidatesScratch_;
 		std::vector<CompactGroupRange> compactGroupRangesScratch_;
@@ -451,7 +428,9 @@ namespace streamlod::adapter
 
 		// Resident 3D tree submeshes & deduplicated GPU textures
 		std::vector<ResidentTree3DSubmesh> residentSubmeshes_;
-		DistantTextureCache textureCache_;
+		DistantTextureCache privateTextureCache_;
+		DistantTextureCache* textureCache_ = &privateTextureCache_;
+		ResidentTextureUsage textureUsage_;
 		winrt::com_ptr<ID3D11ShaderResourceView> fallbackWhiteSRV_;
 
 		// Async worker thread & queues

@@ -691,7 +691,8 @@ void GpuTerrainManager::Release()
 	activeWorldspaceId_ = kInvalidFormId;
 
 	materials_.clear();
-	textureCache_.Clear();
+	textureUsage_.Clear();
+	privateTextureCache_.Clear();
 	ReleaseRvtPool(farRvt_);
 	ReleaseRvtPool(nearRvt_);
 	ReleaseMacroAtlas();
@@ -841,6 +842,8 @@ bool GpuTerrainManager::BeginWorldspace(
 	activeWorldspaceId_ = worldspaceId;
 	atlasReady_.store(false, std::memory_order_release);
 	atlasBuilding_.store(false, std::memory_order_release);
+	materials_.clear();
+	textureUsage_.Clear();
 	vfs_ = std::move(vfs);
 
 	{
@@ -1095,6 +1098,8 @@ bool GpuTerrainManager::BeginWorldspaceFromAtlas(
 	activeWorldspaceId_ = atlas.worldspaceId;
 	atlasReady_.store(false, std::memory_order_release);
 	atlasBuilding_.store(false, std::memory_order_release);
+	materials_.clear();
+	textureUsage_.Clear();
 	vfs_ = std::move(vfs);
 
 	{
@@ -1436,6 +1441,7 @@ bool GpuTerrainManager::UploadWorldspaceAtlas(
 
 	// Populate material slots (reusing any LTEX DDS textures already warm in textureCache_!).
 	materials_.clear();
+	textureUsage_.Clear();
 	materials_.resize(atlas.materials.size());
 	materialPrefetchCursor_ = 0u;
 	for (std::size_t i = 0; i < atlas.materials.size(); ++i) {
@@ -1447,13 +1453,14 @@ bool GpuTerrainManager::UploadWorldspaceAtlas(
 			if (path.empty()) {
 				return;
 			}
-			if (!textureCache_.Find(path, outSrv)) {
+			if (!textureCache_->Find(path, config_.maxLayerTexDim, outSrv)) {
 				allCached = false;
 			}
 		};
 		tryWarm(rm.info.diffusePath, rm.diffuseSRV);
 		tryWarm(rm.info.normalPath, rm.normalSRV);
 		tryWarm(rm.info.rmaosPath, rm.rmaosSRV);
+		textureUsage_.Add({ rm.diffuseSRV.get(), rm.normalSRV.get(), rm.rmaosSRV.get() });
 		rm.state = allCached ? MaterialLoadState::Ready : MaterialLoadState::Pending;
 	}
 
@@ -1899,9 +1906,9 @@ void GpuTerrainManager::ProcessMaterialReadJob(MaterialReadJob&& job)
 	upload.rmaosPath = std::move(job.rmaosPath);
 
 	if (vfs_) {
-		upload.diffuseDds = textureCache_.Prepare(*vfs_, upload.diffusePath, config_.maxLayerTexDim);
-		upload.normalDds = textureCache_.Prepare(*vfs_, upload.normalPath, config_.maxLayerTexDim);
-		upload.rmaosDds = textureCache_.Prepare(*vfs_, upload.rmaosPath, config_.maxLayerTexDim);
+		upload.diffuseDds = textureCache_->Prepare(*vfs_, upload.diffusePath, config_.maxLayerTexDim);
+		upload.normalDds = textureCache_->Prepare(*vfs_, upload.normalPath, config_.maxLayerTexDim);
+		upload.rmaosDds = textureCache_->Prepare(*vfs_, upload.rmaosPath, config_.maxLayerTexDim);
 	}
 
 	if (job.generation != generation_.load(std::memory_order_acquire)) {
@@ -1935,9 +1942,11 @@ void GpuTerrainManager::DrainReadyMaterialUploads(ID3D11Device* device, std::uin
 		}
 
 		ResidentMaterial& rm = materials_[job.materialIndex];
-		rm.diffuseSRV = textureCache_.Acquire(device, job.diffusePath, job.diffuseDds, config_.maxLayerTexDim, ntc::MapSemantic::Albedo);
-		rm.normalSRV = textureCache_.Acquire(device, job.normalPath, job.normalDds, config_.maxLayerTexDim, ntc::MapSemantic::Normal);
-		rm.rmaosSRV = textureCache_.Acquire(device, job.rmaosPath, job.rmaosDds, config_.maxLayerTexDim, ntc::MapSemantic::RMAOS);
+		textureUsage_.Remove({ rm.diffuseSRV.get(), rm.normalSRV.get(), rm.rmaosSRV.get() });
+		rm.diffuseSRV = textureCache_->Acquire(device, job.diffusePath, job.diffuseDds, config_.maxLayerTexDim, DistantTextureSemantic::Albedo);
+		rm.normalSRV = textureCache_->Acquire(device, job.normalPath, job.normalDds, config_.maxLayerTexDim, DistantTextureSemantic::Normal);
+		rm.rmaosSRV = textureCache_->Acquire(device, job.rmaosPath, job.rmaosDds, config_.maxLayerTexDim, DistantTextureSemantic::Rmaos);
+		textureUsage_.Add({ rm.diffuseSRV.get(), rm.normalSRV.get(), rm.rmaosSRV.get() });
 		rm.state = rm.diffuseSRV ? MaterialLoadState::Ready : MaterialLoadState::Failed;
 		anyBecameReady = true;
 		++uploaded;
@@ -3582,7 +3591,7 @@ TerrainStats GpuTerrainManager::GetStats() const
 			++st.pendingMaterials;
 		}
 	}
-	st.uniqueTexturesResident = static_cast<std::uint32_t>(textureCache_.Size());
+	st.uniqueTexturesResident = textureUsage_.Size();
 	st.rvtGridWidth = farRvt_.gridWidth;
 	st.rvtGridHeight = farRvt_.gridHeight;
 	st.rvtPageCapacity = farRvt_.poolCount;

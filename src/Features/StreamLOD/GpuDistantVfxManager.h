@@ -15,6 +15,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "DistantTextureCache.h"
 #include "HostBridge.h"
 #include "streamlod/BosSwapCatalog.h"
 #include "streamlod/BsaArchive.h"
@@ -108,9 +109,14 @@ class GpuDistantVfxManager
 public:
 	~GpuDistantVfxManager();
 
+	/** Inject before starting workers. The owner must outlive this manager. */
+	void SetSharedTextureCache(DistantTextureCache* cache) { textureCache_ = cache ? cache : &privateTextureCache_; }
+
 	void SetupResources();
 	void ClearShaderCache();
 	void Release();
+	/** Discard queued uploads before the shared texture cache is retired. */
+	void PauseForCacheClear() { StopWorker(); }
 
 	bool BeginWorldspace(
 		ID3D11Device* device,
@@ -156,8 +162,8 @@ private:
 		std::vector<std::uint32_t> indices;
 		std::string sourceTexPath;
 		std::string greyscaleTexPath;
-		std::vector<std::uint8_t> sourceDds;
-		std::vector<std::uint8_t> greyscaleDds;
+		DistantTextureCache::Pending sourceDds;
+		DistantTextureCache::Pending greyscaleDds;
 		std::array<float, 4> baseColor{ 1.0f, 1.0f, 1.0f, 1.0f };
 		std::array<float, 4> falloffData{ 1.0f, 0.0f, 1.0f, 1.0f };
 		float uvScrollU = 0.0f;
@@ -221,11 +227,6 @@ private:
 	void StopWorker();
 	void WorkerLoop(std::stop_token st);
 	void UpdateVisibilityBitset(ID3D11DeviceContext* ctx, bool forceAll);
-	winrt::com_ptr<ID3D11ShaderResourceView> AcquireOrUploadTexture(
-		ID3D11Device* device,
-		const std::string& path,
-		std::span<const std::uint8_t> ddsBytes);
-
 	ID3D11VertexShader* GetVfxVS(bool reverseZ);
 	ID3D11PixelShader* GetVfxPS(bool reverseZ);
 
@@ -253,7 +254,8 @@ private:
 	winrt::com_ptr<ID3D11SamplerState> linearWrapSampler_;
 	winrt::com_ptr<ID3D11SamplerState> linearClampSampler_;
 	winrt::com_ptr<ID3D11ShaderResourceView> fallbackWhiteSRV_;
-	std::unordered_map<std::string, winrt::com_ptr<ID3D11ShaderResourceView>> textureCache_;
+	DistantTextureCache privateTextureCache_;
+	DistantTextureCache* textureCache_ = &privateTextureCache_;
 
 	ID3D11VertexShader* vfxVS_ = nullptr;
 	ID3D11PixelShader* vfxPS_ = nullptr;

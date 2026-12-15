@@ -255,6 +255,9 @@ class GpuTerrainManager
 public:
 	~GpuTerrainManager();
 
+	/** Inject before starting workers. The owner must outlive this manager. */
+	void SetSharedTextureCache(DistantTextureCache* cache) { textureCache_ = cache ? cache : &privateTextureCache_; }
+
 	void SetupResources(const TerrainConfig& config = {});
 	void ClearShaderCache();
 	void Release();
@@ -653,7 +656,9 @@ private:
 
 	// Resident LTEX materials & deduplicated mip-clamped GPU texture cache
 	std::vector<ResidentMaterial> materials_;
-	DistantTextureCache textureCache_;
+	DistantTextureCache privateTextureCache_;
+	DistantTextureCache* textureCache_ = &privateTextureCache_;
+	ResidentTextureUsage textureUsage_;
 	winrt::com_ptr<ID3D11ShaderResourceView> fallbackDiffuseSRV_;
 	winrt::com_ptr<ID3D11ShaderResourceView> fallbackFlatNormalSRV_;
 	winrt::com_ptr<ID3D11ShaderResourceView> fallbackRmaosSRV_;

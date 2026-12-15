@@ -240,6 +240,7 @@ namespace streamlod::adapter
 		}
 
 		residentSubmeshes_.clear();
+		textureUsage_.Clear();
 		ClearMegaPools();
 		meshCompactor_.Release();
 		compactCandidatesScratch_.clear();
@@ -261,7 +262,7 @@ namespace streamlod::adapter
 		bucketZeroCacheValid_ = false;
 		renderFrame_ = 0u;
 
-		textureCache_.Clear();
+		privateTextureCache_.Clear();
 		bucketsCPU_.clear();
 		submeshDescsCPU_.clear();
 		submeshDrawParamsCPU_.clear();
@@ -288,6 +289,12 @@ namespace streamlod::adapter
 		submeshDescsDirty_ = false;
 		submeshDrawParamsDirty_ = false;
 		sortedSubmeshOrderDirty_ = false;
+		totalModelsQueued_.store(0u, std::memory_order_relaxed);
+		residentModels_.store(0u, std::memory_order_relaxed);
+		totalTriangles_.store(0u, std::memory_order_relaxed);
+		cacheHits_.store(0u, std::memory_order_relaxed);
+		simplifiedOnCpu_.store(0u, std::memory_order_relaxed);
+		skippedSmall_.store(0u, std::memory_order_relaxed);
 		lastSubmittedDraws_.store(0u, std::memory_order_relaxed);
 		lastEmptyDrawsSkipped_.store(0u, std::memory_order_relaxed);
 		lastDepthOpaqueDraws_.store(0u, std::memory_order_relaxed);
@@ -615,8 +622,8 @@ namespace streamlod::adapter
 		sortedSubmeshOrder_.reserve(residentSubmeshes_.size());
 		for (std::uint32_t i = 0u; i < static_cast<std::uint32_t>(residentSubmeshes_.size()); ++i) {
 			const ResidentTree3DSubmesh& sub = residentSubmeshes_[i];
-			if (sub.vertSlabIdx < megaVertSlabs_.size() && megaVertSlabs_[sub.vertSlabIdx].buf &&
-				sub.idxSlabIdx < megaIdxSlabs_.size() && megaIdxSlabs_[sub.idxSlabIdx].buf &&
+			if (megaVertSlabs_.Resource(sub.vertSlabIdx) &&
+				megaIdxSlabs_.Resource(sub.idxSlabIdx) &&
 				sub.indexCount > 0u) {
 				sortedSubmeshOrder_.push_back(i);
 			}
@@ -653,142 +660,8 @@ namespace streamlod::adapter
 
 	void GpuTree3DManager::ClearMegaPools()
 	{
-		megaVertSlabs_.clear();
-		megaIdxSlabs_.clear();
-	}
-
-	bool GpuTree3DManager::AllocateMegaVerts(
-		ID3D11Device* device,
-		ID3D11DeviceContext* ctx,
-		std::span<const NifVertex> verts,
-		std::uint32_t& outSlabIdx,
-		std::uint32_t& outBaseVertex)
-	{
-		if (!device || !ctx || verts.empty()) {
-			return false;
-		}
-		const std::uint32_t count = static_cast<std::uint32_t>(verts.size());
-
-		std::uint32_t slabIdx = 0xFFFFFFFFu;
-		std::uint32_t baseVertex = 0u;
-		for (std::uint32_t i = 0u; i < static_cast<std::uint32_t>(megaVertSlabs_.size()); ++i) {
-			auto& slab = megaVertSlabs_[i];
-			if (slab.buf && (slab.capacity - slab.usedCount) >= count) {
-				slabIdx = i;
-				baseVertex = slab.usedCount;
-				break;
-			}
-		}
-
-		if (slabIdx == 0xFFFFFFFFu) {
-			const std::uint32_t cap = std::max<std::uint32_t>(kTreeMegaVertSlabCapacity, count);
-			TreeMegaVertSlab slab{};
-			slab.capacity = cap;
-			try {
-				D3D11_BUFFER_DESC vbd{};
-				vbd.ByteWidth = cap * static_cast<UINT>(sizeof(NifVertex));
-				vbd.Usage = D3D11_USAGE_DEFAULT;
-				vbd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-				vbd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-				vbd.StructureByteStride = sizeof(NifVertex);
-				slab.buf = std::make_unique<Buffer>(vbd, nullptr, "StreamLOD::Tree3DMegaVB");
-
-				D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
-				sd.Format = DXGI_FORMAT_UNKNOWN;
-				sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-				sd.Buffer.NumElements = cap;
-				slab.buf->CreateSRV(sd);
-			} catch (...) {
-				logger::error("[StreamLOD] Failed to allocate Tree3D Mega-VB slab ({} verts)", cap);
-				return false;
-			}
-			slabIdx = static_cast<std::uint32_t>(megaVertSlabs_.size());
-			baseVertex = 0u;
-			megaVertSlabs_.push_back(std::move(slab));
-		}
-
-		TreeMegaVertSlab& dstSlab = megaVertSlabs_[slabIdx];
-		D3D11_BOX box{};
-		box.left = baseVertex * static_cast<UINT>(sizeof(NifVertex));
-		box.right = (baseVertex + count) * static_cast<UINT>(sizeof(NifVertex));
-		box.top = 0u;
-		box.bottom = 1u;
-		box.front = 0u;
-		box.back = 1u;
-		ctx->UpdateSubresource(dstSlab.buf->resource.get(), 0u, &box, verts.data(), 0u, 0u);
-		dstSlab.usedCount += count;
-
-		outSlabIdx = slabIdx;
-		outBaseVertex = baseVertex;
-		return true;
-	}
-
-	bool GpuTree3DManager::AllocateMegaIndices(
-		ID3D11Device* device,
-		ID3D11DeviceContext* ctx,
-		std::span<const std::uint32_t> indices,
-		std::uint32_t& outSlabIdx,
-		std::uint32_t& outStartIndex)
-	{
-		if (!device || !ctx || indices.empty()) {
-			return false;
-		}
-		const std::uint32_t count = static_cast<std::uint32_t>(indices.size());
-
-		std::uint32_t slabIdx = 0xFFFFFFFFu;
-		std::uint32_t startIndex = 0u;
-		for (std::uint32_t i = 0u; i < static_cast<std::uint32_t>(megaIdxSlabs_.size()); ++i) {
-			auto& slab = megaIdxSlabs_[i];
-			if (slab.buf && (slab.capacity - slab.usedCount) >= count) {
-				slabIdx = i;
-				startIndex = slab.usedCount;
-				break;
-			}
-		}
-
-		if (slabIdx == 0xFFFFFFFFu) {
-			const std::uint32_t cap = std::max<std::uint32_t>(kTreeMegaIdxSlabCapacity, count);
-			TreeMegaIdxSlab slab{};
-			slab.capacity = cap;
-
-			D3D11_BUFFER_DESC ibd{};
-			ibd.ByteWidth = cap * static_cast<UINT>(sizeof(std::uint32_t));
-			ibd.Usage = D3D11_USAGE_DEFAULT;
-			ibd.BindFlags = D3D11_BIND_INDEX_BUFFER | D3D11_BIND_SHADER_RESOURCE;
-			if (FAILED(device->CreateBuffer(&ibd, nullptr, slab.buf.put())) || !slab.buf) {
-				logger::error("[StreamLOD] Failed to allocate Tree3D Mega-IB slab ({} indices)", cap);
-				return false;
-			}
-			Util::SetResourceName(slab.buf.get(), "StreamLOD::Tree3DMegaIB");
-
-			D3D11_SHADER_RESOURCE_VIEW_DESC isd{};
-			isd.Format = DXGI_FORMAT_R32_UINT;
-			isd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-			isd.Buffer.FirstElement = 0u;
-			isd.Buffer.NumElements = cap;
-			if (SUCCEEDED(device->CreateShaderResourceView(slab.buf.get(), &isd, slab.srv.put())) && slab.srv) {
-				Util::SetResourceName(slab.srv.get(), "StreamLOD::Tree3DMegaIB SRV");
-			}
-
-			slabIdx = static_cast<std::uint32_t>(megaIdxSlabs_.size());
-			startIndex = 0u;
-			megaIdxSlabs_.push_back(std::move(slab));
-		}
-
-		TreeMegaIdxSlab& dstSlab = megaIdxSlabs_[slabIdx];
-		D3D11_BOX box{};
-		box.left = startIndex * static_cast<UINT>(sizeof(std::uint32_t));
-		box.right = (startIndex + count) * static_cast<UINT>(sizeof(std::uint32_t));
-		box.top = 0u;
-		box.bottom = 1u;
-		box.front = 0u;
-		box.back = 1u;
-		ctx->UpdateSubresource(dstSlab.buf.get(), 0u, &box, indices.data(), 0u, 0u);
-		dstSlab.usedCount += count;
-
-		outSlabIdx = slabIdx;
-		outStartIndex = startIndex;
-		return true;
+		megaVertSlabs_.Clear();
+		megaIdxSlabs_.Clear();
 	}
 
 	void GpuTree3DManager::RecomputeBucketWorldAabb(BucketWorldBounds& bounds) noexcept
@@ -966,6 +839,7 @@ namespace streamlod::adapter
 		}
 
 		residentSubmeshes_.clear();
+		textureUsage_.Clear();
 		ClearMegaPools();
 		submeshDescsCPU_.clear();
 		submeshDrawParamsCPU_.clear();
@@ -980,7 +854,6 @@ namespace streamlod::adapter
 		lastDepthCompactedSlots_.store(0u, std::memory_order_relaxed);
 		lastColorDraws_.store(0u, std::memory_order_relaxed);
 
-		// Keep deduplicated GPU textureCache_ warm across worldspace reloads & slider edits!
 		if (!AllocatePerWorldspaceBuffers(
 				device,
 				static_cast<std::uint32_t>(allModels.size()),
@@ -1205,13 +1078,13 @@ namespace streamlod::adapter
 		upload.fromCache = fromCache;
 		upload.textures.resize(blob.submeshes.size());
 
-		const auto maxDim = std::max(config_.maxBarkTexDim, config_.maxFoliageTexDim);
 		for (std::size_t i = 0; i < blob.submeshes.size(); ++i) {
 			const auto& sm = blob.submeshes[i];
 			upload.textures[i].diffusePath = sm.diffusePath;
 			upload.textures[i].rmaosPath = sm.rmaosPath;
-			upload.textures[i].diffuseDds = textureCache_.Prepare(*vfs_, sm.diffusePath, maxDim);
-			upload.textures[i].rmaosDds = textureCache_.Prepare(*vfs_, sm.rmaosPath, maxDim);
+			const bool foliage = (sm.materialFlags & TreeMeshMaterialFlags::AlphaTest) != 0u;
+			upload.textures[i].diffuseDds = textureCache_->Prepare(*vfs_, sm.diffusePath, foliage ? config_.maxFoliageTexDim : config_.maxBarkTexDim);
+			upload.textures[i].rmaosDds = textureCache_->Prepare(*vfs_, sm.rmaosPath, config_.maxBarkTexDim);
 		}
 		upload.blob = std::move(blob);
 
@@ -1254,10 +1127,11 @@ namespace streamlod::adapter
 			rs.roughnessOffset = sm.roughnessOffset;
 			rs.materialFlags = sm.materialFlags;
 
-			if (!AllocateMegaVerts(device, ctx, sm.vertices, rs.vertSlabIdx, rs.baseVertex)) {
+			if (!megaVertSlabs_.Upload(device, ctx, sm.vertices, rs.vertSlabIdx, rs.baseVertex)) {
 				continue;
 			}
-			if (!AllocateMegaIndices(device, ctx, sm.indices, rs.idxSlabIdx, rs.startIndex)) {
+			if (!megaIdxSlabs_.Upload(device, ctx, sm.indices, rs.idxSlabIdx, rs.startIndex)) {
+				megaVertSlabs_.Free(rs.vertSlabIdx, rs.baseVertex, rs.vertexCount);
 				continue;
 			}
 
@@ -1265,9 +1139,10 @@ namespace streamlod::adapter
 			const std::uint32_t diffMaxDim = isAlphaTest ? config_.maxFoliageTexDim : config_.maxBarkTexDim;
 
 			if (i < job.textures.size()) {
-				rs.diffuseSRV = textureCache_.Acquire(device, job.textures[i].diffusePath, job.textures[i].diffuseDds, diffMaxDim, ntc::MapSemantic::Albedo);
-				rs.rmaosSRV = textureCache_.Acquire(device, job.textures[i].rmaosPath, job.textures[i].rmaosDds, config_.maxBarkTexDim, ntc::MapSemantic::RMAOS);
+				rs.diffuseSRV = textureCache_->Acquire(device, job.textures[i].diffusePath, job.textures[i].diffuseDds, diffMaxDim, DistantTextureSemantic::Albedo);
+				rs.rmaosSRV = textureCache_->Acquire(device, job.textures[i].rmaosPath, job.textures[i].rmaosDds, config_.maxBarkTexDim, DistantTextureSemantic::Rmaos);
 			}
+			textureUsage_.Add({ rs.diffuseSRV.get(), rs.rmaosSRV.get() });
 			if (!rs.diffuseSRV) {
 				rs.diffuseSRV = fallbackWhiteSRV_;
 			}
@@ -1687,8 +1562,8 @@ namespace streamlod::adapter
 					continue;
 				}
 				const ResidentTree3DSubmesh& sub = residentSubmeshes_[s];
-				if (sub.vertSlabIdx >= megaVertSlabs_.size() || !megaVertSlabs_[sub.vertSlabIdx].buf ||
-					sub.idxSlabIdx >= megaIdxSlabs_.size() || !megaIdxSlabs_[sub.idxSlabIdx].buf ||
+				if (!megaVertSlabs_.Resource(sub.vertSlabIdx) ||
+					!megaIdxSlabs_.Resource(sub.idxSlabIdx) ||
 					sub.indexCount == 0u) {
 					continue;
 				}
@@ -1708,7 +1583,7 @@ namespace streamlod::adapter
 				}
 
 				const bool alphaTest = (sub.materialFlags & TreeMeshMaterialFlags::AlphaTest) != 0u;
-				const bool canCompact = !alphaTest && (megaIdxSlabs_[sub.idxSlabIdx].srv != nullptr) && (sub.instanceCapacity > 0u);
+				const bool canCompact = !alphaTest && (megaIdxSlabs_.SRV(sub.idxSlabIdx) != nullptr) && (sub.instanceCapacity > 0u);
 				if (!canCompact) {
 					fallbackDepthOrderScratch_.push_back(s);
 					continue;
@@ -1887,12 +1762,12 @@ namespace streamlod::adapter
 						ctx->PSSetShader(nullPs ? nullptr : psCompactDither, nullptr, 0u);
 						lastCompactNullPs = nullPs;
 					}
-					ID3D11ShaderResourceView* vertSRV = megaVertSlabs_[gm.vSlab].buf->srv.get();
+					ID3D11ShaderResourceView* vertSRV = megaVertSlabs_.SRV(gm.vSlab);
 					if (vertSRV != lastVertSRV) {
 						ctx->VSSetShaderResources(0u, 1u, &vertSRV);
 						lastVertSRV = vertSRV;
 					}
-					ID3D11ShaderResourceView* idxSRV = megaIdxSlabs_[gm.iSlab].srv.get();
+					ID3D11ShaderResourceView* idxSRV = megaIdxSlabs_.SRV(gm.iSlab);
 					if (idxSRV != lastIdxSRV) {
 						ctx->VSSetShaderResources(2u, 1u, &idxSRV);
 						lastIdxSRV = idxSRV;
@@ -1936,8 +1811,8 @@ namespace streamlod::adapter
 					continue;
 				}
 				const ResidentTree3DSubmesh& sub = residentSubmeshes_[s];
-				if (sub.vertSlabIdx >= megaVertSlabs_.size() || !megaVertSlabs_[sub.vertSlabIdx].buf ||
-					sub.idxSlabIdx >= megaIdxSlabs_.size() || !megaIdxSlabs_[sub.idxSlabIdx].buf ||
+				if (!megaVertSlabs_.Resource(sub.vertSlabIdx) ||
+					!megaIdxSlabs_.Resource(sub.idxSlabIdx) ||
 					sub.indexCount == 0u) {
 					continue;
 				}
@@ -1995,12 +1870,12 @@ namespace streamlod::adapter
 					fallbackDrawParamsCB_->Update(submeshDrawParamsCPU_[s].cb);
 				}
 
-				ID3D11ShaderResourceView* vertSRV = megaVertSlabs_[sub.vertSlabIdx].buf->srv.get();
+				ID3D11ShaderResourceView* vertSRV = megaVertSlabs_.SRV(sub.vertSlabIdx);
 				if (vertSRV != lastVertSRV) {
 					ctx->VSSetShaderResources(0, 1, &vertSRV);
 					lastVertSRV = vertSRV;
 				}
-				ID3D11Buffer* ib = megaIdxSlabs_[sub.idxSlabIdx].buf.get();
+				ID3D11Buffer* ib = megaIdxSlabs_.Resource(sub.idxSlabIdx);
 				if (ib != lastIdxBuf) {
 					ctx->IASetIndexBuffer(ib, DXGI_FORMAT_R32_UINT, 0u);
 					lastIdxBuf = ib;
@@ -2064,7 +1939,7 @@ namespace streamlod::adapter
 		s.cacheHits = cacheHits_.load(std::memory_order_relaxed);
 		s.simplifiedOnCpu = simplifiedOnCpu_.load(std::memory_order_relaxed);
 		s.skippedSmallOrEmpty = skippedSmall_.load(std::memory_order_relaxed);
-		s.uniqueTexturesResident = static_cast<std::uint32_t>(textureCache_.Size());
+		s.uniqueTexturesResident = textureUsage_.Size();
 		{
 			std::scoped_lock lk(queueMutex_);
 			s.pendingPrepare = static_cast<std::uint32_t>(prepareQueue_.size());
