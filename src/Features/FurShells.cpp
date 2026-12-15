@@ -458,9 +458,13 @@ bool FurShells::SaveOverride(const std::string& a_shellPath, const ShellOverride
 void FurShells::UpdateOverrideFadeEnd()
 {
 	overrideFadeEnd = 0.0f;
-	for (const auto& shellTexture : shellTextures)
-		if (shellTexture.second.overridden)
+	hasShellOverrides = false;
+	for (const auto& shellTexture : shellTextures) {
+		if (shellTexture.second.overridden) {
+			hasShellOverrides = true;
 			overrideFadeEnd = std::max(overrideFadeEnd, shellTexture.second.values.FadeEnd);
+		}
+	}
 }
 
 void FurShells::Reset()
@@ -470,13 +474,16 @@ void FurShells::Reset()
 	passCount = 0;
 	lastDiffuse = nullptr;
 	lastLookup = {};
-	if (!entries.empty() && globals::state->IsMainOrLoadingMenuOpen())
+	if (!entries.empty() && globals::state->IsMainOrLoadingMenuOpen()) {
 		entries.clear();
+		hasActiveShellAssets = false;
+	}
 	deferredPasses.clear();
 	deferredOverlayPasses.clear();
 	frameBodies.clear();
 	deferralClosed = false;
-	UpdateGhostActors();
+	if (hasActiveShellAssets)
+		UpdateGhostActors();
 }
 
 void FurShells::UpdateGhostActors()
@@ -507,7 +514,9 @@ void FurShells::GenerateShaderPermutations(RE::BSShader* a_shader)
 	using Flags = SIE::ShaderCache::LightingShaderFlags;
 	using Techniques = SIE::ShaderCache::LightingShaderTechniques;
 
-	if (a_shader->shaderType != RE::BSShader::Type::Lighting)
+	// Overrides load beside discovered textures. Otherwise BeginPass requests
+	// only the descriptors actually used by a shell-bearing mesh.
+	if (!hasShellOverrides || a_shader->shaderType != RE::BSShader::Type::Lighting)
 		return;
 
 	constexpr uint32_t vertexColor = static_cast<uint32_t>(Flags::VC);
@@ -539,7 +548,7 @@ void FurShells::GenerateShaderPermutations(RE::BSShader* a_shader)
 	}
 }
 
-FurShells::ShellLookup FurShells::FindShell(RE::BSRenderPass* a_pass)
+FurShells::ShellLookup FurShells::FindShell(RE::BSRenderPass* a_pass, bool a_cachedOnly)
 {
 	auto* property = a_pass->shaderProperty;
 	auto* material = property ? static_cast<RE::BSLightingShaderMaterialBase*>(property->material) : nullptr;
@@ -551,6 +560,9 @@ FurShells::ShellLookup FurShells::FindShell(RE::BSRenderPass* a_pass)
 
 	auto it = entries.find(diffuse);
 	if (it == entries.end() || it->second.name != diffuse->name) {
+		if (a_cachedOnly)
+			return {};
+
 		RE::NiSourceTexturePtr shell;
 		ShellData* data = nullptr;
 		std::string previousPath;
@@ -576,16 +588,21 @@ FurShells::ShellLookup FurShells::FindShell(RE::BSRenderPass* a_pass)
 				data = &dataIt->second;
 			}
 			if (!exists) {
-				if (missingShells.size() >= MaxMissingShells)
-					missingShells.clear();
-				missingShells.emplace(path);
+				if (missingPaths.size() >= MaxMissingShells) {
+					missingShells.erase(missingPaths.front());
+					missingPaths.pop_front();
+				}
+				missingPaths.emplace_back(path);
+				missingShells.emplace(missingPaths.back());
 			}
 			previousPath = std::move(path);
 		}
 
 		const bool emptyOverlay = NormalizeTexturePath(diffuse->name.c_str()) == EmptyOverlayPath || (setPath && NormalizeTexturePath(setPath) == EmptyOverlayPath);
-		if (entries.size() >= MaxEntries)
+		if (entries.size() >= MaxEntries) {
 			entries.clear();
+			hasActiveShellAssets = false;
+		}
 		it = entries.insert_or_assign(diffuse, Entry{ diffuse->name, std::move(shell), data, emptyOverlay }).first;
 	}
 
@@ -657,6 +674,15 @@ void FurShells::BeginPass(RE::BSShader* a_shader, RE::BSRenderPass* a_pass)
 	if (depthMode != kTestEqual && depthMode != kTestWrite)
 		return;
 
+	// Keep discovery live for loose and archived textures, but let cached
+	// misses bypass eye position, distance and skin checks on idle draws.
+	ShellLookup lookup{};
+	if (!hasActiveShellAssets) {
+		lookup = FindShell(a_pass, true);
+		if (lookup.resolved ? !lookup.shell : !resolveBudget)
+			return;
+	}
+
 	const float distance = IsFirstPersonPass() ? 0.0f : std::max(0.0f, geometry->worldBound.center.GetDistance(Util::GetEyePosition()) - geometry->worldBound.radius);
 	if (distance >= std::max(settings.FadeEnd, overrideFadeEnd) || !CanDrawShells(geometry))
 		return;
@@ -666,10 +692,17 @@ void FurShells::BeginPass(RE::BSShader* a_shader, RE::BSRenderPass* a_pass)
 	if (modelSpaceNormals && !skinInstance)
 		return;
 
-	const auto lookup = FindShell(a_pass);
+	if (!lookup.resolved)
+		lookup = FindShell(a_pass);
 	auto* data = lookup.data;
 	auto* shellView = lookup.shell && lookup.shell->rendererTexture ? lookup.shell->rendererTexture->resourceView : nullptr;
-	if (!shellView || !data || IsGhostGeometry(geometry))
+	if (!shellView || !data)
+		return;
+	if (!hasActiveShellAssets) {
+		hasActiveShellAssets = true;
+		UpdateGhostActors();
+	}
+	if (IsGhostGeometry(geometry))
 		return;
 
 	data->skin = IsSkinTechnique(state->currentPixelDescriptor);
@@ -974,6 +1007,7 @@ void FurShells::RenderDeferredShells()
 	if (!state->inWorld || (state->permutationData.ExtraShaderDescriptor & ReflectionsFlag) != 0)
 		return;
 
+	// Close deferral even if the first resident shell appears later in this frame.
 	deferralClosed = true;
 	if (deferredPasses.empty())
 		return;

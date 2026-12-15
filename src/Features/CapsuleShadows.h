@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Buffer.h"
+#include "Utils/AsyncShaderSet.h"
 
 #include <span>
 
@@ -122,5 +123,6 @@ private:
 	eastl::unique_ptr<Buffer> actorBuffer;
 	eastl::unique_ptr<ConstantBuffer> frameConstants;
 	winrt::com_ptr<ID3D11ComputeShader> computeShader;
+	Util::AsyncShaderSet pendingShaders;
 	bool shaderCompileFailed = false;
 };

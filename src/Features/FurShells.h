@@ -1,5 +1,7 @@
 #pragma once
 
+#include <deque>
+
 struct FurShells : Feature
 {
 	virtual inline std::string GetName() override { return "Fur Shells"; }
@@ -128,7 +130,7 @@ private:
 		winrt::com_ptr<ID3D11DepthStencilState> overlay;
 	};
 
-	ShellLookup FindShell(RE::BSRenderPass* a_pass);
+	ShellLookup FindShell(RE::BSRenderPass* a_pass, bool a_cachedOnly = false);
 	const FrameBody* FindFrameBody(RE::BSGeometry* a_geometry) const;
 	void RecordFrameBody(RE::NiSkinInstance* a_skinInstance, RE::BSGeometry* a_geometry, const PerPass& a_perPass, ID3D11ShaderResourceView* a_shellView, ID3D11ShaderResourceView* a_normalView, bool a_deferred);
 	void BeginOverlayPass(RE::BSShader* a_shader, RE::BSRenderPass* a_pass, const FrameBody& a_body);
@@ -143,6 +145,8 @@ private:
 	void UpdateGhostActors();
 	bool IsGhostGeometry(RE::BSGeometry* a_geometry) const;
 
+	bool hasActiveShellAssets = false;
+	bool hasShellOverrides = false;
 	std::unordered_map<std::string, ShellData> shellTextures;
 	std::string selectedShellName;
 	ShellData* selectedShell = nullptr;
@@ -167,7 +171,9 @@ private:
 	winrt::com_ptr<ID3D11BlendState> noColorWrite;
 	ankerl::unordered_dense::map<ID3D11DepthStencilState*, DepthStates> depthStates;
 	ankerl::unordered_dense::map<RE::NiSourceTexture*, Entry> entries;
-	ankerl::unordered_dense::set<std::string> missingShells;
+	// Deque storage keeps views stable until their individual eviction.
+	std::deque<std::string> missingPaths;
+	ankerl::unordered_dense::set<std::string_view> missingShells;
 	RE::NiSourceTexture* lastDiffuse = nullptr;
 	ShellLookup lastLookup;
 	PerPass lastPerPass{};

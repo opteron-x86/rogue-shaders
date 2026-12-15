@@ -5,6 +5,8 @@
 #include <unordered_set>
 
 #include "Feature.h"
+#include "Features/ReverseZ.h"
+#include "Globals.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "Utils/D3D.h"
@@ -87,8 +89,8 @@ namespace Util
 		if (loaded.contains("TerrainBlending")) {
 			queue(L"Data\\Shaders\\Utility.hlsl", { { "RENDER_DEPTH", "" } }, "vs_5_0");
 			queue(L"Data\\Shaders\\Utility.hlsl", { { "RENDER_DEPTH", "" }, { "OFFSET_DEPTH", "" } }, "vs_5_0");
-			queue(L"Data\\Shaders\\TerrainBlending\\DepthBlend.hlsl");
-			queue(L"Data\\Shaders\\TerrainBlending\\DepthBlend.hlsl", { { "NO_DEPTH16", "" } });
+			queue(L"Data\\Shaders\\TerrainBlending\\DepthBlend.hlsl",
+				globals::features::reverseZ.IsActive() ? Defines{ { "NO_DEPTH16", "" } } : Defines{});
 		}
 		if (loaded.contains("TerrainShadows"))
 			queue(L"Data\\Shaders\\TerrainShadows\\ShadowUpdate.cs.hlsl");

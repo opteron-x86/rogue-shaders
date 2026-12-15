@@ -18,12 +18,13 @@ import time
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-BS_ROOT = Path("/home/hackdirt/opteron-x86/Bottled-Shaders")
-XWIN_ROOT = Path("/home/hackdirt/.local/opt/xwin")
-CS203_AIO_7Z = Path(
-    "/home/hackdirt/.gemini/antigravity/brain/81661117-31df-4970-b9b7-2c5047c4a416/scratch/cs203/CommunityShaders_AIO-2026-12-04T10-32Z.7z"
-)
-DEFAULT_MO2_MOD = Path("/mnt/mods/Amaranth/mods/Rogue Shaders")
+BS_ROOT = Path(os.environ.get("RS_BS_ROOT", "/home/hackdirt/opteron-x86/Bottled-Shaders"))
+XWIN_ROOT = Path(os.environ.get("RS_XWIN_ROOT", "/home/hackdirt/.local/opt/xwin"))
+CS203_AIO_7Z = Path(os.environ.get(
+    "RS_CS_BASE_7Z",
+    "/home/hackdirt/.gemini/antigravity/brain/81661117-31df-4970-b9b7-2c5047c4a416/scratch/cs203/CommunityShaders_AIO-2026-12-04T10-32Z.7z",
+))
+DEFAULT_MO2_MOD = Path(os.environ.get("RS_MO2_MOD", "/mnt/mods/Amaranth/mods/Rogue Shaders"))
 
 _TRUTHY_INI_VALUES = {"true", "1", "yes", "on"}
 _ALPHA_RE = re.compile(r"(?:^|[\r\n])[ \t]*[Aa]lpha[ \t]*=[ \t]*([A-Za-z0-9]+)")
@@ -114,6 +115,11 @@ def ensure_sysroot_and_codegen(sysroot: Path) -> Path:
     write_if_changed(gen / "ThemePresets.h", tp_out)
 
     # 4. Plugin.h
+    cmake = (REPO_ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+    version = re.search(r"(?im)^\s*VERSION\s+(\d+)\.(\d+)\.(\d+)\b", cmake)
+    if not version:
+        raise ValueError("Missing project VERSION major.minor.patch in CMakeLists.txt")
+    major, minor, patch = version.groups()
     short_hash = subprocess.check_output(
         ["git", "-C", str(REPO_ROOT), "rev-parse", "--short=7", "HEAD"], text=True
     ).strip()
@@ -125,11 +131,11 @@ def ensure_sysroot_and_codegen(sysroot: Path) -> Path:
     )
     pl_tmpl = (REPO_ROOT / "cmake" / "Plugin.h.in").read_text(encoding="utf-8")
     pl_out = (
-        pl_tmpl.replace("@PROJECT_VERSION_MAJOR@", "2")
-        .replace("@PROJECT_VERSION_MINOR@", "0")
-        .replace("@PROJECT_VERSION_PATCH@", "3")
+        pl_tmpl.replace("@PROJECT_VERSION_MAJOR@", major)
+        .replace("@PROJECT_VERSION_MINOR@", minor)
+        .replace("@PROJECT_VERSION_PATCH@", patch)
         .replace("@PROJECT_NAME@", "CommunityShaders")
-        .replace("@GIT_DESCRIBE@", f"v2.0.3-rogue-{short_hash}")
+        .replace("@GIT_DESCRIBE@", f"v{major}.{minor}.{patch}-rogue-{short_hash}")
         .replace("@GIT_BRANCH@", git_branch)
         .replace("@GIT_HASH@", short_hash)
         .replace("@GIT_DIRTY@", "true" if dirty else "false")

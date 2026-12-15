@@ -649,7 +649,7 @@ void ApplyAdamScalar(inout float param, inout float m, inout float v, float grad
 	uint waveLoss = WaveActiveSum(laneLoss);
 	uint waveValid = WaveActiveCountBits(sampleValid);
 	if (WaveIsFirstLane() && waveValid > 0u) {
-		uint statBase = (FrameIndex & 1u) * 4u;
+		uint statBase = (TrainingStep & 1u) * 4u;
 		InterlockedAdd(TrainStatsInt[statBase + 0u], waveLoss);
 		InterlockedAdd(TrainStatsInt[statBase + 1u], waveValid);
 	}
@@ -760,8 +760,8 @@ void ApplyAdamScalar(inout float param, inout float m, inout float v, float grad
 	[numthreads(64, 1, 1)] void OptimizeAdam(uint3 dtid : SV_DispatchThreadID)
 {
 	uint tid = dtid.x;
-	uint currStatBase = (FrameIndex & 1u) * 4u;
-	uint prevStatBase = ((FrameIndex + 1u) & 1u) * 4u;
+	uint currStatBase = (TrainingStep & 1u) * 4u;
+	uint prevStatBase = ((TrainingStep + 1u) & 1u) * 4u;
 
 	uint validSamples = TrainStatsInt[currStatBase + 1u];
 	float invSampleScale = (validSamples > 0u) ? (NRC_INV_GRAD_FIXED_SCALE / float(validSamples)) : 0.0;

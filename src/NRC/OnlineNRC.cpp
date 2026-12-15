@@ -307,7 +307,6 @@ namespace nrc
 		bool buffersReady = false;
 		bool interopFailed = false;
 		bool descriptorsDirty = true;
-		bool coopVecCompiled = false;
 
 		~DX12State()
 		{
@@ -396,7 +395,6 @@ namespace nrc
 			buffersReady = false;
 			interopFailed = false;
 			descriptorsDirty = true;
-			coopVecCompiled = false;
 		}
 
 		bool CreateRootSig(
@@ -509,12 +507,11 @@ namespace nrc
 			descriptorStride = a_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 
 			const auto& caps = bridge->GetCapabilities();
-			coopVecCompiled = caps.coopVec && caps.maxShaderModel >= 0x69u;
 			pipelineReady = true;
 			descriptorsDirty = true;
 
-			logger::info("[OnlineNRC] DX12 SM 6.6 FP16 wave-cooperative NRC pipeline ready (coopVec={}, cache={})",
-				coopVecCompiled,
+			logger::info("[OnlineNRC] DX12 SM 6.6 FP16 wave-cooperative NRC pipeline ready (hardware CoopVec={}, cache={})",
+				caps.coopVec,
 				trainBlob.fromDiskCache ? "disk" : "compiled");
 			return true;
 		}
@@ -821,6 +818,7 @@ namespace nrc
 		outputWidth = 0u;
 		outputHeight = 0u;
 		trainingStep.store(0u, std::memory_order_relaxed);
+		weightBackend = BackendTier::None;
 		lastExecutedFrame = UINT32_MAX;
 		initialized.store(false, std::memory_order_release);
 		d3d11ShadersCompiled = false;
@@ -872,7 +870,7 @@ namespace nrc
 		if (dx12State) {
 			dx12State->Reset(true);
 			dx12State.reset();
-			queuedResetDX12.store(true, std::memory_order_release);
+			weightBackend = BackendTier::None;
 		}
 
 		// An inactive cache should not recreate the training pipeline.
@@ -1145,8 +1143,19 @@ namespace nrc
 		context->CSSetShader(nullptr, nullptr, 0u);
 	}
 
+	void OnlineNRC::BeginTrainingStep(NRCParamsCB& a_cb, BackendTier a_backend)
+	{
+		// Select the actual weight bank after interop checks, so persistent DX11 fallback
+		// can keep training even with the DX12 preference enabled.
+		if (weightBackend != a_backend) {
+			ResetWeights();
+			weightBackend = a_backend;
+		}
+		a_cb.TrainingStep = trainingStep.fetch_add(1u, std::memory_order_relaxed) + 1u;
+	}
+
 	bool OnlineNRC::ExecuteD3D11Frame(
-		const NRCParamsCB& a_cb,
+		NRCParamsCB& a_cb,
 		ID3D11ShaderResourceView* a_mainSrv,
 		ID3D11ShaderResourceView* a_depthSrv,
 		ID3D11ShaderResourceView* a_normalRoughnessSrv,
@@ -1157,6 +1166,9 @@ namespace nrc
 			return false;
 		}
 
+		BeginTrainingStep(a_cb, BackendTier::DX11_SM50);
+		// The SM 5.0 sample pass uses FrameIndex for both jitter and the stat slot.
+		a_cb.FrameIndex = a_cb.TrainingStep;
 		if (queuedResetD3D11.exchange(false, std::memory_order_acq_rel)) {
 			UploadInitialD3D11Weights();
 		}
@@ -1266,7 +1278,7 @@ namespace nrc
 	}
 
 	bool OnlineNRC::TryExecuteDX12Frame(
-		const NRCParamsCB& a_cb,
+		NRCParamsCB& a_cb,
 		ID3D11Texture2D* a_mainTex,
 		ID3D11ShaderResourceView* a_depthSrv,
 		ID3D11Texture2D* a_normalRoughnessTex,
@@ -1317,6 +1329,11 @@ namespace nrc
 
 		dx12State->PopulateDescriptors(dev12);
 
+		BeginTrainingStep(a_cb, BackendTier::DX12_SM66_FP16);
+		const bool doReset = queuedResetDX12.exchange(false, std::memory_order_acq_rel);
+		if (doReset)
+			dx12State->telemetryReadbackFence.fill(0ull);
+
 		// Poll completed non-blocking telemetry readback slots before recording new frame.
 		if (auto* fence12 = bridge->GetD3D12Fence()) {
 			const uint64_t completed = fence12->GetCompletedValue();
@@ -1348,7 +1365,6 @@ namespace nrc
 
 		const uint32_t rbSlot = dx12State->telemetryWriteIndex;
 		dx12State->telemetryWriteIndex = (dx12State->telemetryWriteIndex + 1u) % kTelemetryRingSize;
-		const bool doReset = queuedResetDX12.exchange(false, std::memory_order_acq_rel);
 
 		globals::profiler->BeginPass("OnlineNRC::DX12TrainOptInfer");
 		const bool ok = bridge->ExecuteComputePass(
@@ -1435,6 +1451,7 @@ namespace nrc
 		globals::profiler->EndPass();
 
 		if (!ok) {
+			ResetWeights();
 			return false;
 		}
 
@@ -1510,13 +1527,8 @@ namespace nrc
 			return;
 		}
 
-		if (globals::state->ShouldResetHistory()) {
-			queuedResetD3D11.store(true, std::memory_order_release);
-			queuedResetDX12.store(true, std::memory_order_release);
-			trainingStep.store(0u, std::memory_order_relaxed);
-		}
-
-		const uint32_t currentStep = trainingStep.fetch_add(1u, std::memory_order_relaxed) + 1u;
+		if (globals::state->ShouldResetHistory())
+			ResetWeights();
 
 		const uint32_t requestedSamples = std::clamp(a_config.trainingSamplesPerFrame, kMinTrainingSamples, kMaxTrainingSamples);
 		const float aspect = dynRes.x / std::max(dynRes.y, 1.0f);
@@ -1573,7 +1585,6 @@ namespace nrc
 		cb.SampleGridDim = DirectX::XMUINT2{ gridX, gridY };
 		cb.SampleCount = actualSamples;
 		cb.FrameIndex = frame;
-		cb.TrainingStep = currentStep;
 		cb.LearningRate = std::clamp(a_config.learningRate, 1e-4f, 0.05f);
 		cb.HashScale = std::clamp(a_config.hashScale, 0.25f, 4.0f);
 		cb.RcpPreExposure = (linearLightingActive && std::isfinite(shared.RcpPreExposure) && shared.RcpPreExposure > 0.0f) ? shared.RcpPreExposure : 1.0f;
@@ -1593,7 +1604,7 @@ namespace nrc
 
 		BackendTier executedTier = BackendTier::None;
 		if (a_config.preferDX12 && TryExecuteDX12Frame(cb, mainRT.texture, depthSrv, normalRoughnessRT.texture, albedoRT.texture)) {
-			executedTier = (dx12State && dx12State->coopVecCompiled) ? BackendTier::DX12_CoopVec_SM69 : BackendTier::DX12_SM66_FP16;
+			executedTier = BackendTier::DX12_SM66_FP16;
 		} else if (ExecuteD3D11Frame(cb, mainRT.SRV, depthSrv, normalRoughnessRT.SRV, albedoRT.SRV)) {
 			executedTier = BackendTier::DX11_SM50;
 		}
@@ -1608,7 +1619,7 @@ namespace nrc
 			std::scoped_lock tLock(telemetryMutex);
 			telemetry.activeTier = executedTier;
 			telemetry.dx12PipelineReady = dx12State && dx12State->pipelineReady;
-			telemetry.trainingStep = currentStep;
+			telemetry.trainingStep = trainingStep.load(std::memory_order_relaxed);
 		}
 	}
 

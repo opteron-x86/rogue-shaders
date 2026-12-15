@@ -143,8 +143,8 @@ namespace nrc
 	 *   3. Half-res (or configurable full-res) Tiny-MLP Inference producing Predicted Multi-Bounce
 	 *      Radiance (R16G16B16A16_FLOAT) and an optional Residual Error Heatmap for Debug inspection.
 	 *
-	 * Automatically executes on DX12 SM 6.6 FP16 wave-cooperative VALU compute (or SM 6.9+ CoopVec
-	 * tier when available) via DX12Bridge + DX12ShaderCache, falling back seamlessly to DX11 SM 5.0.
+	 * Automatically executes on DX12 SM 6.6 FP16 wave-cooperative VALU compute
+	 * via DX12Bridge + DX12ShaderCache, falling back seamlessly to DX11 SM 5.0.
 	 */
 	class OnlineNRC
 	{
@@ -212,15 +212,16 @@ namespace nrc
 		void PollD3D11Telemetry();
 		void RecordTelemetrySample(float a_meanLoss, uint32_t a_validSamples, uint32_t a_touchedBuckets, uint32_t a_activeBuckets);
 
+		void BeginTrainingStep(NRCParamsCB& a_cb, BackendTier a_backend);
 		bool ExecuteD3D11Frame(
-			const NRCParamsCB& a_cb,
+			NRCParamsCB& a_cb,
 			ID3D11ShaderResourceView* a_mainSrv,
 			ID3D11ShaderResourceView* a_depthSrv,
 			ID3D11ShaderResourceView* a_normalRoughnessSrv,
 			ID3D11ShaderResourceView* a_albedoSrv);
 
 		bool TryExecuteDX12Frame(
-			const NRCParamsCB& a_cb,
+			NRCParamsCB& a_cb,
 			ID3D11Texture2D* a_mainTex,
 			ID3D11ShaderResourceView* a_depthSrv,
 			ID3D11Texture2D* a_normalRoughnessTex,
@@ -245,6 +246,7 @@ namespace nrc
 		uint32_t outputWidth = 0u;
 		uint32_t outputHeight = 0u;
 		std::atomic<uint32_t> trainingStep{ 0u };
+		BackendTier weightBackend = BackendTier::None;
 		uint32_t lastExecutedFrame = UINT32_MAX;
 
 		// Output textures (exposed to GI features and BUFFER_VIEWER_NODE_TITLE)

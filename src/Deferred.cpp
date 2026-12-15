@@ -594,8 +594,8 @@ void Deferred::DeferredPasses()
 	if (dynamicCubemaps.loaded)
 		dynamicCubemaps.PostDeferred();
 
-	if (globals::features::neuralRadianceCache.loaded)
-		globals::features::neuralRadianceCache.UpdateAndInfer();
+	if (auto& nrcFeature = globals::features::neuralRadianceCache; nrcFeature.IsActive() && nrcFeature.HasActiveConsumer())
+		nrcFeature.UpdateAndInfer();
 
 	if (globals::features::sparseVolumetrics.loaded)
 		globals::features::sparseVolumetrics.Render();

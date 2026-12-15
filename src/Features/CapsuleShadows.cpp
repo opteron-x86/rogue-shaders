@@ -107,19 +107,24 @@ void CapsuleShadows::SetupResources()
 
 void CapsuleShadows::ClearShaderCache()
 {
+	pendingShaders.Cancel();
 	computeShader = nullptr;
 	shaderCompileFailed = false;
 }
 
 ID3D11ComputeShader* CapsuleShadows::GetShader()
 {
-	if (!computeShader && !shaderCompileFailed) {
-		std::vector<std::pair<const char*, const char*>> defines;
+	if (computeShader || shaderCompileFailed)
+		return computeShader.get();
+
+	if (!pendingShaders.Pending()) {
+		Util::AsyncShaderSet::Defines defines;
 		if (globals::features::terrainBlending.loaded)
 			defines.push_back({ "TERRAIN_BLENDING", nullptr });
-		computeShader.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\CapsuleShadows\\CapsuleShadowsCS.hlsl", defines, "cs_5_0")));
-		shaderCompileFailed = !computeShader;
+		pendingShaders.Add(computeShader, L"Data\\Shaders\\CapsuleShadows\\CapsuleShadowsCS.hlsl", std::move(defines));
 	}
+	pendingShaders.Publish();
+	shaderCompileFailed = !pendingShaders.Pending() && !computeShader;
 	return computeShader.get();
 }
 

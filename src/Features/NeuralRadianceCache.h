@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -14,9 +15,9 @@ struct ID3D11ShaderResourceView;
  * @brief Beta CORE feature running a real-time Online Neural Radiance Cache (NRC) on the GPU.
  *
  * Trains a compact 4-level multi-resolution spatial hash grid + 16->32->32->3 tiny MLP (1,635 weights)
- * online every frame directly from the live lit HDR scene using Müller et al. Relative-L2 loss and
+ * online while in use directly from the live lit HDR scene using Müller et al. Relative-L2 loss and
  * in-place GPU Adam optimization. Automatically executes on DX12 SM 6.6 FP16 wave-cooperative VALU
- * compute (with optional SM 6.9+ Cooperative Vector tier) via DX12Bridge + DX12ShaderCache, falling
+ * compute via DX12Bridge + DX12ShaderCache, falling
  * back seamlessly to DX11 SM 5.0 compute on all GPUs.
  */
 struct NeuralRadianceCache : Feature
@@ -37,11 +38,11 @@ public:
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
 	{
 		return { T("feature.neural_radiance_cache.description",
-					 "Continuously trains a compact world-locked neural radiance field on your GPU every frame, predicting smooth multi-bounce indirect lighting across dynamic interiors and exteriors for GI backends."),
+					 "Predicts multi-bounce indirect lighting for Ray Traced GI. Training runs while Ray Traced GI or the NRC Debug preview is active."),
 			{ T("feature.neural_radiance_cache.key_feature_1", "4-level multi-resolution spatial hash grid (32-864 units) paired with a 1,635-weight tiny MLP (16->32->32->3)"),
 				T("feature.neural_radiance_cache.key_feature_2", "Real-time per-frame GPU Adam optimizer with Relative-L2 loss and zero-stall 3-frame telemetry readback"),
-				T("feature.neural_radiance_cache.key_feature_3", "DX12 SM 6.6 FP16 wave-cooperative compute acceleration (SM 6.9+ Cooperative Vector ready) with full DX11 SM 5.0 fallback"),
-				T("feature.neural_radiance_cache.key_feature_4", "Exposes smooth multi-bounce Predicted Radiance for Ray Traced GI and Radiance Cascades GI coupling"),
+				T("feature.neural_radiance_cache.key_feature_3", "DX12 SM 6.6 FP16 wave-cooperative compute acceleration with full DX11 SM 5.0 fallback"),
+				T("feature.neural_radiance_cache.key_feature_4", "Blends predicted radiance into Ray Traced GI at an adjustable strength"),
 				T("feature.neural_radiance_cache.key_feature_5", "Live convergence loss sparkline, hash utilization readout, and Residual Error Heatmap preview in Debug") } };
 	}
 
@@ -75,13 +76,16 @@ public:
 	/** @brief Returns true when NeuralRadianceCache is loaded and enabled. */
 	bool IsActive() const { return loaded && settings.Enabled; }
 
+	/** @brief Returns whether Ray Traced GI or the live Debug preview needs inference. */
+	bool HasActiveConsumer() const;
+
 	/** @brief Returns the smooth Predicted Multi-Bounce Radiance SRV (R16G16B16A16_FLOAT) for GI coupling, or nullptr when inactive. */
 	ID3D11ShaderResourceView* GetPredictedRadianceSRV() const;
 
 	/** @brief Returns the Residual Error Heatmap SRV (R16G16B16A16_FLOAT), or nullptr when inactive. */
 	ID3D11ShaderResourceView* GetErrorHeatmapSRV() const;
 
-	/** @brief Returns the configured multi-bounce indirect blend strength for RayTracedGI & RadianceCascadesGI coupling. */
+	/** @brief Returns the configured multi-bounce indirect blend strength for Ray Traced GI. */
 	float GetMultiBounceStrength() const { return IsActive() ? settings.MultiBounceStrength : 0.0f; }
 
 	struct Settings
@@ -98,6 +102,7 @@ public:
 
 private:
 	void ClampSettings();
+	std::optional<uint32_t> debugSectionFrame_;
 
 	static inline NeuralRadianceCache* s_instance = nullptr;
 };

@@ -7,9 +7,12 @@
 
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
 #include "DX12/DX12Bridge.h"
+#include "Features/RayTracedGI.h"
+#include "Globals.h"
 #include "I18n/I18n.h"
 #include "Menu.h"
 #include "NRC/OnlineNRC.h"
+#include "State.h"
 #include "Utils/DebugSection.h"
 #include "Utils/UI.h"
 
@@ -102,7 +105,7 @@ void NeuralRadianceCache::SaveSettings(json& o_json)
 
 void NeuralRadianceCache::SetupResources()
 {
-	if (IsActive())
+	if (IsActive() && HasActiveConsumer())
 		nrc::OnlineNRC::GetSingleton()->Initialize();
 }
 
@@ -121,16 +124,16 @@ void NeuralRadianceCache::ClearShaderCache()
 	nrc::OnlineNRC::GetSingleton()->ClearShaderCache();
 }
 
+bool NeuralRadianceCache::HasActiveConsumer() const
+{
+	// The menu can draw after the deferred pass. Allow two frames for the preview to refresh.
+	return globals::features::rayTracedGI.IsGIActive() ||
+	       (debugSectionFrame_ && globals::state->frameCount - *debugSectionFrame_ <= 2u);
+}
+
 void NeuralRadianceCache::UpdateAndInfer()
 {
 	auto* engine = nrc::OnlineNRC::GetSingleton();
-	if (!IsActive()) {
-		nrc::Config disabledCfg{};
-		disabledCfg.enabled = false;
-		engine->ExecuteFrame(disabledCfg);
-		return;
-	}
-
 	nrc::Config cfg{};
 	cfg.enabled = settings.Enabled;
 	cfg.preferDX12 = settings.PreferDX12Compute;
@@ -170,8 +173,12 @@ void NeuralRadianceCache::DrawSettings()
 	ImGui::Checkbox(T(TKEY("enabled"), "Enable Online Neural Radiance Cache"), &settings.Enabled);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::TextWrapped("%s", T(TKEY("enabled_tooltip"),
-									 "Trains a compact world-space neural radiance cache on your GPU every frame and generates smooth multi-bounce predicted radiance for GI backends."));
+									 "Trains a neural cache on your GPU to predict multi-bounce indirect lighting for Ray Traced GI."));
 	}
+
+	const bool running = IsActive() && HasActiveConsumer();
+	if (IsActive() && !running)
+		ImGui::TextWrapped("%s", T(TKEY("standby"), "NRC is on standby. Enable Ray Traced GI or open the NRC Debug preview to start training."));
 
 	{
 		auto disableGuard = Util::DisableGuard(!settings.Enabled);
@@ -179,7 +186,7 @@ void NeuralRadianceCache::DrawSettings()
 		ImGui::Checkbox(T(TKEY("prefer_dx12"), "Prefer DX12 SM 6.6 Compute"), &settings.PreferDX12Compute);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::TextWrapped("%s", T(TKEY("prefer_dx12_tooltip"),
-										 "Runs the FP16 wave-cooperative SM 6.6 training, GPU Adam optimizer, and tiny-MLP inference through DX12Bridge when dxcompiler.dll is installed (SM 6.9+ Cooperative Vector ready). Falls back seamlessly to DX11 SM 5.0."));
+										 "Runs the FP16 wave-cooperative SM 6.6 training, GPU Adam optimizer, and tiny-MLP inference through DX12Bridge when dxcompiler.dll is installed. Falls back seamlessly to DX11 SM 5.0."));
 		}
 
 		ImGui::Checkbox(T(TKEY("full_res_inference"), "Full-Resolution Inference"), &settings.FullResInference);
@@ -215,7 +222,7 @@ void NeuralRadianceCache::DrawSettings()
 		ImGui::SliderFloat(T(TKEY("multi_bounce_strength"), "Multi-Bounce Blend Strength"), &settings.MultiBounceStrength, 0.0f, nrc::kMaxMultiBounceStrength, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::TextWrapped("%s", T(TKEY("multi_bounce_strength_tooltip"),
-										 "Strength of the neural multi-bounce indirect radiance injected when coupled into Ray Traced GI and Radiance Cascades GI."));
+										 "Strength of the neural multi-bounce indirect radiance blended into Ray Traced GI."));
 		}
 
 		if (Util::Button(T(TKEY("reset_weights"), "Reset Neural Weights"))) {
@@ -237,10 +244,11 @@ void NeuralRadianceCache::DrawSettings()
 		ImGui::TableNextColumn();
 		ImGui::TextUnformatted(T(TKEY("label_active_tier"), "Active Backend Tier"));
 		ImGui::TableNextColumn();
-		const ImVec4 activeColor = (telemetry.activeTier == nrc::BackendTier::DX12_CoopVec_SM69 || telemetry.activeTier == nrc::BackendTier::DX12_SM66_FP16) ?
+		const auto tier = running ? telemetry.activeTier : nrc::BackendTier::None;
+		const ImVec4 activeColor = tier == nrc::BackendTier::DX12_SM66_FP16 ?
 		                               palette.SuccessColor :
-		                               (telemetry.activeTier == nrc::BackendTier::DX11_SM50 ? palette.InfoColor : palette.Warning);
-		ImGui::TextColored(activeColor, "%s", LocalizedTierLabel(telemetry.activeTier));
+		                               (tier == nrc::BackendTier::DX11_SM50 ? palette.InfoColor : palette.Warning);
+		ImGui::TextColored(activeColor, "%s", LocalizedTierLabel(tier));
 
 		ImGui::TableNextRow();
 		ImGui::TableNextColumn();
@@ -253,10 +261,10 @@ void NeuralRadianceCache::DrawSettings()
 		ImGui::TextUnformatted(T(TKEY("label_coopvec"), "DX12 Cooperative Vectors (SM 6.9+)"));
 		ImGui::TableNextColumn();
 		if (telemetry.dx12CoopVec) {
-			ImGui::TextColored(palette.SuccessColor, "%s", T(TKEY("status_coopvec_ready"), "Supported (SM 6.9+ CoopVec active)"));
+			ImGui::TextColored(palette.SuccessColor, "%s", T(TKEY("status_coopvec_ready"), "Supported by hardware"));
 		} else {
 			const std::string smStr = telemetry.maxShaderModel > 0u ? DX12Bridge::FormatShaderModel(telemetry.maxShaderModel) : "5.0";
-			ImGui::TextColored(palette.Disable, T(TKEY("status_coopvec_fallback"), "Unavailable (SM %s GPU — using FP16 Wave VALU)"), smStr.c_str());
+			ImGui::TextColored(palette.Disable, T(TKEY("status_coopvec_fallback"), "Unavailable (SM %s GPU)"), smStr.c_str());
 		}
 
 		ImGui::TableNextRow();
@@ -268,7 +276,7 @@ void NeuralRadianceCache::DrawSettings()
 		} else if (!telemetry.dxcAvailable) {
 			ImGui::TextColored(palette.Disable, "%s", T(TKEY("status_dxc_missing"), "Not Installed (run tools/fetch_dxc.py to enable SM 6.6)"));
 		} else {
-			ImGui::TextColored(palette.Disable, "%s", T(TKEY("status_dx12_fallback"), "DX12 Bridge inactive (using DX11 SM 5.0 VALU)"));
+			ImGui::TextColored(palette.Disable, "%s", T(TKEY("status_dx12_fallback"), "DX12 Bridge inactive"));
 		}
 
 		ImGui::EndTable();
@@ -335,6 +343,7 @@ void NeuralRadianceCache::DrawDebugSection()
 		return;
 	}
 
+	debugSectionFrame_ = globals::state->frameCount;
 	auto* engine = nrc::OnlineNRC::GetSingleton();
 	const auto telemetry = engine->GetTelemetry();
 
@@ -342,7 +351,7 @@ void NeuralRadianceCache::DrawDebugSection()
 		"Inspect real-time online Relative-L2 training loss convergence, 4-level spatial hash utilization, predicted multi-bounce radiance, and per-pixel residual error."));
 
 	ImGui::Text(T(TKEY("debug_backend_dims"), "Active Tier: %s | Output: %ux%u | MLP: 16->32->32->3 (1,635 weights)"),
-		LocalizedTierLabel(telemetry.activeTier),
+		LocalizedTierLabel(IsActive() ? telemetry.activeTier : nrc::BackendTier::None),
 		telemetry.outputWidth,
 		telemetry.outputHeight);
 

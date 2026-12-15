@@ -55,8 +55,8 @@ void ApplyAdamScalar(inout float param, inout float m, inout float v, float grad
 	GroupMemoryBarrierWithGroupSync();
 
 	uint tid = dtid.x;
-	uint currStatBase = (FrameIndex & 1u) * 4u;
-	uint prevStatBase = ((FrameIndex + 1u) & 1u) * 4u;
+	uint currStatBase = (TrainingStep & 1u) * 4u;
+	uint prevStatBase = ((TrainingStep + 1u) & 1u) * 4u;
 
 	uint validSamples = TrainStatsInt[currStatBase + 1u];
 	float invSampleScale = (validSamples > 0u) ? (NRC_INV_GRAD_FIXED_SCALE / float(validSamples)) : 0.0;
@@ -126,8 +126,8 @@ void ApplyAdamScalar(inout float param, inout float m, inout float v, float grad
 		}
 	}
 
-	// Thread 0 publishes frame F loss + sample count and previous frame's race-free hash bucket counts,
-	// then resets the previous frame's double-buffered stat slot to 0 for frame F+1.
+	// Thread 0 publishes this step's loss + sample count and the previous step's race-free hash bucket counts,
+	// then resets the previous slot for the next training step.
 	if (tid == 0u) {
 		uint lossSumInt = TrainStatsInt[currStatBase + 0u];
 		float meanLoss = (validSamples > 0u) ? (float(lossSumInt) / (NRC_LOSS_FIXED_SCALE * float(validSamples))) : 0.0;
