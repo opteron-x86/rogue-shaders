@@ -2,6 +2,7 @@
 
 #include "Buffer.h"
 #include "Feature.h"
+#include "SnowCover.h"
 #include "Utils/AsyncShaderSet.h"
 
 struct SnowDeformation : Feature
@@ -258,8 +259,8 @@ private:
 	struct ActorSink
 	{
 		RE::ObjectRefHandle handle;
-		RE::NiPoint3 written;
-		RE::NiPoint3 offset;
+		RE::NiPoint3 written{};
+		RE::NiPoint3 offset{};
 		float sink = 0.0f;
 		float target = 0.0f;
 		float sinceMeasure = 0.0f;
@@ -454,6 +455,12 @@ private:
 	RE::FormID blanketWorldspace = 0;
 	int32_t blanketMinX = 0;
 	int32_t blanketMinY = 0;
+	static constexpr int32_t kBlockTexels = 8;
+	static constexpr int32_t kBlockCount = kBlanketTexels / kBlockTexels;
+	static constexpr float kBlockSize = kBlockTexels * kBlanketCell;
+	static_assert(kBlockCount < 32 && kBlanketTexels % kBlockTexels == 0);
+	std::array<uint32_t, kBlockCount> blanketRows{};
+	SnowCover::LandCoverage snapshotCover{};
 	RE::NiPoint3 blanketCentre;
 	float blanketHeight = 0.0f;
 	bool blanketActive = false;

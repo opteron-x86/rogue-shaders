@@ -231,17 +231,21 @@ namespace SnowCover
 		material.Roughness = lerp(material.Roughness, rmaos.x, mult);
 		material.Metallic = lerp(material.Metallic, rmaos.y, mult);
 		material.AO = lerp(material.AO, rmaos.z, mult * 0.5);  //always leave a part of the original ao to make it more interesting
-		if (material.GlintLogMicrofacetDensity > 1.1) {
-			material.GlintScreenSpaceScale = lerp(material.GlintScreenSpaceScale, SharedData::snowCoverSettings.Glint.x, mult);
-			material.GlintLogMicrofacetDensity = lerp(material.GlintLogMicrofacetDensity, SharedData::snowCoverSettings.Glint.y, mult);
-			material.GlintMicrofacetRoughness = lerp(material.GlintMicrofacetRoughness, SharedData::snowCoverSettings.Glint.z, mult);
-			material.GlintDensityRandomization = lerp(material.GlintDensityRandomization, SharedData::snowCoverSettings.Glint.w, mult);
-		} else {
-			material.GlintScreenSpaceScale = SharedData::snowCoverSettings.Glint.x;
-			material.GlintLogMicrofacetDensity = lerp(PBR::Constants::MaxGlintDensity, SharedData::snowCoverSettings.Glint.y, mult);
-			material.GlintMicrofacetRoughness = SharedData::snowCoverSettings.Glint.z;
-			material.GlintDensityRandomization = SharedData::snowCoverSettings.Glint.w;
+#			if defined(GLINT)
+		// Higher log density converges to the smooth BRDF. Fade only the snow
+		// contribution, leaving authored material glints intact at the cutoff.
+		float4 glint = SharedData::snowCoverSettings.Glint;
+		float weight = mult * (1.0 - smoothstep(1024.0, 2048.0, viewDist));
+		if (weight > 0.0 && glint.x > 0.0 && glint.y > 1.1 && glint.y < PBR::Constants::MaxGlintDensity && glint.z > 0.0) {
+			bool baseGlints = material.GlintLogMicrofacetDensity > 1.1;
+			float baseDensity = baseGlints ? material.GlintLogMicrofacetDensity : PBR::Constants::MaxGlintDensity;
+			float paramWeight = baseGlints ? weight : 1.0;
+			material.GlintScreenSpaceScale = lerp(material.GlintScreenSpaceScale, glint.x, paramWeight);
+			material.GlintLogMicrofacetDensity = lerp(baseDensity, glint.y, weight);
+			material.GlintMicrofacetRoughness = lerp(material.GlintMicrofacetRoughness, glint.z, paramWeight);
+			material.GlintDensityRandomization = lerp(material.GlintDensityRandomization, glint.w, paramWeight);
 		}
+#			endif
 		return mult;
 	}
 #		else

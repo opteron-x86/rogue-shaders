@@ -25,8 +25,14 @@ float EdgeFactor(float3 a, float3 b)
 		precise float range = max(1.0, distance * TessParams.z);
 		precise float edge = length(b - a);
 		precise float pixelsPerUnit = DetailParams.x / max(distance, 1.0);
-		precise float fineFactor = clamp(edge * min(TessParams.y, pixelsPerUnit * DetailParams.y), 1.0, TessParams.x);
-		precise float blanketFactor = blanket > 0.01 ? clamp(edge * BlanketParams.w / range, 1.0, TessParams.x) : 1.0;
+		precise float screenDensity = pixelsPerUnit * DetailParams.y;
+		precise float fineFactor = clamp(edge * min(TessParams.y, screenDensity), 1.0, TessParams.x);
+		// Combine the two minimum spacings in quadrature. A hard min of densities
+		// leaves the pixel slider inert when both limits fall as 1 / distance.
+		precise float worldDensity = BlanketParams.w / range;
+		precise float ratio = worldDensity / max(screenDensity, 1e-8);
+		precise float density = worldDensity * rsqrt(1.0 + ratio * ratio);
+		precise float blanketFactor = blanket > 0.01 ? clamp(edge * density, 1.0, TessParams.x) : 1.0;
 		factor = lerp(blanketFactor, fineFactor, saturate(activity * min(RangeParams.w, pixelsPerUnit * DetailParams.z)));
 	}
 	return factor;

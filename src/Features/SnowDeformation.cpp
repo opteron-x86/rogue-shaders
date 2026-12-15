@@ -2231,7 +2231,10 @@ void SnowDeformation::UpdateBlanket(const RE::NiPoint3& a_position, RE::FormID a
 		uint32_t landBudget = kBlanketLandBudget;
 		std::array<bool, kBlanketTexels> dirtyRows{};
 		bool capPending = false;
-		bool vanillaSnow = false;
+		blanketRows.fill(0);
+		constexpr float noLand = std::numeric_limits<float>::lowest();
+		std::array<float, kBlockCount * kBlockCount> blockTops;
+		blockTops.fill(noLand);
 		std::vector<BlanketRequest> requests;
 		{
 			std::scoped_lock lock(stampLock);
@@ -2258,10 +2261,10 @@ void SnowDeformation::UpdateBlanket(const RE::NiPoint3& a_position, RE::FormID a
 			}
 			blanketResults.clear();
 		}
-		float maxLand = -std::numeric_limits<float>::max();
 		blanketReady = 0;
 		for (int32_t sy = 0; sy < kBlanketTexels; ++sy) {
 			const int32_t wy = blanketMinY + ((sy - blanketMinY) & (kBlanketTexels - 1));
+			const int32_t blockY = (wy - blanketMinY) / kBlockTexels;
 			for (int32_t sx = 0; sx < kBlanketTexels; ++sx) {
 				const int32_t wx = blanketMinX + ((sx - blanketMinX) & (kBlanketTexels - 1));
 				const size_t index = static_cast<size_t>(sy) * kBlanketTexels + sx;
@@ -2284,8 +2287,12 @@ void SnowDeformation::UpdateBlanket(const RE::NiPoint3& a_position, RE::FormID a
 				}
 				capPending = capPending || blanketCapFrame[index] == 0;
 				++blanketReady;
-				vanillaSnow = vanillaSnow || land[1] > 0.5f;
-				maxLand = std::max(maxLand, land[0]);
+				// Index in world order, independent of the toroidal texture's wrap seam.
+				const int32_t blockX = (wx - blanketMinX) / kBlockTexels;
+				auto& top = blockTops[blockY * kBlockCount + blockX];
+				top = std::max(top, land[0]);
+				if (land[1] > 0.0f)
+					blanketRows[blockY] |= 1u << blockX;
 			}
 		}
 
@@ -2327,16 +2334,28 @@ void SnowDeformation::UpdateBlanket(const RE::NiPoint3& a_position, RE::FormID a
 			blanketRequests.swap(requests);
 		}
 
-		bool snowCoverPossible = false;
+		// The compute shader writes zero for missing land and takes the maximum
+		// of native snow and SnowCoverAt for every ready texel. Bound each source
+		// separately so a peak cannot enable unrelated valley draws.
+		const auto& cover = globals::features::snowCover;
 		if (blanketReady > 0 && IsSnowCoverActive()) {
-			Stamp probe{};
-			probe.x = a_position.x;
-			probe.y = a_position.y;
-			probe.landZ = maxLand;
-			probe.normalZ = 1.0f;
-			snowCoverPossible = SnowCoverUpperBound(probe, kBlanketCell * static_cast<float>(kBlanketTexels / 2)) > 0.0f;
+			if (cover.perFrame.TimeSnowing > 0.0f || (snapshotValid && snapshotCover.timeSnowing > 0.0f)) {
+				blanketRows.fill((1u << kBlockCount) - 1u);
+			} else if (snapshotValid) {
+				for (int32_t y = 0; y < kBlockCount; ++y) {
+					const float centreY = static_cast<float>(blanketMinY + y * kBlockTexels) * kBlanketCell + 0.5f * kBlockSize;
+					for (int32_t x = 0; x < kBlockCount; ++x) {
+						const float top = blockTops[y * kBlockCount + x];
+						if (top == noLand || (blanketRows[y] & (1u << x)))
+							continue;
+						const float centreX = static_cast<float>(blanketMinX + x * kBlockTexels) * kBlanketCell + 0.5f * kBlockSize;
+						if (!cover.IsSnowFree(snapshotCover, centreX, centreY, 0.5f * kBlockSize, top))
+							blanketRows[y] |= 1u << x;
+					}
+				}
+			}
 		}
-		blanketActive = blanketReady > 0 && (vanillaSnow || snowCoverPossible);
+		blanketActive = std::any_of(blanketRows.begin(), blanketRows.end(), [](uint32_t a_row) { return a_row != 0; });
 	}
 
 	if (blanketActive != wasActive || (blanketActive && blanketHeight != lastHeight))
@@ -2364,8 +2383,26 @@ bool SnowDeformation::InBlanketRange(const RE::NiBound& a_bound) const
 {
 	if (!blanketActive)
 		return false;
-	const float reach = kBlanketFadeEnd + kBlanketCell + std::max(a_bound.radius, 0.0f);
-	return std::abs(a_bound.center.x - blanketCentre.x) < reach && std::abs(a_bound.center.y - blanketCentre.y) < reach;
+	if (!(a_bound.radius > 0.0f) || !std::isfinite(a_bound.radius) || !std::isfinite(a_bound.center.x) || !std::isfinite(a_bound.center.y))
+		return true;
+
+	// BlanketAt filters the four enclosing texels. Pad by a full texel plus
+	// reconstruction tolerance so both quads sharing a displaced edge route.
+	const double radius = a_bound.radius + kBlanketCell + 1.0;
+	const double x = a_bound.center.x - static_cast<double>(blanketMinX) * kBlanketCell;
+	const double y = a_bound.center.y - static_cast<double>(blanketMinY) * kBlanketCell;
+	constexpr double span = kBlockCount * kBlockSize;
+	if (x + radius < 0.0 || y + radius < 0.0 || x - radius >= span || y - radius >= span)
+		return false;
+	const int32_t x0 = FloorDiv(std::max(0.0, x - radius), kBlockSize);
+	const int32_t y0 = FloorDiv(std::max(0.0, y - radius), kBlockSize);
+	const int32_t x1 = std::min(kBlockCount - 1, FloorDiv(std::min(span, x + radius), kBlockSize));
+	const int32_t y1 = std::min(kBlockCount - 1, FloorDiv(std::min(span, y + radius), kBlockSize));
+	const uint32_t mask = (1u << (x1 + 1)) - (1u << x0);
+	for (int32_t row = y0; row <= y1; ++row)
+		if (blanketRows[row] & mask)
+			return true;
+	return false;
 }
 
 void SnowDeformation::DispatchProbes(uint32_t a_stampCount)
@@ -2745,6 +2782,8 @@ void SnowDeformation::BeginLandscapeDraw(RE::BSRenderPass* a_pass, DrawKind a_ki
 			debug.shadowDraws++;
 			break;
 		}
+	case DrawKind::Decal:
+		return;  // Decals use their own layout in BeginDecalDraw.
 	}
 
 	activeKind = a_kind;
@@ -2886,8 +2925,12 @@ void SnowDeformation::ApplyDrawState()
 		EndLandscapeDraw();
 		return;
 	}
-	if (activeKind == DrawKind::Depth)
+	if (activeKind == DrawKind::Depth) {
 		prepassRouted.insert(activeGeometry);
+		auto& blending = globals::features::terrainBlending;
+		if (blending.loaded && blending.renderTerrainDepth)
+			blending.RequestDepthReuse();
+	}
 
 	ID3D11Buffer* constants = drawConstants->CB();
 	ID3D11ShaderResourceView* blanket = blanketTexture ? blanketTexture->srv.get() : nullptr;
@@ -2980,6 +3023,7 @@ void SnowDeformation::Prepass()
 	snapshotValid = snapshot(state->sharedDataCB->CB(), sharedSnapshot, "SnowDeformation::SharedDataSnapshot") &&
 	                snapshot(state->featureDataCB->CB(), featureSnapshot, "SnowDeformation::FeatureDataSnapshot");
 	snapshotEye = Util::GetEyePosition();
+	snapshotCover = globals::features::snowCover.GetLandCoverage();
 }
 
 void SnowDeformation::GameLoaded()
@@ -3465,7 +3509,7 @@ void SnowDeformation::DrawSettings()
 		ImGui::TextWrapped("%s", T(TKEY("lifetime_tooltip"), "Seconds until a print has filled back in to a tenth of its depth. Prints fill faster while it is snowing."));
 	ImGui::SliderFloat(T(TKEY("triangle_size"), "Triangle Size"), &settings.TrianglePixels, 2.0f, 32.0f, "%.0f px", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::TextWrapped("%s", T(TKEY("triangle_size_tooltip"), "On-screen size of the triangles generated over prints, in pixels. Lower is sharper and costs more."));
+		ImGui::TextWrapped("%s", T(TKEY("triangle_size_tooltip"), "Target triangle size in pixels for the snow blanket and prints. Smaller triangles show more detail and cost more to draw."));
 }
 
 void SnowDeformation::DrawDebugSection()

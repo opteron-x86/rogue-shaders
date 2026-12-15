@@ -1,6 +1,7 @@
 #include "TerrainBlending.h"
 
 #include "Deferred.h"
+#include "Features/PostProcessing/RasterPass.h"
 #include "Features/ReverseZ.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
@@ -162,12 +163,71 @@ void TerrainBlending::TerrainShaderHacks()
 			auto& currentVertexShader = shadowState->GetRuntimeData().currentVertexShader;
 			context->VSSetShader((ID3D11VertexShader*)currentVertexShader->shader, NULL, NULL);
 		}
-		renderAltTerrain = !renderAltTerrain;
 	}
+}
+
+void TerrainBlending::RequestDepthReuse()
+{
+	if (!renderTerrainDepth || renderAltTerrain || reuseDepth)
+		return;
+	if (!resolveRequested) {
+		constexpr auto path = L"Data\\Shaders\\SnowDeformation\\SnowTerrainOffset.hlsl";
+		resolveShaders.Add(resolveVS, path);
+		resolveShaders.Add(resolvePS, path);
+		resolveRequested = true;
+	}
+	// Pending or failed shaders leave the two geometry draws intact.
+	if (!resolveVS || !resolvePS)
+		return;
+
+	const auto& proj = globals::game::frameBufferCached.GetCameraProj();
+	if (proj.m[3][3] != 0.0f || std::abs(proj.m[3][2]) != 1.0f || proj.m[2][0] != 0.0f || proj.m[2][1] != 0.0f ||
+		proj.m[3][0] != 0.0f || proj.m[3][1] != 0.0f)
+		return;
+	const float asymptote = proj.m[2][2] / proj.m[3][2];
+	const float bias = proj.m[2][3];
+	const bool reverse = globals::features::reverseZ.IsActive();
+	if (!(reverse ? asymptote <= 0.0f && bias > 0.0f : asymptote >= 1.0f && bias < 0.0f))
+		return;
+	UINT count = 1;
+	globals::d3d::context->RSGetViewports(&count, &resolveViewport);
+	if (count != 1 || resolveViewport.MinDepth != 0.0f || resolveViewport.MaxDepth != 1.0f)
+		return;
+
+	// Perspective depth d = A + B/w. Utility's OFFSET_DEPTH adds +/-10 to
+	// clip Z, so d' = d + (A - d) * 10/abs(B) in either depth convention.
+	// This is monotone for abs(B) >= 10. For smaller near planes every
+	// offset lies beyond far and saturates to clear depth.
+	if (!resolveConstants)
+		resolveConstants = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<float4>(), "TerrainBlending::OffsetProjection");
+	resolveConstants->Update(float4{ asymptote, 10.0f / std::abs(bias), 0.0f, 0.0f });
+	reuseDepth = true;
+}
+
+void TerrainBlending::ResolveOffsetDepth()
+{
+	// The nearest displaced terrain sample supplies both depths, including
+	// drifts and trenches of any height. kMAIN keeps the nearer of objects
+	// and offset terrain. DepthBlend takes the nearer of that and unoffset
+	// terrain, then t55 receives the kMAIN copy for the lighting blend.
+	auto context = globals::d3d::context;
+	auto dsv = globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN].views[0];
+	PostProcessingRaster::RasterPass pass(context, 1, 0);
+	pass.SetShaders(resolveVS.get(), resolvePS.get());
+	context->OMSetRenderTargets(0, nullptr, dsv);
+	context->OMSetDepthStencilState(terrainDepthStencilState, 0);
+	context->RSSetViewports(1, &resolveViewport);
+	auto constants = resolveConstants->CB();
+	context->PSSetConstantBuffers(0, 1, &constants);
+	context->PSSetShaderResources(0, 1, &terrainDepth.depthSRV);
+	pass.Draw();
 }
 
 void TerrainBlending::ResetDepth()
 {
+	resolveShaders.Publish();
+	reuseDepth = false;
+	renderAltTerrain = false;
 	TracyD3D11Zone(globals::state->tracyCtx, "Terrain Blending - Reset Depth");
 	auto context = globals::d3d::context;
 
@@ -204,6 +264,11 @@ void TerrainBlending::BlendPrepassDepths()
 
 	auto context = globals::d3d::context;
 	context->OMSetRenderTargets(0, nullptr, nullptr);
+	if (reuseDepth) {
+		globals::profiler->BeginPass("TerrainBlending::ResolveOffsetDepth");
+		ResolveOffsetDepth();
+		globals::profiler->EndPass();
+	}
 
 	auto dispatchCount = Util::GetScreenDispatchCount();
 
@@ -248,6 +313,11 @@ void TerrainBlending::BlendPrepassDepths()
 
 void TerrainBlending::ClearShaderCache()
 {
+	resolveShaders.Cancel();
+	resolveVS = nullptr;
+	resolvePS = nullptr;
+	resolveRequested = false;
+	reuseDepth = false;
 	if (terrainVertexShader) {
 		terrainVertexShader->Release();
 		terrainVertexShader = nullptr;
@@ -332,8 +402,14 @@ void TerrainBlending::Hooks::BSBatchRenderer__RenderPassImmediately::thunk(RE::B
 
 			if (inTerrain) {
 				globals::profiler->BeginPass("TerrainBlending::TerrainDepth");
-				func(a_pass, a_technique, a_alphaTest, a_renderFlags);  // Run terrain twice
+				func(a_pass, a_technique, a_alphaTest, a_renderFlags);
 				globals::profiler->EndPass();
+				if (!singleton.reuseDepth) {
+					singleton.renderAltTerrain = true;
+					func(a_pass, a_technique, a_alphaTest, a_renderFlags);
+					singleton.renderAltTerrain = false;
+				}
+				return;
 			}
 		} else if (globals::state->inWorld) {
 			if (auto shaderProperty = a_pass->shaderProperty) {

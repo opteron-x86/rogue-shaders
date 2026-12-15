@@ -218,6 +218,20 @@ public:
 	std::shared_ptr<const SnowMapData> snowMap;
 
 	bool GetSnowMapMax(float a_u0, float a_v0, float a_u1, float a_v1, float& a_value) const;
+	struct LandCoverage
+	{
+		float2 mapScale;
+		float2 mapOffset;
+		float mapZscale;
+		float heightOffset;
+		float seasonalAltitude;
+		float timeSnowing;
+		float blendSmoothness;
+	};
+	/** @brief Captures the altitude and weather inputs uploaded to the feature buffer. */
+	LandCoverage GetLandCoverage() const;
+	/** @brief Proves SnowCoverAt is zero over a land square, before slope, water, shelter and melt. */
+	bool IsSnowFree(const LandCoverage& a_cover, float a_x, float a_y, float a_halfSize, float a_top) const;
 	bool IsSnowFree(RE::BSRenderPass* a_pass, uint32_t a_descriptor, uint32_t a_vanillaDescriptor) const;
 
 	PerFrame GetCommonBufferData();
