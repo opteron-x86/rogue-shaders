@@ -1,10 +1,12 @@
 #include "GpuTree3DManager.h"
 #include "BoxFrustum.h"
 #include "ShaderPrograms.h"
+#include "State.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <d3d11_1.h>
 
 #include "streamlod/OctahedralMath.h"
 #include "streamlod/PathUtf8.h"

@@ -1,6 +1,11 @@
 #include "GpuDistantGrassManager.h"
 #include "BoxFrustum.h"
+#include "Features/GrassLighting.h"
+#include "Features/Skylighting.h"
+#include "Features/SnowCover.h"
+#include "Globals.h"
 #include "ShaderPrograms.h"
+#include "State.h"
 
 #include <DirectXTex.h>
 
@@ -2445,21 +2450,17 @@ bool GpuDistantGrassManager::GenerateAndRender(
 		ID3D11ShaderResourceView* saved[5]{};
 		constexpr UINT slots[]{ 38u, 44u, 50u, 51u, 52u };
 		ID3D11ShaderResourceView* views[5]{};
-#if STREAMLOD_HOST_HAS_SNOW_COVER
 		const auto& snow = globals::features::snowCover;
 		if (snow.loaded) {
 			views[0] = snow.views[0].get();
 			views[1] = snow.views[6].get();
 		}
-#endif
-#if STREAMLOD_HOST_HAS_SKYLIGHTING
 		const auto& sky = globals::features::skylighting;
 		if (sky.loaded && sky.texProbeArray && sky.texProbeCoverage && sky.texZenithOcclusion) {
 			views[2] = sky.texProbeArray->srv.get();
 			views[3] = sky.texProbeCoverage->srv.get();
 			views[4] = sky.texZenithOcclusion->srv.get();
 		}
-#endif
 		for (std::size_t i = 0; i < std::size(slots); ++i) {
 			ctx->PSGetShaderResources(slots[i], 1, &saved[i]);
 			ctx->PSSetShaderResources(slots[i], 1, &views[i]);

@@ -2,6 +2,7 @@
 #include "BoxFrustum.h"
 #include "SeasonalModels.h"
 #include "ShaderPrograms.h"
+#include "State.h"
 
 #include <DirectXTex.h>
 

@@ -1,6 +1,7 @@
 #include "GpuTerrainManager.h"
 #include "BoxFrustum.h"
 #include "ShaderPrograms.h"
+#include "State.h"
 
 #include <algorithm>
 #include <bit>

@@ -12,9 +12,12 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <d3d11_1.h>
 #include <functional>
 #include <numbers>
 
+#include "State.h"
+#include "streamlod/BosSwapCatalog.h"
 #include "streamlod/OctahedralMath.h"
 #include "streamlod/PathUtf8.h"
 

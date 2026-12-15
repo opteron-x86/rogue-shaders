@@ -1,5 +1,6 @@
 #include "GpuDistantLightManager.h"
 #include "ShaderPrograms.h"
+#include "State.h"
 
 #include <algorithm>
 #include <bit>
