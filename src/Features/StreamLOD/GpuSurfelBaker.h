@@ -18,6 +18,7 @@
 
 #include "HostBridge.h"
 #include "StreamLodJobPool.h"
+#include "TreeVariant.h"
 #include "streamlod/BsaArchive.h"
 #include "streamlod/DiskCache.h"
 #include "streamlod/NifLoader.h"
@@ -174,13 +175,15 @@ namespace streamlod::adapter
 		/**
 	 * @brief Starts async DDC lookup / analytical CPU surfel distillation for active worldspace trees.
 	 *
-	 * Deduplicates unique tree NIF paths so multiple TREE FormIDs sharing one NIF share one surfel slice.
+	 * Shares a surfel slice only when both the NIF path and MODS textures match.
 	 */
 		bool BeginWorldspaceModels(
 			ID3D11Device* device,
 			std::shared_ptr<const VirtualFileSystem> vfs,
 			std::shared_ptr<const TruePbrCatalog> pbrCatalog,
 			const std::vector<IndexedBaseModel>& allModels,
+			const std::vector<StaticModelExtra>& staticExtras,
+			TreeTextureSets textureSets,
 			const std::vector<std::uint32_t>& activeModelIndices,
 			const SurfelBakeConfig& config);
 
@@ -258,6 +261,7 @@ namespace streamlod::adapter
 			std::uint64_t generation = 0u;
 			std::uint32_t slotIndex = 0u;
 			std::string modelPath;
+			TreeTextureOverrides overrides;
 			std::vector<std::uint32_t> targetModelIndices;
 		};
 

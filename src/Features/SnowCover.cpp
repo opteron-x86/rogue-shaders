@@ -1,26 +1,29 @@
 #include "SnowCover.h"
 
 #include "FrameTrace.h"
+#include "Globals.h"
 #include "I18n/I18n.h"
 #include "ShaderCache.h"
+#include "StreamLOD.h"
 #include "TruePBR/BSLightingShaderMaterialPBR.h"
 #include "Util.h"
 #include "Utils/ContentHash.h"
 #include "Utils/DebugSection.h"
 #include "Utils/FileSystem.h"
+#include "Utils/SeasonsOfSkyrim.h"
 #include "Utils/UI.h"
 #include <DDSTextureLoader.h>
 #include <DirectXTex.h>
-#include <atomic>
-#include <bit>
-#include <span>
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string.h>
 
 #define I18N_KEY_PREFIX "feature.snow_cover."
@@ -37,8 +40,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 
 void copyString(const std::string& input, char* dst, size_t dst_size)
 {
-	strncpy(dst, input.c_str(), dst_size - 1);
-	dst[dst_size - 1] = '\0';
+	if (dst_size != 0)
+		dst[input.copy(dst, dst_size - 1)] = '\0';
 }
 
 struct SnowCover::SnowMapData
@@ -577,6 +580,48 @@ void SnowCover::DrawDebugSection()
 		ImGui::TextUnformatted(debug_text);
 }
 
+float SnowCover::GetSeasonalAltitude()
+{
+	auto forcedSeason = globals::features::streamLOD.GetForcedPo3SeasonForSnowCover();
+	if (forcedSeason == 0u)
+		forcedSeason = Util::SeasonsOfSkyrim::QuerySeasonsOfSkyrimLive().seasonOverride;
+
+	const float maxMonth = static_cast<float>(std::max(MaxSummerMonth, MaxWinterMonth));
+	const float minMonth = static_cast<float>(std::min(MaxSummerMonth, MaxWinterMonth));
+	// Coincident peaks have no calendar slope, but an explicit winter or summer still selects its height.
+	if (maxMonth == minMonth) {
+		if (forcedSeason == 1u)
+			return -WinterHeightOffset;
+		if (forcedSeason == 3u)
+			return -SummerHeightOffset;
+		return -0.5f * (SummerHeightOffset + WinterHeightOffset);
+	}
+
+	float summerToWinter;
+	float month = (maxMonth + minMonth) / 2.0f;
+	if (const auto forcedMonth = Util::SeasonsOfSkyrim::ResolveForcedSeasonMonth(MaxSummerMonth, MaxWinterMonth, forcedSeason)) {
+		month = *forcedMonth;
+	} else if (auto calendar = RE::Calendar::GetSingleton()) {
+		auto time = calendar->GetTime();
+		month = static_cast<float>(time.tm_mon + (time.tm_mday + (time.tm_hour + (time.tm_min + time.tm_sec / 60.0) / 60.0) / 24.0) / 32.0);
+	}
+	if (month > maxMonth) {
+		summerToWinter = (month - maxMonth) / (minMonth + 12.0f - maxMonth);
+		if (MaxWinterMonth > MaxSummerMonth)
+			summerToWinter = 1.0f - summerToWinter;
+	} else if (month < minMonth) {
+		summerToWinter = (12.0f - maxMonth + month) / (minMonth + 12.0f - maxMonth);
+		if (MaxSummerMonth > MaxWinterMonth)
+			summerToWinter = 1.0f - summerToWinter;
+	} else {
+		summerToWinter = (month - minMonth) / (maxMonth - minMonth);
+		if (MaxSummerMonth > MaxWinterMonth)
+			summerToWinter = 1.0f - summerToWinter;
+	}
+
+	return -std::lerp(SummerHeightOffset, WinterHeightOffset, summerToWinter);
+}
+
 SnowCover::PerFrame SnowCover::GetCommonBufferData()
 {
 	Reload();
@@ -971,6 +1016,11 @@ void SnowCover::Prepass()
 	}
 }
 
+void SnowCover::ReflectionsPrepass()
+{
+	Prepass();
+}
+
 void SnowCover::LoadSettings(json& o_json)
 {
 	settings = o_json;
@@ -1363,13 +1413,15 @@ void SnowCover::BSLightingShader_Setup(RE::BSRenderPass* a_pass)
 	const auto* bsxFlags = a_pass->geometry->GetExtraData<RE::BSXFlags>(bsxKey);
 	const bool hasAnimation = bsxFlags && (bsxFlags->value & 2) != 0;
 	auto* baseObject = userData ? userData->GetObjectReference() : nullptr;
+	// Wind animation on TREE forms does not make them movable. Explicit blacklists still apply.
+	const bool isTree = baseObject && baseObject->GetFormType() == RE::FormType::Tree;
 	int canBeMoved = -1;
 	const auto movable = [&]() {
 		if (canBeMoved < 0)
 			canBeMoved = userData->CanBeMoved() ? 1 : 0;
 		return canBeMoved == 1;
 	};
-	if ((hasAnimation || (userData && ((baseObject && baseObject->IsBoundAnimObject()) || movable()))) && !(name && whitelist.contains(nameHash))) {
+	if (!isTree && (hasAnimation || (userData && ((baseObject && baseObject->IsBoundAnimObject()) || movable()))) && !(name && whitelist.contains(nameHash))) {
 		if (settings.AffectHavok && userData && userData->formType != RE::FormType::ActorCharacter && movable())
 			state->permutationData.ExtraShaderDescriptor &= ~(uint)State::ExtraShaderDescriptors::NoSnow;
 		else

@@ -454,14 +454,13 @@ PS_OUTPUT main(VS_OUTPUT input, bool isFrontFace : SV_IsFrontFace)
 		baseAlbedo = pow(max(abs(baseAlbedo), float3(1e-5f, 1e-5f, 1e-5f)), max(treeBrightnessGamma.y, 0.01f)) * treeBrightnessGamma.x;
 	}
 
-	// Native SnowCover canopy accumulation matching Tree3D & TreeImpostor.
+	// Apply snow before direct and ambient lighting so both see the snow-covered normal.
 	if (!debugCellMode) {
-		const float viewDist = length(input.WorldPosition.xyz);
 		StreamLODHost::ApplyDistantTreeSnowCover(
 			input.WorldPosition.xyz,
-			normalWS,
-			viewDist,
+			length(input.WorldPosition.xyz),
 			baseAlbedo,
+			normalWS,
 			roughness,
 			eyeIndex);
 	}

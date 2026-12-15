@@ -15,6 +15,7 @@
 
 #include "HostBridge.h"
 #include "StreamLodJobPool.h"
+#include "TreeVariant.h"
 #include "streamlod/BsaArchive.h"
 #include "streamlod/DiskCache.h"
 #include "streamlod/ImpostorCacheFormat.h"
@@ -85,12 +86,14 @@ public:
 	void PauseForCacheClear();
 
 	// Begins streaming/baking impostors for all unique tree NIFs referenced by the active worldspace.
-	// Deduplicates slices by canonical NIF path so multiple TREE FormIDs sharing one NIF share one slice.
+	// Shares a slice only when both the NIF path and MODS textures match.
 	bool BeginWorldspaceModels(
 		ID3D11Device* device,
 		std::shared_ptr<const VirtualFileSystem> vfs,
 		std::shared_ptr<const TruePbrCatalog> pbrCatalog,
 		const std::vector<IndexedBaseModel>& allModels,
+		const std::vector<StaticModelExtra>& staticExtras,
+		TreeTextureSets textureSets,
 		const std::vector<std::uint32_t>& activeModelIndices,
 		const ImpostorBakeConfig& config);
 
@@ -133,6 +136,7 @@ private:
 	{
 		std::uint32_t sliceIndex = 0u;
 		std::string modelPath;
+		TreeTextureOverrides overrides;
 		std::vector<std::uint32_t> targetModelIndices;
 	};
 

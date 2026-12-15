@@ -49,17 +49,17 @@ namespace ExponentialHeightFog
 	float GetSceneDepthForFog(float3 positionWS, out float2 volumeUV, out float projectedDepth)
 	{
 		float4 clipPosition = mul(FrameBuffer::CameraViewProj, float4(positionWS, 1.0f));
+		// Keep a single exit so FXC tracks both outputs through the forward fog pass.
 		[branch] if (clipPosition.w <= 0.0f)
 		{
 			volumeUV = 0.0f.xx;
 			projectedDepth = 0.0f;
-			return 0.0f;
 		}
-
-		projectedDepth = GetSceneDepthFromClip(clipPosition);
-		volumeUV = clipPosition.xy / clipPosition.w * float2(0.5f, -0.5f) + 0.5f;
-
-		volumeUV = saturate(volumeUV);
+		else
+		{
+			projectedDepth = GetSceneDepthFromClip(clipPosition);
+			volumeUV = saturate(clipPosition.xy / clipPosition.w * float2(0.5f, -0.5f) + 0.5f);
+		}
 		return projectedDepth;
 	}
 

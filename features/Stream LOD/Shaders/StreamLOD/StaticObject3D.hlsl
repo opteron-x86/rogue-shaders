@@ -738,10 +738,11 @@ struct PS_OUTPUT
 		// Directional snow mask for snowy Skyrim mountains, cliffs, rocks, and northern architecture.
 		// Strictly requires genuinely upward-facing normals (matching MATO falloffBias ~ 0.6-0.7) so
 		// vertical walls (normalWS.z <= 0.35) NEVER receive white snow even when STAT DNAM maxAngle is 80-120 deg!
+		const bool isFoliage = ((matFlags & kMatFlagFoliage) != 0u) || alphaTest;
 		float snowMask = 0.0f;
 		const bool hasDirSnow = ((matFlags & kMatFlagDirectionalSnow) != 0u) ||
 		                        ((input.InstanceFlags & kStaticInstFlagDirectionalSnow) != 0u);
-		if (hasDirSnow && SnowTintAndStr.w > 0.001f) {
+		if (!isFoliage && hasDirSnow && SnowTintAndStr.w > 0.001f) {
 			const float snowCosThreshold = clamp(matSnowCosThreshold, 0.58f, 0.95f);
 			const float upward = saturate(normalWS.z);
 			const float slopeFactor = upward * saturate(input.VertexColor.a);
@@ -758,20 +759,31 @@ struct PS_OUTPUT
 #		endif
 		float3 workingAlbedo = objWorkingAlbedo;
 
-		const bool isFoliage = ((matFlags & kMatFlagFoliage) != 0u) || alphaTest;
 		const bool debugCellMode = (FogFarColorAndDebug.w > 0.5f);
 		const float3 absWorldPos = input.WorldPosition.xyz + StreamLODCameraPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz;
 
 		// M6 host parity: upgraded BDS / Simplicity of Snow projected snow + live SnowCover accumulation.
 		if (!debugCellMode) {
-			if (isFoliage && !hasDirSnow) {
-				StreamLODHost::ApplyDistantTreeSnowCover(
+			if (isFoliage) {
+				const bool handled = StreamLODHost::ApplyDistantTreeSnowCover(
 					input.WorldPosition.xyz,
-					normalWS,
 					viewDist,
 					workingAlbedo,
+					normalWS,
 					roughness,
 					StreamLODGetEyeIndex(RenderFlags));
+				if (hasDirSnow && !handled) {
+					const float3 snowNormal = StreamLODSafeNormalize(normalWS + float3(0.0f, 0.0f, 0.5f), float3(0.0f, 0.0f, 1.0f));
+					const float canopySnow = smoothstep(0.30f, 0.82f, snowNormal.z) * SnowTintAndStr.w * 0.85f;
+#		if defined(TRUE_PBR)
+					const float3 snowTint = StreamLODHost::PbrAlbedoToWorking(SnowTintAndStr.rgb);
+#		else
+					const float3 snowTint = StreamLODHost::AlbedoToWorking(SnowTintAndStr.rgb);
+#		endif
+					workingAlbedo = lerp(workingAlbedo, snowTint, canopySnow);
+					roughness = lerp(roughness, 0.72f, canopySnow);
+					normalWS = StreamLODSafeNormalize(lerp(normalWS, snowNormal, canopySnow * 0.65f), normalWS);
+				}
 			} else {
 				const float appliedSnow = StreamLODHost::ApplyDistantStaticSnowCover(
 					input.WorldPosition.xyz,

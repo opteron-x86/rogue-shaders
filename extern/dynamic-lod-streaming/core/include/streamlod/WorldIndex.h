@@ -180,11 +180,11 @@ class WorldIndex
 {
 public:
     static constexpr std::uint32_t kMagic = 0x58494C53u; // 'SLIX'
-    static constexpr std::uint32_t kFormatVersion = 5u;
+    static constexpr std::uint32_t kFormatVersion = 6u; // Rebuild older indices that omitted TREE MODS.
 
     ContentHash loadOrderFingerprint{};
     std::vector<IndexedBaseModel> models;
-    // Parallel to `models` (indexed by modelIndex; empty entries for non-static models).
+    // Parallel to `models` (indexed by modelIndex, including TREE alternate textures).
     std::vector<StaticModelExtra> staticExtras;
     std::unordered_map<FormId, IndexedTextureSet> textureSets;
     std::unordered_map<FormId, IndexedLandTexture> landTextures;

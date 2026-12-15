@@ -1,4 +1,6 @@
 // C++20 reference checks for the snow draw and shader math.
+#include "../src/Utils/SeasonsOfSkyrim.h"
+
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -8,6 +10,57 @@
 
 namespace
 {
+	// Reference for the three calendar branches in SnowCover::GetSeasonalAltitude.
+	float SummerToWinter(float summer, float winter, float month, std::uint32_t forced)
+	{
+		const auto lo = std::min(summer, winter);
+		const auto hi = std::max(summer, winter);
+		if (lo == hi) {
+			if (forced == 1u)
+				return 1.0f;
+			return forced == 3u ? 0.0f : 0.5f;
+		}
+		if (month > hi) {
+			const float t = (month - hi) / (lo + 12.0f - hi);
+			return winter > summer ? 1.0f - t : t;
+		}
+		if (month < lo) {
+			const float t = (12.0f - hi + month) / (lo + 12.0f - hi);
+			return summer > winter ? 1.0f - t : t;
+		}
+		const float t = (month - lo) / (hi - lo);
+		return summer > winter ? 1.0f - t : t;
+	}
+
+	void CheckForcedMonths()
+	{
+		using namespace Util::SeasonsOfSkyrim;
+#ifndef _WIN32
+		const auto live = QuerySeasonsOfSkyrimLive();
+		assert(!live.pluginLoaded && !live.currentSeason && !live.seasonOverride);
+#endif
+		assert(ResolveForcedSeasonMonth(6, 0, 2) == 3.0f);
+		assert(ResolveForcedSeasonMonth(5, 11, 4) == 2.0f);
+		assert(ResolveForcedSeasonMonth(0, 11, 2) == 11.5f);
+		assert(!ResolveForcedSeasonMonth(12, 0, 3));
+		assert(!ResolveForcedSeasonMonth(6, 12, 1));
+		constexpr std::array expected{ 1.0f, 0.5f, 0.0f, 0.5f };
+		for (std::uint32_t summer = 0; summer < 12; ++summer) {
+			for (std::uint32_t winter = 0; winter < 12; ++winter) {
+				assert(!ResolveForcedSeasonMonth(summer, winter, 0));
+				assert(!ResolveForcedSeasonMonth(summer, winter, 5));
+				assert(ResolveForcedSeasonMonth(summer, winter, 1) == static_cast<float>(winter));
+				assert(ResolveForcedSeasonMonth(summer, winter, 3) == static_cast<float>(summer));
+				for (std::uint32_t season = 1; season <= 4; ++season) {
+					const auto month = ResolveForcedSeasonMonth(summer, winter, season);
+					assert(month && *month >= 0.0f && *month < 12.0f);
+					const auto t = SummerToWinter(static_cast<float>(summer), static_cast<float>(winter), *month, season);
+					assert(t == expected[season - 1]);
+				}
+			}
+		}
+	}
+
 	struct Point
 	{
 		float x, y, z;
@@ -142,6 +195,7 @@ namespace
 
 int main()
 {
+	CheckForcedMonths();
 	CheckEdges();
 	CheckCoverage();
 	CheckDepth();

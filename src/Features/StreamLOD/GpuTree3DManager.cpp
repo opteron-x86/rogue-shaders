@@ -753,6 +753,8 @@ namespace streamlod::adapter
 		std::shared_ptr<const VirtualFileSystem> vfs,
 		std::shared_ptr<const TruePbrCatalog> pbrCatalog,
 		const std::vector<IndexedBaseModel>& allModels,
+		const std::vector<StaticModelExtra>& staticExtras,
+		TreeTextureSets textureSets,
 		const std::vector<std::uint32_t>& activeModelIndices,
 		const std::unordered_map<std::uint32_t, std::uint32_t>& modelPlacementCounts,
 		const Tree3DConfig& config,
@@ -780,9 +782,9 @@ namespace streamlod::adapter
 
 		const std::uint64_t newGen = generation_.fetch_add(1u, std::memory_order_acq_rel) + 1u;
 
-		// Deduplicate by canonical NIF path while keeping descending placement-count order so the
+		// Deduplicate by NIF and MODS textures while keeping descending placement-count order so the
 		// top N tree species cover the vast majority of the worldspace's near-ring forests.
-		std::unordered_map<std::string, std::size_t> pathToJobIdx;
+		std::unordered_map<std::string, std::size_t> variantToJob;
 		std::vector<PrepareJob> jobs;
 		std::vector<std::uint32_t> jobPlacementTotals;
 
@@ -796,16 +798,18 @@ namespace streamlod::adapter
 			const auto cntIt = modelPlacementCounts.find(mIdx);
 			const std::uint32_t cnt = cntIt != modelPlacementCounts.end() ? cntIt->second : 1u;
 
-			auto [it, inserted] = pathToJobIdx.emplace(m.modelPath, jobs.size());
+			const auto* extra = mIdx < staticExtras.size() ? &staticExtras[mIdx] : nullptr;
+			auto [it, inserted] = variantToJob.emplace(BuildTreeVariantKey(m.modelPath, extra), jobs.size());
 			if (inserted) {
 				if (jobs.size() >= config_.maxModels) {
-					pathToJobIdx.erase(it);
+					variantToJob.erase(it);
 					continue;
 				}
 				PrepareJob pj{};
 				pj.generation = newGen;
 				pj.bucketIndex = static_cast<std::uint32_t>(jobs.size());
 				pj.modelPath = m.modelPath;
+				pj.overrides.Capture(extra, textureSets, it->first);
 				pj.targetModelIndices.push_back(mIdx);
 				jobs.push_back(std::move(pj));
 				jobPlacementTotals.push_back(cnt);
@@ -928,6 +932,7 @@ namespace streamlod::adapter
 			skippedSmall_.fetch_add(1u, std::memory_order_relaxed);
 			return;
 		}
+		job.overrides.Apply(*modelOpt, pbrCatalog_.get());
 
 		const Vec3 size = modelOpt->bounds.max - modelOpt->bounds.min;
 		const float maxSpan = std::max({ size.x, size.y, size.z });
@@ -940,7 +945,7 @@ namespace streamlod::adapter
 		ContentHasher hasher;
 		hasher.UpdateU32(kTree3DDdcFormatVersion);
 		hasher.UpdateU32(ratioPct);
-		hasher.Update(job.modelPath);
+		hasher.Update(job.overrides.CacheKey(job.modelPath));
 		hasher.Update(*nifBytes);
 		bool isTruePbr = false;
 		for (const NifSubmesh& sm : modelOpt->submeshes) {

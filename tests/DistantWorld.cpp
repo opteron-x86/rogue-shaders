@@ -1,17 +1,127 @@
 // Host-side coverage for world activation. Link the Dynamic LOD core
-// SeasonSwapCatalog, BosSwapCatalog and StaticObjectTypes, discarding unused sections.
+// SeasonSwapCatalog, BosSwapCatalog, StaticObjectTypes, BsaArchive, Decompress,
+// PbrCatalog and DiskCache, discarding unused sections.
 #include "Features/StreamLOD/SeasonalModels.h"
 #include "Features/StreamLOD/StaticCellFades.h"
 #include "Features/StreamLOD/StaticModelInfo.h"
-#include "streamlod/RuleCatalog.h"
+#include "Features/StreamLOD/TreeVariant.h"
 #include "streamlod/BosSwapCatalog.h"
+#include "streamlod/BsaArchive.h"
+#include "streamlod/NifLoader.h"
 #include "streamlod/PathPatterns.h"
+#include "streamlod/RuleCatalog.h"
 
 #include <cassert>
+#include <chrono>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 
 using namespace streamlod;
+
+static void CheckSeasonCatalog()
+{
+	namespace fs = std::filesystem;
+	const auto id = std::chrono::steady_clock::now().time_since_epoch().count();
+	const auto root = fs::temp_directory_path() / ("rs-seasons-" + std::to_string(id));
+	const auto seasons = root / "Seasons";
+	fs::create_directories(seasons);
+
+	VirtualFileSystem vfs;
+	vfs.AddLooseRoot(root);
+	for (const char* file : { "Serialization.ini", "Trees_SNOW.ini", "Trees_NOSNOW.ini", "NearWINTER.ini" })
+		std::ofstream(seasons / file) << "[Winter]\nPine|Ignored\n";
+	assert(SeasonSwapCatalog::LoadFromVfs(vfs).FilesParsed() == 0);
+
+	// The VFS must see an auto-generated file created after initial discovery.
+	std::ofstream(seasons / "MainFormSwap_WIN.ini") << "[Trees]\nPine|AutoPine\n";
+	assert(SeasonSwapCatalog::LoadFromVfs(vfs).RuleCount() == 1);
+	std::ofstream(seasons / "MyTreesWIN.ini") << "[Tree]\nPine|SnowPine\n[Static]\nRock|Ice\n"
+												 "[wOrLdSpAcEs]\n BrumaWorld ; mod\nBRUMAWORLD\nIgnore=Value\n"
+												 "[LandTexture]\nSoil|Snow\n";
+	std::ofstream(seasons / "MyTreesSPR.ini") << "[Tree]\nPine|SpringPine\n[Worldspaces]\nSpringWorld\n";
+	std::ofstream(seasons / "MyTreesSUM.INI") << "[Tree]\nPine|SummerPine\n";
+	std::ofstream(seasons / "MyTreesAUT.ini") << "[Tree]\nPine|AutumnPine\n";
+
+	const auto unconfigured = SeasonSwapCatalog::LoadFromVfs(vfs);
+	assert(!unconfigured.Config().configFound);
+	assert(unconfigured.Config().perSeason[static_cast<size_t>(Season::Winter)].worldspacesLower.empty());
+	assert(unconfigured.Config().IsWorldspaceEnabledForSeason(Season::Winter, "Tamriel"));
+	assert(unconfigured.ResolveFormSwap(Season::Winter, 0, "Pine", "Tamriel"));
+
+	fs::create_directories(root / "SKSE" / "Plugins");
+	const auto config = root / "SKSE" / "Plugins" / "po3_SeasonsOfSkyrim.ini";
+	std::ofstream(config) << "[Winter]\nWorldspaces = Tamriel\n[Spring]\nWorldspaces = *\n";
+	const auto catalog = SeasonSwapCatalog::LoadFromVfs(vfs);
+	assert(catalog.Config().configFound && catalog.FilesParsed() == 5 && catalog.RuleCount() == 7);
+	const auto stats = catalog.ComputeStats();
+	assert(stats.treeRules == 5 && stats.staticRules == 1 && stats.landTextureRules == 1);
+	const auto& worlds = catalog.Config().perSeason[static_cast<size_t>(Season::Winter)].worldspacesLower;
+	assert(worlds.size() == 2 && worlds[0] == "tamriel" && worlds[1] == "brumaworld");
+	assert(catalog.Config().perSeason[static_cast<size_t>(Season::Spring)].worldspacesLower.empty());
+	assert(!catalog.ResolveFormSwap(Season::Winter, 0, "Pine", "SpringWorld"));
+	assert(catalog.ResolveFormSwap(Season::Winter, 0, "Rock", "BRUMAWORLD", SeasonFormCategory::Static));
+	assert(catalog.ResolveFormSwap(Season::Winter, 0, "Soil", "Tamriel", SeasonFormCategory::LandTexture));
+	const auto checkTree = [&](Season season, std::string_view target) {
+		const auto swap = catalog.ResolveFormSwap(season, 0, "Pine", "BrumaWorld", SeasonFormCategory::Tree);
+		assert(swap && swap->targetEditorId == target);
+	};
+	checkTree(Season::Winter, "SnowPine");
+	checkTree(Season::Spring, "SpringPine");
+	checkTree(Season::Summer, "SummerPine");
+	checkTree(Season::Autumn, "AutumnPine");
+
+	std::ofstream(seasons / "More_WIN.ini") << "[Worldspaces]\nAnotherWorld\n";
+	const auto extended = SeasonSwapCatalog::LoadFromVfs(vfs);
+	assert(extended.ResolveFormSwap(Season::Winter, 0, "Soil", "AnotherWorld"));
+	assert(extended.ComputeFingerprint() != catalog.ComputeFingerprint());
+
+	std::ofstream(config) << "[Winter]\nSkip Tree = true\n";
+	assert(SeasonSwapCatalog::LoadFromVfs(vfs).RuleCount() == 6);
+	fs::remove_all(root);
+
+	SeasonSwapCatalog aliases;
+	aliases.ParseIni(
+		"[Activator]\nA|B\n[MovableStatic]\nC|D\n[Movable Static]\nE|F\n"
+		"[VisualEffect]\nG|H\n[Visual Effect]\nI|J\n[Form]\nK|L\n[Land Texture]\nM|N\n",
+		{}, Season::Winter);
+	assert(aliases.RuleCount() == 7);
+	assert(aliases.ComputeStats().staticRules == 3 && aliases.ComputeStats().landTextureRules == 1);
+}
+
+static void CheckTreeVariants()
+{
+	constexpr std::string_view pine = "meshes\\pine.nif";
+	StaticModelExtra extra{};
+	assert(adapter::BuildTreeVariantKey(pine, nullptr) == pine);
+	assert(adapter::BuildTreeVariantKey(pine, &extra) == pine);
+	extra.alternateTextures = { { "Trunk", 1, 9 }, { "Needles", 0, 12 } };
+	const auto key = adapter::BuildTreeVariantKey(pine, &extra);
+	assert(key == "meshes\\pine.nif|alt:0:Needles:12|alt:1:Trunk:9");
+	std::reverse(extra.alternateTextures.begin(), extra.alternateTextures.end());
+	assert(adapter::BuildTreeVariantKey(pine, &extra) == key);
+
+	adapter::TreeTextureOverrides job;
+	assert(job.CacheKey(pine) == pine);
+	{
+		auto index = std::make_shared<WorldIndex>();
+		index->textureSets[12].diffusePath = "snow.dds";
+		index->textureSets[12].rmaosOrSpecPath = "snow_rmaos.dds";
+		job.Capture(&extra, { index, &index->textureSets }, key);
+	}
+	++extra.alternateTextures.front().textureSetFormId;
+	assert(adapter::BuildTreeVariantKey(pine, &extra) != key);
+	assert(job.CacheKey(pine) == key);
+	NifModel model;
+	model.submeshes.resize(2);
+	model.submeshes[0].name = "needles";
+	model.submeshes[1].name = "Trunk";
+	job.Apply(model, nullptr);
+	assert(model.submeshes[0].material.textureSlots[0] == "snow.dds");
+	assert(model.submeshes[0].material.pbr.rmaosPath == "snow_rmaos.dds");
+	assert(model.submeshes[1].material.textureSlots[0].empty());
+}
 
 static void CheckCellFades()
 {
@@ -63,6 +173,8 @@ static void CheckCellFades()
 
 int main()
 {
+	CheckSeasonCatalog();
+	CheckTreeVariants();
 	CheckCellFades();
 	std::vector<IndexedBaseModel> models(8);
 	const char* editors[] = { "WarmPine", "SnowPine", "SNOWPINE", "OldShrub", "WinterShrub", "Broken", "Sign", "Small" };
@@ -133,7 +245,9 @@ int main()
 
 	// Model metadata is read after seasonal swaps. Classify the target
 	// independently and keep world-specific rule decisions live.
-	const std::vector<StaticModelExtra> extras{ { .hasDistantLodFlag = true }, { .isDirectionalSnow = true } };
+	std::vector<StaticModelExtra> extras(2);
+	extras[0].hasDistantLodFlag = true;
+	extras[1].isDirectionalSnow = true;
 	models[0].kind = BaseFormKind::Static;
 	models[0].modelPath = "meshes\\architecture\\castle.nif";
 	models[0].localBounds.min = { -300, 0, -200 };

@@ -62,8 +62,8 @@ private:
 	static constexpr float MAX_ROOFTOP_SNOW = 20000.0f;
 
 public:
-	virtual inline std::string GetName() { return "Snow Cover"; }
-	virtual inline std::string GetShortName() { return "SnowCover"; }
+	virtual inline std::string GetName() override { return "Snow Cover"; }
+	virtual inline std::string GetShortName() override { return "SnowCover"; }
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kSky; }
 	inline std::string_view GetShaderDefineName() override { return "SNOW_COVER"; }
 
@@ -263,38 +263,13 @@ public:
 	std::unordered_set<std::uint64_t> whitelist;
 	std::unordered_set<std::uint64_t> blacklist;
 
-	float GetSeasonalAltitude()
-	{
-		float maxMonth = static_cast<float>(std::max(MaxSummerMonth, MaxWinterMonth));
-		float minMonth = static_cast<float>(std::min(MaxSummerMonth, MaxWinterMonth));
-		// Equal months make the seasonal cycle degenerate (division by zero below); use a constant midpoint snow line.
-		if (maxMonth == minMonth)
-			return -0.5f * (SummerHeightOffset + WinterHeightOffset);
-		float summerToWinter;
-		auto month = (maxMonth + minMonth) / 2.0f;  // fallback value if calendar not exist
-		if (auto calendar = RE::Calendar::GetSingleton()) {
-			auto time = calendar->GetTime();
-			month = static_cast<float>(time.tm_mon + (time.tm_mday + (time.tm_hour + (time.tm_min + time.tm_sec / 60.0) / 60.0) / 24.0) / 32.0);
-		}
-		if (month > maxMonth) {
-			summerToWinter = (month - maxMonth) / (minMonth + 12.0f - maxMonth);
-			if (MaxWinterMonth > MaxSummerMonth)
-				summerToWinter = 1.0f - summerToWinter;
-		} else if (month < minMonth) {
-			summerToWinter = (12.0f - maxMonth + month) / (minMonth + 12.0f - maxMonth);
-			if (MaxSummerMonth > MaxWinterMonth)
-				summerToWinter = 1.0f - summerToWinter;
-		} else {
-			summerToWinter = (month - minMonth) / (maxMonth - minMonth);
-			if (MaxSummerMonth > MaxWinterMonth)
-				summerToWinter = 1.0f - summerToWinter;
-		}
+	/** @brief Snow line offset for the forced season or continuous game calendar. */
+	float GetSeasonalAltitude();
 
-		return -std::lerp(SummerHeightOffset, WinterHeightOffset, summerToWinter);
-	}
-
-	virtual void SetupResources();
+	virtual void SetupResources() override;
 	virtual void Prepass() override;
+	/** @brief Bind the snow material and height map for reflected geometry. */
+	virtual void ReflectionsPrepass() override;
 	virtual void DataLoaded() override;
 	/** @brief Drops the accumulated snowfall and restarts its clock: both belong to the session being left. */
 	virtual void GameReset() override;

@@ -82,6 +82,7 @@ jobs:
                   run_host_test RadianceCascades
                   run_host_test PostProcessingLut
                   run_host_test EffectLightPass
+                  run_host_test SnowWinterPerf
                   run_host_test NativeOverrideFile
                   run_host_test NativeEmitters "$emitters/native.json" "$emitters/rogue-rooms.json"
                   run_host_test NativeWeather "$packs/Rogue Native"
@@ -113,5 +114,6 @@ jobs:
                   "$RUNNER_TEMP/frustum"
                   c++ "${flags[@]}" -ffunction-sections -fdata-sections tests/DistantWorld.cpp \
                     "$core/src/SeasonSwapCatalog.cpp" "$core/src/StaticObjectTypes.cpp" "$core/src/BosSwapCatalog.cpp" \
+                    "$core/src/BsaArchive.cpp" "$core/src/Decompress.cpp" "$core/src/PbrCatalog.cpp" "$core/src/DiskCache.cpp" \
                     -Wl,--gc-sections -o "$RUNNER_TEMP/world"
                   "$RUNNER_TEMP/world"

@@ -300,6 +300,7 @@ struct ParsedTreeRecord
     bool hasModel = false;
     bool hasBounds = false;
     bool deleted = false;
+    std::optional<std::vector<AlternateTextureSlot>> alternateTextures;
 };
 
 struct ParsedStaticRecord
@@ -617,7 +618,7 @@ Pass1PluginOutput RunPass1OnPlugin(
         });
     }
 
-    const bool wantTxst = options.scanLandscape || options.scanStatics;
+    const bool wantTxst = options.scanLandscape || options.scanStatics || options.scanTrees;
 
     std::size_t pos = kRecordHeaderSize + tes4.dataSize;
     while (pos + kRecordHeaderSize <= fileBytes.size())
@@ -670,6 +671,10 @@ Pass1PluginOutput RunPass1OnPlugin(
                                     {
                                         tr.modelPath = NormalizeModelPath(ReadZString(subData));
                                         tr.hasModel = !tr.modelPath.empty();
+                                    }
+                                    else if (subTag == kTagMODS)
+                                    {
+                                        ParseModsSubrecord(subData, selfSlot, out.masterSlots, tr.alternateTextures.emplace());
                                     }
                                     else if (subTag == kTagOBND && subData.size() >= 12u)
                                     {
@@ -1783,7 +1788,7 @@ PluginScanResult PluginScanner::ScanLoadOrder(
         StaticModelExtra extra{};
     };
 
-    std::unordered_map<FormId, IndexedBaseModel> mergedTrees;
+    std::unordered_map<FormId, MergedStaticEntry> mergedTrees;
     struct MergedLightEntry
     {
         FormId formId = kInvalidFormId;
@@ -1912,7 +1917,12 @@ PluginScanResult PluginScanner::ScanLoadOrder(
                 mergedTrees.erase(tr.formId);
                 continue;
             }
-            IndexedBaseModel& model = mergedTrees[tr.formId];
+            auto& entry = mergedTrees[tr.formId];
+            if (tr.alternateTextures)
+            {
+                entry.extra.alternateTextures = *tr.alternateTextures;
+            }
+            IndexedBaseModel& model = entry.model;
             model.baseFormId = tr.formId;
             model.kind = BaseFormKind::Tree;
             if (tr.hasEditorId)
@@ -2091,9 +2101,9 @@ PluginScanResult PluginScanner::ScanLoadOrder(
 
     std::vector<FormId> sortedTreeIds;
     sortedTreeIds.reserve(mergedTrees.size());
-    for (const auto& [fid, m] : mergedTrees)
+    for (const auto& [fid, entry] : mergedTrees)
     {
-        if (!m.modelPath.empty())
+        if (!entry.model.modelPath.empty())
         {
             sortedTreeIds.push_back(fid);
         }
@@ -2185,8 +2195,9 @@ PluginScanResult PluginScanner::ScanLoadOrder(
         const std::uint32_t idx = static_cast<std::uint32_t>(result.index.models.size());
         formToModelIndex.emplace(fid, idx);
         knownTreeIds.insert(fid);
-        result.index.models.push_back(std::move(mergedTrees[fid]));
-        result.index.staticExtras.emplace_back();
+        auto& entry = mergedTrees[fid];
+        result.index.models.push_back(std::move(entry.model));
+        result.index.staticExtras.push_back(std::move(entry.extra));
     }
 
     for (const FormId fid : sortedStaticIds)

@@ -21,6 +21,7 @@
 #include "GpuMeshSlabPool.h"
 #include "HostBridge.h"
 #include "StreamLodJobPool.h"
+#include "TreeVariant.h"
 #include "Utils/ReadbackEvent.h"
 #include "streamlod/BsaArchive.h"
 #include "streamlod/DiskCache.h"
@@ -187,6 +188,8 @@ namespace streamlod::adapter
 			std::shared_ptr<const VirtualFileSystem> vfs,
 			std::shared_ptr<const TruePbrCatalog> pbrCatalog,
 			const std::vector<IndexedBaseModel>& allModels,
+			const std::vector<StaticModelExtra>& staticExtras,
+			TreeTextureSets textureSets,
 			const std::vector<std::uint32_t>& activeModelIndices,
 			const std::unordered_map<std::uint32_t, std::uint32_t>& modelPlacementCounts,
 			const Tree3DConfig& config,
@@ -318,6 +321,7 @@ namespace streamlod::adapter
 			std::uint32_t instanceOffset = 0u;
 			std::uint32_t instanceCapacity = 0u;
 			std::string modelPath;
+			TreeTextureOverrides overrides;
 			std::vector<std::uint32_t> targetModelIndices;
 		};
 

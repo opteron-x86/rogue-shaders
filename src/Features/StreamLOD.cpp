@@ -9,6 +9,7 @@
 #include "State.h"
 #include "StreamLOD/SeasonalModels.h"
 #include "Utils/Game.h"
+#include "Utils/SeasonsOfSkyrim.h"
 #include "Utils/VersionedRelocation.h"
 #include "streamlod/PathUtf8.h"
 
@@ -1522,6 +1523,17 @@ void StreamLOD::DataLoaded()
 	StartAsyncWorldDiscovery(false);
 }
 
+void StreamLOD::WorldDataBundle::SetSeasonCatalog(std::shared_ptr<const streamlod::SeasonSwapCatalog> catalog)
+{
+	seasonCatalog = std::move(catalog);
+	seasonRuleFiles = static_cast<uint32_t>(seasonCatalog->FilesParsed());
+	seasonRulesLoaded = static_cast<uint32_t>(seasonCatalog->RuleCount());
+	seasonStats = seasonCatalog->ComputeStats();
+	seasonConfigFound = seasonCatalog->Config().configFound;
+	seasonConfigType = seasonCatalog->Config().seasonType;
+	seasonHasSnowPlugin = seasonCatalog->HasSnowOverSkyrimPlugin();
+}
+
 void StreamLOD::StartAsyncWorldDiscovery(bool forceRescan)
 {
 	if (!settings.Enabled && !forceRescan) {
@@ -1549,10 +1561,10 @@ void StreamLOD::StartAsyncWorldDiscovery(bool forceRescan)
 		scanTask_.wait();
 	}
 
-	scanTask_ = jobPool_.SubmitBackground([this, dataDir, rulesDir, indexPath, slots = std::move(liveSlots), forceRescan] {
+	scanTask_ = jobPool_.SubmitBackground([this, dataDir, rulesDir, indexPath, slots = std::move(liveSlots), forceRescan]() mutable {
 		const SKSE::stl::scope_exit finished([this]() noexcept { scanInProgress_.store(false, std::memory_order_release); });
 		const auto t0 = std::chrono::steady_clock::now();
-		auto bundle = std::make_shared<WorldDataBundle>();
+		auto worldScan = std::make_shared<WorldScan>();
 
 		try {
 			// Load built-in defaults + optional JSON overrides from the active cache folder.
@@ -1572,7 +1584,7 @@ void StreamLOD::StartAsyncWorldDiscovery(bool forceRescan)
 			if (!forceRescan) {
 				if (auto cached = streamlod::WorldIndex::LoadFromFile(indexPath)) {
 					if (cached->loadOrderFingerprint == liveFingerprint) {
-						bundle->index = std::move(*cached);
+						worldScan->index = std::move(*cached);
 						loadedFromCache = true;
 					}
 				}
@@ -1591,9 +1603,9 @@ void StreamLOD::StartAsyncWorldDiscovery(bool forceRescan)
 				opts.rules = ruleCatalog.get();
 				auto scan = scanner.ScanLoadOrder(dataDir, slots, opts);
 				if (scan.ok) {
-					bundle->index = std::move(scan.index);
-					bundle->index.loadOrderFingerprint = liveFingerprint;
-					(void)bundle->index.SaveToFile(indexPath);
+					worldScan->index = std::move(scan.index);
+					worldScan->index.loadOrderFingerprint = liveFingerprint;
+					(void)worldScan->index.SaveToFile(indexPath);
 				}
 			}
 
@@ -1611,28 +1623,24 @@ void StreamLOD::StartAsyncWorldDiscovery(bool forceRescan)
 				streamlod::BosSwapCatalog::LoadFromVfs(*vfs, slots));
 			auto seasonCatalog = std::make_shared<streamlod::SeasonSwapCatalog>(
 				streamlod::SeasonSwapCatalog::LoadFromVfs(*vfs, slots));
-			bundle->staticModels = streamlod::adapter::ClassifyStaticModels(bundle->index.models, bundle->index.staticExtras);
+			worldScan->staticModels = streamlod::adapter::ClassifyStaticModels(worldScan->index.models, worldScan->index.staticExtras);
 
 			const auto t1 = std::chrono::steady_clock::now();
+			worldScan->pluginSlots = std::move(slots);
+			auto bundle = std::make_shared<WorldDataBundle>(std::move(worldScan));
 			bundle->vfs = std::move(vfs);
 			bundle->pbrCatalog = std::move(pbrCatalog);
 			bundle->bosCatalog = std::move(bosCatalog);
 			bundle->ruleCatalog = std::move(ruleCatalog);
-			bundle->seasonCatalog = std::move(seasonCatalog);
+			bundle->SetSeasonCatalog(std::move(seasonCatalog));
 			bundle->loadedFromCache = loadedFromCache;
-			bundle->pluginsScanned = static_cast<uint32_t>(slots.size());
+			bundle->pluginsScanned = static_cast<uint32_t>(bundle->scan->pluginSlots.size());
 			bundle->bsasMounted = bsasMounted;
 			bundle->pbrRulesLoaded = static_cast<uint32_t>(bundle->pbrCatalog->RuleCount());
 			bundle->bosFilesParsed = static_cast<uint32_t>(bundle->bosCatalog->FilesParsed());
 			bundle->bosRulesLoaded = static_cast<uint32_t>(bundle->bosCatalog->RuleCount());
 			bundle->customRuleFiles = ruleStats.filesLoaded;
 			bundle->customRulesLoaded = ruleStats.rulesLoaded;
-			bundle->seasonRuleFiles = static_cast<uint32_t>(bundle->seasonCatalog->FilesParsed());
-			bundle->seasonRulesLoaded = static_cast<uint32_t>(bundle->seasonCatalog->RuleCount());
-			bundle->seasonStats = bundle->seasonCatalog->ComputeStats();
-			bundle->seasonConfigFound = bundle->seasonCatalog->Config().configFound;
-			bundle->seasonConfigType = bundle->seasonCatalog->Config().seasonType;
-			bundle->seasonHasSnowPlugin = bundle->seasonCatalog->HasSnowOverSkyrimPlugin();
 			bundle->loadMilliseconds = std::chrono::duration<double, std::milli>(t1 - t0).count();
 
 			// Release the old index outside the render thread's snapshot lock.
@@ -1672,6 +1680,25 @@ void StreamLOD::StartAsyncWorldDiscovery(bool forceRescan)
 	});
 }
 
+std::uint32_t StreamLOD::GetForcedPo3SeasonForSnowCover() const noexcept
+{
+	if (loaded && settings.Enabled && settings.EnableSeasonsOfSkyrim &&
+		settings.SeasonOverride >= 1u && settings.SeasonOverride <= 4u) {
+		// Dynamic LOD orders spring through winter. po3 starts with winter.
+		return settings.SeasonOverride == static_cast<uint32_t>(streamlod::Season::Winter) ? 1u : settings.SeasonOverride + 1u;
+	}
+
+	const auto live = Util::SeasonsOfSkyrim::QuerySeasonsOfSkyrimLive();
+	if (live.pluginLoaded) {
+		if (live.seasonOverride != 0u)
+			return live.seasonOverride;
+		if (cachedSeasonConfig_.configFound && cachedSeasonConfig_.seasonType >= 1 && cachedSeasonConfig_.seasonType <= 4)
+			return static_cast<std::uint32_t>(cachedSeasonConfig_.seasonType);
+	}
+	// A live calendar season may come from a custom month table. It is not an override.
+	return 0u;
+}
+
 streamlod::Season StreamLOD::ComputeDesiredSeason(const streamlod::SeasonConfig* seasonCfg) const noexcept
 {
 	if (!settings.EnableSeasonsOfSkyrim) {
@@ -1680,9 +1707,17 @@ streamlod::Season StreamLOD::ComputeDesiredSeason(const streamlod::SeasonConfig*
 	if (settings.SeasonOverride >= 1u && settings.SeasonOverride <= 4u) {
 		return static_cast<streamlod::Season>(settings.SeasonOverride);
 	}
-	const int month = streamlod::host::QuerySkyrimCalendarMonth();
 	const streamlod::SeasonConfig& cfg = seasonCfg ? *seasonCfg : cachedSeasonConfig_;
-	return cfg.ResolveAutoSeason(month);
+	const auto live = Util::SeasonsOfSkyrim::QuerySeasonsOfSkyrimLive();
+	if (live.pluginLoaded) {
+		if (live.seasonOverride != 0u)
+			return streamlod::SeasonFromPo3Enum(static_cast<int>(live.seasonOverride));
+		if (live.currentSeason != 0u)
+			return streamlod::SeasonFromPo3Enum(static_cast<int>(live.currentSeason));
+		if (cfg.configFound && cfg.seasonType == 0)
+			return streamlod::Season::Default;
+	}
+	return cfg.ResolveAutoSeason(streamlod::host::QuerySkyrimCalendarMonth());
 }
 
 void StreamLOD::SyncTerrainShadowsAndGrassAfterAtlasReady(ID3D11Device* device)
@@ -2059,7 +2094,7 @@ bool StreamLOD::PrepareScene(const std::shared_ptr<WorldDataBundle>& bundle,
 			auto scene = std::make_shared<PreparedScene>();
 			scene->trees = PrepareTrees(source.index, *ws, bos, models);
 			scene->statics = streamlod::adapter::GpuStaticObjectManager::PrepareWorldspace(
-				source.index, *ws, source.staticModels, config, models,
+				source.index, *ws, source.scan->staticModels, config, models,
 				bos.Empty() ? nullptr : &bos, key.rules ? source.ruleCatalog.get() : nullptr, named);
 			scene->grass = std::make_shared<streamlod::GrassCacheWorldContext>(streamlod::GrassCacheGenerator::BuildContext(
 				source.index, std::shared_ptr<const streamlod::WorldspaceSection>(key.bundle, ws),
@@ -2093,10 +2128,36 @@ void StreamLOD::PollWorldDataAndActivateWorldspace(ID3D11Device* device, ID3D11D
 		// Only the render thread owns the active world. Keep this snapshot
 		// through activation, even when a rescan completes in the meantime.
 		if (worldDataChanged_) {
+			seasonCatalogRetried_ = false;
 			cachedSeasonConfigSource_ = nullptr;
 			resolvedBosSource_ = nullptr;
 			worldspaceDirty_ = true;
 			worldDataChanged_ = false;
+		}
+	}
+	// On first launch discovery can finish before po3 generates MainFormSwap_WIN.ini
+	// in its DataLoaded callback. Retry once per scan when an exterior is active.
+	if (!seasonCatalogRetried_ && bundle && bundle->vfs && bundle->seasonCatalog &&
+		bundle->seasonCatalog->RuleCount() == 0u && Util::SeasonsOfSkyrim::QuerySeasonsOfSkyrimLive().pluginLoaded) {
+		seasonCatalogRetried_ = true;
+		try {
+			auto catalog = streamlod::SeasonSwapCatalog::LoadFromVfs(*bundle->vfs, bundle->scan->pluginSlots);
+			if (catalog.RuleCount() > 0u) {
+				auto refreshed = std::make_shared<WorldDataBundle>(*bundle);
+				refreshed->SetSeasonCatalog(std::make_shared<streamlod::SeasonSwapCatalog>(std::move(catalog)));
+				{
+					std::scoped_lock lk(worldDataMutex_);
+					if (worldData_ != bundle)
+						return;  // A newer discovery won the race.
+					worldData_ = refreshed;
+				}
+				bundle = std::move(refreshed);
+				worldspaceDirty_ = true;
+				logger::info("[StreamLOD] Reloaded Seasons of Skyrim catalog after po3_SeasonsOfSkyrim init ({} files, {} rules)",
+					bundle->seasonRuleFiles, bundle->seasonRulesLoaded);
+			}
+		} catch (const std::exception& ex) {
+			logger::warn("[StreamLOD] Could not reload Seasons of Skyrim catalog: {}", ex.what());
 		}
 	}
 	if (bundle && bundle->seasonCatalog &&
@@ -2159,6 +2220,8 @@ void StreamLOD::PollWorldDataAndActivateWorldspace(ID3D11Device* device, ID3D11D
 					bundle->vfs,
 					bundle->pbrCatalog,
 					bundle->index.models,
+					bundle->index.staticExtras,
+					bundle->TextureSets(),
 					activeModelIndices_,
 					BuildBakerConfig());
 			}
@@ -2171,6 +2234,8 @@ void StreamLOD::PollWorldDataAndActivateWorldspace(ID3D11Device* device, ID3D11D
 					bundle->vfs,
 					bundle->pbrCatalog,
 					bundle->index.models,
+					bundle->index.staticExtras,
+					bundle->TextureSets(),
 					activeModelIndices_,
 					BuildSurfelConfig());
 			}
@@ -2183,6 +2248,8 @@ void StreamLOD::PollWorldDataAndActivateWorldspace(ID3D11Device* device, ID3D11D
 					bundle->vfs,
 					bundle->pbrCatalog,
 					bundle->index.models,
+					bundle->index.staticExtras,
+					bundle->TextureSets(),
 					activeModelIndices_,
 					activeModelPlacementCounts_,
 					BuildTree3DConfig(),
@@ -2228,7 +2295,7 @@ void StreamLOD::PollWorldDataAndActivateWorldspace(ID3D11Device* device, ID3D11D
 				bundle->vfs,
 				bundle->pbrCatalog,
 				bundle->index,
-				bundle->staticModels,
+				bundle->scan->staticModels,
 				activeWorldspaceId_,
 				BuildStaticObjectConfig(),
 				seasonalModels,
@@ -2388,6 +2455,8 @@ void StreamLOD::ActivateWorldspace(
 					bundle->vfs,
 					bundle->pbrCatalog,
 					bundle->index.models,
+					bundle->index.staticExtras,
+					bundle->TextureSets(),
 					activeModelIndices_,
 					BuildBakerConfig());
 			} else {
@@ -2396,6 +2465,8 @@ void StreamLOD::ActivateWorldspace(
 					bundle->vfs,
 					bundle->pbrCatalog,
 					bundle->index.models,
+					bundle->index.staticExtras,
+					bundle->TextureSets(),
 					activeModelIndices_,
 					BuildSurfelConfig());
 			}
@@ -2404,6 +2475,8 @@ void StreamLOD::ActivateWorldspace(
 				bundle->vfs,
 				bundle->pbrCatalog,
 				bundle->index.models,
+				bundle->index.staticExtras,
+				bundle->TextureSets(),
 				activeModelIndices_,
 				activeModelPlacementCounts_,
 				BuildTree3DConfig(),
@@ -2460,7 +2533,7 @@ void StreamLOD::ActivateWorldspace(
 		bundle->vfs,
 		bundle->pbrCatalog,
 		bundle->index,
-		bundle->staticModels,
+		bundle->scan->staticModels,
 		worldspaceId,
 		BuildStaticObjectConfig(),
 		seasonalModels,

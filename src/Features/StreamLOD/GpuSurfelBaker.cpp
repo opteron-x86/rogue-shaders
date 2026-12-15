@@ -1174,6 +1174,8 @@ namespace streamlod::adapter
 		std::shared_ptr<const VirtualFileSystem> vfs,
 		std::shared_ptr<const TruePbrCatalog> pbrCatalog,
 		const std::vector<IndexedBaseModel>& allModels,
+		const std::vector<StaticModelExtra>& staticExtras,
+		TreeTextureSets textureSets,
 		const std::vector<std::uint32_t>& activeModelIndices,
 		const SurfelBakeConfig& config)
 	{
@@ -1204,8 +1206,8 @@ namespace streamlod::adapter
 			return false;
 		}
 
-		// Deduplicate unique canonical tree NIF paths so shared species bake once.
-		std::unordered_map<std::string, std::size_t> pathToJob;
+		// Bake each NIF and MODS texture combination once.
+		std::unordered_map<std::string, std::size_t> variantToJob;
 		std::vector<PrepareJob> jobs;
 		jobs.reserve(std::min<std::size_t>(activeModelIndices.size(), config_.maxModels));
 
@@ -1218,7 +1220,9 @@ namespace streamlod::adapter
 				continue;
 			}
 			std::string normPath = NormalizeVfsPath(bm.modelPath);
-			if (auto it = pathToJob.find(normPath); it != pathToJob.end()) {
+			const auto* extra = mIdx < staticExtras.size() ? &staticExtras[mIdx] : nullptr;
+			auto key = BuildTreeVariantKey(normPath, extra);
+			if (auto it = variantToJob.find(key); it != variantToJob.end()) {
 				jobs[it->second].targetModelIndices.push_back(mIdx);
 				continue;
 			}
@@ -1230,9 +1234,10 @@ namespace streamlod::adapter
 			job.inputs = inputs;
 			job.generation = newGen;
 			job.slotIndex = static_cast<std::uint32_t>(jobs.size());
-			job.modelPath = normPath;
+			job.overrides.Capture(extra, textureSets, key);
+			job.modelPath = std::move(normPath);
 			job.targetModelIndices.push_back(mIdx);
-			pathToJob.emplace(std::move(normPath), jobs.size());
+			variantToJob.emplace(std::move(key), jobs.size());
 			jobs.push_back(std::move(job));
 		}
 
@@ -1310,6 +1315,7 @@ namespace streamlod::adapter
 			recordSkipped();
 			return;
 		}
+		job.overrides.Apply(*modelOpt, inputs.pbr.get());
 
 		const NifModel& model = *modelOpt;
 		const Vec3 size = model.bounds.max - model.bounds.min;
@@ -1325,7 +1331,7 @@ namespace streamlod::adapter
 		hasher.UpdateU32(SurfelAssetBlob::kVersion);
 		hasher.UpdateU32(kSurfelDdcFormatVersion);
 		hasher.UpdateU32(inputs.config.targetSurfelsPerTree);
-		hasher.Update(job.modelPath);
+		hasher.Update(job.overrides.CacheKey(job.modelPath));
 		hasher.Update(*nifBytesOpt);
 
 		// Loose replacers have an inexpensive file stamp. Archive members

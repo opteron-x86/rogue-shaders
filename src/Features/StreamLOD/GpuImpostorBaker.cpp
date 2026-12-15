@@ -622,6 +622,8 @@ bool GpuImpostorBaker::BeginWorldspaceModels(
 	std::shared_ptr<const VirtualFileSystem> vfs,
 	std::shared_ptr<const TruePbrCatalog> pbrCatalog,
 	const std::vector<IndexedBaseModel>& allModels,
+	const std::vector<StaticModelExtra>& staticExtras,
+	TreeTextureSets textureSets,
 	const std::vector<std::uint32_t>& activeModelIndices,
 	const ImpostorBakeConfig& config)
 {
@@ -650,23 +652,25 @@ bool GpuImpostorBaker::BeginWorldspaceModels(
 		initialized_ = true;
 	}
 
-	// Deduplicate slices by canonical NIF path so shared NIFs occupy only 1 Texture2DArray slice.
-	std::unordered_map<std::string, std::size_t> pathToJobIdx;
+	// Allocate one slice per distinct NIF and MODS texture combination.
+	std::unordered_map<std::string, std::size_t> variantToJob;
 	std::vector<PrepareJob> jobs;
 	for (const std::uint32_t mIdx : activeModelIndices) {
 		if (mIdx >= allModels.size()) continue;
 		const IndexedBaseModel& m = allModels[mIdx];
 		if (m.modelPath.empty()) continue;
 
-		auto [it, inserted] = pathToJobIdx.emplace(m.modelPath, jobs.size());
+		const auto* extra = mIdx < staticExtras.size() ? &staticExtras[mIdx] : nullptr;
+		auto [it, inserted] = variantToJob.emplace(BuildTreeVariantKey(m.modelPath, extra), jobs.size());
 		if (inserted) {
 			if (jobs.size() >= config_.maxSlices) {
-				pathToJobIdx.erase(it);
+				variantToJob.erase(it);
 				continue;
 			}
 			PrepareJob pj{};
 			pj.sliceIndex = static_cast<std::uint32_t>(jobs.size());
 			pj.modelPath = m.modelPath;
+			pj.overrides.Capture(extra, textureSets, it->first);
 			pj.targetModelIndices.push_back(mIdx);
 			jobs.push_back(std::move(pj));
 		} else {
@@ -757,6 +761,7 @@ void GpuImpostorBaker::ProcessPrepareJob(PrepareJob&& job)
 		skippedSmall_.fetch_add(1u, std::memory_order_relaxed);
 		return;
 	}
+	job.overrides.Apply(*modelOpt, pbrCatalog_.get());
 
 	const Vec3 size = modelOpt->bounds.max - modelOpt->bounds.min;
 	const float maxSpan = std::max({ size.x, size.y, size.z });
@@ -770,7 +775,7 @@ void GpuImpostorBaker::ProcessPrepareJob(PrepareJob&& job)
 	hasher.UpdateU32(kDdcFormatVersion);
 	hasher.UpdateU32(config_.sheetResolution);
 	hasher.UpdateU32(config_.gridDim);
-	hasher.Update(job.modelPath);
+	hasher.Update(job.overrides.CacheKey(job.modelPath));
 	hasher.Update(*nifBytes);
 
 	bool isTruePbr = false;

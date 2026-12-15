@@ -199,7 +199,7 @@ public:
 		bool EnableLiveTerrainShadowsFeed = true;           // Feed M2 16-bit heightmap directly into TerrainShadows (zero .dds files!)
 		bool PreferLiveTerrainShadowsOverDisk = false;      // Override existing disk heightmaps with StreamLOD live heightmap
 		bool EnableSeasonsOfSkyrim = true;                  // Apply runtime po3_SeasonsOfSkyrim tree/static/terrain swaps
-		uint32_t SeasonOverride = 0u;                       // 0=Auto (Calendar), 1=Spring, 2=Summer, 3=Autumn, 4=Winter
+		uint32_t SeasonOverride = 0u;                       // 0=Auto (po3 or calendar), 1=Spring, 2=Summer, 3=Autumn, 4=Winter
 		bool EnableWorldMapLOD = false;                     // Opt-in: render M2 CDLOD + 4K Macro Atlas in 3D World Map (preserves authored map mods by default)
 
 		// Distant Grass LOD
@@ -252,6 +252,9 @@ public:
 	};
 
 	Settings settings{};
+
+	/** @brief Explicit po3 season for Snow Cover, or zero to retain continuous calendar interpolation. */
+	[[nodiscard]] std::uint32_t GetForcedPo3SeasonForSnowCover() const noexcept;
 
 	virtual void DrawSettings() override;
 	virtual bool HasDebugSection() const override { return true; }
@@ -387,10 +390,24 @@ private:
 	};
 	STATIC_ASSERT_ALIGNAS_16(CellFadeCB);
 
-	struct WorldDataBundle
+	// Catalog refreshes share the immutable scan with existing scene and bake jobs.
+	struct WorldScan
 	{
 		streamlod::WorldIndex index;
 		std::vector<streamlod::adapter::StaticModelInfo> staticModels;
+		std::vector<streamlod::PluginSlot> pluginSlots;
+	};
+
+	struct WorldDataBundle
+	{
+		explicit WorldDataBundle(std::shared_ptr<const WorldScan> source) :
+			scan(std::move(source)) {}
+
+		const std::shared_ptr<const WorldScan> scan;
+		const streamlod::WorldIndex& index = scan->index;
+		[[nodiscard]] streamlod::adapter::TreeTextureSets TextureSets() const noexcept { return { scan, &index.textureSets }; }
+		void SetSeasonCatalog(std::shared_ptr<const streamlod::SeasonSwapCatalog> catalog);
+
 		std::shared_ptr<const streamlod::VirtualFileSystem> vfs;
 		std::shared_ptr<const streamlod::TruePbrCatalog> pbrCatalog;
 		std::shared_ptr<const streamlod::BosSwapCatalog> bosCatalog;
@@ -742,6 +759,7 @@ private:
 	bool activeWorldspaceCompositedParent_ = false;
 	std::string activeLandWorldspaceEdid_;
 	streamlod::Season activeSeason_ = streamlod::Season::Default;
+	bool seasonCatalogRetried_ = false;
 	streamlod::SeasonConfig cachedSeasonConfig_{};
 	const streamlod::SeasonSwapCatalog* cachedSeasonConfigSource_ = nullptr;
 	uint64_t terrainShadowsFedAtlasGen_ = 0u;

@@ -5,6 +5,7 @@
 #include "Menu.h"
 #include "Profiler.h"
 #include "Utils/DebugSection.h"
+#include "Utils/SeasonsOfSkyrim.h"
 #include "Utils/UI.h"
 #include "streamlod/PathUtf8.h"
 
@@ -883,10 +884,27 @@ void StreamLOD::DrawWorldAndEffectsTab()
 							  "Automatically swaps seasonal trees, snowy ground, and props to match Seasons of Skyrim's active season."));
 	}
 	if (settings.EnableSeasonsOfSkyrim) {
-		const char* seasonItems[] = { "Auto (Seasons of Skyrim / Calendar)", "Spring", "Summer", "Autumn", "Winter" };
+		const char* seasonItems[] = {
+			T(TKEY("season_auto"), "Auto (Seasons of Skyrim / Calendar)"),
+			T(TKEY("season_spring"), "Spring"), T(TKEY("season_summer"), "Summer"),
+			T(TKEY("season_autumn"), "Autumn"), T(TKEY("season_winter"), "Winter")
+		};
 		int seasonIdx = static_cast<int>(std::min(settings.SeasonOverride, 4u));
 		if (ImGui::Combo(T(TKEY("season_override"), "Season Selection"), &seasonIdx, seasonItems, 5)) {
 			settings.SeasonOverride = static_cast<uint32_t>(seasonIdx);
+		}
+
+		const auto live = Util::SeasonsOfSkyrim::QuerySeasonsOfSkyrimLive();
+		if (live.pluginLoaded) {
+			const auto seasonName = [&](std::uint32_t value) {
+				const auto season = streamlod::SeasonFromPo3Enum(static_cast<int>(value));
+				return season == streamlod::Season::Default ? T(TKEY("season_none"), "None") : seasonItems[static_cast<size_t>(season)];
+			};
+			if (live.seasonOverride != 0u)
+				ImGui::TextDisabled(T(TKEY("season_live_override"), "Seasons of Skyrim reports %s (override set to %s)"),
+					seasonName(live.currentSeason), seasonName(live.seasonOverride));
+			else
+				ImGui::TextDisabled(T(TKEY("season_live"), "Seasons of Skyrim reports %s"), seasonName(live.currentSeason));
 		}
 
 		std::shared_ptr<WorldDataBundle> bundleSnap;
@@ -895,15 +913,6 @@ void StreamLOD::DrawWorldAndEffectsTab()
 			bundleSnap = worldData_;
 		}
 		if (bundleSnap) {
-			static constexpr const char* kMonthNames[12] = {
-				"Morning Star", "Sun's Dawn", "First Seed", "Rain's Hand",
-				"Second Seed", "Mid Year", "Sun's Height", "Last Seed",
-				"Hearthfire", "Frostfall", "Sun's Dusk", "Evening Star"
-			};
-			const int curMonth = streamlod::host::QuerySkyrimCalendarMonth();
-			const streamlod::Season autoSeason = cachedSeasonConfig_.ResolveAutoSeason(curMonth);
-			const char* monthLabel = (curMonth >= 0 && curMonth < 12) ? kMonthNames[curMonth] : "Unknown";
-
 			if (bundleSnap->seasonRulesLoaded > 0u) {
 				ImGui::TextDisabled(T(TKEY("season_active_swaps"),
 										"Active LOD: %s | %u swaps from %u file(s) (%zu terrain, %zu objects, %zu trees)%s"),
@@ -919,14 +928,18 @@ void StreamLOD::DrawWorldAndEffectsTab()
 											  "No seasonal swap INIs found in Data\\Seasons\\ (launch once with Seasons of Skyrim SKSE to generate MainFormSwap_WIN.ini)."));
 			}
 			if (settings.SeasonOverride != 0u) {
-				ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.85f, 0.35f, 1.0f));
-				ImGui::TextWrapped(T(TKEY("season_manual_override_hint"),
-									   "Manual override affects Dynamic LOD only. Active cells follow Skyrim's live season (%s, month: %s). "
-									   "Switch Season Selection to Auto to match active cells, or change the in-game month / po3_SeasonsOfSkyrim.ini Season Type and re-enter the exterior."),
-					std::string(streamlod::SeasonDisplayName(autoSeason)).c_str(),
-					monthLabel);
-				ImGui::PopStyleColor();
-			} else if (bundleSnap->seasonConfigFound) {
+				ImGui::TextWrapped("%s", T(TKEY("season_manual_override_hint"),
+											 "Manual selection sets the season for Dynamic LOD and Snow Cover. Nearby models still follow the game. Select Auto to match them."));
+			} else if (!live.pluginLoaded && bundleSnap->seasonConfigFound) {
+				static constexpr const char* kMonthNames[12] = {
+					"Morning Star", "Sun's Dawn", "First Seed", "Rain's Hand",
+					"Second Seed", "Mid Year", "Sun's Height", "Last Seed",
+					"Hearthfire", "Frostfall", "Sun's Dusk", "Evening Star"
+				};
+				const int curMonth = streamlod::host::QuerySkyrimCalendarMonth();
+				const streamlod::Season autoSeason = cachedSeasonConfig_.ResolveAutoSeason(curMonth);
+				const char* monthLabel = (curMonth >= 0 && curMonth < 12) ? kMonthNames[curMonth] : "Unknown";
+
 				const char* modeDesc = "Calendar";
 				switch (bundleSnap->seasonConfigType) {
 				case 0:

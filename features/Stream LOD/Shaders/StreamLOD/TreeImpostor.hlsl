@@ -470,7 +470,7 @@ PS_OUTPUT main(VS_OUTPUT input)
 	const float4 pixelClip = mul(StreamLODCameraViewProj(StreamLODGetEyeIndex(RenderFlags)), float4(pixelWorldPos, 1.0f));
 	psout.Depth = saturate(pixelClip.z / max(pixelClip.w, 1e-4f));
 
-	const float3 normalWS = StreamLODSafeNormalize(StreamLODRotateZ(normalOS, rotZ), float3(0.0f, 0.0f, 1.0f));
+	float3 normalWS = StreamLODSafeNormalize(StreamLODRotateZ(normalOS, rotZ), float3(0.0f, 0.0f, 1.0f));
 	float3 baseAlbedo = StreamLODHost::AlbedoToWorking(rawAlbedo);
 
 	const bool debugCellMode = (FogFarColorAndDebug.w > 0.5f);
@@ -479,14 +479,13 @@ PS_OUTPUT main(VS_OUTPUT input)
 		baseAlbedo = pow(max(abs(baseAlbedo), float3(1e-5f, 1e-5f, 1e-5f)), max(treeBrightnessGamma.y, 0.01f)) * treeBrightnessGamma.x;
 	}
 
-	// M6 host parity: seasonal foliage tint & SnowCover canopy accumulation matching Tree3D & DistantTree.hlsl.
+	// Apply snow before direct and ambient lighting so both see the snow-covered normal.
 	if (!debugCellMode) {
-		const float viewDist = length(pixelWorldPos);
 		StreamLODHost::ApplyDistantTreeSnowCover(
 			pixelWorldPos,
-			normalWS,
-			viewDist,
+			length(pixelWorldPos),
 			baseAlbedo,
+			normalWS,
 			roughness,
 			StreamLODGetEyeIndex(RenderFlags));
 	}

@@ -406,19 +406,21 @@ namespace StreamLODHost
 		return appliedSnow;
 	}
 
-	// Seasonal foliage tinting & snow accumulation for distant 3D trees and octahedral impostors,
-	// matching Rogue Shaders DistantTree.hlsl & Lighting.hlsl TREE_ANIM cleanly across handoffs.
-	void ApplyDistantTreeSnowCover(
+	// A clear canopy is a valid Snow Cover result. Only use directional snow when
+	// Snow Cover is unavailable, so warm weather and fire melt can clear foliage.
+	bool ApplyDistantTreeSnowCover(
 		float3 worldPosCamRel,
-		float3 normalWS,
 		float viewDist,
 		inout float3 albedo,
+		inout float3 normalWS,
 		inout float roughness,
 		uint eyeIndex)
 	{
+		bool handled = false;
 #if defined(PSHADER) && defined(SNOW_COVER) && defined(STREAMLOD_USE_SNOW_COVER)
 		[branch]
 		if (SharedData::snowCoverSettings.EnableSnowCover != 0u && !SharedData::InInterior) {
+			handled = true;
 			const float3 absWorldPos = worldPosCamRel + StreamLODCameraPosAdjust(eyeIndex).xyz;
 			// Match DistantTree.hlsl & Lighting.hlsl TREE_ANIM upward bias for foliage canopies.
 			const float3 snowNormal = StreamLODSafeNormalize(normalWS + float3(0.0f, 0.0f, 0.5f), float3(0.0f, 0.0f, 1.0f));
@@ -427,7 +429,7 @@ namespace StreamLODHost
 				snowNormal,
 				absWorldPos,
 				viewDist,
-				SnowCover::GetObjectFade(viewDist),
+				1.0f,  // Per-pixel canopy normals already supply slope attenuation.
 				snowEnvMult);
 
 			if (SnowCover::AffectsFoliageTint()) {
@@ -438,7 +440,7 @@ namespace StreamLODHost
 			const float aboveWater = (waterHeight > -1e7f)
 				? saturate(worldPosCamRel.z - waterHeight)
 				: 1.0f;
-			const float canopyExposure = lerp(0.18f, 0.88f, saturate(normalWS.z * 0.65f + 0.35f));
+			const float canopyExposure = lerp(0.55f, 1.0f, saturate(normalWS.z * 0.5f + 0.5f));
 			float mult = baseMult * canopyExposure * aboveWater;
 
 			if (mult > 0.01f && viewDist < 12000.0f && SharedData::snowCoverSettings.FireMeltCount > 0u) {
@@ -459,10 +461,14 @@ namespace StreamLODHost
 						SharedData::snowCoverSettings.MainTint.rgb);
 					albedo = lerp(albedo, snowWorkingAlbedo, mult);
 					roughness = lerp(roughness, saturate(snowRmaos.x), mult);
+					normalWS = StreamLODSafeNormalize(lerp(normalWS, snowNormal, mult * 0.65f), normalWS);
+				} else {
+					handled = false;
 				}
 			}
 		}
 #endif
+		return handled;
 	}
 }
 
