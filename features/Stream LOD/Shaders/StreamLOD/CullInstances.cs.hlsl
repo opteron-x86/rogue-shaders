@@ -41,7 +41,7 @@ StructuredBuffer<uint> EnableVisibilityBits : register(t3);
 StructuredBuffer<GpuTree3DModelBucket> Tree3DBuckets : register(t4);
 
 RWStructuredBuffer<uint> VisibleIndices : register(u0);
-// Raw UAV windowed onto DrawIndexedInstancedIndirect::InstanceCount (byte offset 4 of args buffer).
+// Raw UAV covers the full DrawIndexedInstancedIndirectArgs buffer. InstanceCount is at byte offset 4.
 RWByteAddressBuffer VisibleCounter : register(u1);
 RWStructuredBuffer<uint> Mesh3DVisibleIndices : register(u2);
 RWByteAddressBuffer Mesh3DModelCounts : register(u3);
@@ -240,7 +240,7 @@ void main(uint3 tid : SV_DispatchThreadID)
 
 	if (emitImpostor) {
 		uint outSlot = 0u;
-		VisibleCounter.InterlockedAdd(0u, 1u, outSlot);
+		VisibleCounter.InterlockedAdd(4u, 1u, outSlot);
 		VisibleIndices[outSlot] = idx;
 	}
 }

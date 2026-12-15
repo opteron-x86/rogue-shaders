@@ -104,13 +104,13 @@ namespace streamlod::adapter
 			return false;
 		}
 
-		// Window raw UAV onto element 1 (byte offset 4 = InstanceCount) so ClearUnorderedAccessViewUint
-		// resets InstanceCount to 0 every frame without disturbing IndexCountPerInstance at element 0.
+		// D3D11 requires raw UAVs to start on a 16-byte boundary. Expose the full
+		// argument buffer so the shader can increment InstanceCount at byte offset 4.
 		D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
 		uavDesc.Format = DXGI_FORMAT_R32_TYPELESS;
 		uavDesc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-		uavDesc.Buffer.FirstElement = 1u;
-		uavDesc.Buffer.NumElements = 1u;
+		uavDesc.Buffer.FirstElement = 0u;
+		uavDesc.Buffer.NumElements = sizeof(DrawIndexedInstancedIndirectArgs) / sizeof(std::uint32_t);
 		uavDesc.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
 
 		if (FAILED(device->CreateUnorderedAccessView(
@@ -234,9 +234,12 @@ namespace streamlod::adapter
 			input.mesh3DBucketCount > 0u &&
 			input.mesh3DMaxDist > 0.0f;
 
-		const UINT clearZero[4]{ 0u, 0u, 0u, 0u };
-		ctx->ClearUnorderedAccessViewUint(instanceCountUAV_.get(), clearZero);
+		DrawIndexedInstancedIndirectArgs resetArgs{};
+		resetArgs.indexCountPerInstance = meshIndexCount_;
+		ctx->UpdateSubresource(indirectArgsBuf_->resource.get(), 0u, nullptr, &resetArgs, 0u, 0u);
+
 		if (hasMesh3D) {
+			const UINT clearZero[4]{ 0u, 0u, 0u, 0u };
 			ctx->ClearUnorderedAccessViewUint(input.mesh3DModelCountsUAV, clearZero);
 		}
 
