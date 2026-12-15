@@ -2,11 +2,13 @@
 #	include "FrameTrace.h"
 #endif
 #include "GpuStaticObjectManager.h"
+
 #include "BoxFrustum.h"
 #include "SeasonalModels.h"
 #include "PlacementSort.h"
 #include "ShaderPrograms.h"
 
+#include <DirectXTex.h>
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -1192,6 +1194,18 @@ namespace streamlod::adapter
 		failedQueue_.clear();
 	}
 
+	void GpuStaticObjectManager::ClearMaterialArrays()
+	{
+		materialArrays_.clear();
+		materialArrayKeyToIdx_.clear();
+		srvToMaterialArraySlice_.clear();
+		materialArrayVramBytes_ = 0u;
+		materialArrayBucketsStat_.store(0u, std::memory_order_relaxed);
+		materialArrayVramBytesStat_.store(0u, std::memory_order_relaxed);
+		for (auto& sub : residentSubmeshes_)
+			sub.materialArrayState = 0u;
+	}
+
 	void GpuStaticObjectManager::Release()
 	{
 		StopWorkers();
@@ -1223,11 +1237,9 @@ namespace streamlod::adapter
 		loggedMissingDiffuses_.clear();
 
 		residentSubmeshes_.clear();
-		textureCache_.Clear();
-		materialArrays_.clear();
-		materialArrayKeyToIdx_.clear();
-		srvToMaterialArraySlice_.clear();
-		materialArrayVramBytes_ = 0u;
+		textureUsage_.Clear();
+		privateTextureCache_.Clear();
+		ClearMaterialArrays();
 		batchedMaterialsBuf_.reset();
 		batchedMaterialsCapacity_ = 0u;
 		batchedMaterialsCPU_.clear();
@@ -1323,8 +1335,6 @@ namespace streamlod::adapter
 		lastColorDraws_.store(0u, std::memory_order_relaxed);
 		lastColorBatchedDraws_.store(0u, std::memory_order_relaxed);
 		lastColorBatchedSlots_.store(0u, std::memory_order_relaxed);
-		materialArrayBucketsStat_.store(0u, std::memory_order_relaxed);
-		materialArrayVramBytesStat_.store(0u, std::memory_order_relaxed);
 		initialized_ = false;
 	}
 
@@ -2353,6 +2363,7 @@ namespace streamlod::adapter
 		ClearMegaPools();
 		geometryRevision_.fetch_add(1u, std::memory_order_release);
 		residentSubmeshes_.clear();
+		textureUsage_.Clear();
 		submeshDescsCPU_.clear();
 		submeshDrawParamsCPU_.clear();
 		InvalidateDrawPages();
@@ -2494,6 +2505,7 @@ namespace streamlod::adapter
 			std::clamp<std::uint64_t>(targetSlots, 768u, 16u * 1024u * 1024u));
 
 		residentSubmeshes_.clear();
+		textureUsage_.Clear();
 		ClearMegaPools();
 		geometryRevision_.fetch_add(1u, std::memory_order_release);
 		submeshDescsCPU_.clear();
@@ -2557,7 +2569,6 @@ namespace streamlod::adapter
 		lastColorBatchedDraws_.store(0u, std::memory_order_relaxed);
 		lastColorBatchedSlots_.store(0u, std::memory_order_relaxed);
 
-		// Keep deduplicated GPU textureCache_ warm across worldspace reloads & config edits!
 		if (!AllocatePerWorldspaceBuffers(
 				device,
 				instances,
@@ -2625,248 +2636,8 @@ namespace streamlod::adapter
 
 	void GpuStaticObjectManager::ClearMegaPools()
 	{
-		megaVertSlabs_.clear();
-		megaIdxSlabs_.clear();
-		megaVertBytesUsed_ = 0u;
-		megaIdxBytesUsed_ = 0u;
-	}
-
-	bool GpuStaticObjectManager::AllocateMegaVerts(
-		ID3D11Device* device,
-		ID3D11DeviceContext* ctx,
-		std::span<const PackedStaticVertex> verts,
-		std::uint32_t& outSlabIdx,
-		std::uint32_t& outBaseVertex)
-	{
-		if (!device || !ctx || verts.empty()) {
-			return false;
-		}
-
-		const std::uint32_t count = static_cast<std::uint32_t>(verts.size());
-		const auto tryAllocInSlab = [&](MegaVertSlab& slab, std::uint32_t& outOffset) -> bool {
-			for (auto it = slab.freeSpans.begin(); it != slab.freeSpans.end(); ++it) {
-				if (it->count >= count) {
-					outOffset = it->offset;
-					if (it->count == count) {
-						slab.freeSpans.erase(it);
-					} else {
-						it->offset += count;
-						it->count -= count;
-					}
-					return true;
-				}
-			}
-			return false;
-		};
-
-		std::uint32_t slabIdx = 0xFFFFFFFFu;
-		std::uint32_t baseVertex = 0u;
-		for (std::uint32_t i = 0u; i < static_cast<std::uint32_t>(megaVertSlabs_.size()); ++i) {
-			if (megaVertSlabs_[i].buf && tryAllocInSlab(megaVertSlabs_[i], baseVertex)) {
-				slabIdx = i;
-				break;
-			}
-		}
-
-		if (slabIdx == 0xFFFFFFFFu) {
-			const std::uint32_t cap = std::max<std::uint32_t>(kMegaVertSlabCapacity, count);
-			MegaVertSlab slab{};
-			slab.capacity = cap;
-			try {
-				D3D11_BUFFER_DESC vbd{};
-				vbd.ByteWidth = cap * static_cast<UINT>(sizeof(PackedStaticVertex));
-				vbd.Usage = D3D11_USAGE_DEFAULT;
-				vbd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-				vbd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-				vbd.StructureByteStride = sizeof(PackedStaticVertex);
-				slab.buf = std::make_unique<Buffer>(vbd, nullptr, "StreamLOD::StaticMegaVB");
-
-				D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
-				sd.Format = DXGI_FORMAT_UNKNOWN;
-				sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-				sd.Buffer.NumElements = cap;
-				slab.buf->CreateSRV(sd);
-			} catch (...) {
-				logger::error("[StreamLOD] Failed to allocate Mega-VB slab ({} packed verts)", cap);
-				return false;
-			}
-			if (cap > count) {
-				slab.freeSpans.push_back({ count, cap - count });
-			}
-			slabIdx = static_cast<std::uint32_t>(megaVertSlabs_.size());
-			baseVertex = 0u;
-			megaVertSlabs_.push_back(std::move(slab));
-		}
-
-		MegaVertSlab& dstSlab = megaVertSlabs_[slabIdx];
-		D3D11_BOX box{};
-		box.left = baseVertex * static_cast<UINT>(sizeof(PackedStaticVertex));
-		box.right = (baseVertex + count) * static_cast<UINT>(sizeof(PackedStaticVertex));
-		box.top = 0u;
-		box.bottom = 1u;
-		box.front = 0u;
-		box.back = 1u;
-		ctx->UpdateSubresource(dstSlab.buf->resource.get(), 0u, &box, verts.data(), 0u, 0u);
-
-		dstSlab.usedCount += count;
-		megaVertBytesUsed_ += static_cast<std::uint64_t>(count) * sizeof(PackedStaticVertex);
-		outSlabIdx = slabIdx;
-		outBaseVertex = baseVertex;
-		return true;
-	}
-
-	void GpuStaticObjectManager::FreeMegaVerts(
-		std::uint32_t slabIdx,
-		std::uint32_t baseVertex,
-		std::uint32_t count)
-	{
-		if (count == 0u || slabIdx >= megaVertSlabs_.size()) {
-			return;
-		}
-		MegaVertSlab& slab = megaVertSlabs_[slabIdx];
-		FreeVisibleSpan span{ baseVertex, count };
-		auto it = std::lower_bound(
-			slab.freeSpans.begin(),
-			slab.freeSpans.end(),
-			span.offset,
-			[](const FreeVisibleSpan& a, std::uint32_t off) { return a.offset < off; });
-		it = slab.freeSpans.insert(it, span);
-
-		auto next = std::next(it);
-		if (next != slab.freeSpans.end() && it->offset + it->count == next->offset) {
-			it->count += next->count;
-			slab.freeSpans.erase(next);
-		}
-		if (it != slab.freeSpans.begin()) {
-			auto prev = std::prev(it);
-			if (prev->offset + prev->count == it->offset) {
-				prev->count += it->count;
-				slab.freeSpans.erase(it);
-			}
-		}
-
-		slab.usedCount = (slab.usedCount > count) ? (slab.usedCount - count) : 0u;
-		const std::uint64_t bytes = static_cast<std::uint64_t>(count) * sizeof(PackedStaticVertex);
-		megaVertBytesUsed_ = (megaVertBytesUsed_ > bytes) ? (megaVertBytesUsed_ - bytes) : 0u;
-	}
-
-	bool GpuStaticObjectManager::AllocateMegaIndices(
-		ID3D11Device* device,
-		ID3D11DeviceContext* ctx,
-		std::span<const std::uint32_t> indices,
-		std::uint32_t& outSlabIdx,
-		std::uint32_t& outStartIndex)
-	{
-		if (!device || !ctx || indices.empty()) {
-			return false;
-		}
-
-		const std::uint32_t count = static_cast<std::uint32_t>(indices.size());
-		const auto tryAllocInSlab = [&](MegaIdxSlab& slab, std::uint32_t& outOffset) -> bool {
-			for (auto it = slab.freeSpans.begin(); it != slab.freeSpans.end(); ++it) {
-				if (it->count >= count) {
-					outOffset = it->offset;
-					if (it->count == count) {
-						slab.freeSpans.erase(it);
-					} else {
-						it->offset += count;
-						it->count -= count;
-					}
-					return true;
-				}
-			}
-			return false;
-		};
-
-		std::uint32_t slabIdx = 0xFFFFFFFFu;
-		std::uint32_t startIndex = 0u;
-		for (std::uint32_t i = 0u; i < static_cast<std::uint32_t>(megaIdxSlabs_.size()); ++i) {
-			if (megaIdxSlabs_[i].buf && tryAllocInSlab(megaIdxSlabs_[i], startIndex)) {
-				slabIdx = i;
-				break;
-			}
-		}
-
-		if (slabIdx == 0xFFFFFFFFu) {
-			const std::uint32_t cap = std::max<std::uint32_t>(kMegaIdxSlabCapacity, count);
-			MegaIdxSlab slab{};
-			slab.capacity = cap;
-
-			D3D11_BUFFER_DESC ibd{};
-			ibd.ByteWidth = cap * static_cast<UINT>(sizeof(std::uint32_t));
-			ibd.Usage = D3D11_USAGE_DEFAULT;
-			ibd.BindFlags = D3D11_BIND_INDEX_BUFFER | D3D11_BIND_SHADER_RESOURCE;
-			if (FAILED(device->CreateBuffer(&ibd, nullptr, slab.buf.put())) || !slab.buf) {
-				logger::error("[StreamLOD] Failed to allocate Mega-IB slab ({} indices)", cap);
-				return false;
-			}
-			Util::SetResourceName(slab.buf.get(), "StreamLOD::StaticMegaIB");
-			D3D11_SHADER_RESOURCE_VIEW_DESC isd{};
-			isd.Format = DXGI_FORMAT_R32_UINT;
-			isd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-			isd.Buffer.FirstElement = 0u;
-			isd.Buffer.NumElements = cap;
-			if (SUCCEEDED(device->CreateShaderResourceView(slab.buf.get(), &isd, slab.srv.put())) && slab.srv) {
-				Util::SetResourceName(slab.srv.get(), "StreamLOD::StaticMegaIB SRV");
-			}
-			if (cap > count) {
-				slab.freeSpans.push_back({ count, cap - count });
-			}
-			slabIdx = static_cast<std::uint32_t>(megaIdxSlabs_.size());
-			startIndex = 0u;
-			megaIdxSlabs_.push_back(std::move(slab));
-		}
-
-		MegaIdxSlab& dstSlab = megaIdxSlabs_[slabIdx];
-		D3D11_BOX box{};
-		box.left = startIndex * static_cast<UINT>(sizeof(std::uint32_t));
-		box.right = (startIndex + count) * static_cast<UINT>(sizeof(std::uint32_t));
-		box.top = 0u;
-		box.bottom = 1u;
-		box.front = 0u;
-		box.back = 1u;
-		ctx->UpdateSubresource(dstSlab.buf.get(), 0u, &box, indices.data(), 0u, 0u);
-
-		dstSlab.usedCount += count;
-		megaIdxBytesUsed_ += static_cast<std::uint64_t>(count) * sizeof(std::uint32_t);
-		outSlabIdx = slabIdx;
-		outStartIndex = startIndex;
-		return true;
-	}
-
-	void GpuStaticObjectManager::FreeMegaIndices(
-		std::uint32_t slabIdx,
-		std::uint32_t startIndex,
-		std::uint32_t count)
-	{
-		if (count == 0u || slabIdx >= megaIdxSlabs_.size()) {
-			return;
-		}
-		MegaIdxSlab& slab = megaIdxSlabs_[slabIdx];
-		FreeVisibleSpan span{ startIndex, count };
-		auto it = std::lower_bound(
-			slab.freeSpans.begin(),
-			slab.freeSpans.end(),
-			span.offset,
-			[](const FreeVisibleSpan& a, std::uint32_t off) { return a.offset < off; });
-		it = slab.freeSpans.insert(it, span);
-
-		auto next = std::next(it);
-		if (next != slab.freeSpans.end() && it->offset + it->count == next->offset) {
-			it->count += next->count;
-			slab.freeSpans.erase(next);
-		}
-		if (it != slab.freeSpans.begin()) {
-			auto prev = std::prev(it);
-			if (prev->offset + prev->count == it->offset) {
-				prev->count += it->count;
-				slab.freeSpans.erase(it);
-			}
-		}
-
-		slab.usedCount = (slab.usedCount > count) ? (slab.usedCount - count) : 0u;
-		const std::uint64_t bytes = static_cast<std::uint64_t>(count) * sizeof(std::uint32_t);
-		megaIdxBytesUsed_ = (megaIdxBytesUsed_ > bytes) ? (megaIdxBytesUsed_ - bytes) : 0u;
+		megaVertSlabs_.Clear();
+		megaIdxSlabs_.Clear();
 	}
 
 	void GpuStaticObjectManager::FreeVisibleRange(std::uint32_t offset, std::uint32_t count)
@@ -3015,12 +2786,13 @@ namespace streamlod::adapter
 			}
 			{
 				const ResidentStaticSubmesh& dying = residentSubmeshes_[slot];
+				textureUsage_.Remove({ dying.diffuseSRV.get(), dying.normalSRV.get(), dying.rmaosSRV.get(), dying.glowSRV.get() });
 				if (dying.vertSlabIdx != 0xFFFFFFFFu && dying.vertexCount > 0u) {
-					FreeMegaVerts(dying.vertSlabIdx, dying.baseVertex, dying.vertexCount);
+					megaVertSlabs_.Free(dying.vertSlabIdx, dying.baseVertex, dying.vertexCount);
 				}
 				for (std::uint32_t t = 0u; t < kStaticLodTierCount; ++t) {
 					if (dying.ownsIdxSlice[t] && dying.idxSlabIdx[t] != 0xFFFFFFFFu && dying.indexCount[t] > 0u) {
-						FreeMegaIndices(dying.idxSlabIdx[t], dying.startIndex[t], dying.indexCount[t]);
+						megaIdxSlabs_.Free(dying.idxSlabIdx[t], dying.startIndex[t], dying.indexCount[t]);
 					}
 				}
 			}
@@ -4075,10 +3847,10 @@ namespace streamlod::adapter
 			upload.textures[i].rmaosPath = sm.rmaosPath;
 			upload.textures[i].glowPath = sm.glowPath;
 
-			upload.textures[i].diffuseDds = textureCache_.Prepare(*vfs_, sm.diffusePath, maxDim);
-			upload.textures[i].normalDds = textureCache_.Prepare(*vfs_, sm.normalPath, maxDim);
-			upload.textures[i].rmaosDds = textureCache_.Prepare(*vfs_, sm.rmaosPath, maxDim);
-			upload.textures[i].glowDds = textureCache_.Prepare(*vfs_, sm.glowPath, maxDim);
+			upload.textures[i].diffuseDds = textureCache_->Prepare(*vfs_, sm.diffusePath, maxDim);
+			upload.textures[i].normalDds = textureCache_->Prepare(*vfs_, sm.normalPath, maxDim);
+			upload.textures[i].rmaosDds = textureCache_->Prepare(*vfs_, sm.rmaosPath, maxDim);
+			upload.textures[i].glowDds = textureCache_->Prepare(*vfs_, sm.glowPath, maxDim);
 		}
 		upload.blob = std::move(blob);
 
@@ -4121,6 +3893,10 @@ namespace streamlod::adapter
 		srcTex->GetDesc(&td);
 		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
 		srcSRV->GetDesc(&srvDesc);
+		// Shared sRGB sources use typeless storage. Copy the same bits into
+		// an array typed for the material shader's linear view.
+		if (td.Format == DirectX::MakeTypeless(srvDesc.Format))
+			td.Format = srvDesc.Format;
 		if (td.ArraySize != 1u || td.SampleDesc.Count != 1u || td.MipLevels == 0u ||
 			(td.MiscFlags & D3D11_RESOURCE_MISC_TEXTURECUBE) != 0u ||
 			srvDesc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D ||
@@ -4423,13 +4199,13 @@ namespace streamlod::adapter
 			rs.animAxis = sm.animAxis;
 			rs.animAngularSpeed = sm.animAngularSpeed;
 
-			if (!AllocateMegaVerts(device, ctx, sm.vertices, rs.vertSlabIdx, rs.baseVertex)) {
+			if (!megaVertSlabs_.Upload(device, ctx, sm.vertices, rs.vertSlabIdx, rs.baseVertex)) {
 				continue;
 			}
 
 			// Tier 0 (Near LOD0) index slice (required)
-			if (!AllocateMegaIndices(device, ctx, sm.indices, rs.idxSlabIdx[0], rs.startIndex[0])) {
-				FreeMegaVerts(rs.vertSlabIdx, rs.baseVertex, rs.vertexCount);
+			if (!megaIdxSlabs_.Upload(device, ctx, sm.indices, rs.idxSlabIdx[0], rs.startIndex[0])) {
+				megaVertSlabs_.Free(rs.vertSlabIdx, rs.baseVertex, rs.vertexCount);
 				continue;
 			}
 			rs.indexCount[0] = static_cast<std::uint32_t>(sm.indices.size());
@@ -4437,7 +4213,7 @@ namespace streamlod::adapter
 
 			// Tier 1 (Mid LOD1) index slice (optional; aliases Tier 0 if omitted)
 			if (sm.midIndices.size() >= 3u &&
-				AllocateMegaIndices(device, ctx, sm.midIndices, rs.idxSlabIdx[1], rs.startIndex[1])) {
+				megaIdxSlabs_.Upload(device, ctx, sm.midIndices, rs.idxSlabIdx[1], rs.startIndex[1])) {
 				rs.indexCount[1] = static_cast<std::uint32_t>(sm.midIndices.size());
 				rs.ownsIdxSlice[1] = true;
 			} else {
@@ -4449,7 +4225,7 @@ namespace streamlod::adapter
 
 			// Tier 2 (Ultra-Far LOD2) index slice (optional; aliases Tier 1 -> Tier 0 if omitted)
 			if (sm.ultraFarIndices.size() >= 3u &&
-				AllocateMegaIndices(device, ctx, sm.ultraFarIndices, rs.idxSlabIdx[2], rs.startIndex[2])) {
+				megaIdxSlabs_.Upload(device, ctx, sm.ultraFarIndices, rs.idxSlabIdx[2], rs.startIndex[2])) {
 				rs.indexCount[2] = static_cast<std::uint32_t>(sm.ultraFarIndices.size());
 				rs.ownsIdxSlice[2] = true;
 			} else {
@@ -4460,15 +4236,16 @@ namespace streamlod::adapter
 			}
 
 			if (i < job.textures.size()) {
-				rs.diffuseSRV = textureCache_.Acquire(
-					device, job.textures[i].diffusePath, job.textures[i].diffuseDds, config_.maxTextureDim, ntc::MapSemantic::Albedo);
-				rs.normalSRV = textureCache_.Acquire(
-					device, job.textures[i].normalPath, job.textures[i].normalDds, config_.maxTextureDim, ntc::MapSemantic::Normal);
-				rs.rmaosSRV = textureCache_.Acquire(
-					device, job.textures[i].rmaosPath, job.textures[i].rmaosDds, config_.maxTextureDim, ntc::MapSemantic::RMAOS);
-				rs.glowSRV = textureCache_.Acquire(
-					device, job.textures[i].glowPath, job.textures[i].glowDds, config_.maxTextureDim, ntc::MapSemantic::Emissive);
+				rs.diffuseSRV = textureCache_->Acquire(
+					device, job.textures[i].diffusePath, job.textures[i].diffuseDds, config_.maxTextureDim, DistantTextureSemantic::Albedo);
+				rs.normalSRV = textureCache_->Acquire(
+					device, job.textures[i].normalPath, job.textures[i].normalDds, config_.maxTextureDim, DistantTextureSemantic::Normal);
+				rs.rmaosSRV = textureCache_->Acquire(
+					device, job.textures[i].rmaosPath, job.textures[i].rmaosDds, config_.maxTextureDim, DistantTextureSemantic::Rmaos);
+				rs.glowSRV = textureCache_->Acquire(
+					device, job.textures[i].glowPath, job.textures[i].glowDds, config_.maxTextureDim, DistantTextureSemantic::Glow);
 			}
+			textureUsage_.Add({ rs.diffuseSRV.get(), rs.normalSRV.get(), rs.rmaosSRV.get(), rs.glowSRV.get() });
 			if (!rs.diffuseSRV) {
 				const std::string& missingPath = (i < job.textures.size()) ? job.textures[i].diffusePath : std::string{};
 				const std::string missKey = missingPath.empty() ? ("<empty>@" + job.modelPath) : missingPath;
@@ -5190,29 +4967,15 @@ namespace streamlod::adapter
 		return FinalizeIndirectArgs(ctx);
 	}
 
-	bool GpuStaticObjectManager::Render(ID3D11DeviceContext* ctx, const StaticRenderInput& input)
+	// Pass-local values shared by CPU visibility tests and the frame constant buffer.
+	struct GpuStaticObjectManager::RenderView
 	{
-		if (!ctx || !IsReady() || residentSubmeshes_.empty() || !indirectArgsBuf_ ||
-			!staticDrawParamsCB_ || !staticFrameParamsCB_ || !input.renderParamsCB || !input.cellFadeCB ||
-			!globals::state || !globals::state->sharedDataCB ||
-			!globals::state->permutationCB || !globals::state->featureDataCB) {
-			return false;
-		}
-
-		if (activeSubmeshesDirty_) {
-			RebuildActiveSubmeshList();
-		}
-		UploadSubmeshDrawParamsBuffer(ctx);
-
+		const StaticRenderInput& input;
+		const Vec3& lastCameraPos;
+		bool hasScannedCamera;
 		const bool isDepthPrepass = (input.passKind == StaticPassKind::DepthPrepass);
 		const bool isDeferredColor = (input.passKind == StaticPassKind::DeferredColor);
-#ifdef ENABLE_LOOPBACK_SERVER
-		const bool traceBuckets = isDeferredColor && FrameTrace::output && FrameTrace::passes;
-		std::uint32_t cutoutSlots = 0u;
-		std::uint32_t fadingSlots = 0u;
-		std::uint32_t arrayReady = 0u;
-		std::uint32_t emptyModels = 0u;
-#endif
+		const bool usePrepassDepthEqual = !isDepthPrepass && input.prepassFullStaticDepth && input.dsDepthEqual != nullptr;
 		const bool occluderOnlyDepth = isDepthPrepass && input.depthOccluderOnly;
 		const float occluderMinRad = std::clamp(input.occluderMinRadius, 64.0f, 4096.0f);
 		const float fadeDur = std::max(0.05f, input.fadeInSeconds);
@@ -5228,13 +4991,15 @@ namespace streamlod::adapter
 			float midMaxDistSq = 1e30f;
 			float nearMaxDistSq = 1e30f;
 		};
-		const auto buildTierSet = [forceFar = input.forceFarLod](float rawMid, float rawFar) -> TierDistSet {
+
+		TierDistSet BuildTierSet(float rawMid, float rawFar) const
+		{
 			TierDistSet s{};
 			s.farLodDist = std::max(0.0f, rawMid);
 			const float clampedFar = std::max(0.0f, rawFar);
 			s.ultraFarLodDist = (clampedFar > 1.0f && s.farLodDist > 1.0f) ? std::max(clampedFar, s.farLodDist) : clampedFar;
-			s.midHalfBand = (!forceFar && s.farLodDist > 1.0f) ? std::clamp(s.farLodDist * 0.08f, 800.0f, 3200.0f) : 0.0f;
-			s.farHalfBand = (!forceFar && s.ultraFarLodDist > 1.0f) ? std::clamp(s.ultraFarLodDist * 0.08f, 1200.0f, 5000.0f) : 0.0f;
+			s.midHalfBand = (!input.forceFarLod && s.farLodDist > 1.0f) ? std::clamp(s.farLodDist * 0.08f, 800.0f, 3200.0f) : 0.0f;
+			s.farHalfBand = (!input.forceFarLod && s.ultraFarLodDist > 1.0f) ? std::clamp(s.ultraFarLodDist * 0.08f, 1200.0f, 5000.0f) : 0.0f;
 			if (s.farLodDist > 1.0f && s.ultraFarLodDist > s.farLodDist) {
 				const float maxNonOverlap = std::max(0.0f, (s.ultraFarLodDist - s.farLodDist) * 0.40f);
 				s.midHalfBand = std::min(s.midHalfBand, maxNonOverlap);
@@ -5249,17 +5014,17 @@ namespace streamlod::adapter
 			s.midMaxDistSq = (s.ultraFarLodDist > 1.0f) ? (ultraFarMax * ultraFarMax) : 1e30f;
 			s.nearMaxDistSq = (s.farLodDist > 1.0f) ? (farLodMax * farLodMax) : ((s.ultraFarLodDist > 1.0f) ? (ultraFarMax * ultraFarMax) : 1e30f);
 			return s;
-		};
+		}
 
-		const TierDistSet regTiers = buildTierSet(input.farLodDistance, input.ultraFarLodDistance);
-		const TierDistSet lmTiers = buildTierSet(
+		const TierDistSet regTiers = BuildTierSet(input.farLodDistance, input.ultraFarLodDistance);
+		const TierDistSet lmTiers = BuildTierSet(
 			(input.landmarkFarLodDistance >= 0.0f) ? input.landmarkFarLodDistance : input.farLodDistance,
 			(input.landmarkUltraFarLodDistance >= 0.0f) ? input.landmarkUltraFarLodDistance : input.ultraFarLodDistance);
 
 		const bool callerProvidedCamPos =
 			(input.cameraPos.x != 0.0f || input.cameraPos.y != 0.0f || input.cameraPos.z != 0.0f);
-		const Vec3 camPos = callerProvidedCamPos ? input.cameraPos : lastCameraPos_;
-		const bool hasValidCamPos = callerProvidedCamPos || hasScannedCamera_;
+		const Vec3 camPos = callerProvidedCamPos ? input.cameraPos : lastCameraPos;
+		const bool hasValidCamPos = callerProvidedCamPos || hasScannedCamera;
 
 		// The pass grid already omits cells whose objects are fading in
 		// color. Opacity affects rasterization, never the GPU instance count.
@@ -5267,7 +5032,7 @@ namespace streamlod::adapter
 			input.enableActiveCellCull &&
 			input.activeCells.valid &&
 			input.activeCells.gridLength > 0u &&
-			hasScannedCamera_;
+			hasScannedCamera;
 		const std::int32_t activeGridMinX = input.activeCells.originCellX;
 		const std::int32_t activeGridMinY = input.activeCells.originCellY;
 		const std::int32_t activeGridMaxX = activeGridMinX + static_cast<std::int32_t>(input.activeCells.gridLength) - 1;
@@ -5280,7 +5045,259 @@ namespace streamlod::adapter
 		const float regMinPx = std::max(0.0f, input.minPixelSize);
 		const float lmMinPx = (input.landmarkMinPixelSize >= 0.0f) ? std::max(0.0f, input.landmarkMinPixelSize) : regMinPx;
 		const bool hasProjScale = (input.projScale > 1.0f && hasValidCamPos);
+		const BoxFrustum boundsFrustum{ input.frustum };
 
+		bool AllCellsAttached(std::int32_t minX, std::int32_t maxX, std::int32_t minY, std::int32_t maxY) const
+		{
+			if (!doActiveCellCull || minX < activeGridMinX || maxX > activeGridMaxX ||
+				minY < activeGridMinY || maxY > activeGridMaxY)
+				return false;
+			for (auto cy = minY; cy <= maxY; ++cy)
+				for (auto cx = minX; cx <= maxX; ++cx)
+					if (!input.activeCells.IsCellAttached(cx, cy))
+						return false;
+			return true;
+		}
+	};
+
+	struct GpuStaticObjectManager::DrawCounts
+	{
+		std::uint32_t totalCandidateSlots = 0u;
+		std::uint32_t emptyDrawsSkipped = 0u;
+#ifdef ENABLE_LOOPBACK_SERVER
+		bool traceBuckets = false;
+		std::uint32_t cutoutSlots = 0u;
+		std::uint32_t fadingSlots = 0u;
+		std::uint32_t arrayReady = 0u;
+		std::uint32_t emptyModels = 0u;
+#endif
+	};
+
+	struct GpuStaticObjectManager::RenderBatches
+	{
+		struct Group
+		{
+			std::uint32_t vSlab = 0u;
+			std::uint32_t iSlab = 0u;
+			std::uint8_t doubleSided = 0u;
+			std::uint32_t diffArrayIdx = kInvalidMaterialArrayIdx;
+			std::uint32_t normArrayIdx = kInvalidMaterialArrayIdx;
+		};
+
+		std::vector<Group> groups;
+		ID3D11VertexShader* vs = nullptr;
+		ID3D11PixelShader* ps = nullptr;
+		std::uint32_t compactedSlots = 0u;
+	};
+
+	struct GpuStaticObjectManager::RenderBindings
+	{
+		ID3D11VertexShader* vsDepthNull = nullptr;
+		ID3D11VertexShader* vsDepthAlpha = nullptr;
+		ID3D11VertexShader* vsColor = nullptr;
+		ID3D11PixelShader* ps = nullptr;
+		ID3D11PixelShader* psOpaque = nullptr;
+		winrt::com_ptr<ID3D11DeviceContext1> ctx1;
+		bool useOffsetCB = false;
+		ID3D11RasterizerState* rsSolid = nullptr;
+		ID3D11RasterizerState* rsDouble = nullptr;
+		ID3D11Buffer* fallbackDrawCB[1]{};
+		ID3D11ShaderResourceView* sharedVsSRVs[2]{};
+		int lastDoubleSided = -1;
+
+		void SetRasterizer(ID3D11DeviceContext* ctx, int doubleSided)
+		{
+			if (doubleSided != lastDoubleSided) {
+				ctx->RSSetState(doubleSided ? rsDouble : rsSolid);
+				lastDoubleSided = doubleSided;
+			}
+		}
+	};
+
+	bool GpuStaticObjectManager::SelectVariantTiers(const RenderView& view, const StaticVariantRecord& v,
+		std::array<bool, kStaticLodTierCount>& wantTier, bool& variantDistFading) const
+	{
+		const auto& input = view.input;
+		const bool useInRangeBox = hasScannedCamera_ && v.inRangeBoxValid;
+		const Aabb& box = useInRangeBox ? v.inRangeBox : v.worldBox;
+		const bool boxValid = useInRangeBox || v.worldBoxValid;
+
+		// Quick variant-wide 6-plane Frustum-AABB early-out.
+		if (input.enableFrustumCull && boxValid && !view.boundsFrustum.Intersects(box)) {
+			return false;
+		}
+
+		const auto& tiers = v.isLandmark ? view.lmTiers : view.regTiers;
+		const float vMaxDist = v.isLandmark ? view.lmMaxRenderDist : view.maxRenderDist;
+		const float vMaxDistSq = v.isLandmark ? view.lmMaxRenderDistSq : view.maxRenderDistSq;
+		const float vMinPx = v.isLandmark ? view.lmMinPx : view.regMinPx;
+		const bool vDoPixelCull = view.hasProjScale && (vMinPx > 0.01f);
+
+		// Exact conservative distance cap combining MaxRenderDistance & MinPixelSize (5% safety margin).
+		float effectiveMaxDistSq = vMaxDistSq;
+		if (vDoPixelCull) {
+			const float rawPxDist =
+				(std::max(v.maxBoundRadius, 1.0f) * input.projScale / vMinPx) * 1.05f;
+			const float clampedPxDist = std::min(rawPxDist, 1.0e7f);
+			const float pxDistSq = clampedPxDist * clampedPxDist;
+			effectiveMaxDistSq = (effectiveMaxDistSq > 0.0f) ? std::min(effectiveMaxDistSq, pxDistSq) : pxDistSq;
+		}
+
+		// Compute conservative distance threshold at which ANY instance of this variant enters
+		// `ComputeStaticDistanceAndTierFade` dither fade (either pixel-size ramp [minPx .. 1.65*minPx]
+		// or the final 8% horizon dissolve). Needed in both DepthPrepass (NullPS vs DepthAlpha)
+		// and Color passes (STATIC_NO_DISCARD Early-Z PS vs Discard PS).
+		const bool needFadeTracking = view.isDepthPrepass || !input.prepassFullStaticDepth;
+		float ditherFadeStartDistSq = 1e30f;
+		if (needFadeTracking) {
+			if (vDoPixelCull) {
+				const float pxFadeWidth = std::max(vMinPx * 0.65f, 1.0f);
+				const float pxFadeTop = (vMinPx + pxFadeWidth) * 1.05f;
+				const float minRad = std::max(std::min(v.minBoundRadius, v.maxBoundRadius), 1.0f);
+				const float pxStart = std::min((minRad * input.projScale) / pxFadeTop, 1.0e7f);
+				ditherFadeStartDistSq = std::min(ditherFadeStartDistSq, pxStart * pxStart);
+			}
+			if (vMaxDist > 1.0f) {
+				const float horizonBand = std::max(vMaxDist * 0.08f, 1024.0f) + 256.0f;
+				const float horizonStart = std::max(0.0f, vMaxDist - horizonBand);
+				ditherFadeStartDistSq = std::min(ditherFadeStartDistSq, horizonStart * horizonStart);
+			}
+		}
+		variantDistFading = needFadeTracking && !view.hasValidCamPos && (ditherFadeStartDistSq < 1e29f);
+
+		if (v.clusterCount > 0u &&
+			(static_cast<std::size_t>(v.firstCluster) + v.clusterCount) <= variantClusters_.size()) {
+			const std::uint32_t clusterEnd = v.firstCluster + v.clusterCount;
+			for (std::uint32_t ci = v.firstCluster; ci < clusterEnd; ++ci) {
+				const VariantCluster& vc = variantClusters_[ci];
+
+				// Per-cluster active 5x5 cell early-out (at most 2x2 = 4 cells per cluster).
+				if (view.AllCellsAttached(vc.minCellX, vc.maxCellX, vc.minCellY, vc.maxCellY))
+					continue;
+
+				float minDistSq = 0.0f;
+				if (view.hasValidCamPos) {
+					const float clx = std::clamp(view.camPos.x, vc.box.min.x, vc.box.max.x) - view.camPos.x;
+					const float cly = std::clamp(view.camPos.y, vc.box.min.y, vc.box.max.y) - view.camPos.y;
+					const float clz = std::clamp(view.camPos.z, vc.box.min.z, vc.box.max.z) - view.camPos.z;
+					minDistSq = clx * clx + cly * cly + clz * clz;
+					if (effectiveMaxDistSq > 0.0f && minDistSq > effectiveMaxDistSq) {
+						continue;
+					}
+				}
+
+				if (input.enableFrustumCull && !view.boundsFrustum.Intersects(vc.box)) {
+					continue;
+				}
+
+				if (input.forceFarLod) {
+					wantTier[2] = true;
+					// Conservatively preserve horizon/pixel-size dither fade for reflection passes
+					// instead of checking only the first visible cluster before breaking.
+					if (needFadeTracking && ditherFadeStartDistSq < 1e29f) {
+						variantDistFading = true;
+					}
+					break;
+				}
+				if (!view.hasValidCamPos) {
+					wantTier[0] = true;
+					wantTier[1] = (tiers.farLodDistSq > 1.0f);
+					wantTier[2] = (tiers.ultraFarLodDistSq > 1.0f);
+					break;
+				}
+
+				if (minDistSq <= tiers.nearMaxDistSq) {
+					wantTier[0] = true;
+				}
+				const bool needMaxDist =
+					(tiers.farLodDistSq > 1.0f && !wantTier[1]) ||
+					(tiers.ultraFarLodDistSq > 1.0f && !wantTier[2]) ||
+					(needFadeTracking && !variantDistFading && ditherFadeStartDistSq < 1e29f);
+				if (needMaxDist) {
+					const float fx = std::max(std::abs(view.camPos.x - vc.box.min.x), std::abs(vc.box.max.x - view.camPos.x));
+					const float fy = std::max(std::abs(view.camPos.y - vc.box.min.y), std::abs(vc.box.max.y - view.camPos.y));
+					const float fz = std::max(std::abs(view.camPos.z - vc.box.min.z), std::abs(vc.box.max.z - view.camPos.z));
+					const float maxDistSq = fx * fx + fy * fy + fz * fz;
+					if (tiers.farLodDistSq > 1.0f && maxDistSq >= tiers.farLodDistSq &&
+						(tiers.ultraFarLodDistSq <= 1.0f || minDistSq <= tiers.midMaxDistSq)) {
+						wantTier[1] = true;
+					}
+					if (tiers.ultraFarLodDistSq > 1.0f && maxDistSq >= tiers.ultraFarLodDistSq) {
+						wantTier[2] = true;
+					}
+					if (needFadeTracking && maxDistSq >= ditherFadeStartDistSq) {
+						variantDistFading = true;
+					}
+				}
+				if (wantTier[0] &&
+					(tiers.farLodDistSq <= 1.0f || wantTier[1]) &&
+					(tiers.ultraFarLodDistSq <= 1.0f || wantTier[2]) &&
+					(!needFadeTracking || variantDistFading || ditherFadeStartDistSq >= 1e29f)) {
+					break;
+				}
+			}
+		} else {
+			// Fallback when cluster table is unavailable (uses variant-wide box).
+			if (input.forceFarLod) {
+				wantTier[2] = true;
+			} else {
+				wantTier[0] = true;
+				wantTier[1] = (tiers.farLodDistSq > 1.0f);
+				wantTier[2] = (tiers.ultraFarLodDistSq > 1.0f);
+			}
+			if (view.hasValidCamPos && boxValid) {
+				const float clx = std::clamp(view.camPos.x, box.min.x, box.max.x) - view.camPos.x;
+				const float cly = std::clamp(view.camPos.y, box.min.y, box.max.y) - view.camPos.y;
+				const float clz = std::clamp(view.camPos.z, box.min.z, box.max.z) - view.camPos.z;
+				const float minDistSq = clx * clx + cly * cly + clz * clz;
+				if (effectiveMaxDistSq > 0.0f && minDistSq > effectiveMaxDistSq) {
+					wantTier = { false, false, false };
+				} else {
+					const float fx = std::max(std::abs(view.camPos.x - box.min.x), std::abs(box.max.x - view.camPos.x));
+					const float fy = std::max(std::abs(view.camPos.y - box.min.y), std::abs(box.max.y - view.camPos.y));
+					const float fz = std::max(std::abs(view.camPos.z - box.min.z), std::abs(box.max.z - view.camPos.z));
+					const float maxDistSq = fx * fx + fy * fy + fz * fz;
+					if (!input.forceFarLod) {
+						wantTier[0] = (minDistSq <= tiers.nearMaxDistSq);
+						wantTier[1] = (tiers.farLodDistSq > 1.0f) && (maxDistSq >= tiers.farLodDistSq) &&
+						              (tiers.ultraFarLodDistSq <= 1.0f || minDistSq <= tiers.midMaxDistSq);
+						wantTier[2] = (tiers.ultraFarLodDistSq > 1.0f) && (maxDistSq >= tiers.ultraFarLodDistSq);
+					}
+					if (needFadeTracking && maxDistSq >= ditherFadeStartDistSq) {
+						variantDistFading = true;
+					}
+				}
+			}
+		}
+
+		if (!wantTier[0] && !wantTier[1] && !wantTier[2]) {
+			return false;
+		}
+
+		// Coalesce absent Mid/Ultra-Far tiers identically to CullStatics.cs.hlsl so small
+		// single-tier meshes emit 1 indirect draw instead of 2-3 redundant split draws!
+		if (!v.hasUltraFarLod && wantTier[2]) {
+			wantTier[2] = false;
+			if (v.hasMidLod) {
+				wantTier[1] = true;
+			} else {
+				wantTier[0] = true;
+			}
+		}
+		if (!v.hasMidLod && wantTier[1]) {
+			wantTier[1] = false;
+			wantTier[0] = true;
+		}
+
+		return true;
+	}
+
+	void GpuStaticObjectManager::BuildDrawBuckets(const RenderView& view, DrawCounts& counts)
+	{
+		const auto& input = view.input;
+#ifdef ENABLE_LOOPBACK_SERVER
+		counts.traceBuckets = view.isDeferredColor && FrameTrace::output && FrameTrace::passes;
+#endif
 		// Nonblocking empty-draw filtering for primary views.
 		// Occlusion history needs six matching frames and a coherent camera.
 		// During faster turns only use the larger geometric bounds. They do
@@ -5289,39 +5306,34 @@ namespace streamlod::adapter
 		const bool fullDetailConfig = readbackFullDetailHash_ != 0u && readbackFullDetailHash_ == primaryFullDetailHash_ &&
 			fullDetailZeroStreak_.size() == bucketCapacity_;
 		const bool allowMotionSkip = input.enableZeroInstanceSkip && input.passKind != StaticPassKind::Reflections &&
-			hasValidCamPos && motionCoverageValid_ && motionEmpty_.size() == bucketCapacity_;
+		                             view.hasValidCamPos && motionCoverageValid_ && motionEmpty_.size() == bucketCapacity_;
 		const bool allowAsyncZeroSkip =
 			input.enableZeroInstanceSkip &&
 			(input.passKind != StaticPassKind::Reflections) &&
-			hasValidCamPos &&
+			view.hasValidCamPos &&
 			bucketZeroCacheValid_ &&
 			(renderFrame_ >= rapidMotionUntilFrame_) &&
 			(exactConfig || fullDetailConfig) &&
 			(bucketZeroStreak_.size() >= static_cast<std::size_t>(bucketCapacity_) * kStaticLodTierCount) &&
 			(bucketLastVisibleFrame_.size() >= static_cast<std::size_t>(bucketCapacity_) * kStaticLodTierCount) &&
 			ActiveCellsEqual(input.activeCells, lastReadbackActiveCells_) &&
-			(!fullDetailConfig || CoversCameraMotion(lastReadbackCamPos_, lastReadbackFrustum_, camPos, input.frustum, 0.032f)) &&
+			(!fullDetailConfig || CoversCameraMotion(lastReadbackCamPos_, lastReadbackFrustum_, view.camPos, input.frustum, 0.032f)) &&
 			AreCameraPosesCoherent(
-				camPos,
+				view.camPos,
 				input.frustum,
 				lastReadbackCamPos_,
 				lastReadbackFrustum_,
 				kCoherentCameraPosDeltaSq,
 				kCoherentCameraPlaneMinDot);
 
-		const BoxFrustum boundsFrustum(input.frustum);
-		// 1. CPU per-variant & per-cluster Frustum + Active-Cell + Distance + MinPixelSize + 3-Tier culling,
-		//    optional occluder-only DepthPrepass filtering, camera-coherent async zero-instance bucket
-		//    skipping, and 4-bucket state sorting.
-		//    Bucket bits: bit 1 = needsDiscardPs (alpha-test or dither-fading in both DepthPrepass and Color passes), bit 0 = doubleSided.
+		// Bucket bit 1 selects the discard shader for alpha tests or fading.
+		// Bit 0 selects the double-sided rasterizer in both passes.
 		for (auto& bucket : drawBuckets_) {
 			bucket.clear();
 		}
 
 		if (input.handoffCells)
 			MarkHandoffVariants(input.activeCells, input.handoffCells, spatialCells_, cellVariantIds_, handoffVariants_);
-
-		std::uint32_t emptyDrawsSkipped = 0u;
 
 		for (const std::uint32_t varId : residentVariantIds_) {
 			if (varId >= variants_.size()) {
@@ -5346,227 +5358,31 @@ namespace streamlod::adapter
 #ifdef ENABLE_LOOPBACK_SERVER
 				// Model rejection precedes cluster tests. The exact number of
 				// avoided draws is unknown, so count models separately.
-				++emptyModels;
+				++counts.emptyModels;
 #endif
 				continue;
 			}
 
 			// Occluder-only DepthPrepass renders only large settled solid geometry (mountains, castles,
 			// forts, walls, cliffs) with NullPS — skipping tiny clutter, alpha-test foliage, and fading meshes.
-			if (occluderOnlyDepth && (v.maxBoundRadius < occluderMinRad || (input.handoffCells && handoffVariants_[varId]))) {
+			if (view.occluderOnlyDepth && (v.maxBoundRadius < view.occluderMinRad || (input.handoffCells && handoffVariants_[varId]))) {
 				continue;
 			}
 			const bool variantSettled = !input.anyActiveCellFading &&
-			                            ((input.currentTimer <= 0.0f) || ((input.currentTimer - v.readyTime) >= fadeDur));
-			if (occluderOnlyDepth && !variantSettled) {
+			                            ((input.currentTimer <= 0.0f) || ((input.currentTimer - v.readyTime) >= view.fadeDur));
+			if (view.occluderOnlyDepth && !variantSettled) {
 				continue;
 			}
 
 			// Variant-wide active 5x5 cell early-out.
-			if (doActiveCellCull &&
-				v.inRangeMinCellX <= v.inRangeMaxCellX &&
-				v.inRangeMinCellX >= activeGridMinX && v.inRangeMaxCellX <= activeGridMaxX &&
-				v.inRangeMinCellY >= activeGridMinY && v.inRangeMaxCellY <= activeGridMaxY) {
-				bool allAttached = true;
-				for (std::int32_t cy = v.inRangeMinCellY; cy <= v.inRangeMaxCellY && allAttached; ++cy) {
-					for (std::int32_t cx = v.inRangeMinCellX; cx <= v.inRangeMaxCellX; ++cx) {
-						if (!input.activeCells.IsCellAttached(cx, cy)) {
-							allAttached = false;
-							break;
-						}
-					}
-				}
-				if (allAttached) {
-					continue;
-				}
-			}
-
-			const bool useInRangeBox = hasScannedCamera_ && v.inRangeBoxValid;
-			const Aabb& box = useInRangeBox ? v.inRangeBox : v.worldBox;
-			const bool boxValid = useInRangeBox || v.worldBoxValid;
-
-			// Quick variant-wide 6-plane Frustum-AABB early-out.
-			if (input.enableFrustumCull && boxValid && !boundsFrustum.Intersects(box)) {
+			if (v.inRangeMinCellX <= v.inRangeMaxCellX &&
+				view.AllCellsAttached(v.inRangeMinCellX, v.inRangeMaxCellX, v.inRangeMinCellY, v.inRangeMaxCellY))
 				continue;
-			}
 
-			const TierDistSet& tiers = v.isLandmark ? lmTiers : regTiers;
-			const float vMaxDist = v.isLandmark ? lmMaxRenderDist : maxRenderDist;
-			const float vMaxDistSq = v.isLandmark ? lmMaxRenderDistSq : maxRenderDistSq;
-			const float vMinPx = v.isLandmark ? lmMinPx : regMinPx;
-			const bool vDoPixelCull = hasProjScale && (vMinPx > 0.01f);
-
-			// Exact conservative distance cap combining MaxRenderDistance & MinPixelSize (5% safety margin).
-			float effectiveMaxDistSq = vMaxDistSq;
-			if (vDoPixelCull) {
-				const float rawPxDist =
-					(std::max(v.maxBoundRadius, 1.0f) * input.projScale / vMinPx) * 1.05f;
-				const float clampedPxDist = std::min(rawPxDist, 1.0e7f);
-				const float pxDistSq = clampedPxDist * clampedPxDist;
-				effectiveMaxDistSq = (effectiveMaxDistSq > 0.0f) ? std::min(effectiveMaxDistSq, pxDistSq) : pxDistSq;
-			}
-
-			// Compute conservative distance threshold at which ANY instance of this variant enters
-			// `ComputeStaticDistanceAndTierFade` dither fade (either pixel-size ramp [minPx .. 1.65*minPx]
-			// or the final 8% horizon dissolve). Needed in both DepthPrepass (NullPS vs DepthAlpha)
-			// and Color passes (STATIC_NO_DISCARD Early-Z PS vs Discard PS).
-			const bool needFadeTracking = isDepthPrepass || !input.prepassFullStaticDepth;
-			float ditherFadeStartDistSq = 1e30f;
-			if (needFadeTracking) {
-				if (vDoPixelCull) {
-					const float pxFadeWidth = std::max(vMinPx * 0.65f, 1.0f);
-					const float pxFadeTop = (vMinPx + pxFadeWidth) * 1.05f;
-					const float minRad = std::max(std::min(v.minBoundRadius, v.maxBoundRadius), 1.0f);
-					const float pxStart = std::min((minRad * input.projScale) / pxFadeTop, 1.0e7f);
-					ditherFadeStartDistSq = std::min(ditherFadeStartDistSq, pxStart * pxStart);
-				}
-				if (vMaxDist > 1.0f) {
-					const float horizonBand = std::max(vMaxDist * 0.08f, 1024.0f) + 256.0f;
-					const float horizonStart = std::max(0.0f, vMaxDist - horizonBand);
-					ditherFadeStartDistSq = std::min(ditherFadeStartDistSq, horizonStart * horizonStart);
-				}
-			}
-			bool variantDistFading = needFadeTracking && !hasValidCamPos && (ditherFadeStartDistSq < 1e29f);
-
-			std::array<bool, kStaticLodTierCount> wantTier{ false, false, false };
-
-			if (v.clusterCount > 0u &&
-				(static_cast<std::size_t>(v.firstCluster) + v.clusterCount) <= variantClusters_.size()) {
-				const std::uint32_t clusterEnd = v.firstCluster + v.clusterCount;
-				for (std::uint32_t ci = v.firstCluster; ci < clusterEnd; ++ci) {
-					const VariantCluster& vc = variantClusters_[ci];
-
-					// Per-cluster active 5x5 cell early-out (at most 2x2 = 4 cells per cluster).
-					if (doActiveCellCull &&
-						vc.minCellX >= activeGridMinX && vc.maxCellX <= activeGridMaxX &&
-						vc.minCellY >= activeGridMinY && vc.maxCellY <= activeGridMaxY) {
-						bool clusterAttached = true;
-						for (std::int32_t cy = vc.minCellY; cy <= vc.maxCellY && clusterAttached; ++cy) {
-							for (std::int32_t cx = vc.minCellX; cx <= vc.maxCellX; ++cx) {
-								if (!input.activeCells.IsCellAttached(cx, cy)) {
-									clusterAttached = false;
-									break;
-								}
-							}
-						}
-						if (clusterAttached) {
-							continue;
-						}
-					}
-
-					float minDistSq = 0.0f;
-					if (hasValidCamPos) {
-						const float clx = std::clamp(camPos.x, vc.box.min.x, vc.box.max.x) - camPos.x;
-						const float cly = std::clamp(camPos.y, vc.box.min.y, vc.box.max.y) - camPos.y;
-						const float clz = std::clamp(camPos.z, vc.box.min.z, vc.box.max.z) - camPos.z;
-						minDistSq = clx * clx + cly * cly + clz * clz;
-						if (effectiveMaxDistSq > 0.0f && minDistSq > effectiveMaxDistSq) {
-							continue;
-						}
-					}
-
-					if (input.enableFrustumCull && !boundsFrustum.Intersects(vc.box)) {
-						continue;
-					}
-
-					if (input.forceFarLod) {
-						wantTier[2] = true;
-						// Conservatively preserve horizon/pixel-size dither fade for reflection passes
-						// instead of checking only the first visible cluster before breaking.
-						if (needFadeTracking && ditherFadeStartDistSq < 1e29f) {
-							variantDistFading = true;
-						}
-						break;
-					}
-					if (!hasValidCamPos) {
-						wantTier[0] = true;
-						wantTier[1] = (tiers.farLodDistSq > 1.0f);
-						wantTier[2] = (tiers.ultraFarLodDistSq > 1.0f);
-						break;
-					}
-
-					if (minDistSq <= tiers.nearMaxDistSq) {
-						wantTier[0] = true;
-					}
-					const bool needMaxDist =
-						(tiers.farLodDistSq > 1.0f && !wantTier[1]) ||
-						(tiers.ultraFarLodDistSq > 1.0f && !wantTier[2]) ||
-						(needFadeTracking && !variantDistFading && ditherFadeStartDistSq < 1e29f);
-					if (needMaxDist) {
-						const float fx = std::max(std::abs(camPos.x - vc.box.min.x), std::abs(vc.box.max.x - camPos.x));
-						const float fy = std::max(std::abs(camPos.y - vc.box.min.y), std::abs(vc.box.max.y - camPos.y));
-						const float fz = std::max(std::abs(camPos.z - vc.box.min.z), std::abs(vc.box.max.z - camPos.z));
-						const float maxDistSq = fx * fx + fy * fy + fz * fz;
-						if (tiers.farLodDistSq > 1.0f && maxDistSq >= tiers.farLodDistSq &&
-							(tiers.ultraFarLodDistSq <= 1.0f || minDistSq <= tiers.midMaxDistSq)) {
-							wantTier[1] = true;
-						}
-						if (tiers.ultraFarLodDistSq > 1.0f && maxDistSq >= tiers.ultraFarLodDistSq) {
-							wantTier[2] = true;
-						}
-						if (needFadeTracking && maxDistSq >= ditherFadeStartDistSq) {
-							variantDistFading = true;
-						}
-					}
-					if (wantTier[0] &&
-						(tiers.farLodDistSq <= 1.0f || wantTier[1]) &&
-						(tiers.ultraFarLodDistSq <= 1.0f || wantTier[2]) &&
-						(!needFadeTracking || variantDistFading || ditherFadeStartDistSq >= 1e29f)) {
-						break;
-					}
-				}
-			} else {
-				// Fallback when cluster table is unavailable (uses variant-wide box).
-				if (input.forceFarLod) {
-					wantTier[2] = true;
-				} else {
-					wantTier[0] = true;
-					wantTier[1] = (tiers.farLodDistSq > 1.0f);
-					wantTier[2] = (tiers.ultraFarLodDistSq > 1.0f);
-				}
-				if (hasValidCamPos && boxValid) {
-					const float clx = std::clamp(camPos.x, box.min.x, box.max.x) - camPos.x;
-					const float cly = std::clamp(camPos.y, box.min.y, box.max.y) - camPos.y;
-					const float clz = std::clamp(camPos.z, box.min.z, box.max.z) - camPos.z;
-					const float minDistSq = clx * clx + cly * cly + clz * clz;
-					if (effectiveMaxDistSq > 0.0f && minDistSq > effectiveMaxDistSq) {
-						wantTier = { false, false, false };
-					} else {
-						const float fx = std::max(std::abs(camPos.x - box.min.x), std::abs(box.max.x - camPos.x));
-						const float fy = std::max(std::abs(camPos.y - box.min.y), std::abs(box.max.y - camPos.y));
-						const float fz = std::max(std::abs(camPos.z - box.min.z), std::abs(box.max.z - camPos.z));
-						const float maxDistSq = fx * fx + fy * fy + fz * fz;
-						if (!input.forceFarLod) {
-							wantTier[0] = (minDistSq <= tiers.nearMaxDistSq);
-							wantTier[1] = (tiers.farLodDistSq > 1.0f) && (maxDistSq >= tiers.farLodDistSq) &&
-							              (tiers.ultraFarLodDistSq <= 1.0f || minDistSq <= tiers.midMaxDistSq);
-							wantTier[2] = (tiers.ultraFarLodDistSq > 1.0f) && (maxDistSq >= tiers.ultraFarLodDistSq);
-						}
-						if (needFadeTracking && maxDistSq >= ditherFadeStartDistSq) {
-							variantDistFading = true;
-						}
-					}
-				}
-			}
-
-			if (!wantTier[0] && !wantTier[1] && !wantTier[2]) {
+			bool variantDistFading = false;
+			std::array<bool, kStaticLodTierCount> wantTier{};
+			if (!SelectVariantTiers(view, v, wantTier, variantDistFading))
 				continue;
-			}
-
-			// Coalesce absent Mid/Ultra-Far tiers identically to CullStatics.cs.hlsl so small
-			// single-tier meshes emit 1 indirect draw instead of 2-3 redundant split draws!
-			if (!v.hasUltraFarLod && wantTier[2]) {
-				wantTier[2] = false;
-				if (v.hasMidLod) {
-					wantTier[1] = true;
-				} else {
-					wantTier[0] = true;
-				}
-			}
-			if (!v.hasMidLod && wantTier[1]) {
-				wantTier[1] = false;
-				wantTier[0] = true;
-			}
 
 			// Camera-coherent async GPU readback zero-instance skip (6-frame grace hysteresis window).
 			if (canSkip && exactConfig && !fullDetailConfig) {
@@ -5579,7 +5395,7 @@ namespace streamlod::adapter
 						(renderFrame_ >= (bucketLastVisibleFrame_[cIdx] + kMinZeroStreakToSkip));
 					if (wantTier[t] && graceElapsed) {
 						wantTier[t] = false;
-						emptyDrawsSkipped += subCount;
+						counts.emptyDrawsSkipped += subCount;
 					}
 				}
 				if (!wantTier[0] && !wantTier[1] && !wantTier[2]) {
@@ -5592,7 +5408,7 @@ namespace streamlod::adapter
 				(wantTier[1] && wantTier[2]) ||
 				(wantTier[0] && wantTier[2]);
 			const bool variantAnyDitherFade = !variantSettled || variantCrossFading || variantDistFading;
-			if (occluderOnlyDepth && variantAnyDitherFade) {
+			if (view.occluderOnlyDepth && variantAnyDitherFade) {
 				// Skip NullPS solid prepass while a large occluder straddles a tier cross-fade, pixel-fade,
 				// or horizon-fade band so dithered color discards never fight against solid prepass depth.
 				continue;
@@ -5603,12 +5419,12 @@ namespace streamlod::adapter
 					continue;
 				}
 				const ResidentStaticSubmesh& sub = residentSubmeshes_[slot];
-				if (sub.vertSlabIdx >= megaVertSlabs_.size() || !megaVertSlabs_[sub.vertSlabIdx].buf ||
+				if (!megaVertSlabs_.Resource(sub.vertSlabIdx) ||
 					sub.indexCount[0] == 0u) {
 					continue;
 				}
 				const bool alphaTest = (sub.materialFlags & StaticMeshMaterialFlags::AlphaTest) != 0u;
-				if (occluderOnlyDepth && alphaTest) {
+				if (view.occluderOnlyDepth && alphaTest) {
 					continue;  // Pure NullPS solid occluders only
 				}
 				const bool doubleSided = (sub.materialFlags & StaticMeshMaterialFlags::DoubleSided) != 0u;
@@ -5617,18 +5433,17 @@ namespace streamlod::adapter
 				// while alphaTest submeshes stay on the discard PS so coplanar overlays cannot overwrite a
 				// base surface's G-buffer pixels with transparent texels. Outside Mode 3 EQUAL, route opaque
 				// non-fading submeshes to buckets 0/1 (Early-Z PS) and alphaTest or fading submeshes to 2/3.
-				const bool usePrepassEqual = !isDepthPrepass && input.prepassFullStaticDepth && (input.dsDepthEqual != nullptr);
-				const bool needsDiscardPs = usePrepassEqual ? alphaTest : (alphaTest || variantAnyDitherFade);
+				const bool needsDiscardPs = view.usePrepassDepthEqual ? alphaTest : (alphaTest || variantAnyDitherFade);
 				const std::uint32_t bKey = (needsDiscardPs ? 2u : 0u) | (doubleSided ? 1u : 0u);
 				auto& dstBucket = drawBuckets_[bKey];
 				for (std::uint32_t t = 0u; t < kStaticLodTierCount; ++t) {
 					if (wantTier[t] && sub.indexCount[t] > 0u) {
 						dstBucket.push_back((slot << 2u) | t);
 #ifdef ENABLE_LOOPBACK_SERVER
-						if (traceBuckets) {
-							cutoutSlots += alphaTest;
-							fadingSlots += needsDiscardPs && !alphaTest;
-							arrayReady += sub.materialArrayState == 1u;
+						if (counts.traceBuckets) {
+							counts.cutoutSlots += alphaTest;
+							counts.fadingSlots += needsDiscardPs && !alphaTest;
+							counts.arrayReady += sub.materialArrayState == 1u;
 						}
 #endif
 					}
@@ -5636,12 +5451,12 @@ namespace streamlod::adapter
 			}
 		}
 
-		const std::uint32_t totalCandidateSlots = static_cast<std::uint32_t>(
+		counts.totalCandidateSlots = static_cast<std::uint32_t>(
 			drawBuckets_[0].size() + drawBuckets_[1].size() + drawBuckets_[2].size() + drawBuckets_[3].size());
 #ifdef ENABLE_LOOPBACK_SERVER
-		if (isDeferredColor && FrameTrace::output && FrameTrace::passes) {
-			FrameTrace::staticCandidates = totalCandidateSlots;
-			FrameTrace::staticSkipped = emptyDrawsSkipped;
+		if (counts.traceBuckets) {
+			FrameTrace::staticCandidates = counts.totalCandidateSlots;
+			FrameTrace::staticSkipped = counts.emptyDrawsSkipped;
 			// Report the first reason the current color pass could not use visibility history.
 			const auto reason = [&]() {
 				if (allowAsyncZeroSkip) {
@@ -5655,7 +5470,7 @@ namespace streamlod::adapter
 					return "disabled";
 				if (input.anyActiveCellFading)
 					return "fade";
-				if (!hasValidCamPos)
+				if (!view.hasValidCamPos)
 					return "camera";
 				if (renderFrame_ < rapidMotionUntilFrame_)
 					return "rapid";
@@ -5665,417 +5480,323 @@ namespace streamlod::adapter
 					return "config";
 				if (!ActiveCellsEqual(input.activeCells, lastReadbackActiveCells_))
 					return "grid";
-				if (!AreCameraPosesCoherent(camPos, input.frustum, lastReadbackCamPos_, lastReadbackFrustum_, kCoherentCameraPosDeltaSq, kCoherentCameraPlaneMinDot))
+				if (!AreCameraPosesCoherent(view.camPos, input.frustum, lastReadbackCamPos_, lastReadbackFrustum_, kCoherentCameraPosDeltaSq, kCoherentCameraPlaneMinDot))
 					return "motion";
 				return "capacity";
 			};
 			FrameTrace::staticReuse = reason();
 		}
 #endif
-		if (totalCandidateSlots == 0u) {
-			if (input.passKind != StaticPassKind::Reflections ||
-				lastSubmittedDraws_.load(std::memory_order_relaxed) == 0u) {
-				lastSubmittedDraws_.store(0u, std::memory_order_relaxed);
-				lastEmptyDrawsSkipped_.store(emptyDrawsSkipped, std::memory_order_relaxed);
-			}
-			if (isDepthPrepass) {
-				lastDepthOpaqueDraws_.store(0u, std::memory_order_relaxed);
-				lastDepthAlphaDraws_.store(0u, std::memory_order_relaxed);
-				lastDepthCompactedSlots_.store(0u, std::memory_order_relaxed);
-			} else if (input.passKind != StaticPassKind::Reflections) {
-				lastColorDraws_.store(0u, std::memory_order_relaxed);
-				lastColorBatchedDraws_.store(0u, std::memory_order_relaxed);
-				lastColorBatchedSlots_.store(0u, std::memory_order_relaxed);
-			}
-			return true;
+	}
+
+	void GpuStaticObjectManager::PartitionGroupRanges(std::span<const std::uint64_t> groupMaxChunks)
+	{
+		const std::uint32_t groupCount = static_cast<std::uint32_t>(groupMaxChunks.size());
+		const std::uint32_t maxPoolChunks = meshCompactor_.GetMaxChunks();
+		compactGroupRangesScratch_.assign(groupCount, CompactGroupRange{});
+		if (groupCount == 0u || maxPoolChunks == 0u) {
+			return;
 		}
+		std::uint64_t totalMaxChunks = 0u;
+		for (const std::uint64_t mc : groupMaxChunks) {
+			totalMaxChunks += mc;
+		}
+		std::uint32_t runningOffset = 0u;
+		if (totalMaxChunks <= maxPoolChunks) {
+			for (std::uint32_t g = 0u; g < groupCount; ++g) {
+				const std::uint32_t cap = std::max<std::uint32_t>(1u, static_cast<std::uint32_t>(groupMaxChunks[g]));
+				compactGroupRangesScratch_[g] = { runningOffset, cap, 0u, 0u };
+				runningOffset += cap;
+			}
+		} else {
+			const std::uint32_t floorCap = std::max<std::uint32_t>(1u, std::min<std::uint32_t>(512u, maxPoolChunks / groupCount));
+			std::uint32_t baseAssigned = 0u;
+			std::uint64_t excessWeightSum = 0u;
+			for (std::uint32_t g = 0u; g < groupCount; ++g) {
+				const std::uint32_t base = static_cast<std::uint32_t>(std::min<std::uint64_t>(groupMaxChunks[g], floorCap));
+				compactGroupRangesScratch_[g].dstCapacity = base;
+				baseAssigned += base;
+				if (groupMaxChunks[g] > base) {
+					excessWeightSum += (groupMaxChunks[g] - base);
+				}
+			}
+			const std::uint32_t leftover = (maxPoolChunks > baseAssigned) ? (maxPoolChunks - baseAssigned) : 0u;
+			for (std::uint32_t g = 0u; g < groupCount; ++g) {
+				std::uint32_t cap = compactGroupRangesScratch_[g].dstCapacity;
+				if (leftover > 0u && excessWeightSum > 0u && groupMaxChunks[g] > cap) {
+					const std::uint64_t extra =
+						(static_cast<std::uint64_t>(leftover) * (groupMaxChunks[g] - cap)) / excessWeightSum;
+					cap = static_cast<std::uint32_t>(
+						std::min<std::uint64_t>(groupMaxChunks[g], static_cast<std::uint64_t>(cap) + extra));
+				}
+				compactGroupRangesScratch_[g].dstOffset = runningOffset;
+				compactGroupRangesScratch_[g].dstCapacity = cap;
+				runningOffset += cap;
+			}
+		}
+	}
 
-		ID3D11Device* device = globals::d3d::device;
+	std::uint64_t GpuStaticObjectManager::AppendCompactCandidate(const ResidentStaticSubmesh& sub, std::uint32_t tier, std::uint32_t group, std::uint32_t payload)
+	{
+		CompactMeshCandidate cand{};
+		cand.bucketIndex = sub.bucketIndex * kStaticLodTierCount + tier;
+		cand.instanceOffset = sub.instanceOffset + tier * sub.instanceCapacity;
+		cand.instanceCapacity = sub.instanceCapacity;
+		cand.baseVertex = sub.baseVertex;
+		cand.startIndex = sub.startIndex[tier];
+		cand.indexCount = sub.indexCount[tier];
+		cand.groupIndex = group;
+		cand.payloadId = payload;
+		compactCandidatesScratch_.push_back(cand);
+		const std::uint64_t chunksPerInst =
+			(static_cast<std::uint64_t>(cand.indexCount) + (kMeshChunkIndices - 1u)) / kMeshChunkIndices;
+		return chunksPerInst * static_cast<std::uint64_t>(cand.instanceCapacity);
+	}
 
-		// Helper to partition compaction chunk capacity across draw groups without overflow.
-		const auto partitionGroupRanges = [&](std::span<const std::uint64_t> groupMaxChunks) {
-			const std::uint32_t groupCount = static_cast<std::uint32_t>(groupMaxChunks.size());
-			const std::uint32_t maxPoolChunks = meshCompactor_.GetMaxChunks();
-			compactGroupRangesScratch_.assign(groupCount, CompactGroupRange{});
-			if (groupCount == 0u || maxPoolChunks == 0u) {
-				return;
-			}
-			std::uint64_t totalMaxChunks = 0u;
-			for (const std::uint64_t mc : groupMaxChunks) {
-				totalMaxChunks += mc;
-			}
-			std::uint32_t runningOffset = 0u;
-			if (totalMaxChunks <= maxPoolChunks) {
-				for (std::uint32_t g = 0u; g < groupCount; ++g) {
-					const std::uint32_t cap = std::max<std::uint32_t>(1u, static_cast<std::uint32_t>(groupMaxChunks[g]));
-					compactGroupRangesScratch_[g] = { runningOffset, cap, 0u, 0u };
-					runningOffset += cap;
-				}
-			} else {
-				const std::uint32_t floorCap = std::max<std::uint32_t>(1u, std::min<std::uint32_t>(512u, maxPoolChunks / groupCount));
-				std::uint32_t baseAssigned = 0u;
-				std::uint64_t excessWeightSum = 0u;
-				for (std::uint32_t g = 0u; g < groupCount; ++g) {
-					const std::uint32_t base = static_cast<std::uint32_t>(std::min<std::uint64_t>(groupMaxChunks[g], floorCap));
-					compactGroupRangesScratch_[g].dstCapacity = base;
-					baseAssigned += base;
-					if (groupMaxChunks[g] > base) {
-						excessWeightSum += (groupMaxChunks[g] - base);
-					}
-				}
-				const std::uint32_t leftover = (maxPoolChunks > baseAssigned) ? (maxPoolChunks - baseAssigned) : 0u;
-				for (std::uint32_t g = 0u; g < groupCount; ++g) {
-					std::uint32_t cap = compactGroupRangesScratch_[g].dstCapacity;
-					if (leftover > 0u && excessWeightSum > 0u && groupMaxChunks[g] > cap) {
-						const std::uint64_t extra =
-							(static_cast<std::uint64_t>(leftover) * (groupMaxChunks[g] - cap)) / excessWeightSum;
-						cap = static_cast<std::uint32_t>(
-							std::min<std::uint64_t>(groupMaxChunks[g], static_cast<std::uint64_t>(cap) + extra));
-					}
-					compactGroupRangesScratch_[g].dstOffset = runningOffset;
-					compactGroupRangesScratch_[g].dstCapacity = cap;
-					runningOffset += cap;
+	void GpuStaticObjectManager::ExecuteCompaction(ID3D11Device* device, ID3D11DeviceContext* ctx, RenderBatches& batch,
+		std::span<const std::uint64_t> groupMaxChunks)
+	{
+		if (compactCandidatesScratch_.empty() || batch.groups.empty())
+			return;
+
+		PartitionGroupRanges(groupMaxChunks);
+		if (!meshCompactor_.Execute(device, ctx, compactCandidatesScratch_, compactGroupRangesScratch_,
+				modelCountsBuf_->srv.get(), visibleIndicesBuf_->srv.get()))
+			return;
+
+		// Keep the original buckets intact until the GPU has accepted the whole batch.
+		batch.compactedSlots = static_cast<std::uint32_t>(compactCandidatesScratch_.size());
+		drawBuckets_[0].swap(fallbackOpaqueScratch_[0]);
+		drawBuckets_[1].swap(fallbackOpaqueScratch_[1]);
+	}
+
+	void GpuStaticObjectManager::PrepareDepthGroups(ID3D11Device* device, ID3D11DeviceContext* ctx, RenderBatches& batch)
+	{
+		batch.vs = GetStaticVS(StaticVsKind::DepthCompacted);
+		if (!batch.vs)
+			return;
+		compactCandidatesScratch_.clear();
+		fallbackOpaqueScratch_[0].clear();
+		fallbackOpaqueScratch_[1].clear();
+		std::vector<std::uint64_t> groupMaxChunks;
+
+		const auto findOrAddDepthGroup = [&](std::uint32_t vSlab, std::uint32_t iSlab, std::uint8_t ds) -> std::uint32_t {
+			for (std::uint32_t g = 0u; g < static_cast<std::uint32_t>(batch.groups.size()); ++g) {
+				const auto& m = batch.groups[g];
+				if (m.vSlab == vSlab && m.iSlab == iSlab && m.doubleSided == ds) {
+					return g;
 				}
 			}
+			if (batch.groups.size() >= kMaxCompactGroups) {
+				return 0xFFFFFFFFu;
+			}
+			batch.groups.push_back({ vSlab, iSlab, ds });
+			groupMaxChunks.push_back(0u);
+			return static_cast<std::uint32_t>(batch.groups.size() - 1u);
 		};
 
-		// 1b. GPU-Compacted Single-Draw Opaque Depth Prepass & Texture2DArray Material Bucket Batching setup.
-		struct CompactDepthGroupMeta
+		for (std::uint32_t ds = 0u; ds < 2u; ++ds) {
+			for (const std::uint32_t packed : drawBuckets_[ds]) {
+				const std::uint32_t s = packed >> 2u;
+				const std::uint32_t tier = packed & 3u;
+				const ResidentStaticSubmesh& sub = residentSubmeshes_[s];
+				const std::uint32_t vSlab = sub.vertSlabIdx;
+				const std::uint32_t iSlab = sub.idxSlabIdx[tier];
+				const bool canCompact =
+					(std::abs(sub.animAngularSpeed) <= 1e-4f) &&
+					megaVertSlabs_.Resource(vSlab) &&
+					megaIdxSlabs_.SRV(iSlab) &&
+					(sub.indexCount[tier] >= 3u) && (sub.instanceCapacity > 0u);
+				if (!canCompact) {
+					fallbackOpaqueScratch_[ds].push_back(packed);
+					continue;
+				}
+				const std::uint32_t gIdx = findOrAddDepthGroup(vSlab, iSlab, static_cast<std::uint8_t>(ds));
+				if (gIdx == 0xFFFFFFFFu) {
+					fallbackOpaqueScratch_[ds].push_back(packed);
+					continue;
+				}
+				groupMaxChunks[gIdx] += AppendCompactCandidate(sub, tier, gIdx, 0u);
+			}
+		}
+		ExecuteCompaction(device, ctx, batch, groupMaxChunks);
+	}
+
+	void GpuStaticObjectManager::BuildColorGroups(RenderBatches& batch, std::vector<std::uint64_t>& groupMaxChunks)
+	{
+		struct PendingBatchEntry
 		{
+			std::uint32_t packed = 0u;
 			std::uint32_t vSlab = 0u;
 			std::uint32_t iSlab = 0u;
-			std::uint8_t doubleSided = 0u;
-		};
-		struct BatchedColorGroupMeta
-		{
-			std::uint32_t vSlab = 0u;
-			std::uint32_t iSlab = 0u;
-			std::uint8_t doubleSided = 0u;
+			std::uint8_t ds = 0u;
 			std::uint32_t diffArrayIdx = kInvalidMaterialArrayIdx;
 			std::uint32_t normArrayIdx = kInvalidMaterialArrayIdx;
 		};
+		struct TempBatchGroup
+		{
+			RenderBatches::Group meta{};
+			std::vector<std::uint32_t> packedEntries;
+		};
 
-		std::vector<CompactDepthGroupMeta> depthCompactGroups;
-		std::vector<BatchedColorGroupMeta> colorBatchGroups;
-		bool compactedDepthReady = false;
-		bool batchedColorReady = false;
-		std::uint32_t compactedDepthSlots = 0u;
-		std::uint32_t batchedColorSlots = 0u;
+		std::vector<PendingBatchEntry> noNormalEntries;
+		std::vector<TempBatchGroup> tempGroups;
+		fallbackOpaqueScratch_[0].clear();
+		fallbackOpaqueScratch_[1].clear();
 
-		ID3D11VertexShader* vsDepthCompacted = nullptr;
-		ID3D11VertexShader* vsBatchedColor = nullptr;
-		ID3D11PixelShader* psBatchedColor = nullptr;
-
-		if (isDepthPrepass && input.enableOpaqueDepthCompaction && device &&
-			(!drawBuckets_[0].empty() || !drawBuckets_[1].empty())) {
-			vsDepthCompacted = GetStaticVS(StaticVsKind::DepthCompacted);
-			if (vsDepthCompacted) {
-				compactCandidatesScratch_.clear();
-				fallbackOpaqueScratch_[0].clear();
-				fallbackOpaqueScratch_[1].clear();
-				std::vector<std::uint64_t> groupMaxChunks;
-
-				const auto findOrAddDepthGroup = [&](std::uint32_t vSlab, std::uint32_t iSlab, std::uint8_t ds) -> std::uint32_t {
-					for (std::uint32_t g = 0u; g < static_cast<std::uint32_t>(depthCompactGroups.size()); ++g) {
-						const auto& m = depthCompactGroups[g];
-						if (m.vSlab == vSlab && m.iSlab == iSlab && m.doubleSided == ds) {
-							return g;
-						}
-					}
-					if (depthCompactGroups.size() >= kMaxCompactGroups) {
-						return 0xFFFFFFFFu;
-					}
-					depthCompactGroups.push_back({ vSlab, iSlab, ds });
-					groupMaxChunks.push_back(0u);
-					return static_cast<std::uint32_t>(depthCompactGroups.size() - 1u);
-				};
-
-				for (std::uint32_t ds = 0u; ds < 2u; ++ds) {
-					for (const std::uint32_t packed : drawBuckets_[ds]) {
-						const std::uint32_t s = packed >> 2u;
-						const std::uint32_t tier = packed & 3u;
-						const ResidentStaticSubmesh& sub = residentSubmeshes_[s];
-						const std::uint32_t vSlab = sub.vertSlabIdx;
-						const std::uint32_t iSlab = sub.idxSlabIdx[tier];
-						const bool canCompact =
-							(std::abs(sub.animAngularSpeed) <= 1e-4f) &&
-							(vSlab < megaVertSlabs_.size()) && (megaVertSlabs_[vSlab].buf != nullptr) &&
-							(iSlab < megaIdxSlabs_.size()) && (megaIdxSlabs_[iSlab].srv != nullptr) &&
-							(sub.indexCount[tier] >= 3u) && (sub.instanceCapacity > 0u);
-						if (!canCompact) {
-							fallbackOpaqueScratch_[ds].push_back(packed);
-							continue;
-						}
-						const std::uint32_t gIdx = findOrAddDepthGroup(vSlab, iSlab, static_cast<std::uint8_t>(ds));
-						if (gIdx == 0xFFFFFFFFu) {
-							fallbackOpaqueScratch_[ds].push_back(packed);
-							continue;
-						}
-						CompactMeshCandidate cand{};
-						cand.bucketIndex = sub.bucketIndex * kStaticLodTierCount + tier;
-						cand.instanceOffset = sub.instanceOffset + tier * sub.instanceCapacity;
-						cand.instanceCapacity = sub.instanceCapacity;
-						cand.baseVertex = sub.baseVertex;
-						cand.startIndex = sub.startIndex[tier];
-						cand.indexCount = sub.indexCount[tier];
-						cand.groupIndex = gIdx;
-						cand.payloadId = 0u;
-						compactCandidatesScratch_.push_back(cand);
-						const std::uint64_t chunksPerInst =
-							(static_cast<std::uint64_t>(cand.indexCount) + (kMeshChunkIndices - 1u)) / kMeshChunkIndices;
-						groupMaxChunks[gIdx] += chunksPerInst * static_cast<std::uint64_t>(cand.instanceCapacity);
-					}
-				}
-
-				if (!compactCandidatesScratch_.empty() && !depthCompactGroups.empty()) {
-					partitionGroupRanges(groupMaxChunks);
-					if (meshCompactor_.Execute(
-							device,
-							ctx,
-							compactCandidatesScratch_,
-							compactGroupRangesScratch_,
-							modelCountsBuf_->srv.get(),
-							visibleIndicesBuf_->srv.get())) {
-						compactedDepthReady = true;
-						compactedDepthSlots = static_cast<std::uint32_t>(compactCandidatesScratch_.size());
-						drawBuckets_[0].swap(fallbackOpaqueScratch_[0]);
-						drawBuckets_[1].swap(fallbackOpaqueScratch_[1]);
-					}
+		const auto findOrAddColorGroup = [&](std::uint32_t vSlab, std::uint32_t iSlab, std::uint8_t ds,
+											 std::uint32_t diffArr, std::uint32_t normArr) -> std::uint32_t {
+			for (std::uint32_t g = 0u; g < static_cast<std::uint32_t>(tempGroups.size()); ++g) {
+				const auto& m = tempGroups[g].meta;
+				if (m.vSlab == vSlab && m.iSlab == iSlab && m.doubleSided == ds &&
+					m.diffArrayIdx == diffArr && m.normArrayIdx == normArr) {
+					return g;
 				}
 			}
-		} else if (!isDepthPrepass && input.enableMaterialArrayBatching && device &&
-				   (!drawBuckets_[0].empty() || !drawBuckets_[1].empty())) {
-			// Lazily backfill any unassigned submeshes (e.g. if batching was toggled on mid-session).
-			std::uint32_t lazyAssigned = 0u;
-			for (std::uint32_t ds = 0u; ds < 2u && lazyAssigned < 32u; ++ds) {
-				for (const std::uint32_t packed : drawBuckets_[ds]) {
-					const std::uint32_t s = packed >> 2u;
-					if (s < residentSubmeshes_.size() && residentSubmeshes_[s].materialArrayState == 0u) {
-						AssignMaterialArrayForSubmesh(device, ctx, residentSubmeshes_[s]);
-						if (++lazyAssigned >= 32u) {
-							break;
-						}
-					}
+			TempBatchGroup grp{};
+			grp.meta = { vSlab, iSlab, ds, diffArr, normArr };
+			tempGroups.push_back(std::move(grp));
+			return static_cast<std::uint32_t>(tempGroups.size() - 1u);
+		};
+
+		for (std::uint32_t ds = 0u; ds < 2u; ++ds) {
+			for (const std::uint32_t packed : drawBuckets_[ds]) {
+				const std::uint32_t s = packed >> 2u;
+				const std::uint32_t tier = packed & 3u;
+				const ResidentStaticSubmesh& sub = residentSubmeshes_[s];
+				const std::uint32_t vSlab = sub.vertSlabIdx;
+				const std::uint32_t iSlab = sub.idxSlabIdx[tier];
+				const bool canBatch =
+					(sub.materialArrayState == 1u) &&
+					(sub.diffuseArrayIdx < materialArrays_.size()) &&
+					(materialArrays_[sub.diffuseArrayIdx].srv != nullptr) &&
+					(sub.normalArrayIdx == kInvalidMaterialArrayIdx ||
+						(sub.normalArrayIdx < materialArrays_.size() && materialArrays_[sub.normalArrayIdx].srv != nullptr)) &&
+					megaVertSlabs_.Resource(vSlab) &&
+					megaIdxSlabs_.SRV(iSlab) &&
+					(sub.indexCount[tier] >= 3u) && (sub.instanceCapacity > 0u);
+				if (!canBatch) {
+					fallbackOpaqueScratch_[ds].push_back(packed);
+					continue;
+				}
+				if (sub.normalArrayIdx == kInvalidMaterialArrayIdx) {
+					noNormalEntries.push_back({ packed, vSlab, iSlab, static_cast<std::uint8_t>(ds), sub.diffuseArrayIdx, kInvalidMaterialArrayIdx });
+				} else {
+					const std::uint32_t gIdx = findOrAddColorGroup(
+						vSlab, iSlab, static_cast<std::uint8_t>(ds), sub.diffuseArrayIdx, sub.normalArrayIdx);
+					tempGroups[gIdx].packedEntries.push_back(packed);
 				}
 			}
+		}
 
-			vsBatchedColor = GetStaticVS(isDeferredColor ? StaticVsKind::DeferredBatched : StaticVsKind::ForwardBatched);
-			psBatchedColor = GetStaticBatchedPS(isDeferredColor, input.reverseZ);
-			if (vsBatchedColor && psBatchedColor) {
-				struct PendingBatchEntry
-				{
-					std::uint32_t packed = 0u;
-					std::uint32_t vSlab = 0u;
-					std::uint32_t iSlab = 0u;
-					std::uint8_t ds = 0u;
-					std::uint32_t diffArrayIdx = kInvalidMaterialArrayIdx;
-					std::uint32_t normArrayIdx = kInvalidMaterialArrayIdx;
-				};
-				struct TempBatchGroup
-				{
-					BatchedColorGroupMeta meta{};
-					std::vector<std::uint32_t> packedEntries;
-				};
-
-				std::vector<PendingBatchEntry> noNormalEntries;
-				std::vector<TempBatchGroup> tempGroups;
-				fallbackOpaqueScratch_[0].clear();
-				fallbackOpaqueScratch_[1].clear();
-
-				const auto findOrAddColorGroup = [&](
-													 std::uint32_t vSlab,
-													 std::uint32_t iSlab,
-													 std::uint8_t ds,
-													 std::uint32_t diffArr,
-													 std::uint32_t normArr) -> std::uint32_t {
-					for (std::uint32_t g = 0u; g < static_cast<std::uint32_t>(tempGroups.size()); ++g) {
-						const auto& m = tempGroups[g].meta;
-						if (m.vSlab == vSlab && m.iSlab == iSlab && m.doubleSided == ds &&
-							m.diffArrayIdx == diffArr && m.normArrayIdx == normArr) {
-							return g;
-						}
-					}
-					TempBatchGroup grp{};
-					grp.meta = { vSlab, iSlab, ds, diffArr, normArr };
-					tempGroups.push_back(std::move(grp));
-					return static_cast<std::uint32_t>(tempGroups.size() - 1u);
-				};
-
-				for (std::uint32_t ds = 0u; ds < 2u; ++ds) {
-					for (const std::uint32_t packed : drawBuckets_[ds]) {
-						const std::uint32_t s = packed >> 2u;
-						const std::uint32_t tier = packed & 3u;
-						const ResidentStaticSubmesh& sub = residentSubmeshes_[s];
-						const std::uint32_t vSlab = sub.vertSlabIdx;
-						const std::uint32_t iSlab = sub.idxSlabIdx[tier];
-						const bool canBatch =
-							(sub.materialArrayState == 1u) &&
-							(sub.diffuseArrayIdx < materialArrays_.size()) &&
-							(materialArrays_[sub.diffuseArrayIdx].srv != nullptr) &&
-							(sub.normalArrayIdx == kInvalidMaterialArrayIdx ||
-								(sub.normalArrayIdx < materialArrays_.size() && materialArrays_[sub.normalArrayIdx].srv != nullptr)) &&
-							(vSlab < megaVertSlabs_.size()) && (megaVertSlabs_[vSlab].buf != nullptr) &&
-							(iSlab < megaIdxSlabs_.size()) && (megaIdxSlabs_[iSlab].srv != nullptr) &&
-							(sub.indexCount[tier] >= 3u) && (sub.instanceCapacity > 0u);
-						if (!canBatch) {
-							fallbackOpaqueScratch_[ds].push_back(packed);
-							continue;
-						}
-						if (sub.normalArrayIdx == kInvalidMaterialArrayIdx) {
-							noNormalEntries.push_back({ packed, vSlab, iSlab, static_cast<std::uint8_t>(ds), sub.diffuseArrayIdx, kInvalidMaterialArrayIdx });
-						} else {
-							const std::uint32_t gIdx = findOrAddColorGroup(
-								vSlab, iSlab, static_cast<std::uint8_t>(ds), sub.diffuseArrayIdx, sub.normalArrayIdx);
-							tempGroups[gIdx].packedEntries.push_back(packed);
-						}
-					}
+		// Fold no-normal-map submeshes into any existing matching (vSlab, iSlab, ds, diffArrayIdx, *) batch
+		// since PS skips TexNormalArray when normalSlice == 0xFFFFFFFF.
+		for (const PendingBatchEntry& e : noNormalEntries) {
+			std::uint32_t targetGroup = 0xFFFFFFFFu;
+			for (std::uint32_t g = 0u; g < static_cast<std::uint32_t>(tempGroups.size()); ++g) {
+				const auto& m = tempGroups[g].meta;
+				if (m.vSlab == e.vSlab && m.iSlab == e.iSlab && m.doubleSided == e.ds &&
+					m.diffArrayIdx == e.diffArrayIdx) {
+					targetGroup = g;
+					break;
 				}
+			}
+			if (targetGroup == 0xFFFFFFFFu) {
+				targetGroup = findOrAddColorGroup(e.vSlab, e.iSlab, e.ds, e.diffArrayIdx, kInvalidMaterialArrayIdx);
+			}
+			tempGroups[targetGroup].packedEntries.push_back(e.packed);
+		}
 
-				// Fold no-normal-map submeshes into any existing matching (vSlab, iSlab, ds, diffArrayIdx, *) batch
-				// since PS skips TexNormalArray when normalSlice == 0xFFFFFFFF.
-				for (const PendingBatchEntry& e : noNormalEntries) {
-					std::uint32_t targetGroup = 0xFFFFFFFFu;
-					for (std::uint32_t g = 0u; g < static_cast<std::uint32_t>(tempGroups.size()); ++g) {
-						const auto& m = tempGroups[g].meta;
-						if (m.vSlab == e.vSlab && m.iSlab == e.iSlab && m.doubleSided == e.ds &&
-							m.diffArrayIdx == e.diffArrayIdx) {
-							targetGroup = g;
-							break;
-						}
-					}
-					if (targetGroup == 0xFFFFFFFFu) {
-						targetGroup = findOrAddColorGroup(e.vSlab, e.iSlab, e.ds, e.diffArrayIdx, kInvalidMaterialArrayIdx);
-					}
-					tempGroups[targetGroup].packedEntries.push_back(e.packed);
+		// Sort groups by descending size so the largest batches always claim the kMaxCompactGroups slots.
+		std::sort(tempGroups.begin(), tempGroups.end(), [](const TempBatchGroup& a, const TempBatchGroup& b) {
+			return a.packedEntries.size() > b.packedEntries.size();
+		});
+
+		compactCandidatesScratch_.clear();
+		batchedMaterialsCPU_.clear();
+
+		for (const TempBatchGroup& tg : tempGroups) {
+			if (tg.packedEntries.size() < 2u ||
+				batch.groups.size() >= kMaxCompactGroups ||
+				(batchedMaterialsCPU_.size() + tg.packedEntries.size()) >= 65535u) {
+				for (const std::uint32_t packed : tg.packedEntries) {
+					fallbackOpaqueScratch_[tg.meta.doubleSided].push_back(packed);
 				}
+				continue;
+			}
+			const std::uint32_t gIdx = static_cast<std::uint32_t>(batch.groups.size());
+			batch.groups.push_back(tg.meta);
+			groupMaxChunks.push_back(0u);
 
-				// Sort groups by descending size so the largest batches always claim the kMaxCompactGroups slots.
-				std::sort(tempGroups.begin(), tempGroups.end(), [](const TempBatchGroup& a, const TempBatchGroup& b) {
-					return a.packedEntries.size() > b.packedEntries.size();
-				});
+			for (const std::uint32_t packed : tg.packedEntries) {
+				const std::uint32_t s = packed >> 2u;
+				const std::uint32_t tier = packed & 3u;
+				const ResidentStaticSubmesh& sub = residentSubmeshes_[s];
+				const std::uint32_t matIdx = static_cast<std::uint32_t>(batchedMaterialsCPU_.size());
 
-				compactCandidatesScratch_.clear();
-				batchedMaterialsCPU_.clear();
-				std::vector<std::uint64_t> groupMaxChunks;
+				BatchedStaticMaterial mat{};
+				mat.uvMinAndRange[0] = sub.uvMin[0];
+				mat.uvMinAndRange[1] = sub.uvMin[1];
+				mat.uvMinAndRange[2] = sub.uvRange[0];
+				mat.uvMinAndRange[3] = sub.uvRange[1];
+				mat.colorScale[0] = sub.colorScale[0];
+				mat.colorScale[1] = sub.colorScale[1];
+				mat.colorScale[2] = sub.colorScale[2];
+				mat.colorScale[3] = sub.specularLevel;
+				mat.materialFlags = sub.materialFlags;
+				mat.diffuseSlice = sub.diffuseArraySlice;
+				mat.normalSlice = sub.normalArraySlice;
+				mat.snowCosThreshold = sub.snowCosThreshold;
+				batchedMaterialsCPU_.push_back(mat);
 
-				for (const TempBatchGroup& tg : tempGroups) {
-					if (tg.packedEntries.size() < 2u ||
-						colorBatchGroups.size() >= kMaxCompactGroups ||
-						(batchedMaterialsCPU_.size() + tg.packedEntries.size()) >= 65535u) {
-						for (const std::uint32_t packed : tg.packedEntries) {
-							fallbackOpaqueScratch_[tg.meta.doubleSided].push_back(packed);
-						}
-						continue;
-					}
-					const std::uint32_t gIdx = static_cast<std::uint32_t>(colorBatchGroups.size());
-					colorBatchGroups.push_back(tg.meta);
-					groupMaxChunks.push_back(0u);
+				groupMaxChunks[gIdx] += AppendCompactCandidate(sub, tier, gIdx, matIdx);
+			}
+		}
+	}
 
-					for (const std::uint32_t packed : tg.packedEntries) {
-						const std::uint32_t s = packed >> 2u;
-						const std::uint32_t tier = packed & 3u;
-						const ResidentStaticSubmesh& sub = residentSubmeshes_[s];
-						const std::uint32_t matIdx = static_cast<std::uint32_t>(batchedMaterialsCPU_.size());
-
-						BatchedStaticMaterial mat{};
-						mat.uvMinAndRange[0] = sub.uvMin[0];
-						mat.uvMinAndRange[1] = sub.uvMin[1];
-						mat.uvMinAndRange[2] = sub.uvRange[0];
-						mat.uvMinAndRange[3] = sub.uvRange[1];
-						mat.colorScale[0] = sub.colorScale[0];
-						mat.colorScale[1] = sub.colorScale[1];
-						mat.colorScale[2] = sub.colorScale[2];
-						mat.colorScale[3] = sub.specularLevel;
-						mat.materialFlags = sub.materialFlags;
-						mat.diffuseSlice = sub.diffuseArraySlice;
-						mat.normalSlice = sub.normalArraySlice;
-						mat.snowCosThreshold = sub.snowCosThreshold;
-						batchedMaterialsCPU_.push_back(mat);
-
-						CompactMeshCandidate cand{};
-						cand.bucketIndex = sub.bucketIndex * kStaticLodTierCount + tier;
-						cand.instanceOffset = sub.instanceOffset + tier * sub.instanceCapacity;
-						cand.instanceCapacity = sub.instanceCapacity;
-						cand.baseVertex = sub.baseVertex;
-						cand.startIndex = sub.startIndex[tier];
-						cand.indexCount = sub.indexCount[tier];
-						cand.groupIndex = gIdx;
-						cand.payloadId = matIdx;
-						compactCandidatesScratch_.push_back(cand);
-
-						const std::uint64_t chunksPerInst =
-							(static_cast<std::uint64_t>(cand.indexCount) + (kMeshChunkIndices - 1u)) / kMeshChunkIndices;
-						groupMaxChunks[gIdx] += chunksPerInst * static_cast<std::uint64_t>(cand.instanceCapacity);
-					}
-				}
-
-				if (!compactCandidatesScratch_.empty() && !colorBatchGroups.empty() &&
-					EnsureBatchedMaterialsBuffer(device, static_cast<std::uint32_t>(batchedMaterialsCPU_.size()))) {
-					D3D11_MAPPED_SUBRESOURCE mapped{};
-					if (SUCCEEDED(ctx->Map(batchedMaterialsBuf_->resource.get(), 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped)) &&
-						mapped.pData) {
-						std::memcpy(
-							mapped.pData,
-							batchedMaterialsCPU_.data(),
-							batchedMaterialsCPU_.size() * sizeof(BatchedStaticMaterial));
-						ctx->Unmap(batchedMaterialsBuf_->resource.get(), 0u);
-
-						partitionGroupRanges(groupMaxChunks);
-						if (meshCompactor_.Execute(
-								device,
-								ctx,
-								compactCandidatesScratch_,
-								compactGroupRangesScratch_,
-								modelCountsBuf_->srv.get(),
-								visibleIndicesBuf_->srv.get())) {
-							batchedColorReady = true;
-							batchedColorSlots = static_cast<std::uint32_t>(compactCandidatesScratch_.size());
-							drawBuckets_[0].swap(fallbackOpaqueScratch_[0]);
-							drawBuckets_[1].swap(fallbackOpaqueScratch_[1]);
-						}
+	void GpuStaticObjectManager::PrepareBatchedColorPass(ID3D11Device* device, ID3D11DeviceContext* ctx, const RenderView& view, RenderBatches& batch)
+	{
+		// Lazily backfill any unassigned submeshes (e.g. if batching was toggled on mid-session).
+		std::uint32_t lazyAssigned = 0u;
+		for (std::uint32_t ds = 0u; ds < 2u && lazyAssigned < 32u; ++ds) {
+			for (const std::uint32_t packed : drawBuckets_[ds]) {
+				const std::uint32_t s = packed >> 2u;
+				if (s < residentSubmeshes_.size() && residentSubmeshes_[s].materialArrayState == 0u) {
+					AssignMaterialArrayForSubmesh(device, ctx, residentSubmeshes_[s]);
+					if (++lazyAssigned >= 32u) {
+						break;
 					}
 				}
 			}
 		}
 
-		const std::uint32_t remainingFallbackDraws = static_cast<std::uint32_t>(
-			drawBuckets_[0].size() + drawBuckets_[1].size() + drawBuckets_[2].size() + drawBuckets_[3].size());
-		const std::uint32_t compactedDrawsCount = compactedDepthReady ? static_cast<std::uint32_t>(depthCompactGroups.size()) : (batchedColorReady ? static_cast<std::uint32_t>(colorBatchGroups.size()) : 0u);
-		const std::uint32_t totalDraws = compactedDrawsCount + remainingFallbackDraws;
-#ifdef ENABLE_LOOPBACK_SERVER
-		if (traceBuckets) {
-			fmt::format_to(std::back_inserter(FrameTrace::buffer), "B\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
-				FrameTrace::submittingFrame, totalCandidateSlots, cutoutSlots, fadingSlots, arrayReady,
-				batchedColorSlots, compactedDrawsCount, totalDraws, enableParentRevision_,
-				input.projScale, input.maxRenderDistance, input.minPixelSize, lastPrimaryCullConfigHash_, emptyModels);
-		}
-#endif
+		batch.vs = GetStaticVS(view.isDeferredColor ? StaticVsKind::DeferredBatched : StaticVsKind::ForwardBatched);
+		batch.ps = GetStaticBatchedPS(view.isDeferredColor, view.input.reverseZ);
+		if (!batch.vs || !batch.ps)
+			return;
 
-		if (input.passKind != StaticPassKind::Reflections ||
-			lastSubmittedDraws_.load(std::memory_order_relaxed) == 0u) {
-			lastSubmittedDraws_.store(totalDraws, std::memory_order_relaxed);
-			lastEmptyDrawsSkipped_.store(emptyDrawsSkipped, std::memory_order_relaxed);
-		}
-		if (isDepthPrepass) {
-			const std::uint32_t opaqueFallback = static_cast<std::uint32_t>(drawBuckets_[0].size() + drawBuckets_[1].size());
-			const std::uint32_t alphaDraws = static_cast<std::uint32_t>(drawBuckets_[2].size() + drawBuckets_[3].size());
-			lastDepthOpaqueDraws_.store(compactedDrawsCount + opaqueFallback, std::memory_order_relaxed);
-			lastDepthAlphaDraws_.store(alphaDraws, std::memory_order_relaxed);
-			lastDepthCompactedSlots_.store(compactedDepthSlots, std::memory_order_relaxed);
-		} else if (input.passKind != StaticPassKind::Reflections) {
-			lastColorDraws_.store(totalDraws, std::memory_order_relaxed);
-			lastColorBatchedDraws_.store(batchedColorReady ? compactedDrawsCount : 0u, std::memory_order_relaxed);
-			lastColorBatchedSlots_.store(batchedColorSlots, std::memory_order_relaxed);
-		}
-		if (totalDraws == 0u) {
-			return true;
-		}
+		std::vector<std::uint64_t> groupMaxChunks;
+		BuildColorGroups(batch, groupMaxChunks);
+		if (compactCandidatesScratch_.empty() || batch.groups.empty() ||
+			!EnsureBatchedMaterialsBuffer(device, static_cast<std::uint32_t>(batchedMaterialsCPU_.size())))
+			return;
 
+		D3D11_MAPPED_SUBRESOURCE mapped{};
+		if (FAILED(ctx->Map(batchedMaterialsBuf_->resource.get(), 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped)) || !mapped.pData)
+			return;
+
+		std::memcpy(mapped.pData, batchedMaterialsCPU_.data(), batchedMaterialsCPU_.size() * sizeof(BatchedStaticMaterial));
+		ctx->Unmap(batchedMaterialsBuf_->resource.get(), 0u);
+		ExecuteCompaction(device, ctx, batch, groupMaxChunks);
+	}
+
+	void GpuStaticObjectManager::SortFallbackBuckets(const RenderView& view)
+	{
 		// Match the full slab, texture, submesh and tier ordering of a fresh
 		// sort. Depth draws with a null pixel shader have no texture key.
-		auto& sorted = sortedDraws_[static_cast<std::size_t>(input.passKind)];
+		auto& sorted = sortedDraws_[static_cast<std::size_t>(view.input.passKind)];
 		for (std::uint32_t bKey = 0u; bKey < drawBuckets_.size(); ++bKey) {
-			const bool nullPS = isDepthPrepass && (bKey & 2u) == 0u;
+			const bool nullPS = view.isDepthPrepass && (bKey & 2u) == 0u;
 			drawOrder_.Sort(drawBuckets_[bKey], sorted[bKey], residentSubmeshes_.size() * 4u,
 				[this, nullPS](std::uint32_t slot) {
 					const auto& sub = residentSubmeshes_[slot >> 2u];
@@ -6087,82 +5808,83 @@ namespace streamlod::adapter
 					};
 				});
 		}
+	}
 
-		ID3D11VertexShader* vsDepthNull = nullptr;
-		ID3D11VertexShader* vsDepthAlpha = nullptr;
-		ID3D11VertexShader* vsColor = nullptr;
-		ID3D11PixelShader* ps = nullptr;
-		ID3D11PixelShader* psOpaque = nullptr;
-		const bool usePrepassDepthEqual = !isDepthPrepass && input.prepassFullStaticDepth && input.dsDepthEqual != nullptr;
-		if (isDepthPrepass) {
+	bool GpuStaticObjectManager::ResolveFallbackShaders(const RenderView& view, RenderBindings& bindings)
+	{
+		const auto& input = view.input;
+		if (view.isDepthPrepass) {
 			const bool hasNullBuckets = !drawBuckets_[0].empty() || !drawBuckets_[1].empty();
 			const bool hasAlphaBuckets = !drawBuckets_[2].empty() || !drawBuckets_[3].empty();
 			if (hasNullBuckets) {
-				vsDepthNull = GetStaticVS(StaticVsKind::DepthNull);
-				if (!vsDepthNull) {
+				bindings.vsDepthNull = GetStaticVS(StaticVsKind::DepthNull);
+				if (!bindings.vsDepthNull) {
 					return false;
 				}
 			}
 			if (hasAlphaBuckets) {
-				vsDepthAlpha = GetStaticVS(StaticVsKind::DepthAlpha);
-				ps = GetStaticDepthPS(input.reverseZ);
-				if (!vsDepthAlpha || !ps) {
+				bindings.vsDepthAlpha = GetStaticVS(StaticVsKind::DepthAlpha);
+				bindings.ps = GetStaticDepthPS(input.reverseZ);
+				if (!bindings.vsDepthAlpha || !bindings.ps) {
 					return false;
 				}
 			}
 		} else {
-			vsColor = GetStaticVS(isDeferredColor ? StaticVsKind::Deferred : StaticVsKind::Forward);
+			bindings.vsColor = GetStaticVS(view.isDeferredColor ? StaticVsKind::Deferred : StaticVsKind::Forward);
 			const bool hasOpaqueBuckets = !drawBuckets_[0].empty() || !drawBuckets_[1].empty();
 			const bool hasDiscardBuckets = !drawBuckets_[2].empty() || !drawBuckets_[3].empty();
-			if (!vsColor) {
+			if (!bindings.vsColor) {
 				return false;
 			}
 			if (hasDiscardBuckets) {
-				ps = GetStaticPS(isDeferredColor, input.reverseZ, false);
-				if (!ps) {
+				bindings.ps = GetStaticPS(view.isDeferredColor, input.reverseZ, false);
+				if (!bindings.ps) {
 					return false;
 				}
 			}
 			if (hasOpaqueBuckets) {
-				psOpaque = GetStaticPS(isDeferredColor, input.reverseZ, true);
-				if (!psOpaque) {
-					if (!ps) {
-						ps = GetStaticPS(isDeferredColor, input.reverseZ, false);
+				bindings.psOpaque = GetStaticPS(view.isDeferredColor, input.reverseZ, true);
+				if (!bindings.psOpaque) {
+					if (!bindings.ps) {
+						bindings.ps = GetStaticPS(view.isDeferredColor, input.reverseZ, false);
 					}
-					if (!ps) {
+					if (!bindings.ps) {
 						return false;
 					}
-					psOpaque = ps;
+					bindings.psOpaque = bindings.ps;
 				}
 			}
 		}
+		return true;
+	}
 
+	bool GpuStaticObjectManager::BindCommonRenderResources(ID3D11DeviceContext* ctx, const RenderView& view, RenderBindings& bindings)
+	{
+		const auto& input = view.input;
 		ID3D11Buffer* perFrameBuf = input.perFrameCBOverride ? input.perFrameCBOverride : (globals::game::perFrame.get() ? *globals::game::perFrame.get() : nullptr);
 		if (!perFrameBuf) {
 			return false;
 		}
 
-		// 2. Check D3D11.1 constant-buffer offsetting (`VSSetConstantBuffers1` / `PSSetConstantBuffers1`)
-		//    for ZERO per-frame Map(WRITE_DISCARD) calls on steady frames.
-		winrt::com_ptr<ID3D11DeviceContext1> ctx1;
-		const bool useOffsetCB =
+		// Use D3D11.1 page offsets when every draw slot is already uploaded.
+		bindings.useOffsetCB =
 			constantBufferOffsettingSupported_ &&
 			!drawPages_.empty() &&
 			submeshDrawParamsCPU_.size() >= residentSubmeshes_.size() * kStaticLodTierCount &&
 			uploadedDrawSlots_ == submeshDrawParamsCPU_.size() &&
-			SUCCEEDED(ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), ctx1.put_void())) &&
-			ctx1 != nullptr;
+			SUCCEEDED(ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), bindings.ctx1.put_void())) &&
+			bindings.ctx1 != nullptr;
 
 		ID3D11SamplerState* anisoSamp = input.anisoWrapSampler ? input.anisoWrapSampler : anisoWrapSampler_.get();
 		ID3D11SamplerState* linearSamp = input.linearSampler ? input.linearSampler : linearSampler_.get();
-		ID3D11RasterizerState* rsSolid = input.rsSolid ? input.rsSolid : rsStateSolid_.get();
-		ID3D11RasterizerState* rsDouble = input.rsDoubleSided ? input.rsDoubleSided : rsStateDoubleSided_.get();
+		bindings.rsSolid = input.rsSolid ? input.rsSolid : rsStateSolid_.get();
+		bindings.rsDouble = input.rsDoubleSided ? input.rsDoubleSided : rsStateDoubleSided_.get();
 
 		ctx->IASetInputLayout(nullptr);
 		ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
 		ID3D11Buffer* renderCB[1]{ input.renderParamsCB };
-		ID3D11Buffer* fallbackDrawCB[1]{ staticDrawParamsCB_->CB() };
+		bindings.fallbackDrawCB[0] = staticDrawParamsCB_->CB();
 		ID3D11Buffer* cellFadeCB[1]{ input.cellFadeCB };
 		ID3D11Buffer* sharedCB[1]{ globals::state->sharedDataCB->CB() };
 		ID3D11Buffer* perFrameCB[1]{ perFrameBuf };
@@ -6172,78 +5894,147 @@ namespace streamlod::adapter
 			globals::state->featureDataCB->CB()
 		};
 
-		ID3D11ShaderResourceView* sharedVsSRVs[2]{
-			instancesBuf_->srv.get(),
-			visibleIndicesBuf_->srv.get()
-		};
+		bindings.sharedVsSRVs[0] = instancesBuf_->srv.get();
+		bindings.sharedVsSRVs[1] = visibleIndicesBuf_->srv.get();
 		StaticFrameParamsCB fcb{};
 		fcb.snowTintAndStr[0] = input.snowTint[0];
 		fcb.snowTintAndStr[1] = input.snowTint[1];
 		fcb.snowTintAndStr[2] = input.snowTint[2];
 		fcb.snowTintAndStr[3] = input.snowStrength;
-		fcb.staticTierFade[0] = regTiers.farLodDist;
-		fcb.staticTierFade[1] = regTiers.midHalfBand;
-		fcb.staticTierFade[2] = regTiers.ultraFarLodDist;
-		fcb.staticTierFade[3] = regTiers.farHalfBand;
-		const bool doRegPxFade = hasProjScale && (regMinPx > 0.01f);
-		const float regPxFadeWidth = doRegPxFade ? std::max(regMinPx * 0.65f, 1.0f) : 0.0f;
-		fcb.staticPixelAndDist[0] = doRegPxFade ? regMinPx : 0.0f;
+		fcb.staticTierFade[0] = view.regTiers.farLodDist;
+		fcb.staticTierFade[1] = view.regTiers.midHalfBand;
+		fcb.staticTierFade[2] = view.regTiers.ultraFarLodDist;
+		fcb.staticTierFade[3] = view.regTiers.farHalfBand;
+		const bool doRegPxFade = view.hasProjScale && (view.regMinPx > 0.01f);
+		const float regPxFadeWidth = doRegPxFade ? std::max(view.regMinPx * 0.65f, 1.0f) : 0.0f;
+		fcb.staticPixelAndDist[0] = doRegPxFade ? view.regMinPx : 0.0f;
 		fcb.staticPixelAndDist[1] = (doRegPxFade && regPxFadeWidth > 0.0f) ? (1.0f / regPxFadeWidth) : 0.0f;
 		fcb.staticPixelAndDist[2] = doRegPxFade ? input.projScale : 0.0f;
-		fcb.staticPixelAndDist[3] = maxRenderDist;
-		fcb.landmarkTierFade[0] = lmTiers.farLodDist;
-		fcb.landmarkTierFade[1] = lmTiers.midHalfBand;
-		fcb.landmarkTierFade[2] = lmTiers.ultraFarLodDist;
-		fcb.landmarkTierFade[3] = lmTiers.farHalfBand;
-		const bool doLmPxFade = hasProjScale && (lmMinPx > 0.01f);
-		const float lmPxFadeWidth = doLmPxFade ? std::max(lmMinPx * 0.65f, 1.0f) : 0.0f;
-		fcb.landmarkPixelAndDist[0] = doLmPxFade ? lmMinPx : 0.0f;
+		fcb.staticPixelAndDist[3] = view.maxRenderDist;
+		fcb.landmarkTierFade[0] = view.lmTiers.farLodDist;
+		fcb.landmarkTierFade[1] = view.lmTiers.midHalfBand;
+		fcb.landmarkTierFade[2] = view.lmTiers.ultraFarLodDist;
+		fcb.landmarkTierFade[3] = view.lmTiers.farHalfBand;
+		const bool doLmPxFade = view.hasProjScale && (view.lmMinPx > 0.01f);
+		const float lmPxFadeWidth = doLmPxFade ? std::max(view.lmMinPx * 0.65f, 1.0f) : 0.0f;
+		fcb.landmarkPixelAndDist[0] = doLmPxFade ? view.lmMinPx : 0.0f;
 		fcb.landmarkPixelAndDist[1] = (doLmPxFade && lmPxFadeWidth > 0.0f) ? (1.0f / lmPxFadeWidth) : 0.0f;
 		fcb.landmarkPixelAndDist[2] = doLmPxFade ? input.projScale : 0.0f;
-		fcb.landmarkPixelAndDist[3] = lmMaxRenderDist;
+		fcb.landmarkPixelAndDist[3] = view.lmMaxRenderDist;
 		staticFrameParamsCB_->Update(fcb);
 		ID3D11Buffer* frameCB[1]{ staticFrameParamsCB_->CB() };
 
-		if (!isDepthPrepass) {
-			ctx->VSSetShader(vsColor, nullptr, 0);
+		if (!view.isDepthPrepass) {
+			ctx->VSSetShader(bindings.vsColor, nullptr, 0);
 		}
 		ctx->VSSetConstantBuffers(0, 1, renderCB);
-		if (!useOffsetCB) {
-			ctx->VSSetConstantBuffers(1, 1, fallbackDrawCB);
+		if (!bindings.useOffsetCB) {
+			ctx->VSSetConstantBuffers(1, 1, bindings.fallbackDrawCB);
 		}
 		ctx->VSSetConstantBuffers(2, 1, cellFadeCB);
 		ctx->VSSetConstantBuffers(3, 1, frameCB);
 		ctx->VSSetConstantBuffers(5, 1, sharedCB);
 		ctx->VSSetConstantBuffers(12, 1, perFrameCB);
-		ctx->VSSetShaderResources(1, 2, sharedVsSRVs);
+		ctx->VSSetShaderResources(1, 2, bindings.sharedVsSRVs);
 
 		ctx->PSSetConstantBuffers(0, 1, renderCB);
-		if (!useOffsetCB) {
-			ctx->PSSetConstantBuffers(1, 1, fallbackDrawCB);
+		if (!bindings.useOffsetCB) {
+			ctx->PSSetConstantBuffers(1, 1, bindings.fallbackDrawCB);
 		}
-		if (!isDepthPrepass) {
+		if (!view.isDepthPrepass) {
 			ctx->PSSetConstantBuffers(3, 1, frameCB);
 			ctx->PSSetConstantBuffers(4, 3, hostPSCBs);
 			ctx->PSSetConstantBuffers(12, 1, perFrameCB);
-			if (usePrepassDepthEqual) {
+			if (view.usePrepassDepthEqual) {
 				ctx->OMSetDepthStencilState(input.dsDepthEqual, 0u);
 			}
 		}
 		ID3D11SamplerState* samplers[2]{ anisoSamp, linearSamp };
-		ctx->PSSetSamplers(0, isDepthPrepass ? 1u : 2u, samplers);
+		ctx->PSSetSamplers(0, view.isDepthPrepass ? 1u : 2u, samplers);
+		return true;
+	}
 
+	void GpuStaticObjectManager::RenderCompactedGroups(ID3D11DeviceContext* ctx, const RenderBatches& batch, RenderBindings& bindings)
+	{
+		// Depth compaction uses a null pixel shader. Color adds the material
+		// buffer and texture arrays to the same slab/chunk draw sequence.
+		const bool color = batch.ps != nullptr;
+		ID3D11Buffer* groupDrawArgs = meshCompactor_.GetGroupDrawArgsBuffer();
+		ID3D11ShaderResourceView* chunksSRV = meshCompactor_.GetCompactedChunksSRV();
+		ID3D11ShaderResourceView* matsSRV = color && batchedMaterialsBuf_ ? batchedMaterialsBuf_->srv.get() : nullptr;
+		if (!groupDrawArgs || !chunksSRV || (color && !matsSRV))
+			return;
+
+		ctx->IASetIndexBuffer(nullptr, DXGI_FORMAT_R32_UINT, 0u);
+		ctx->VSSetShader(batch.vs, nullptr, 0u);
+		ctx->PSSetShader(batch.ps, nullptr, 0u);
+		ID3D11ShaderResourceView* batchVsExtra[2]{ chunksSRV, matsSRV };
+		ctx->VSSetShaderResources(1u, 1u, bindings.sharedVsSRVs);
+		ctx->VSSetShaderResources(3u, color ? 2u : 1u, batchVsExtra);
+		if (color)
+			ctx->PSSetShaderResources(2u, 1u, &matsSRV);
+
+		ID3D11ShaderResourceView* lastVertSRV = nullptr;
+		ID3D11ShaderResourceView* lastCompactIdxSRV = nullptr;
+		ID3D11ShaderResourceView* lastDiffArrSRV = nullptr;
+		ID3D11ShaderResourceView* lastNormArrSRV = nullptr;
+		ID3D11ShaderResourceView* fallbackNormArr = fallbackFlatNormalArraySRV_.get();
+
+		for (std::uint32_t g = 0u; g < batch.groups.size(); ++g) {
+			const auto& gm = batch.groups[g];
+			bindings.SetRasterizer(ctx, gm.doubleSided);
+			ID3D11ShaderResourceView* vertSRV = megaVertSlabs_.SRV(gm.vSlab);
+			if (vertSRV != lastVertSRV) {
+				ctx->VSSetShaderResources(0u, 1u, &vertSRV);
+				lastVertSRV = vertSRV;
+			}
+			ID3D11ShaderResourceView* idxSRV = megaIdxSlabs_.SRV(gm.iSlab);
+			if (idxSRV != lastCompactIdxSRV) {
+				ctx->VSSetShaderResources(2u, 1u, &idxSRV);
+				lastCompactIdxSRV = idxSRV;
+			}
+
+			if (color) {
+				ID3D11ShaderResourceView* diffArrSRV = materialArrays_[gm.diffArrayIdx].srv.get();
+				ID3D11ShaderResourceView* normArrSRV = (gm.normArrayIdx < materialArrays_.size()) ? materialArrays_[gm.normArrayIdx].srv.get() : fallbackNormArr;
+				if (diffArrSRV != lastDiffArrSRV || normArrSRV != lastNormArrSRV) {
+					ID3D11ShaderResourceView* arrSRVs[2]{ diffArrSRV, normArrSRV };
+					ctx->PSSetShaderResources(0u, 2u, arrSRVs);
+					lastDiffArrSRV = diffArrSRV;
+					lastNormArrSRV = normArrSRV;
+				}
+			}
+
+			ID3D11Buffer* groupCB = meshCompactor_.UpdateGroupDrawCB(compactGroupRangesScratch_[g].dstOffset);
+			ctx->VSSetConstantBuffers(1u, 1u, &groupCB);
+			ctx->DrawInstancedIndirect(groupDrawArgs, static_cast<UINT>(g * 16u));
+		}
+
+		// Only the rasterizer state carries over into the per-submesh draws.
+		ID3D11ShaderResourceView* nullVsExtra[2]{};
+		ctx->VSSetShaderResources(3u, color ? 2u : 1u, nullVsExtra);
+		if (color) {
+			ID3D11ShaderResourceView* nullPsBatch[3]{};
+			ctx->PSSetShaderResources(0u, 3u, nullPsBatch);
+			ctx->VSSetShader(bindings.vsColor, nullptr, 0u);
+		}
+		ctx->VSSetShaderResources(1u, 2u, bindings.sharedVsSRVs);
+		if (!bindings.useOffsetCB) {
+			ctx->VSSetConstantBuffers(1u, 1u, bindings.fallbackDrawCB);
+			if (color)
+				ctx->PSSetConstantBuffers(1u, 1u, bindings.fallbackDrawCB);
+		}
+	}
+
+	void GpuStaticObjectManager::RenderFallbackSubmeshes(ID3D11DeviceContext* ctx, const RenderView& view, RenderBindings& bindings)
+	{
 		ID3D11Buffer* indirectArgs = indirectArgsBuf_->resource.get();
 		ID3D11ShaderResourceView* fallbackDiffuse = fallbackDiffuseSRV_.get();
 		ID3D11ShaderResourceView* fallbackNormal = fallbackFlatNormalSRV_.get();
 		ID3D11ShaderResourceView* fallbackBlack = fallbackBlackSRV_.get();
 
-		// Optimal state-transition bucket ordering:
-		//   Both passes draw Early-Z opaque buckets (0, 1) FIRST, then discard/alpha buckets (3, 2)
-		//   for at most 1 PS switch and 1-2 RS switches while maximizing hardware Hi-Z/Early-Z rejection!
+		// Opaque buckets first, then alpha/discard in reverse sidedness order.
 		static constexpr std::uint32_t kBucketOrder[4]{ 0u, 1u, 3u, 2u };
-		const std::uint32_t* bucketOrder = kBucketOrder;
-
-		int lastDoubleSided = -1;
 		int lastDepthNullPs = -1;
 		int lastColorOpaquePs = -1;
 		ID3D11ShaderResourceView* lastVertSRV = nullptr;
@@ -6251,151 +6042,24 @@ namespace streamlod::adapter
 		ID3D11ShaderResourceView* lastPsSRVs[4]{ nullptr, nullptr, nullptr, nullptr };
 		constexpr UINT kSlotConstCount = 16u;  // 256 bytes = 16 x float4 constants
 
-		// 3a. Execute GPU-compacted opaque depth draws (1 indirect draw per (vSlab, iSlab, doubleSided) slab).
-		if (compactedDepthReady && vsDepthCompacted) {
-			ID3D11Buffer* groupDrawArgs = meshCompactor_.GetGroupDrawArgsBuffer();
-			ID3D11ShaderResourceView* chunksSRV = meshCompactor_.GetCompactedChunksSRV();
-			if (groupDrawArgs && chunksSRV) {
-				ctx->IASetIndexBuffer(nullptr, DXGI_FORMAT_R32_UINT, 0u);
-				ctx->VSSetShader(vsDepthCompacted, nullptr, 0u);
-				ctx->PSSetShader(nullptr, nullptr, 0u);
-				ID3D11ShaderResourceView* instSRV[1]{ instancesBuf_->srv.get() };
-				ctx->VSSetShaderResources(1u, 1u, instSRV);
-				ctx->VSSetShaderResources(3u, 1u, &chunksSRV);
-
-				ID3D11ShaderResourceView* lastCompactIdxSRV = nullptr;
-				for (std::uint32_t g = 0u; g < static_cast<std::uint32_t>(depthCompactGroups.size()); ++g) {
-					const CompactDepthGroupMeta& gm = depthCompactGroups[g];
-					const int ds = static_cast<int>(gm.doubleSided);
-					if (ds != lastDoubleSided) {
-						ctx->RSSetState(ds ? rsDouble : rsSolid);
-						lastDoubleSided = ds;
-					}
-					ID3D11ShaderResourceView* vertSRV = megaVertSlabs_[gm.vSlab].buf->srv.get();
-					if (vertSRV != lastVertSRV) {
-						ctx->VSSetShaderResources(0u, 1u, &vertSRV);
-						lastVertSRV = vertSRV;
-					}
-					ID3D11ShaderResourceView* idxSRV = megaIdxSlabs_[gm.iSlab].srv.get();
-					if (idxSRV != lastCompactIdxSRV) {
-						ctx->VSSetShaderResources(2u, 1u, &idxSRV);
-						lastCompactIdxSRV = idxSRV;
-					}
-					ID3D11Buffer* groupCB = meshCompactor_.UpdateGroupDrawCB(compactGroupRangesScratch_[g].dstOffset);
-					ctx->VSSetConstantBuffers(1u, 1u, &groupCB);
-					ctx->DrawInstancedIndirect(groupDrawArgs, static_cast<UINT>(g * 16u));
-				}
-
-				// Restore standard per-slot VS bindings before any fallback or alpha-tested depth draws.
-				ID3D11ShaderResourceView* nullT3[1]{ nullptr };
-				ctx->VSSetShaderResources(3u, 1u, nullT3);
-				ctx->VSSetShaderResources(1u, 2u, sharedVsSRVs);
-				if (!useOffsetCB) {
-					ctx->VSSetConstantBuffers(1u, 1u, fallbackDrawCB);
-				}
-				lastDepthNullPs = -1;
-				lastVertSRV = nullptr;
-				lastIndexBuf = nullptr;
-			}
-		}
-
-		// 3b. Execute Texture2DArray batched opaque color draws (1 indirect draw per (vSlab, iSlab, ds, diffArray, normArray)).
-		if (batchedColorReady && vsBatchedColor && psBatchedColor) {
-			ID3D11Buffer* groupDrawArgs = meshCompactor_.GetGroupDrawArgsBuffer();
-			ID3D11ShaderResourceView* chunksSRV = meshCompactor_.GetCompactedChunksSRV();
-			ID3D11ShaderResourceView* matsSRV = batchedMaterialsBuf_ ? batchedMaterialsBuf_->srv.get() : nullptr;
-			if (groupDrawArgs && chunksSRV && matsSRV) {
-				ctx->IASetIndexBuffer(nullptr, DXGI_FORMAT_R32_UINT, 0u);
-				ctx->VSSetShader(vsBatchedColor, nullptr, 0u);
-				ctx->PSSetShader(psBatchedColor, nullptr, 0u);
-
-				ID3D11ShaderResourceView* instSRV[1]{ instancesBuf_->srv.get() };
-				ID3D11ShaderResourceView* batchVsExtra[2]{ chunksSRV, matsSRV };
-				ctx->VSSetShaderResources(1u, 1u, instSRV);
-				ctx->VSSetShaderResources(3u, 2u, batchVsExtra);
-				ctx->PSSetShaderResources(2u, 1u, &matsSRV);
-
-				ID3D11ShaderResourceView* lastCompactIdxSRV = nullptr;
-				ID3D11ShaderResourceView* lastDiffArrSRV = nullptr;
-				ID3D11ShaderResourceView* lastNormArrSRV = nullptr;
-				ID3D11ShaderResourceView* fallbackNormArr = fallbackFlatNormalArraySRV_.get();
-
-				for (std::uint32_t g = 0u; g < static_cast<std::uint32_t>(colorBatchGroups.size()); ++g) {
-					const BatchedColorGroupMeta& gm = colorBatchGroups[g];
-					const int ds = static_cast<int>(gm.doubleSided);
-					if (ds != lastDoubleSided) {
-						ctx->RSSetState(ds ? rsDouble : rsSolid);
-						lastDoubleSided = ds;
-					}
-					ID3D11ShaderResourceView* vertSRV = megaVertSlabs_[gm.vSlab].buf->srv.get();
-					if (vertSRV != lastVertSRV) {
-						ctx->VSSetShaderResources(0u, 1u, &vertSRV);
-						lastVertSRV = vertSRV;
-					}
-					ID3D11ShaderResourceView* idxSRV = megaIdxSlabs_[gm.iSlab].srv.get();
-					if (idxSRV != lastCompactIdxSRV) {
-						ctx->VSSetShaderResources(2u, 1u, &idxSRV);
-						lastCompactIdxSRV = idxSRV;
-					}
-
-					ID3D11ShaderResourceView* diffArrSRV = materialArrays_[gm.diffArrayIdx].srv.get();
-					ID3D11ShaderResourceView* normArrSRV = (gm.normArrayIdx < materialArrays_.size()) ? materialArrays_[gm.normArrayIdx].srv.get() : fallbackNormArr;
-					if (diffArrSRV != lastDiffArrSRV || normArrSRV != lastNormArrSRV) {
-						ID3D11ShaderResourceView* arrSRVs[2]{ diffArrSRV, normArrSRV };
-						ctx->PSSetShaderResources(0u, 2u, arrSRVs);
-						lastDiffArrSRV = diffArrSRV;
-						lastNormArrSRV = normArrSRV;
-					}
-
-					ID3D11Buffer* groupCB = meshCompactor_.UpdateGroupDrawCB(compactGroupRangesScratch_[g].dstOffset);
-					ctx->VSSetConstantBuffers(1u, 1u, &groupCB);
-					ctx->DrawInstancedIndirect(groupDrawArgs, static_cast<UINT>(g * 16u));
-				}
-
-				// Restore standard per-slot VS/PS state before any fallback/alpha/glow/RMAOS color draws.
-				ID3D11ShaderResourceView* nullVsExtra[2]{ nullptr, nullptr };
-				ID3D11ShaderResourceView* nullPsBatch[3]{ nullptr, nullptr, nullptr };
-				ctx->VSSetShaderResources(3u, 2u, nullVsExtra);
-				ctx->PSSetShaderResources(0u, 3u, nullPsBatch);
-				ctx->VSSetShader(vsColor, nullptr, 0u);
-				ctx->VSSetShaderResources(1u, 2u, sharedVsSRVs);
-				if (!useOffsetCB) {
-					ctx->VSSetConstantBuffers(1u, 1u, fallbackDrawCB);
-					ctx->PSSetConstantBuffers(1u, 1u, fallbackDrawCB);
-				}
-				lastColorOpaquePs = -1;
-				lastVertSRV = nullptr;
-				lastIndexBuf = nullptr;
-				lastPsSRVs[0] = nullptr;
-				lastPsSRVs[1] = nullptr;
-				lastPsSRVs[2] = nullptr;
-				lastPsSRVs[3] = nullptr;
-			}
-		}
-
-		for (std::uint32_t oi = 0u; oi < 4u; ++oi) {
-			const std::uint32_t bKey = bucketOrder[oi];
+		for (const auto bKey : kBucketOrder) {
 			const auto& bucket = drawBuckets_[bKey];
 			if (bucket.empty()) {
 				continue;
 			}
 
-			const int ds = static_cast<int>(bKey & 1u);
-			if (ds != lastDoubleSided) {
-				ctx->RSSetState(ds ? rsDouble : rsSolid);
-				lastDoubleSided = ds;
-			}
+			bindings.SetRasterizer(ctx, static_cast<int>(bKey & 1u));
 
-			const int wantNullPs = (isDepthPrepass && (bKey & 2u) == 0u) ? 1 : 0;
-			if (isDepthPrepass && wantNullPs != lastDepthNullPs) {
-				ctx->VSSetShader(wantNullPs ? vsDepthNull : vsDepthAlpha, nullptr, 0);
-				ctx->PSSetShader(wantNullPs ? nullptr : ps, nullptr, 0);
+			const int wantNullPs = (view.isDepthPrepass && (bKey & 2u) == 0u) ? 1 : 0;
+			if (view.isDepthPrepass && wantNullPs != lastDepthNullPs) {
+				ctx->VSSetShader(wantNullPs ? bindings.vsDepthNull : bindings.vsDepthAlpha, nullptr, 0);
+				ctx->PSSetShader(wantNullPs ? nullptr : bindings.ps, nullptr, 0);
 				lastDepthNullPs = wantNullPs;
 				lastPsSRVs[0] = nullptr;
-			} else if (!isDepthPrepass) {
+			} else if (!view.isDepthPrepass) {
 				const int wantOpaquePs = ((bKey & 2u) == 0u) ? 1 : 0;
 				if (wantOpaquePs != lastColorOpaquePs) {
-					ctx->PSSetShader(wantOpaquePs ? psOpaque : ps, nullptr, 0);
+					ctx->PSSetShader(wantOpaquePs ? bindings.psOpaque : bindings.ps, nullptr, 0);
 					lastColorOpaquePs = wantOpaquePs;
 				}
 			}
@@ -6408,17 +6072,17 @@ namespace streamlod::adapter
 
 				const std::uint32_t vSlab = sub.vertSlabIdx;
 				const std::uint32_t iSlab = sub.idxSlabIdx[tier];
-				if (vSlab >= megaVertSlabs_.size() || !megaVertSlabs_[vSlab].buf ||
-					iSlab >= megaIdxSlabs_.size() || !megaIdxSlabs_[iSlab].buf) {
+				if (!megaVertSlabs_.Resource(vSlab) ||
+					!megaIdxSlabs_.Resource(iSlab)) {
 					continue;
 				}
 
-				if (useOffsetCB) {
+				if (bindings.useOffsetCB) {
 					ID3D11Buffer* drawParamsTableBuf = drawPages_[drawSlot / kDrawPageSlots].buffer.get();
 					const UINT firstConst = static_cast<UINT>((drawSlot % kDrawPageSlots) * kSlotConstCount);
-					ctx1->VSSetConstantBuffers1(1u, 1u, &drawParamsTableBuf, &firstConst, &kSlotConstCount);
-					if (!isDepthPrepass || !wantNullPs) {
-						ctx1->PSSetConstantBuffers1(1u, 1u, &drawParamsTableBuf, &firstConst, &kSlotConstCount);
+					bindings.ctx1->VSSetConstantBuffers1(1u, 1u, &drawParamsTableBuf, &firstConst, &kSlotConstCount);
+					if (!view.isDepthPrepass || !wantNullPs) {
+						bindings.ctx1->PSSetConstantBuffers1(1u, 1u, &drawParamsTableBuf, &firstConst, &kSlotConstCount);
 					}
 				} else if (drawSlot < submeshDrawParamsCPU_.size()) {
 					staticDrawParamsCB_->Update(submeshDrawParamsCPU_[drawSlot].params);
@@ -6427,19 +6091,19 @@ namespace streamlod::adapter
 					staticDrawParamsCB_->Update(fallbackSlot.params);
 				}
 
-				ID3D11ShaderResourceView* vertSRV = megaVertSlabs_[vSlab].buf->srv.get();
+				ID3D11ShaderResourceView* vertSRV = megaVertSlabs_.SRV(vSlab);
 				if (vertSRV != lastVertSRV) {
 					ctx->VSSetShaderResources(0, 1, &vertSRV);
 					lastVertSRV = vertSRV;
 				}
 
-				ID3D11Buffer* ib = megaIdxSlabs_[iSlab].buf.get();
+				ID3D11Buffer* ib = megaIdxSlabs_.Resource(iSlab);
 				if (ib != lastIndexBuf) {
 					ctx->IASetIndexBuffer(ib, DXGI_FORMAT_R32_UINT, 0u);
 					lastIndexBuf = ib;
 				}
 
-				if (isDepthPrepass) {
+				if (view.isDepthPrepass) {
 					if (!wantNullPs) {
 						ID3D11ShaderResourceView* diffSRV = sub.diffuseSRV ? sub.diffuseSRV.get() : fallbackDiffuse;
 						if (diffSRV != lastPsSRVs[0]) {
@@ -6467,8 +6131,79 @@ namespace streamlod::adapter
 				ctx->DrawIndexedInstancedIndirect(indirectArgs, static_cast<UINT>(drawSlot * 20u));
 			}
 		}
+	}
 
-		if (usePrepassDepthEqual && input.dsRestore) {
+	bool GpuStaticObjectManager::Render(ID3D11DeviceContext* ctx, const StaticRenderInput& input)
+	{
+		if (!ctx || !IsReady() || residentSubmeshes_.empty() || !indirectArgsBuf_ ||
+			!staticDrawParamsCB_ || !staticFrameParamsCB_ || !input.renderParamsCB || !input.cellFadeCB ||
+			!globals::state || !globals::state->sharedDataCB ||
+			!globals::state->permutationCB || !globals::state->featureDataCB) {
+			return false;
+		}
+
+		if (activeSubmeshesDirty_) {
+			RebuildActiveSubmeshList();
+		}
+		UploadSubmeshDrawParamsBuffer(ctx);
+
+		const RenderView view{ input, lastCameraPos_, hasScannedCamera_ };
+		DrawCounts counts{};
+		BuildDrawBuckets(view, counts);
+
+		RenderBatches batch;
+		auto* device = globals::d3d::device;
+		if (device && (!drawBuckets_[0].empty() || !drawBuckets_[1].empty())) {
+			if (view.isDepthPrepass && input.enableOpaqueDepthCompaction)
+				PrepareDepthGroups(device, ctx, batch);
+			else if (!view.isDepthPrepass && input.enableMaterialArrayBatching)
+				PrepareBatchedColorPass(device, ctx, view, batch);
+		}
+
+		// Publish the final bucket counts even for empty passes. Reflections
+		// leave the primary view's submission counters intact.
+		const std::uint32_t remainingFallbackDraws = static_cast<std::uint32_t>(
+			drawBuckets_[0].size() + drawBuckets_[1].size() + drawBuckets_[2].size() + drawBuckets_[3].size());
+		const auto compactedDrawsCount = batch.compactedSlots ? static_cast<std::uint32_t>(batch.groups.size()) : 0u;
+		const std::uint32_t totalDraws = compactedDrawsCount + remainingFallbackDraws;
+#ifdef ENABLE_LOOPBACK_SERVER
+		if (counts.totalCandidateSlots && counts.traceBuckets) {
+			fmt::format_to(std::back_inserter(FrameTrace::buffer), "B\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+				FrameTrace::submittingFrame, counts.totalCandidateSlots, counts.cutoutSlots, counts.fadingSlots, counts.arrayReady,
+				batch.compactedSlots, compactedDrawsCount, totalDraws, enableParentRevision_,
+				input.projScale, input.maxRenderDistance, input.minPixelSize, lastPrimaryCullConfigHash_, counts.emptyModels);
+		}
+#endif
+
+		if (input.passKind != StaticPassKind::Reflections ||
+			lastSubmittedDraws_.load(std::memory_order_relaxed) == 0u) {
+			lastSubmittedDraws_.store(totalDraws, std::memory_order_relaxed);
+			lastEmptyDrawsSkipped_.store(counts.emptyDrawsSkipped, std::memory_order_relaxed);
+		}
+		if (view.isDepthPrepass) {
+			const std::uint32_t opaqueFallback = static_cast<std::uint32_t>(drawBuckets_[0].size() + drawBuckets_[1].size());
+			const std::uint32_t alphaDraws = static_cast<std::uint32_t>(drawBuckets_[2].size() + drawBuckets_[3].size());
+			lastDepthOpaqueDraws_.store(compactedDrawsCount + opaqueFallback, std::memory_order_relaxed);
+			lastDepthAlphaDraws_.store(alphaDraws, std::memory_order_relaxed);
+			lastDepthCompactedSlots_.store(batch.compactedSlots, std::memory_order_relaxed);
+		} else if (input.passKind != StaticPassKind::Reflections) {
+			lastColorDraws_.store(totalDraws, std::memory_order_relaxed);
+			lastColorBatchedDraws_.store(compactedDrawsCount, std::memory_order_relaxed);
+			lastColorBatchedSlots_.store(batch.compactedSlots, std::memory_order_relaxed);
+		}
+		if (totalDraws == 0u)
+			return true;
+
+		SortFallbackBuckets(view);
+		RenderBindings bindings;
+		if (!ResolveFallbackShaders(view, bindings) || !BindCommonRenderResources(ctx, view, bindings))
+			return false;
+
+		if (batch.compactedSlots)
+			RenderCompactedGroups(ctx, batch, bindings);
+		RenderFallbackSubmeshes(ctx, view, bindings);
+
+		if (view.usePrepassDepthEqual && input.dsRestore) {
 			ctx->OMSetDepthStencilState(input.dsRestore, 0u);
 		}
 		ID3D11ShaderResourceView* nullVsSRVs[5]{ nullptr, nullptr, nullptr, nullptr, nullptr };
@@ -6513,7 +6248,7 @@ namespace streamlod::adapter
 		s.authoredLodHits = authoredLodHits_.load(std::memory_order_relaxed);
 		s.simplifiedOnCpu = simplifiedOnCpu_.load(std::memory_order_relaxed);
 		s.skippedOrFailed = skippedOrFailed_.load(std::memory_order_relaxed);
-		s.uniqueTexturesResident = static_cast<std::uint32_t>(textureCache_.Size());
+		s.uniqueTexturesResident = textureUsage_.Size();
 		s.enableParentLinks = static_cast<std::uint32_t>(enableParentLinks_.size());
 		s.lastVisibleInstances = lastVisibleInstances_.load(std::memory_order_relaxed);
 		s.visibleReadbackValid = visibleReadbackValid_.load(std::memory_order_relaxed);
@@ -6532,10 +6267,10 @@ namespace streamlod::adapter
 		s.lastColorBatchedSlots = lastColorBatchedSlots_.load(std::memory_order_relaxed);
 		s.materialArrayBuckets = materialArrayBucketsStat_.load(std::memory_order_relaxed);
 		s.materialArrayVramBytes = materialArrayVramBytesStat_.load(std::memory_order_relaxed);
-		s.megaVertSlabs = static_cast<std::uint32_t>(megaVertSlabs_.size());
-		s.megaIdxSlabs = static_cast<std::uint32_t>(megaIdxSlabs_.size());
-		s.megaVertBytesUsed = megaVertBytesUsed_;
-		s.megaIdxBytesUsed = megaIdxBytesUsed_;
+		s.megaVertSlabs = megaVertSlabs_.SlabCount();
+		s.megaIdxSlabs = megaIdxSlabs_.SlabCount();
+		s.megaVertBytesUsed = megaVertSlabs_.UsedBytes();
+		s.megaIdxBytesUsed = megaIdxSlabs_.UsedBytes();
 		{
 			std::scoped_lock lk(queueMutex_);
 			s.pendingPrepare = static_cast<std::uint32_t>(prepareQueue_.size());

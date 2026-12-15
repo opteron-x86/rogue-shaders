@@ -4,8 +4,6 @@
 #include "ShaderPrograms.h"
 #include "State.h"
 
-#include <DirectXTex.h>
-
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -280,7 +278,7 @@ void GpuDistantVfxManager::Release()
 	ClearShaderCache();
 	residentSubmeshes_.clear();
 	modelGroups_.clear();
-	textureCache_.clear();
+	privateTextureCache_.Clear();
 	instancesBuf_.reset();
 	visibilityBitsBuf_.reset();
 	visibilityBitsCPU_.clear();
@@ -663,12 +661,8 @@ void GpuDistantVfxManager::WorkerLoop(std::stop_token st)
 
 			out.sourceTexPath = sm.material.textureSlots[0];
 			out.greyscaleTexPath = sm.material.greyscaleTexPath;
-			if (!out.sourceTexPath.empty()) {
-				if (auto d = vfs_->ReadFile(out.sourceTexPath)) out.sourceDds = std::move(*d);
-			}
-			if (!out.greyscaleTexPath.empty()) {
-				if (auto d = vfs_->ReadFile(out.greyscaleTexPath)) out.greyscaleDds = std::move(*d);
-			}
+			out.sourceDds = textureCache_->Prepare(*vfs_, out.sourceTexPath, kVfxMaxTextureDim, true);
+			out.greyscaleDds = textureCache_->Prepare(*vfs_, out.greyscaleTexPath, kVfxMaxTextureDim, true);
 
 			out.baseColor = sm.material.baseColor;
 			out.falloffData = sm.material.falloffParams;
@@ -685,7 +679,6 @@ void GpuDistantVfxManager::WorkerLoop(std::stop_token st)
 			if (sm.material.isPureAdditiveBlend) flags |= DistantVfxMaterialFlags::PureAdditive;
 			if (sm.material.greyscaleToPaletteColor) flags |= DistantVfxMaterialFlags::GreyscaleColor;
 			if (sm.material.greyscaleToPaletteAlpha) flags |= DistantVfxMaterialFlags::GreyscaleAlpha;
-			if (!out.greyscaleDds.empty()) flags |= DistantVfxMaterialFlags::HasGreyscaleTex;
 			if (sm.material.alphaTestEnabled) flags |= DistantVfxMaterialFlags::AlphaTest;
 			if (isFlatWaterSurface) flags |= DistantVfxMaterialFlags::WaterSurface;
 			if (sm.material.useFalloff) flags |= DistantVfxMaterialFlags::UseFalloff;
@@ -699,58 +692,6 @@ void GpuDistantVfxManager::WorkerLoop(std::stop_token st)
 			readyQueue_.push_back(std::move(ready));
 		}
 	}
-}
-
-winrt::com_ptr<ID3D11ShaderResourceView> GpuDistantVfxManager::AcquireOrUploadTexture(
-	ID3D11Device* device,
-	const std::string& path,
-	std::span<const std::uint8_t> ddsBytes)
-{
-	if (!device || path.empty()) return nullptr;
-	if (const auto it = textureCache_.find(path); it != textureCache_.end()) {
-		return it->second;
-	}
-	if (ddsBytes.empty()) return nullptr;
-
-	DirectX::TexMetadata meta{};
-	DirectX::ScratchImage img;
-	if (FAILED(DirectX::LoadFromDDSMemory(ddsBytes.data(), ddsBytes.size(), DirectX::DDS_FLAGS_NONE, &meta, img))) {
-		return nullptr;
-	}
-
-	// Clamp top mip to kVfxMaxTextureDim (512) to keep VFX VRAM negligible.
-	std::size_t skipMips = 0u;
-	while (skipMips + 1u < meta.mipLevels &&
-	       std::max(meta.width >> skipMips, meta.height >> skipMips) > kVfxMaxTextureDim) {
-		++skipMips;
-	}
-
-	winrt::com_ptr<ID3D11ShaderResourceView> srv;
-	if (skipMips > 0u) {
-		DirectX::TexMetadata subMeta = meta;
-		subMeta.width = std::max<std::size_t>(1u, meta.width >> skipMips);
-		subMeta.height = std::max<std::size_t>(1u, meta.height >> skipMips);
-		subMeta.mipLevels = meta.mipLevels - skipMips;
-		std::vector<DirectX::Image> subImgs;
-		subImgs.reserve(subMeta.mipLevels * subMeta.arraySize);
-		for (std::size_t item = 0u; item < subMeta.arraySize; ++item) {
-			for (std::size_t mip = skipMips; mip < meta.mipLevels; ++mip) {
-				if (const DirectX::Image* im = img.GetImage(mip, item, 0u)) {
-					subImgs.push_back(*im);
-				}
-			}
-		}
-		if (!subImgs.empty()) {
-			DirectX::CreateShaderResourceView(device, subImgs.data(), subImgs.size(), subMeta, srv.put());
-		}
-	} else {
-		DirectX::CreateShaderResourceView(device, img.GetImages(), img.GetImageCount(), meta, srv.put());
-	}
-
-	if (srv) {
-		textureCache_.emplace(path, srv);
-	}
-	return srv;
 }
 
 bool GpuDistantVfxManager::Tick(
@@ -832,11 +773,12 @@ bool GpuDistantVfxManager::Tick(
 					}
 				}
 
-				rs.sourceSRV = AcquireOrUploadTexture(device, sm.sourceTexPath, sm.sourceDds);
+				rs.sourceSRV = textureCache_->Acquire(device, sm.sourceTexPath, sm.sourceDds, kVfxMaxTextureDim, std::nullopt);
 				if (!rs.sourceSRV) rs.sourceSRV = fallbackWhiteSRV_;
-				rs.greyscaleSRV = AcquireOrUploadTexture(device, sm.greyscaleTexPath, sm.greyscaleDds);
-				if (!rs.greyscaleSRV) {
-					rs.materialFlags &= ~DistantVfxMaterialFlags::HasGreyscaleTex;
+				rs.greyscaleSRV = textureCache_->Acquire(device, sm.greyscaleTexPath, sm.greyscaleDds, kVfxMaxTextureDim, std::nullopt);
+				if (rs.greyscaleSRV) {
+					rs.materialFlags |= DistantVfxMaterialFlags::HasGreyscaleTex;
+				} else {
 					rs.greyscaleSRV = fallbackWhiteSRV_;
 				}
 

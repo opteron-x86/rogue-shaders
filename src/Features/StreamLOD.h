@@ -26,6 +26,7 @@
 #include "Features/ReverseZ.h"  // RayTracedGI.cpp uses ReverseZ through this header.
 #include "HiZPyramid.h"
 #include "I18n/I18n.h"
+#include "StreamLOD/DistantTextureCache.h"
 #include "StreamLOD/GpuCullPipeline.h"
 #include "StreamLOD/GpuDistantGrassManager.h"
 #include "StreamLOD/GpuDistantLightManager.h"
@@ -563,6 +564,9 @@ private:
 	ID3D11PixelShader* GetGaussianSurfelDepthPS(bool reverseZ);
 	void ClearPixelShaderCache();
 
+	// Declared before the consumers so their workers stop before cache destruction.
+	streamlod::adapter::DistantTextureCache sharedTextureCache_;
+
 	// GPU pipelines
 	streamlod::adapter::GpuCullPipeline treeCullPipeline_{};
 	streamlod::adapter::GpuImpostorBaker impostorBaker_{};
@@ -775,6 +779,7 @@ private:
 	void DrawCacheDirectoryControls();
 	void StartAsyncCacheInventoryScan();
 	void StartAsyncCachePrune(uint64_t maxDdcBytes);
+	void ClearSharedTextures();
 	void ClearCacheBucket(std::string_view bucket);
 	void ApplyPendingCacheRebuilds();
 	void UpdateAdaptiveLodForFrame(uint32_t currentFrame);

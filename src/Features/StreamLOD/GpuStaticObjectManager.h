@@ -19,14 +19,15 @@
 #include <unordered_set>
 #include <vector>
 
-#include "GpuCullPipeline.h"
-#include "HostBridge.h"
-#include "Utils/ReadbackEvent.h"
-#include "NamedLodMeshIndex.h"
 #include "DistantTextureCache.h"
+#include "GpuCullPipeline.h"
+#include "GpuMeshSlabPool.h"
+#include "HostBridge.h"
+#include "NamedLodMeshIndex.h"
 #include "StaticCellFades.h"
 #include "StaticDrawOrder.h"
 #include "StaticModelInfo.h"
+#include "Utils/ReadbackEvent.h"
 #include "streamlod/BsaArchive.h"
 #include "streamlod/DiskCache.h"
 #include "streamlod/MeshSimplifier.h"
@@ -435,10 +436,15 @@ namespace streamlod::adapter
 	public:
 		~GpuStaticObjectManager();
 
+		/** Inject before starting workers. The owner must outlive this manager. */
+		void SetSharedTextureCache(DistantTextureCache* cache) { textureCache_ = cache ? cache : &privateTextureCache_; }
+
 		void SetupResources(const StaticObjectConfig& config = {});
 		void ClearShaderCache();
 		void Release();
 		void PauseForCacheClear();
+		/** Invalidate SRV identities and copied slices before the shared cache is retired. */
+		void ClearMaterialArrays();
 
 		// CPU-only data. The renderer takes ownership only when the matching
 		// world, season and model selection settings are still current.
@@ -560,19 +566,19 @@ namespace streamlod::adapter
 		}
 		[[nodiscard]] std::uint32_t GetMegaVertSlabCount() const noexcept
 		{
-			return static_cast<std::uint32_t>(megaVertSlabs_.size());
+			return megaVertSlabs_.SlabCount();
 		}
 		[[nodiscard]] ID3D11Buffer* GetMegaVertSlabBuffer(std::uint32_t slabIdx) const noexcept
 		{
-			return (slabIdx < megaVertSlabs_.size() && megaVertSlabs_[slabIdx].buf) ? megaVertSlabs_[slabIdx].buf->resource.get() : nullptr;
+			return megaVertSlabs_.Resource(slabIdx);
 		}
 		[[nodiscard]] std::uint32_t GetMegaIdxSlabCount() const noexcept
 		{
-			return static_cast<std::uint32_t>(megaIdxSlabs_.size());
+			return megaIdxSlabs_.SlabCount();
 		}
 		[[nodiscard]] ID3D11Buffer* GetMegaIdxSlabBuffer(std::uint32_t slabIdx) const noexcept
 		{
-			return (slabIdx < megaIdxSlabs_.size()) ? megaIdxSlabs_[slabIdx].buf.get() : nullptr;
+			return megaIdxSlabs_.Resource(slabIdx);
 		}
 		[[nodiscard]] std::uint64_t GetGeometryRevision() const noexcept
 		{
@@ -711,23 +717,6 @@ namespace streamlod::adapter
 		{
 			std::uint32_t offset = 0u;
 			std::uint32_t count = 0u;
-		};
-
-		struct MegaVertSlab
-		{
-			std::unique_ptr<Buffer> buf;
-			std::uint32_t capacity = 0u;
-			std::uint32_t usedCount = 0u;
-			std::vector<FreeVisibleSpan> freeSpans;
-		};
-
-		struct MegaIdxSlab
-		{
-			winrt::com_ptr<ID3D11Buffer> buf;
-			winrt::com_ptr<ID3D11ShaderResourceView> srv;
-			std::uint32_t capacity = 0u;
-			std::uint32_t usedCount = 0u;
-			std::vector<FreeVisibleSpan> freeSpans;
 		};
 
 		struct MaterialArrayKey
@@ -883,20 +872,6 @@ namespace streamlod::adapter
 		void FreeVisibleRange(std::uint32_t offset, std::uint32_t count);
 		void CompactVisibleRanges();
 
-		bool AllocateMegaVerts(
-			ID3D11Device* device,
-			ID3D11DeviceContext* ctx,
-			std::span<const PackedStaticVertex> verts,
-			std::uint32_t& outSlabIdx,
-			std::uint32_t& outBaseVertex);
-		void FreeMegaVerts(std::uint32_t slabIdx, std::uint32_t baseVertex, std::uint32_t count);
-		bool AllocateMegaIndices(
-			ID3D11Device* device,
-			ID3D11DeviceContext* ctx,
-			std::span<const std::uint32_t> indices,
-			std::uint32_t& outSlabIdx,
-			std::uint32_t& outStartIndex);
-		void FreeMegaIndices(std::uint32_t slabIdx, std::uint32_t startIndex, std::uint32_t count);
 		void ClearMegaPools();
 
 		bool UploadReadyModel(
@@ -918,6 +893,27 @@ namespace streamlod::adapter
 		ID3D11PixelShader* GetStaticPS(bool deferredPass, bool reverseZ, bool opaqueNoDiscard = false);
 		ID3D11PixelShader* GetStaticBatchedPS(bool deferredPass, bool reverseZ);
 		ID3D11PixelShader* GetStaticDepthPS(bool reverseZ);
+
+		struct RenderView;
+		struct DrawCounts;
+		struct RenderBatches;
+		struct RenderBindings;
+
+		bool SelectVariantTiers(const RenderView& view, const StaticVariantRecord& v,
+			std::array<bool, kStaticLodTierCount>& wantTier, bool& variantDistFading) const;
+		void BuildDrawBuckets(const RenderView& view, DrawCounts& counts);
+		void PartitionGroupRanges(std::span<const std::uint64_t> groupMaxChunks);
+		std::uint64_t AppendCompactCandidate(const ResidentStaticSubmesh& sub, std::uint32_t tier, std::uint32_t group, std::uint32_t payload);
+		void ExecuteCompaction(ID3D11Device* device, ID3D11DeviceContext* ctx, RenderBatches& batch,
+			std::span<const std::uint64_t> groupMaxChunks);
+		void PrepareDepthGroups(ID3D11Device* device, ID3D11DeviceContext* ctx, RenderBatches& batch);
+		void BuildColorGroups(RenderBatches& batch, std::vector<std::uint64_t>& groupMaxChunks);
+		void PrepareBatchedColorPass(ID3D11Device* device, ID3D11DeviceContext* ctx, const RenderView& view, RenderBatches& batch);
+		void SortFallbackBuckets(const RenderView& view);
+		bool ResolveFallbackShaders(const RenderView& view, RenderBindings& bindings);
+		bool BindCommonRenderResources(ID3D11DeviceContext* ctx, const RenderView& view, RenderBindings& bindings);
+		void RenderCompactedGroups(ID3D11DeviceContext* ctx, const RenderBatches& batch, RenderBindings& bindings);
+		void RenderFallbackSubmeshes(ID3D11DeviceContext* ctx, const RenderView& view, RenderBindings& bindings);
 
 		MaterialArraySliceRef AcquireMaterialArraySlice(
 			ID3D11Device* device,
@@ -968,10 +964,8 @@ namespace streamlod::adapter
 		// Reusable bucket, visible-indices, and Mega-VB/Mega-IB slab pool allocators (render-thread owned)
 		std::vector<std::uint32_t> freeBuckets_;
 		std::vector<FreeVisibleSpan> freeVisibleSpans_;
-		std::vector<MegaVertSlab> megaVertSlabs_;
-		std::vector<MegaIdxSlab> megaIdxSlabs_;
-		std::uint64_t megaVertBytesUsed_ = 0u;
-		std::uint64_t megaIdxBytesUsed_ = 0u;
+		GpuBufferSlabPool<PackedStaticVertex> megaVertSlabs_{ kMegaVertSlabCapacity, "StreamLOD::StaticMegaVB" };
+		GpuBufferSlabPool<std::uint32_t> megaIdxSlabs_{ kMegaIdxSlabCapacity, "StreamLOD::StaticMegaIB" };
 
 		// Camera spatial scan tracking
 		std::uint64_t tickFrame_ = 0u;
@@ -1089,7 +1083,9 @@ namespace streamlod::adapter
 
 		// Resident static submeshes & deduplicated GPU texture cache (kept warm across worldspace reloads)
 		std::vector<ResidentStaticSubmesh> residentSubmeshes_;
-		DistantTextureCache textureCache_;
+		DistantTextureCache privateTextureCache_;
+		DistantTextureCache* textureCache_ = &privateTextureCache_;
+		ResidentTextureUsage textureUsage_;
 		std::unordered_set<std::string> loggedMissingDiffuses_;
 
 		// Multi-threaded async worker pool & queues
