@@ -5,18 +5,17 @@
 
 #include <array>
 #include <atomic>
-#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
-#include <thread>
 #include <unordered_map>
 #include <vector>
 
 #include "DistantTextureCache.h"
 #include "HostBridge.h"
+#include "StreamLodJobPool.h"
 #include "streamlod/BosSwapCatalog.h"
 #include "streamlod/BsaArchive.h"
 #include "streamlod/NifLoader.h"
@@ -107,6 +106,10 @@ struct DistantVfxStats
 class GpuDistantVfxManager
 {
 public:
+	/// The shared job pool must outlive this manager.
+	explicit GpuDistantVfxManager(StreamLodJobPool& pool) :
+		lane_(pool, 1u, [this] { return RunOne(); })
+	{}
 	~GpuDistantVfxManager();
 
 	/** Inject before starting workers. The owner must outlive this manager. */
@@ -225,7 +228,7 @@ private:
 	};
 
 	void StopWorker();
-	void WorkerLoop(std::stop_token st);
+	bool RunOne();
 	void UpdateVisibilityBitset(ID3D11DeviceContext* ctx, bool forceAll);
 	ID3D11VertexShader* GetVfxVS(bool reverseZ);
 	ID3D11PixelShader* GetVfxPS(bool reverseZ);
@@ -261,10 +264,9 @@ private:
 	ID3D11PixelShader* vfxPS_ = nullptr;
 
 	mutable std::mutex queueMutex_;
-	std::condition_variable_any queueCv_;
 	std::deque<VfxPrepareJob> prepareQueue_;
 	std::deque<VfxReadyJob> readyQueue_;
-	std::jthread worker_;
+	StreamLodJobPool::WorkLane lane_;
 	std::atomic<std::uint64_t> generation_{ 0u };
 	std::atomic<std::uint32_t> residentModels_{ 0u };
 	std::atomic<std::uint32_t> lastSubmittedDraws_{ 0u };

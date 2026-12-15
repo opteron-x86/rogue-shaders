@@ -5,22 +5,22 @@
 
 #include <array>
 #include <atomic>
-#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
 #include <string>
-#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
-#include "HostBridge.h"
 #include "DistantTextureCache.h"
+#include "HostBridge.h"
+#include "StreamLodJobPool.h"
 #include "streamlod/BsaArchive.h"
 #include "streamlod/DiskCache.h"
 #include "streamlod/PbrCatalog.h"
@@ -253,6 +253,10 @@ struct TerrainStats
 class GpuTerrainManager
 {
 public:
+	/// The shared job pool must outlive this manager.
+	explicit GpuTerrainManager(StreamLodJobPool& pool) :
+		jobPool_(pool), lane_(pool, 1u, [this] { return RunOne(); })
+	{}
 	~GpuTerrainManager();
 
 	/** Inject before starting workers. The owner must outlive this manager. */
@@ -367,7 +371,7 @@ private:
 	// Preparing the mip pyramid and immutable resources needs no immediate context.
 	struct AtlasResources
 	{
-		bool Prepare(ID3D11Device* device, const WorldTerrainAtlas& atlas, std::stop_token stop = {});
+		bool Prepare(ID3D11Device* device, const WorldTerrainAtlas& atlas, const std::atomic<bool>* cancel = nullptr);
 		void BuildTileHeightBounds(const WorldTerrainAtlas& atlas);
 
 		// Worldspace GPU terrain atlas textures
@@ -519,7 +523,7 @@ private:
 	};
 
 	void StopWorkers();
-	void TexWorkerLoop(std::stop_token st);
+	bool RunOne();
 	void ProcessMaterialReadJob(MaterialReadJob&& job);
 
 	bool CreateStaticPipelineResources(ID3D11Device* device);
@@ -686,15 +690,16 @@ private:
 	ID3D11PixelShader* rvtBakePS_ = nullptr;
 
 	// Async background atlas builder & LTEX DDS streamer
-	std::jthread atlasWorker_;
+	StreamLodJobPool& jobPool_;
+	std::atomic<bool> atlasCancel_{ false };
+	std::future<void> atlasTask_;
 	mutable std::mutex readyAtlasMutex_;
 	std::optional<ReadyAtlasPayload> readyAtlas_;
 
 	mutable std::mutex texQueueMutex_;
-	std::condition_variable_any texQueueCv_;
 	std::deque<MaterialReadJob> materialReadQueue_;
 	std::deque<ReadyMaterialUpload> materialUploadQueue_;
-	std::jthread texWorker_;
+	StreamLodJobPool::WorkLane lane_;
 
 	// Diagnostics
 	std::uint32_t lastRingsDrawn_ = 0u;

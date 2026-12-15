@@ -13,9 +13,9 @@
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
+#include <stop_token>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -37,6 +37,7 @@
 #include "StreamLOD/GpuTerrainManager.h"
 #include "StreamLOD/GpuTree3DManager.h"
 #include "StreamLOD/HostBridge.h"
+#include "StreamLOD/StreamLodJobPool.h"
 #include "StreamLOD/WorldSceneProxy.h"
 #include "Utils/ReadbackEvent.h"
 #include "streamlod/AdaptiveLodController.h"
@@ -73,6 +74,8 @@
 struct StreamLOD : Feature
 {
 public:
+	~StreamLOD();
+
 	virtual inline std::string GetName() override { return "Dynamic LOD"; }
 	virtual std::string GetDisplayName() override { return T("feature.stream_lod.name", "Dynamic LOD"); }
 	virtual inline std::string GetShortName() override { return "StreamLOD"; }
@@ -346,6 +349,10 @@ public:
 	};
 
 private:
+	// Members die in reverse order. Every lane, manager and background future
+	// must retire before the pools. The destructor drains tasks that borrow this.
+	streamlod::adapter::StreamLodJobPool jobPool_;
+
 	enum class WorldPassKind : uint8_t
 	{
 		DepthPrepass = 0,
@@ -569,14 +576,14 @@ private:
 
 	// GPU pipelines
 	streamlod::adapter::GpuCullPipeline treeCullPipeline_{};
-	streamlod::adapter::GpuImpostorBaker impostorBaker_{};
-	streamlod::adapter::GpuSurfelBaker surfelBaker_{};
-	streamlod::adapter::GpuTree3DManager tree3DManager_{};
-	streamlod::adapter::GpuTerrainManager terrainManager_{};
-	streamlod::adapter::GpuStaticObjectManager staticObjectManager_{};
+	streamlod::adapter::GpuImpostorBaker impostorBaker_{ jobPool_ };
+	streamlod::adapter::GpuSurfelBaker surfelBaker_{ jobPool_ };
+	streamlod::adapter::GpuTree3DManager tree3DManager_{ jobPool_ };
+	streamlod::adapter::GpuTerrainManager terrainManager_{ jobPool_ };
+	streamlod::adapter::GpuStaticObjectManager staticObjectManager_{ jobPool_ };
 	streamlod::adapter::GpuDistantLightManager distantLightManager_{};
-	streamlod::adapter::GpuDistantVfxManager distantVfxManager_{};
-	streamlod::adapter::GpuDistantGrassManager distantGrassManager_{};
+	streamlod::adapter::GpuDistantVfxManager distantVfxManager_{ jobPool_ };
+	streamlod::adapter::GpuDistantGrassManager distantGrassManager_{ jobPool_ };
 	streamlod::adapter::WorldSceneProxy worldSceneProxy_{};
 	HiZPyramid localHiZ_{};
 
@@ -637,7 +644,8 @@ private:
 	std::mutex worldDataMutex_;
 	std::shared_ptr<WorldDataBundle> worldData_;
 	bool worldDataChanged_ = false;  // Protected by worldDataMutex_
-	std::jthread scanThread_;
+	std::future<void> scanTask_;
+	std::atomic<bool> discoveryPending_{ false };
 	std::atomic<bool> scanInProgress_{ false };
 	std::string scanStatus_{ "Waiting for DataLoaded" };
 
@@ -759,7 +767,8 @@ private:
 		std::atomic<bool> running{ true };
 	};
 	std::shared_ptr<GrassBatch> grassBatch_;
-	std::jthread grassBatchWorker_;
+	std::stop_source grassBatchWorker_{ std::nostopstate };  // The UI can cancel without waiting for a cell.
+	std::future<void> grassBatchTask_;
 	void ConfigureGrassLoader();
 	void StartGrassBatch(bool exportFiles);
 	void RetireGrassBatch();
@@ -801,11 +810,11 @@ private:
 	streamlod::StreamLodCacheInventory cacheInventory_{};
 	std::atomic<bool> cacheInventoryValid_{ false };
 	std::atomic<bool> cacheScanInProgress_{ false };
-	std::atomic<bool> cacheRescanQueued_{ false };
+	bool cacheRescanQueued_ = false;  // Protected by cacheInventoryMutex_.
 	std::atomic<bool> cacheClearInProgress_{ false };
 	std::atomic<uint32_t> pendingPostClearRebuildMask_{ 0u };
-	std::jthread cacheScanThread_;
-	std::jthread cacheClearThread_;
+	std::future<void> cacheScanTask_;
+	std::future<void> cacheClearTask_;
 	std::string cacheActionStatus_;
 	std::string cacheDirectoryInput_;
 	std::future<std::filesystem::path> cacheFolderPicker_;

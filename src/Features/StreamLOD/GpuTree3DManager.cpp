@@ -134,7 +134,7 @@ namespace streamlod::adapter
 
 	GpuTree3DManager::~GpuTree3DManager()
 	{
-		StopWorker();
+		lane_.Shutdown();
 	}
 
 	void GpuTree3DManager::SetupResources(const Tree3DConfig& config)
@@ -210,19 +210,10 @@ namespace streamlod::adapter
 		}
 	}
 
-	void GpuTree3DManager::StopWorker()
-	{
-		if (worker_.joinable()) {
-			worker_.request_stop();
-			queueCv_.notify_all();
-			worker_.join();
-		}
-	}
-
 	void GpuTree3DManager::PauseForCacheClear()
 	{
 		generation_.fetch_add(1u, std::memory_order_acq_rel);
-		StopWorker();
+		lane_.PauseAndDrain();
 		std::scoped_lock lk(queueMutex_);
 		prepareQueue_.clear();
 		uploadQueue_.clear();
@@ -230,7 +221,7 @@ namespace streamlod::adapter
 
 	void GpuTree3DManager::Release()
 	{
-		StopWorker();
+		lane_.PauseAndDrain();
 		ClearShaderCache();
 
 		{
@@ -771,7 +762,7 @@ namespace streamlod::adapter
 			return false;
 		}
 
-		StopWorker();
+		lane_.PauseAndDrain();
 
 		config_ = config;
 		// 0 = Unlimited (resident 3D meshes for every unique tree species in the active worldspace, up to 2048).
@@ -895,7 +886,7 @@ namespace streamlod::adapter
 		simplifiedOnCpu_.store(0u, std::memory_order_relaxed);
 		skippedSmall_.store(0u, std::memory_order_relaxed);
 
-		worker_ = std::jthread([this](std::stop_token st) { WorkerLoop(st); });
+		lane_.Resume();
 		logger::info(
 			"[StreamLOD] Milestone 1b 3D tree manager queued {} unique models (visible pool={} slots, targetRatio={:.0f}%)",
 			jobs.size(),
@@ -904,26 +895,19 @@ namespace streamlod::adapter
 		return true;
 	}
 
-	void GpuTree3DManager::WorkerLoop(std::stop_token st)
+	bool GpuTree3DManager::RunOne()
 	{
-		while (!st.stop_requested()) {
-			PrepareJob job{};
-			{
-				std::unique_lock lk(queueMutex_);
-				queueCv_.wait(lk, st, [&]() {
-					return !prepareQueue_.empty() && uploadQueue_.size() < kMaxUploadQueueDepth;
-				});
-				if (st.stop_requested()) {
-					break;
-				}
-				job = std::move(prepareQueue_.front());
-				prepareQueue_.pop_front();
-			}
-			if (job.generation != generation_.load(std::memory_order_acquire)) {
-				continue;
-			}
-			ProcessPrepareJob(std::move(job));
+		PrepareJob job{};
+		{
+			std::scoped_lock lk(queueMutex_);
+			if (prepareQueue_.empty() || uploadQueue_.size() >= kMaxUploadQueueDepth)
+				return false;
+			job = std::move(prepareQueue_.front());
+			prepareQueue_.pop_front();
 		}
+		if (job.generation == generation_.load(std::memory_order_acquire))
+			ProcessPrepareJob(std::move(job));
+		return true;
 	}
 
 	void GpuTree3DManager::ProcessPrepareJob(PrepareJob&& job)
@@ -1253,7 +1237,7 @@ namespace streamlod::adapter
 			}
 		}
 		if (poppedAny) {
-			queueCv_.notify_one();
+			lane_.Kick();
 		}
 
 		if (!submeshDescsCPU_.empty()) {

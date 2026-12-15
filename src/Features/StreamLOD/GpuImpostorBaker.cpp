@@ -292,7 +292,7 @@ void Resolve2xSupersampledBake(
 
 GpuImpostorBaker::~GpuImpostorBaker()
 {
-	StopWorker();
+	lane_.Shutdown();
 }
 
 void GpuImpostorBaker::SetupResources(const ImpostorBakeConfig& config)
@@ -332,18 +332,9 @@ void GpuImpostorBaker::ClearShaderCache()
 	}
 }
 
-void GpuImpostorBaker::StopWorker()
-{
-	if (worker_.joinable()) {
-		worker_.request_stop();
-		queueCv_.notify_all();
-		worker_.join();
-	}
-}
-
 void GpuImpostorBaker::PauseForCacheClear()
 {
-	StopWorker();
+	lane_.PauseAndDrain();
 	++generation_;
 	std::scoped_lock lk(queueMutex_);
 	prepareQueue_.clear();
@@ -354,7 +345,7 @@ void GpuImpostorBaker::PauseForCacheClear()
 
 void GpuImpostorBaker::Release()
 {
-	StopWorker();
+	lane_.PauseAndDrain();
 	ClearShaderCache();
 
 	{
@@ -638,7 +629,7 @@ bool GpuImpostorBaker::BeginWorldspaceModels(
 		return false;
 	}
 
-	StopWorker();
+	lane_.PauseAndDrain();
 
 	const bool resChanged =
 		SanitizeResolution(config.sheetResolution) != config_.sheetResolution ||
@@ -715,53 +706,39 @@ bool GpuImpostorBaker::BeginWorldspaceModels(
 	bakedOnGpu_.store(0u, std::memory_order_relaxed);
 	skippedSmall_.store(0u, std::memory_order_relaxed);
 
-	worker_ = std::jthread([this](std::stop_token st) { WorkerLoop(st); });
+	lane_.Resume();
 	return true;
 }
 
-void GpuImpostorBaker::WorkerLoop(std::stop_token st)
+bool GpuImpostorBaker::RunOne()
 {
 	constexpr std::size_t kMaxGpuBakeQueueDepth = 6u;
 	constexpr std::size_t kMaxUploadQueueDepth = 16u;
-
-	while (!st.stop_requested()) {
-		CompressJob compressJob{};
-		bool hasCompress = false;
-		PrepareJob prepareJob{};
-		bool hasPrepare = false;
-
-		{
-			std::unique_lock lk(queueMutex_);
-			queueCv_.wait(lk, st, [&]() {
-				const bool canCompress = !compressQueue_.empty() && uploadQueue_.size() < kMaxUploadQueueDepth;
-				const bool canPrepare = !prepareQueue_.empty() &&
-					gpuBakeQueue_.size() < kMaxGpuBakeQueueDepth &&
-					uploadQueue_.size() < kMaxUploadQueueDepth;
-				return canCompress || canPrepare;
-			});
-			if (st.stop_requested()) {
-				break;
-			}
-			// Prioritize finishing post-bake compression & DDC saves before queuing more bakes.
-			if (!compressQueue_.empty() && uploadQueue_.size() < kMaxUploadQueueDepth) {
-				compressJob = std::move(compressQueue_.front());
-				compressQueue_.pop_front();
-				hasCompress = true;
-			} else if (!prepareQueue_.empty() &&
-				gpuBakeQueue_.size() < kMaxGpuBakeQueueDepth &&
-				uploadQueue_.size() < kMaxUploadQueueDepth) {
-				prepareJob = std::move(prepareQueue_.front());
-				prepareQueue_.pop_front();
-				hasPrepare = true;
-			}
-		}
-
-		if (hasCompress) {
-			ProcessCompressJob(std::move(compressJob));
-		} else if (hasPrepare) {
-			ProcessPrepareJob(std::move(prepareJob));
+	CompressJob compressJob{};
+	PrepareJob prepareJob{};
+	bool compress = false;
+	{
+		std::scoped_lock lk(queueMutex_);
+		if (uploadQueue_.size() >= kMaxUploadQueueDepth)
+			return false;
+		// Finish readbacks and DDC saves before preparing more GPU bakes.
+		if (!compressQueue_.empty()) {
+			compressJob = std::move(compressQueue_.front());
+			compressQueue_.pop_front();
+			compress = true;
+		} else if (!prepareQueue_.empty() && gpuBakeQueue_.size() < kMaxGpuBakeQueueDepth) {
+			prepareJob = std::move(prepareQueue_.front());
+			prepareQueue_.pop_front();
+		} else {
+			return false;
 		}
 	}
+
+	if (compress)
+		ProcessCompressJob(std::move(compressJob));
+	else
+		ProcessPrepareJob(std::move(prepareJob));
+	return true;
 }
 
 void GpuImpostorBaker::ProcessPrepareJob(PrepareJob&& job)
@@ -1260,7 +1237,7 @@ bool GpuImpostorBaker::Tick(
 		}
 	}
 	if (wokeWorker) {
-		queueCv_.notify_one();
+		lane_.Kick();
 	}
 
 	if (metaDirty_) {

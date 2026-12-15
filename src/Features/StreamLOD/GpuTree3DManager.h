@@ -5,7 +5,6 @@
 
 #include <array>
 #include <atomic>
-#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <filesystem>
@@ -13,7 +12,6 @@
 #include <mutex>
 #include <span>
 #include <string>
-#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -22,6 +20,7 @@
 #include "GpuCullPipeline.h"
 #include "GpuMeshSlabPool.h"
 #include "HostBridge.h"
+#include "StreamLodJobPool.h"
 #include "Utils/ReadbackEvent.h"
 #include "streamlod/BsaArchive.h"
 #include "streamlod/DiskCache.h"
@@ -165,6 +164,10 @@ namespace streamlod::adapter
 	class GpuTree3DManager
 	{
 	public:
+		/// The shared job pool must outlive this manager.
+		explicit GpuTree3DManager(StreamLodJobPool& pool) :
+			lane_(pool, 1u, [this] { return RunOne(); })
+		{}
 		~GpuTree3DManager();
 
 		/** Inject before starting workers. The owner must outlive this manager. */
@@ -338,8 +341,7 @@ namespace streamlod::adapter
 			bool fromCache = false;
 		};
 
-		void StopWorker();
-		void WorkerLoop(std::stop_token st);
+		bool RunOne();
 		void ProcessPrepareJob(PrepareJob&& job);
 
 		bool AllocatePerWorldspaceBuffers(ID3D11Device* device, std::uint32_t modelCount, std::uint32_t bucketCount, std::uint32_t totalVisibleCapacity);
@@ -433,12 +435,11 @@ namespace streamlod::adapter
 		ResidentTextureUsage textureUsage_;
 		winrt::com_ptr<ID3D11ShaderResourceView> fallbackWhiteSRV_;
 
-		// Async worker thread & queues
+		// Streaming lane & queues
 		mutable std::mutex queueMutex_;
-		std::condition_variable_any queueCv_;
 		std::deque<PrepareJob> prepareQueue_;
 		std::deque<ReadyUploadJob> uploadQueue_;
-		std::jthread worker_;
+		StreamLodJobPool::WorkLane lane_;
 		std::atomic<std::uint64_t> generation_{ 0u };
 
 		std::atomic<std::uint32_t> totalModelsQueued_{ 0u };

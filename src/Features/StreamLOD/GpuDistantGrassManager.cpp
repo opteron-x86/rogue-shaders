@@ -376,11 +376,9 @@ GpuDistantGrassManager::~GpuDistantGrassManager()
 
 void GpuDistantGrassManager::StopWorker()
 {
-	if (worker_.joinable()) {
-		worker_.request_stop();
-		queueCv_.notify_all();
-		worker_.join();
-	}
+	lane_.PauseAndDrain();
+	preparedModels_.clear();
+	preferCellNext_ = false;
 	std::scoped_lock lk(queueMutex_);
 	speciesPrepareQueue_.clear();
 	speciesReadyQueue_.clear();
@@ -1410,8 +1408,6 @@ void GpuDistantGrassManager::SetCellLoader(CachedCellLoaderFn loader)
 	cachedCellsResidentCount_ = 0u;
 	cachedBladesResidentCount_ = 0u;
 	cachedCellLoader_ = loader ? std::make_shared<const CachedCellLoaderFn>(std::move(loader)) : nullptr;
-	if (cachedCellLoader_ && !worker_.joinable())
-		worker_ = std::jthread([this](std::stop_token st) { WorkerLoop(st); });
 }
 
 void GpuDistantGrassManager::RetryMissingCells()
@@ -1639,7 +1635,6 @@ bool GpuDistantGrassManager::BeginWorldspace(
 		}
 	}
 
-	bool needWorker = false;
 	std::size_t queuedTerrainSpecies = 0u;
 	if (vfs_) {
 		std::scoped_lock lk(queueMutex_);
@@ -1658,16 +1653,14 @@ bool GpuDistantGrassManager::BeginWorldspace(
 				speciesPrepareQueue_.push_back(std::move(job));
 				speciesQueuedFlags_[i] = 1u;
 				++queuedTerrainSpecies;
-				needWorker = true;
 			}
 		}
 	}
 
-	if (needWorker) {
-		if (!worker_.joinable())
-			worker_ = std::jthread([this](std::stop_token st) { WorkerLoop(st); });
-		queueCv_.notify_one();
-	}
+	if (queuedTerrainSpecies)
+		lane_.Resume();
+	else
+		lane_.ResumeEmpty();
 
 	logger::info(
 		"[StreamLOD] M7 Distant Grass ready for worldspace 0x{:08X}: {} species ({} active terrain species), {} terrain layers, {} building footprints",
@@ -1679,155 +1672,144 @@ bool GpuDistantGrassManager::BeginWorldspace(
 	return true;
 }
 
-void GpuDistantGrassManager::WorkerLoop(std::stop_token st)
+bool GpuDistantGrassManager::RunOne()
 {
-	NifLoader nifLoader;
-	std::unordered_map<std::string, bool> preparedModelSeen;
-	std::uint64_t seenGen = 0u;
-	bool preferCellNext = false;
+	SpeciesPrepareJob speciesJob{};
+	CachedCellLoadJob cellJob{};
+	bool loadCell;
+	{
+		std::scoped_lock lk(queueMutex_);
+		const bool canPrepare = !speciesPrepareQueue_.empty() && speciesReadyQueue_.size() < 8u;
+		const bool canLoad = !cachedCellLoadQueue_.empty() && cachedCellReadyQueue_.size() < 16u;
+		if (!canPrepare && !canLoad)
+			return false;
 
-	while (!st.stop_requested()) {
-		SpeciesPrepareJob speciesJob{};
-		CachedCellLoadJob cellJob{};
-		bool hasSpeciesJob = false;
-		bool hasCellJob = false;
+		// Alternate between the two queues whenever both have capacity.
+		loadCell = canLoad && (preferCellNext_ || !canPrepare);
+		if (loadCell) {
+			cellJob = std::move(cachedCellLoadQueue_.front());
+			cachedCellLoadQueue_.pop_front();
+		} else {
+			speciesJob = std::move(speciesPrepareQueue_.front());
+			speciesPrepareQueue_.pop_front();
+		}
+		preferCellNext_ = !loadCell;
+	}
 
-		{
-			std::unique_lock lk(queueMutex_);
-			// Bound pending NIF/DDS payloads even when rendering is paused.
-			const auto canPrepare = [&] { return !speciesPrepareQueue_.empty() && speciesReadyQueue_.size() < 8u; };
-			const auto canLoad = [&] { return !cachedCellLoadQueue_.empty() && cachedCellReadyQueue_.size() < 16u; };
-			queueCv_.wait(lk, st, [&] { return canPrepare() || canLoad(); });
-			if (st.stop_requested()) {
-				break;
-			}
-			// Interleave .cgid cached cell loading with grass species NIF loading so neither starves!
-			if (canLoad() && (preferCellNext || !canPrepare())) {
-				cellJob = std::move(cachedCellLoadQueue_.front());
-				cachedCellLoadQueue_.pop_front();
-				hasCellJob = true;
-			} else {
-				speciesJob = std::move(speciesPrepareQueue_.front());
-				speciesPrepareQueue_.pop_front();
-				hasSpeciesJob = true;
-			}
-			preferCellNext = hasSpeciesJob;
+	if (loadCell) {
+		if (cellJob.generation == cellGeneration_.load(std::memory_order_acquire) && cellJob.loader)
+			LoadCell(cellJob);
+	} else if (speciesJob.generation == generation_.load(std::memory_order_acquire) && speciesJob.vfs) {
+		PrepareSpecies(speciesJob);
+	}
+	return true;
+}
+
+void GpuDistantGrassManager::PrepareSpecies(const SpeciesPrepareJob& speciesJob)
+{
+	if (preparedGeneration_ != speciesJob.generation) {
+		preparedModels_.clear();
+		preparedGeneration_ = speciesJob.generation;
+	}
+
+	ReadySpeciesUpload ready{};
+	ready.generation = speciesJob.generation;
+	ready.speciesIndex = speciesJob.speciesIndex;
+	ready.modelKey = NormalizePathKey(speciesJob.modelPath);
+	ready.meshWidth = 44.0f * std::clamp(speciesJob.widthScale, 0.25f, 2.0f);
+	ready.meshHeight = 36.0f * std::clamp(speciesJob.heightScale, 0.25f, 2.0f);
+	// Real NIF vertex colors are baked directly into the 3D ortho card; keep runtime tint neutral white + 0.32 cutoff.
+	ready.packedMedianRgb = PackRgba8(1.0f, 1.0f, 1.0f, 0.32f);
+
+	const auto modelOpt = NifLoader{}.LoadFromVfs(*speciesJob.vfs, speciesJob.modelPath, speciesJob.pbrCatalog.get());
+	if (modelOpt && !modelOpt->submeshes.empty() && modelOpt->bounds.IsValid()) {
+		ready.modelBounds = modelOpt->bounds;
+		const float dx = std::max(0.0f, modelOpt->bounds.max.x - modelOpt->bounds.min.x);
+		const float dy = std::max(0.0f, modelOpt->bounds.max.y - modelOpt->bounds.min.y);
+		const float dz = std::max(0.0f, modelOpt->bounds.max.z - modelOpt->bounds.min.z);
+		const float rawW = std::max(dx, dy);
+		if (std::isfinite(rawW) && rawW > 4.0f) {
+			ready.meshWidth = std::clamp(rawW * std::clamp(speciesJob.widthScale, 0.25f, 2.0f), 14.0f, 140.0f);
+		}
+		if (std::isfinite(dz) && dz > 4.0f) {
+			ready.meshHeight = std::clamp(dz * std::clamp(speciesJob.heightScale, 0.25f, 2.0f), 10.0f, 110.0f);
 		}
 
-		const std::uint64_t liveGen = generation_.load(std::memory_order_acquire);
-		if (seenGen != liveGen) {
-			preparedModelSeen.clear();
-			seenGen = liveGen;
-		}
-
-		if (hasSpeciesJob) {
-			if (speciesJob.generation != liveGen || !speciesJob.vfs) {
-				continue;
-			}
-
-			ReadySpeciesUpload ready{};
-			ready.generation = speciesJob.generation;
-			ready.speciesIndex = speciesJob.speciesIndex;
-			ready.modelKey = NormalizePathKey(speciesJob.modelPath);
-			ready.meshWidth = 44.0f * std::clamp(speciesJob.widthScale, 0.25f, 2.0f);
-			ready.meshHeight = 36.0f * std::clamp(speciesJob.heightScale, 0.25f, 2.0f);
-			// Real NIF vertex colors are baked directly into the 3D ortho card; keep runtime tint neutral white + 0.32 cutoff.
-			ready.packedMedianRgb = PackRgba8(1.0f, 1.0f, 1.0f, 0.32f);
-
-			const auto modelOpt = nifLoader.LoadFromVfs(*speciesJob.vfs, speciesJob.modelPath, speciesJob.pbrCatalog.get());
-			if (modelOpt && !modelOpt->submeshes.empty() && modelOpt->bounds.IsValid()) {
-				ready.modelBounds = modelOpt->bounds;
-				const float dx = std::max(0.0f, modelOpt->bounds.max.x - modelOpt->bounds.min.x);
-				const float dy = std::max(0.0f, modelOpt->bounds.max.y - modelOpt->bounds.min.y);
-				const float dz = std::max(0.0f, modelOpt->bounds.max.z - modelOpt->bounds.min.z);
-				const float rawW = std::max(dx, dy);
-				if (std::isfinite(rawW) && rawW > 4.0f) {
-					ready.meshWidth = std::clamp(rawW * std::clamp(speciesJob.widthScale, 0.25f, 2.0f), 14.0f, 140.0f);
+		// Deduplicate GPU NIF baking when multiple GRAS forms share the exact same NIF geometry.
+		if (!preparedModels_.contains(ready.modelKey)) {
+			ready.bakeSubmeshes.reserve(modelOpt->submeshes.size());
+			for (const NifSubmesh& sm : modelOpt->submeshes) {
+				if (sm.vertices.empty() || sm.indices.size() < 3u || sm.material.textureSlots[0].empty()) {
+					continue;
 				}
-				if (std::isfinite(dz) && dz > 4.0f) {
-					ready.meshHeight = std::clamp(dz * std::clamp(speciesJob.heightScale, 0.25f, 2.0f), 10.0f, 110.0f);
+				auto ddsOpt = speciesJob.vfs->ReadFile(sm.material.textureSlots[0]);
+				if (!ddsOpt || ddsOpt->empty()) {
+					continue;
 				}
-
-				// Deduplicate GPU NIF baking when multiple GRAS forms share the exact same NIF geometry.
-				if (preparedModelSeen.find(ready.modelKey) == preparedModelSeen.end()) {
-					ready.bakeSubmeshes.reserve(modelOpt->submeshes.size());
-					for (const NifSubmesh& sm : modelOpt->submeshes) {
-						if (sm.vertices.empty() || sm.indices.size() < 3u || sm.material.textureSlots[0].empty()) {
-							continue;
-						}
-						auto ddsOpt = speciesJob.vfs->ReadFile(sm.material.textureSlots[0]);
-						if (!ddsOpt || ddsOpt->empty()) {
-							continue;
-						}
-						GrassBakeSubmeshCpu bsm{};
-						bsm.vertices = sm.vertices;
-						bsm.indices = sm.indices;
-						bsm.diffuseDdsBytes = std::move(*ddsOpt);
-						bsm.uvScale[0] = (std::isfinite(sm.material.uvScale[0]) && std::abs(sm.material.uvScale[0]) > 1e-6f) ? sm.material.uvScale[0] : 1.0f;
-						bsm.uvScale[1] = (std::isfinite(sm.material.uvScale[1]) && std::abs(sm.material.uvScale[1]) > 1e-6f) ? sm.material.uvScale[1] : 1.0f;
-						bsm.uvOffset[0] = std::isfinite(sm.material.uvOffset[0]) ? sm.material.uvOffset[0] : 0.0f;
-						bsm.uvOffset[1] = std::isfinite(sm.material.uvOffset[1]) ? sm.material.uvOffset[1] : 0.0f;
-						bsm.alphaTestEnabled = true; // Skyrim grass always alpha-tests foliage cutouts (opaque blades pass >= cutoff too)
-						bsm.alphaCutoff = (sm.material.alphaTestEnabled && sm.material.alphaTestThreshold > 0.05f)
-							? std::clamp(sm.material.alphaTestThreshold, 0.18f, 0.65f)
-							: 0.35f;
-						bsm.vertexColorsEnabled = sm.material.vertexColorsEnabled;
-						bsm.isTruePbr = sm.material.pbr.isTruePbr;
-						ready.bakeSubmeshes.push_back(std::move(bsm));
-					}
-					if (!ready.bakeSubmeshes.empty()) {
-						preparedModelSeen.emplace(ready.modelKey, true);
-					}
-				}
+				GrassBakeSubmeshCpu bsm{};
+				bsm.vertices = sm.vertices;
+				bsm.indices = sm.indices;
+				bsm.diffuseDdsBytes = std::move(*ddsOpt);
+				bsm.uvScale[0] = (std::isfinite(sm.material.uvScale[0]) && std::abs(sm.material.uvScale[0]) > 1e-6f) ? sm.material.uvScale[0] : 1.0f;
+				bsm.uvScale[1] = (std::isfinite(sm.material.uvScale[1]) && std::abs(sm.material.uvScale[1]) > 1e-6f) ? sm.material.uvScale[1] : 1.0f;
+				bsm.uvOffset[0] = std::isfinite(sm.material.uvOffset[0]) ? sm.material.uvOffset[0] : 0.0f;
+				bsm.uvOffset[1] = std::isfinite(sm.material.uvOffset[1]) ? sm.material.uvOffset[1] : 0.0f;
+				bsm.alphaTestEnabled = true;  // Skyrim grass always alpha-tests foliage cutouts (opaque blades pass >= cutoff too)
+				bsm.alphaCutoff = (sm.material.alphaTestEnabled && sm.material.alphaTestThreshold > 0.05f) ? std::clamp(sm.material.alphaTestThreshold, 0.18f, 0.65f) : 0.35f;
+				bsm.vertexColorsEnabled = sm.material.vertexColorsEnabled;
+				bsm.isTruePbr = sm.material.pbr.isTruePbr;
+				ready.bakeSubmeshes.push_back(std::move(bsm));
 			}
-
-			std::scoped_lock lk(queueMutex_);
-			if (speciesJob.generation == generation_.load(std::memory_order_acquire)) {
-				speciesReadyQueue_.push_back(std::move(ready));
-			}
-		} else if (hasCellJob) {
-			if (cellJob.generation != cellGeneration_.load(std::memory_order_acquire) || !cellJob.loader) {
-				continue;
-			}
-
-			ReadyCachedCellUpload ready{};
-			ready.generation = cellJob.generation;
-			ready.cell = cellJob.cell;
-
-			std::vector<CachedGrassBlade> rawBlades;
-			bool ok = false;
-			try {
-				ok = (*cellJob.loader)(cellJob.cell.x, cellJob.cell.y, rawBlades);
-			} catch (...) {
-				ok = false;
-			}
-
-			if (ok) {
-				ready.hasData = true;
-				const std::size_t n = rawBlades.size();
-				if (n <= kMaxBladesPerCachedCell) {
-					ready.blades.reserve(n);
-					for (const CachedGrassBlade& b : rawBlades) {
-						ready.blades.push_back(ConvertCachedBladeToGpu(b));
-					}
-				} else {
-					// Uniform deterministic subsampling across the full cell preserves coverage cleanly.
-					ready.blades.reserve(kMaxBladesPerCachedCell);
-					const double stride = static_cast<double>(n) / static_cast<double>(kMaxBladesPerCachedCell);
-					for (std::uint32_t i = 0u; i < kMaxBladesPerCachedCell; ++i) {
-						const std::size_t srcIdx = std::min(
-							n - 1u,
-							static_cast<std::size_t>(static_cast<double>(i) * stride));
-						ready.blades.push_back(ConvertCachedBladeToGpu(rawBlades[srcIdx]));
-					}
-				}
-			}
-
-			std::scoped_lock lk(queueMutex_);
-			if (cellJob.generation == cellGeneration_.load(std::memory_order_acquire)) {
-				cachedCellReadyQueue_.push_back(std::move(ready));
+			if (!ready.bakeSubmeshes.empty()) {
+				preparedModels_.insert(ready.modelKey);
 			}
 		}
+	}
+
+	std::scoped_lock lk(queueMutex_);
+	if (speciesJob.generation == generation_.load(std::memory_order_acquire)) {
+		speciesReadyQueue_.push_back(std::move(ready));
+	}
+}
+
+void GpuDistantGrassManager::LoadCell(const CachedCellLoadJob& cellJob)
+{
+	ReadyCachedCellUpload ready{};
+	ready.generation = cellJob.generation;
+	ready.cell = cellJob.cell;
+
+	std::vector<CachedGrassBlade> rawBlades;
+	bool ok = false;
+	try {
+		ok = (*cellJob.loader)(cellJob.cell.x, cellJob.cell.y, rawBlades);
+	} catch (...) {
+		ok = false;
+	}
+
+	if (ok) {
+		ready.hasData = true;
+		const std::size_t n = rawBlades.size();
+		if (n <= kMaxBladesPerCachedCell) {
+			ready.blades.reserve(n);
+			for (const CachedGrassBlade& b : rawBlades) {
+				ready.blades.push_back(ConvertCachedBladeToGpu(b));
+			}
+		} else {
+			// Uniform deterministic subsampling across the full cell preserves coverage cleanly.
+			ready.blades.reserve(kMaxBladesPerCachedCell);
+			const double stride = static_cast<double>(n) / static_cast<double>(kMaxBladesPerCachedCell);
+			for (std::uint32_t i = 0u; i < kMaxBladesPerCachedCell; ++i) {
+				const std::size_t srcIdx = std::min(
+					n - 1u,
+					static_cast<std::size_t>(static_cast<double>(i) * stride));
+				ready.blades.push_back(ConvertCachedBladeToGpu(rawBlades[srcIdx]));
+			}
+		}
+	}
+
+	std::scoped_lock lk(queueMutex_);
+	if (cellJob.generation == cellGeneration_.load(std::memory_order_acquire)) {
+		cachedCellReadyQueue_.push_back(std::move(ready));
 	}
 }
 
@@ -1943,7 +1925,7 @@ void GpuDistantGrassManager::RequestCachedCellsAround(const Vec3& cameraPos, flo
 			cachedCellLoadQueue_.push_back({ cachedCellLoader_, liveGen, missing[i].cell });
 		}
 	}
-	queueCv_.notify_one();
+	lane_.Kick();
 }
 
 bool GpuDistantGrassManager::Tick(
@@ -1971,7 +1953,7 @@ bool GpuDistantGrassManager::Tick(
 			job = std::move(speciesReadyQueue_.front());
 			speciesReadyQueue_.pop_front();
 		}
-		queueCv_.notify_one();
+		lane_.Kick();
 
 		if (job.generation != curGen || job.speciesIndex >= speciesMetaCPU_.size()) {
 			continue;
@@ -2018,7 +2000,7 @@ bool GpuDistantGrassManager::Tick(
 			job = std::move(cachedCellReadyQueue_.front());
 			cachedCellReadyQueue_.pop_front();
 		}
-		queueCv_.notify_one();
+		lane_.Kick();
 
 		if (job.generation != cellGeneration_.load(std::memory_order_acquire)) {
 			continue;
@@ -2068,7 +2050,7 @@ bool GpuDistantGrassManager::Tick(
 		// Enqueue any grass species referenced by this .cgid cell that wasn't already queued.
 		if (vfs_ && !speciesDescsCPU_.empty()) {
 			bool anyNewSpecies = false;
-			std::scoped_lock lk(queueMutex_);
+			std::unique_lock lk(queueMutex_);
 			for (std::uint32_t bi = 0u; bi < bladeCount; ++bi) {
 				const std::uint32_t spIdx = job.blades[bi].speciesAndFlags & 0xFFFFu;
 				if (spIdx < speciesQueuedFlags_.size() && !speciesQueuedFlags_[spIdx] &&
@@ -2088,8 +2070,9 @@ bool GpuDistantGrassManager::Tick(
 					anyNewSpecies = true;
 				}
 			}
+			lk.unlock();
 			if (anyNewSpecies) {
-				queueCv_.notify_one();
+				lane_.Kick();
 			}
 		}
 

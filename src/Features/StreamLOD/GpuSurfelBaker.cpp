@@ -1063,11 +1063,7 @@ namespace streamlod::adapter
 	void GpuSurfelBaker::StopWorker()
 	{
 		bakeStop_.request_stop();
-		if (worker_.joinable()) {
-			worker_.request_stop();
-			queueCv_.notify_all();
-			worker_.join();
-		}
+		lane_.PauseAndDrain();
 	}
 
 	void GpuSurfelBaker::PauseForCacheClear()
@@ -1269,33 +1265,23 @@ namespace streamlod::adapter
 			}
 		}
 
-		if (!worker_.joinable())
-			worker_ = std::jthread([this](std::stop_token st) { WorkerLoop(st); });
-		queueCv_.notify_one();
+		lane_.Resume();
 		return true;
 	}
 
-	void GpuSurfelBaker::WorkerLoop(std::stop_token st)
+	bool GpuSurfelBaker::RunOne()
 	{
-		while (!st.stop_requested()) {
-			PrepareJob job{};
-			{
-				std::unique_lock lk(queueMutex_);
-				queueCv_.wait(lk, st, [&]() {
-					return !prepareQueue_.empty() && uploadQueue_.size() < kMaxUploadQueueDepth;
-				});
-				if (st.stop_requested()) {
-					break;
-				}
-				job = std::move(prepareQueue_.front());
-				prepareQueue_.pop_front();
-			}
-
-			if (job.generation != generation_.load(std::memory_order_acquire)) {
-				continue;
-			}
-			ProcessPrepareJob(std::move(job));
+		PrepareJob job{};
+		{
+			std::scoped_lock lk(queueMutex_);
+			if (prepareQueue_.empty() || uploadQueue_.size() >= kMaxUploadQueueDepth)
+				return false;
+			job = std::move(prepareQueue_.front());
+			prepareQueue_.pop_front();
 		}
+		if (job.generation == generation_.load(std::memory_order_acquire))
+			ProcessPrepareJob(std::move(job));
+		return true;
 	}
 
 	void GpuSurfelBaker::ProcessPrepareJob(PrepareJob&& job)
@@ -1715,7 +1701,7 @@ namespace streamlod::adapter
 		}
 
 		if (wokeWorker) {
-			queueCv_.notify_all();
+			lane_.Kick();
 		}
 
 		if (metaDirty_) {

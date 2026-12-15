@@ -644,14 +644,11 @@ void GpuTerrainManager::ClearShaderCache()
 
 void GpuTerrainManager::StopWorkers()
 {
-	if (atlasWorker_.joinable()) {
-		atlasWorker_.request_stop();
-		atlasWorker_.join();
-	}
-	if (texWorker_.joinable()) {
-		texWorker_.request_stop();
-		texQueueCv_.notify_all();
-		texWorker_.join();
+	atlasCancel_.store(true, std::memory_order_release);
+	lane_.PauseAndDrain();
+	if (atlasTask_.valid()) {
+		atlasTask_.wait();
+		atlasTask_ = {};
 	}
 }
 
@@ -878,12 +875,16 @@ bool GpuTerrainManager::BeginWorldspace(
 	}
 	atlasBuilding_.store(true, std::memory_order_release);
 
-	// Launch texture streamer worker & async WorldTerrainAtlas DDC/build worker.
-	texWorker_ = std::jthread([this](std::stop_token st) { TexWorkerLoop(st); });
+	// Texture work begins when the first material is requested.
+	lane_.ResumeEmpty();
 	winrt::com_ptr<ID3D11Device> workerDevice;
 	if (!(device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED))
 		workerDevice.copy_from(device);
-	atlasWorker_ = std::jthread([this, workerDevice, newGen, worldIndex, worldspaceId, wsEdid, pbrCatalog, buildOpts, ddcRoot, willCompositeParent, seasonCatalog, activeSeason](std::stop_token st) {
+	atlasCancel_.store(false, std::memory_order_release);
+	atlasTask_ = jobPool_.SubmitBackground([this, workerDevice, newGen, worldIndex, worldspaceId, wsEdid, pbrCatalog, buildOpts, ddcRoot, willCompositeParent, seasonCatalog, activeSeason] {
+		const SKSE::stl::scope_exit finished([this]() noexcept { atlasBuilding_.store(false, std::memory_order_release); });
+		if (atlasCancel_.load(std::memory_order_acquire))
+			return;
 		const auto t0 = std::chrono::steady_clock::now();
 		DiskCache localCache(ddcRoot, WorldTerrainAtlas::kFormatVersion);
 		ContentHash key = TerrainBuilder::ComputeAtlasCacheKey(worldIndex->loadOrderFingerprint, worldspaceId, buildOpts);
@@ -896,7 +897,7 @@ bool GpuTerrainManager::BeginWorldspace(
 
 		std::optional<WorldTerrainAtlas> atlasOpt;
 		bool fromCache = false;
-		if (!st.stop_requested()) {
+		if (!atlasCancel_.load(std::memory_order_acquire)) {
 			if (auto cached = TerrainBuilder::LoadAtlasFromDiskCache(localCache, key)) {
 				if (cached->IsValid()) {
 					atlasOpt = std::move(*cached);
@@ -905,7 +906,7 @@ bool GpuTerrainManager::BeginWorldspace(
 			}
 		}
 
-		if (!atlasOpt && !st.stop_requested()) {
+		if (!atlasOpt && !atlasCancel_.load(std::memory_order_acquire)) {
 			if (!willCompositeParent && worldIndex->NeedsParentCompositing(worldspaceId)) {
 				if (const auto* rawWs = worldIndex->FindWorldspace(worldspaceId)) {
 					WorldIndex tempSingle;
@@ -920,7 +921,7 @@ bool GpuTerrainManager::BeginWorldspace(
 			} else {
 				atlasOpt = TerrainBuilder::BuildWorldTerrain(*worldIndex, worldspaceId, pbrCatalog.get(), buildOpts);
 			}
-			if (atlasOpt && atlasOpt->IsValid() && !st.stop_requested()) {
+			if (atlasOpt && atlasOpt->IsValid() && !atlasCancel_.load(std::memory_order_acquire)) {
 				if (!TerrainBuilder::SaveAtlasToDiskCache(localCache, key, *atlasOpt)) {
 					if (!warnedDdcWriteFail_.exchange(true, std::memory_order_relaxed)) {
 						logger::warn("[StreamLOD] M2 Failed to write terrain atlas DDC to '{}'", PathToUtf8(ddcRoot));
@@ -931,7 +932,7 @@ bool GpuTerrainManager::BeginWorldspace(
 
 		// M6 Seasons of Skyrim: apply runtime LTEX seasonal material texture swaps in-memory
 		// without needing separate seasonal .trn disk caches!
-		if (atlasOpt && atlasOpt->IsValid() && !st.stop_requested() &&
+		if (atlasOpt && atlasOpt->IsValid() && !atlasCancel_.load(std::memory_order_acquire) &&
 			seasonCatalog && activeSeason != Season::Default && seasonCatalog->RuleCount() > 0u) {
 			std::unordered_map<std::string, FormId> ltexByEdid;
 			ltexByEdid.reserve(worldIndex->landTextures.size());
@@ -1004,8 +1005,10 @@ bool GpuTerrainManager::BeginWorldspace(
 						if (!rule->diffusePath.empty() && !startsWithPbr(mat.diffusePath)) {
 							mat.diffusePath = rule->diffusePath;
 						}
-						if (!rule->normalPath.empty()) mat.normalPath = rule->normalPath;
-						if (!rule->rmaosPath.empty()) mat.rmaosPath = rule->rmaosPath;
+						if (!rule->normalPath.empty())
+							mat.normalPath = rule->normalPath;
+						if (!rule->rmaosPath.empty())
+							mat.rmaosPath = rule->rmaosPath;
 						mat.roughnessScale = rule->roughnessScale;
 						mat.roughnessOffset = rule->roughnessOffset;
 					}
@@ -1025,7 +1028,7 @@ bool GpuTerrainManager::BeginWorldspace(
 		const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
 
 		if (atlasOpt && atlasOpt->IsValid() &&
-			!st.stop_requested() &&
+			!atlasCancel_.load(std::memory_order_acquire) &&
 			newGen == generation_.load(std::memory_order_acquire)) {
 			logger::info(
 				"[StreamLOD] M2 Terrain atlas ready for 0x{:08X} ({}, {:.1f} ms): {}x{} ({}x{} cells), {} materials, height [{:.0f}, {:.0f}], water {:.0f}",
@@ -1044,7 +1047,7 @@ bool GpuTerrainManager::BeginWorldspace(
 			ReadyAtlasPayload payload{ newGen, std::move(*atlasOpt), fromCache };
 			if (workerDevice) {
 				const auto start = std::chrono::steady_clock::now();
-				if (!payload.prepared.Prepare(workerDevice.get(), payload.atlas, st)) {
+				if (!payload.prepared.Prepare(workerDevice.get(), payload.atlas, &atlasCancel_)) {
 					// Keep the original pixels so the renderer can retry creation.
 					payload.prepared = {};
 				} else {
@@ -1058,14 +1061,13 @@ bool GpuTerrainManager::BeginWorldspace(
 						std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
 				}
 			}
-			if (!st.stop_requested() && newGen == generation_.load(std::memory_order_acquire)) {
+			if (!atlasCancel_.load(std::memory_order_acquire) && newGen == generation_.load(std::memory_order_acquire)) {
 				std::scoped_lock lk(readyAtlasMutex_);
 				readyAtlas_ = std::move(payload);
 			}
-		} else if (!st.stop_requested()) {
+		} else if (!atlasCancel_.load(std::memory_order_acquire)) {
 			logger::warn("[StreamLOD] M2 Failed to build valid WorldTerrainAtlas for 0x{:08X}", worldspaceId);
 		}
-		atlasBuilding_.store(false, std::memory_order_release);
 	});
 
 	return true;
@@ -1112,14 +1114,15 @@ bool GpuTerrainManager::BeginWorldspaceFromAtlas(
 		readyAtlas_ = ReadyAtlasPayload{ newGen, std::move(atlas), false };
 	}
 
-	texWorker_ = std::jthread([this](std::stop_token st) { TexWorkerLoop(st); });
+	lane_.ResumeEmpty();
 	return true;
 }
 
 bool GpuTerrainManager::AtlasResources::Prepare(
-	ID3D11Device* device, const WorldTerrainAtlas& atlas, std::stop_token stop)
+	ID3D11Device* device, const WorldTerrainAtlas& atlas, const std::atomic<bool>* cancel)
 {
-	if (!device || !atlas.IsValid() || stop.stop_requested())
+	const auto cancelled = [cancel] { return cancel && cancel->load(std::memory_order_acquire); };
+	if (!device || !atlas.IsValid() || cancelled())
 		return false;
 
 	auto uploadTex2D = [&](std::uint32_t w,
@@ -1186,7 +1189,7 @@ bool GpuTerrainManager::AtlasResources::Prepare(
 			const bool oddH = (sh & 1u) != 0u;
 
 			for (std::uint32_t dy = 0u; dy < dh; ++dy) {
-				if ((dy & 127u) == 0u && stop.stop_requested())
+				if ((dy & 127u) == 0u && cancelled())
 					return false;
 				const std::uint32_t sy0 = dy * 2u;
 				const std::uint32_t sy1 = std::min(sh - 1u, (dy + 1u == dh && oddH) ? (sy0 + 2u) : (sy0 + 1u));
@@ -1281,7 +1284,7 @@ bool GpuTerrainManager::AtlasResources::Prepare(
 			"StreamLOD::TerrainVertexColor", texVertexColor_, srvVertexColor_) ||
 		!uploadTex2D(atlas.splatWidth, atlas.splatHeight, DXGI_FORMAT_R8G8B8A8_UNORM, atlas.splatWeightsRgba8.data(), atlas.splatWidth * 4u,
 			"StreamLOD::TerrainSplatWeights", texSplatWeights_, srvSplatWeights_)) {
-		if (!stop.stop_requested())
+		if (!cancelled())
 			logger::error("[StreamLOD] M2 Failed to upload worldspace terrain atlas GPU textures");
 		return false;
 	}
@@ -1321,7 +1324,7 @@ bool GpuTerrainManager::AtlasResources::Prepare(
 			srvDistantLift_ = nullptr;
 		}
 	}
-	if (stop.stop_requested())
+	if (cancelled())
 		return false;
 
 	// M6: Build compact per-cell LAND validity mask (1 byte/cell) for O(1) coverage-aware
@@ -1357,7 +1360,7 @@ bool GpuTerrainManager::AtlasResources::Prepare(
 		const double scaleX = static_cast<double>(atlas.width - 1u) / static_cast<double>(dsW - 1u);
 		const double scaleY = static_cast<double>(atlas.height - 1u) / static_cast<double>(dsH - 1u);
 		for (std::uint32_t y = 0u; y < dsH; ++y) {
-			if ((y & 127u) == 0u && stop.stop_requested())
+			if ((y & 127u) == 0u && cancelled())
 				return false;
 			// Flip Y: row 0 = North (srcY = atlas.height - 1), row dsH-1 = South (srcY = 0)
 			const double srcYf = static_cast<double>(atlas.height - 1u) - static_cast<double>(y) * scaleY;
@@ -1873,27 +1876,20 @@ void GpuTerrainManager::UploadRvtIndirectionTexture(ID3D11DeviceContext* ctx, co
 		0u);
 }
 
-void GpuTerrainManager::TexWorkerLoop(std::stop_token st)
+bool GpuTerrainManager::RunOne()
 {
 	constexpr std::size_t kMaxMaterialUploadQueueDepth = 8u;
-	while (!st.stop_requested()) {
-		MaterialReadJob job{};
-		{
-			std::unique_lock lk(texQueueMutex_);
-			texQueueCv_.wait(lk, st, [&]() {
-				return !materialReadQueue_.empty() && materialUploadQueue_.size() < kMaxMaterialUploadQueueDepth;
-			});
-			if (st.stop_requested()) {
-				break;
-			}
-			job = std::move(materialReadQueue_.front());
-			materialReadQueue_.pop_front();
-		}
-		if (job.generation != generation_.load(std::memory_order_acquire)) {
-			continue;
-		}
-		ProcessMaterialReadJob(std::move(job));
+	MaterialReadJob job{};
+	{
+		std::scoped_lock lk(texQueueMutex_);
+		if (materialReadQueue_.empty() || materialUploadQueue_.size() >= kMaxMaterialUploadQueueDepth)
+			return false;
+		job = std::move(materialReadQueue_.front());
+		materialReadQueue_.pop_front();
 	}
+	if (job.generation == generation_.load(std::memory_order_acquire))
+		ProcessMaterialReadJob(std::move(job));
+	return true;
 }
 
 void GpuTerrainManager::ProcessMaterialReadJob(MaterialReadJob&& job)
@@ -1952,7 +1948,7 @@ void GpuTerrainManager::DrainReadyMaterialUploads(ID3D11Device* device, std::uin
 		++uploaded;
 	}
 	if (poppedAny) {
-		texQueueCv_.notify_one();
+		lane_.Kick();
 	}
 
 	// Any provisionally baked RVT slice (Near or Far) or Macro Atlas chunk whose materials are now loaded becomes eligible for full-detail upgrade!
@@ -2023,7 +2019,7 @@ void GpuTerrainManager::EnqueueMaterialsForMacroChunk(std::uint32_t chunkX, std:
 				materialReadQueue_.push_back(std::move(j));
 			}
 		}
-		texQueueCv_.notify_all();
+		lane_.Kick();
 	}
 }
 
@@ -2066,7 +2062,7 @@ void GpuTerrainManager::EnqueueRemainingWorldMaterials(std::uint32_t maxEnqueue)
 				materialReadQueue_.push_back(std::move(j));
 			}
 		}
-		texQueueCv_.notify_all();
+		lane_.Kick();
 	}
 }
 
@@ -2498,7 +2494,7 @@ void GpuTerrainManager::EnqueueMaterialsForTile(const RvtPool& pool, std::uint32
 				materialReadQueue_.push_back(std::move(j));
 			}
 		}
-		texQueueCv_.notify_all();
+		lane_.Kick();
 	}
 }
 

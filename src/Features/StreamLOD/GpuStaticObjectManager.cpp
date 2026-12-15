@@ -944,7 +944,7 @@ namespace streamlod::adapter
 
 	GpuStaticObjectManager::~GpuStaticObjectManager()
 	{
-		StopWorkers();
+		lane_.Shutdown();
 	}
 
 	void GpuStaticObjectManager::SetupResources(const StaticObjectConfig& config)
@@ -952,7 +952,7 @@ namespace streamlod::adapter
 		config_ = config;
 		effectiveMaxModels_ = (config_.maxModels == 0u) ? 4096u : std::clamp(config_.maxModels, 16u, 4096u);
 		config_.maxUploadsPerFrame = std::clamp(config_.maxUploadsPerFrame, 1u, 16u);
-		config_.workerThreads = std::clamp(config_.workerThreads, 1u, 8u);
+		config_.workerThreads = std::clamp(config_.workerThreads, 1u, 4u);
 		config_.targetTriangleRatio = std::clamp(config_.targetTriangleRatio, 0.10f, 1.0f);
 		config_.maxSubmeshTriangles = std::clamp(config_.maxSubmeshTriangles, 256u, 65536u);
 		config_.maxTextureDim = std::clamp(config_.maxTextureDim, 64u, 2048u);
@@ -1170,24 +1170,10 @@ namespace streamlod::adapter
 		ClearPixelShaderCache();
 	}
 
-	void GpuStaticObjectManager::StopWorkers()
-	{
-		for (auto& w : workers_) {
-			w.request_stop();
-		}
-		queueCv_.notify_all();
-		for (auto& w : workers_) {
-			if (w.joinable()) {
-				w.join();
-			}
-		}
-		workers_.clear();
-	}
-
 	void GpuStaticObjectManager::PauseForCacheClear()
 	{
 		generation_.fetch_add(1u, std::memory_order_acq_rel);
-		StopWorkers();
+		lane_.PauseAndDrain();
 		std::scoped_lock lk(queueMutex_);
 		prepareQueue_.clear();
 		uploadQueue_.clear();
@@ -1208,7 +1194,7 @@ namespace streamlod::adapter
 
 	void GpuStaticObjectManager::Release()
 	{
-		StopWorkers();
+		lane_.PauseAndDrain();
 		ClearShaderCache();
 
 		{
@@ -2342,7 +2328,7 @@ namespace streamlod::adapter
 		std::vector<WorldPlacement>* hybridFires,
 		std::shared_ptr<PreparedWorld> prepared)
 	{
-		StopWorkers();
+		lane_.PauseAndDrain();
 		instanceCount_ = 0u;
 		bucketCapacity_ = 0u;
 		visiblePoolCapacity_ = 0u;
@@ -2430,7 +2416,7 @@ namespace streamlod::adapter
 		if (instances.empty() || prepared.variants.empty())
 			return false;
 
-		StopWorkers();
+		lane_.PauseAndDrain();
 		ruleCatalog_ = std::move(ruleCatalog);
 
 		config_ = config;
@@ -2438,7 +2424,7 @@ namespace streamlod::adapter
 		const std::uint32_t requestedMaxModels =
 			(config_.maxModels == 0u) ? 4096u : std::clamp(config_.maxModels, 16u, 4096u);
 		config_.maxUploadsPerFrame = std::clamp(config_.maxUploadsPerFrame, 1u, 16u);
-		config_.workerThreads = std::clamp(config_.workerThreads, 1u, 8u);
+		config_.workerThreads = std::clamp(config_.workerThreads, 1u, 4u);
 		config_.targetTriangleRatio = std::clamp(config_.targetTriangleRatio, 0.10f, 1.0f);
 		config_.maxSubmeshTriangles = std::clamp(config_.maxSubmeshTriangles, 256u, 65536u);
 		config_.maxTextureDim = std::clamp(config_.maxTextureDim, 64u, 2048u);
@@ -2602,22 +2588,16 @@ namespace streamlod::adapter
 		evictedModels_.store(0u, std::memory_order_relaxed);
 		missingDiffuseTextures_.store(0u, std::memory_order_relaxed);
 
-		const std::uint32_t numWorkers = std::min<std::uint32_t>(
-			config_.workerThreads,
-			std::max<std::uint32_t>(1u, effectiveMaxModels_));
-		workers_.reserve(numWorkers);
-		for (std::uint32_t w = 0u; w < numWorkers; ++w) {
-			workers_.emplace_back([this](std::stop_token st) { WorkerLoop(st); });
-		}
+		lane_.ResumeEmpty(config_.workerThreads);
 
 		logger::info(
-			"[StreamLOD] Milestone 4 static LRU ready: {} total variants across {} cells for {} instances (LRU cap={}, pool={} slots, {} workers, near={:.0f}%, mid={:.0f}% @ {:.0f}u, ultraFar={:.0f}% @ {:.0f}u, occluder>={:.0f}u, cb1={}, authoredLod={}, gen={})",
+			"[StreamLOD] Milestone 4 static LRU ready: {} total variants across {} cells for {} instances (LRU cap={}, pool={} slots, {} concurrent prepares, near={:.0f}%, mid={:.0f}% @ {:.0f}u, ultraFar={:.0f}% @ {:.0f}u, occluder>={:.0f}u, cb1={}, authoredLod={}, gen={})",
 			variants_.size(),
 			spatialCells_.size(),
 			instances.size(),
 			effectiveMaxModels_,
 			visiblePoolCap,
-			numWorkers,
+			config_.workerThreads,
 			config_.targetTriangleRatio * 100.0f,
 			config_.farLodTriangleRatio * 100.0f,
 			config_.farLodDistance,
@@ -3074,7 +3054,7 @@ namespace streamlod::adapter
 
 		hasMoreInRangeToLoad_ = remainingUnqueued;
 		if (addedAny) {
-			queueCv_.notify_all();
+			lane_.Kick();
 		}
 	}
 
@@ -3228,26 +3208,24 @@ namespace streamlod::adapter
 	// Background Worker Pool (Authored `_lod_0.nif` -> QEM Fallback -> DDC Cache)
 	// ============================================================================
 
-	void GpuStaticObjectManager::WorkerLoop(std::stop_token st)
+	bool GpuStaticObjectManager::RunOne()
 	{
-		while (!st.stop_requested()) {
-			PrepareJob job{};
-			{
-				std::unique_lock lk(queueMutex_);
-				queueCv_.wait(lk, st, [&]() {
-					return !prepareQueue_.empty() && uploadQueue_.size() < kMaxUploadQueueDepth;
-				});
-				if (st.stop_requested()) {
-					break;
-				}
-				job = std::move(prepareQueue_.front());
-				prepareQueue_.pop_front();
-			}
-			if (job.generation != generation_.load(std::memory_order_acquire)) {
-				continue;
-			}
-			ProcessPrepareJob(std::move(job));
+		PrepareJob job{};
+		{
+			std::scoped_lock lk(queueMutex_);
+			if (prepareQueue_.empty() || uploadQueue_.size() + pendingPrepares_ >= kMaxUploadQueueDepth)
+				return false;
+			job = std::move(prepareQueue_.front());
+			prepareQueue_.pop_front();
+			++pendingPrepares_;
 		}
+		const SKSE::stl::scope_exit releaseSlot([this]() noexcept {
+			std::scoped_lock lk(queueMutex_);
+			--pendingPrepares_;
+		});
+		if (job.generation == generation_.load(std::memory_order_acquire))
+			ProcessPrepareJob(std::move(job));
+		return true;
 	}
 
 	void GpuStaticObjectManager::ProcessPrepareJob(PrepareJob&& job)
@@ -4531,7 +4509,7 @@ namespace streamlod::adapter
 			}
 		}
 		if (poppedAnyUpload) {
-			queueCv_.notify_all();
+			lane_.Kick();
 		}
 
 		if (!submeshDescsCPU_.empty()) {
