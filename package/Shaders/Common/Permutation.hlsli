@@ -116,6 +116,10 @@ namespace Permutation
 		uint BaseTextureIsWorking;
 		uint RenderToUI;
 		float GrassCanopyHeight;  // Model-space height of the grass mesh being drawn
+
+		float MaterialEmissiveMultiplier;
+		float InteriorDirectionalIntensity;
+		float2 Padding;
 	};
 
 }

@@ -18,6 +18,7 @@
 #include "Features/ExponentialHeightFog.h"
 #include "Features/FurShells.h"
 #include "Features/IBL.h"
+#include "Features/InteriorSun.h"
 #include "Features/LightLimitFix.h"
 #include "Features/NeuralRadianceCache.h"
 #include "Features/PhysicalSky.h"
@@ -35,6 +36,15 @@
 #include "Features/WaterEffects.h"
 
 #include "Hooks.h"
+
+namespace
+{
+	/** The sun's cascaded shadow map depth array, which the engine renders before any shadow mask pass. */
+	ID3D11ShaderResourceView* GetSunCascadeDepth()
+	{
+		return globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kSHADOWMAPS_ESRAM].depthSRV;
+	}
+}
 
 struct DepthStates
 {
@@ -758,7 +768,14 @@ void Deferred::CopyShadowLightData()
 	dd.EndSplitDistances = { dirData.endSplitDistances[0], dirData.endSplitDistances[1] };
 	dd.StartSplitDistances = { dirData.startSplitDistances[0], dirData.startSplitDistances[1] };
 
-	SetShadowCascadeParameters(sunShadowLight->GetRuntimeData(), dd);
+	auto& lightData = sunShadowLight->GetRuntimeData();
+	SetShadowCascadeParameters(lightData, dd);
+	constexpr auto distant = std::extent_v<decltype(dd.ShadowProj)>;
+	if (sunShadowLight->shadowMapCount > distant && lightData.shadowmapDescriptors.size() > distant) {
+		dd.DistantEndSplit = dirData.endSplitDistances[distant];
+		const auto& projection = lightData.shadowmapDescriptors[distant].lightTransform;
+		DirectX::XMStoreFloat4x4(&dd.DistantShadowProj, DirectX::XMLoadFloat4x4(reinterpret_cast<const DirectX::XMFLOAT4X4*>(&projection)));
+	}
 
 	D3D11_MAPPED_SUBRESOURCE mapped{};
 	DX::ThrowIfFailed(context->Map(directionalShadowLights->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));
@@ -794,9 +811,12 @@ void Deferred::CaptureDirectionalShadowMap()
 ID3D11ShaderResourceView* Deferred::GetDirectionalShadowMap() const
 {
 	const auto frame = globals::state->frameCount;
-	return globals::state->HasDirectionalShadows() && directionalShadowMapFrame == frame && directionalShadowDataFrame == frame ?
-	           directionalShadowMap.get() :
-	           nullptr;
+	if (directionalShadowDataFrame != frame || !globals::state->HasDirectionalShadows())
+		return nullptr;
+	if (directionalShadowMapFrame == frame)
+		return directionalShadowMap.get();
+	// Sunlit interiors can render cascades without drawing the vanilla shadow mask.
+	return Util::IsInterior() ? GetSunCascadeDepth() : nullptr;
 }
 
 void Deferred::ClearShaderCache()
@@ -944,7 +964,12 @@ void Deferred::Hooks::Main_RenderShadowMaps::thunk()
 	FrameTrace::Section("ToShadowMaps");
 	if (globals::features::snowDeformation.loaded)
 		globals::features::snowDeformation.UpdateFieldOnce();
+	auto& sun = globals::features::interiorSun;
+	if (sun.loaded)
+		sun.PreShadowMaps();
 	func();
+	if (sun.loaded)
+		sun.PostShadowMaps();
 	globals::deferred->EarlyPrepasses();
 };
 

@@ -22,6 +22,7 @@
 
 #include "Features/DetailMaps.h"
 #include "Features/DynamicCubemaps.h"
+#include "Features/InteriorSun.h"
 #include "Features/RenderDoc.h"
 #include "Features/ReverseZ.h"
 #include "Features/TreeWind.h"
@@ -3372,6 +3373,19 @@ namespace SIE
 		return nullptr;
 	}
 
+	std::vector<std::pair<const char*, const char*>> ShaderCache::GetUtilityDefines(uint32_t descriptor)
+	{
+		std::array<D3D_SHADER_MACRO, 64> macros{};
+		SShaderCache::GetUtilityShaderDefines(descriptor, macros);
+		std::vector<std::pair<const char*, const char*>> defines;
+		for (const auto& macro : macros) {
+			if (!macro.Name)
+				break;
+			defines.emplace_back(macro.Name, macro.Definition);
+		}
+		return defines;
+	}
+
 	std::string ShaderCache::GetDefinesString(const RE::BSShader& shader, uint32_t descriptor)
 	{
 		std::array<D3D_SHADER_MACRO, kMaxShaderDefines> defines{};
@@ -4479,6 +4493,8 @@ namespace SIE
 				}
 				// Feature shaders are not dependency-tracked, so any edit may fix a failed compile.
 				Util::ClearShaderCompileFailures();
+				// The standalone caster shares Utility and its includes. Rebuild on the render thread.
+				globals::features::interiorSun.ClearShaderCache();
 				if (clearCache) {
 					cache->DeleteDiskCache(true);
 					cache->Clear();

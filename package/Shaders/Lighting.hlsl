@@ -1071,6 +1071,39 @@ bool UseSkylightingShadowVisibility()
 #	define LinearSampler SampColorSampler
 
 #	include "Common/ShadowSampling.hlsli"
+#	include "Common/WindowShadow.hlsli"
+
+float GetWindowVisibility(float3 position)
+{
+	[branch] if (!SharedData::InInterior || !SharedData::HasDirectionalShadows)
+		return 1.0;
+	uint width, height;
+	WindowShadow::NearEntry.GetDimensions(width, height);
+	[branch] if (width == 0)
+		return 1.0;
+
+	const DirectionalShadowLightData sun = DirectionalShadowLights[0];
+	const float depth = SharedData::GetScreenDepth(FrameBuffer::GetShadowDepth(position));
+	const float4 world = float4(position + FrameBuffer::CameraPosAdjust.xyz, 1);
+	[branch] if (depth < sun.EndSplitDistances.y)
+	{
+		const uint cascade = uint(depth >= sun.EndSplitDistances.x);
+		float visibility = WindowShadow::Visibility(cascade, mul(sun.ShadowProj[cascade], world).xyz);
+		[branch] if (cascade == 0 && depth > sun.StartSplitDistances.y)
+		{
+			const float farVisibility = WindowShadow::Visibility(1, mul(sun.ShadowProj[1], world).xyz);
+			const float blend = smoothstep(sun.StartSplitDistances.y, sun.EndSplitDistances.x, depth);
+			visibility = lerp(visibility, farVisibility, blend);
+		}
+		return visibility;
+	}
+	if (depth <= sun.DistantEndSplit) {
+		WindowShadow::DistantEntry.GetDimensions(width, height);
+		if (width != 0)
+			return WindowShadow::Visibility(2, mul(sun.DistantShadowProj, world).xyz);
+	}
+	return 0.0;
+}
 
 #	if defined(IBL)
 #		include "IBL/IBL.hlsli"
@@ -2920,7 +2953,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	waterRoughnessSpecular = wetnessState.roughness;
 #	endif
 
-	float3 dirLightColor = Color::DirectionalLight(DirLightColor.xyz);
+	float3 dirLightColor = Color::DirectionalLight(DirLightColor.xyz) * Permutation::InteriorDirectionalIntensity;
 
 #	if defined(EXP_HEIGHT_FOG)
 	if (SharedData::exponentialHeightFogSettings.enabled) {
@@ -2955,11 +2988,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif
 
+	const float windowVisibility = GetWindowVisibility(input.WorldPosition.xyz);
 	float dirSoftShadow = 1.0;
 	float dirVSMDetailedShadow = 1.0;
 
 #	if defined(VOLUMETRIC_SHADOWS)
-	if (inWorld && !inReflection && ShadowSampling::HasDirectionalShadows()
+	if (inWorld && !inReflection && windowVisibility > 0 && ShadowSampling::HasDirectionalShadows()
 #		if defined(DEFERRED)
 	    && !UseSkylightingShadowVisibility()
 #		endif
@@ -2973,8 +3007,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float dirDetailedShadow = 1.0;
 	float dirTransmissionContactShadow = 1.0;
 
-	if ((Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow) && (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir)) {
-		dirDetailedShadow *= shadowColor.x;
+	// Utility has already applied coverage to the native mask, including split overlap.
+	const bool masked = (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow) && (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir);
+	if (masked) {
+		dirDetailedShadow = shadowColor.x;
 
 #	if !defined(VOLUMETRIC_SHADOWS)
 		if (!UseSkylightingShadowVisibility())
@@ -2987,7 +3023,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif
 #	if defined(SKYLIGHTING_SHADOW_VIS)
-	const float dirMapShadow = dirDetailedShadow;
+	const float dirMapShadow = masked ? dirDetailedShadow : dirDetailedShadow * windowVisibility;
 #	endif
 
 #	if defined(SCREEN_SPACE_SHADOWS) && defined(DEFERRED)
@@ -3010,7 +3046,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 
 #	if defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
-	[branch] if (inWorld && SharedData::extendedMaterialSettings.EnableShadows)
+	[branch] if (inWorld && SharedData::extendedMaterialSettings.EnableShadows && windowVisibility > 0)
 	{
 		float3 dirLightDirectionTS = mul(refractedDirLightDirection, tbn).xyz;
 #		if defined(LANDSCAPE)
@@ -3047,7 +3083,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	if defined(SKYLIGHTING_SHADOW_VIS)
 	// Probes are coarse and lagged, so the shadow map caps them to keep shaded foliage from reading as lit
 	if (UseSkylightingShadowVisibility())
-		dirSoftShadow = min(skylightingShadowVisibility, dirMapShadow);
+		dirSoftShadow = min(skylightingShadowVisibility * windowVisibility, dirMapShadow);
 #	endif
 
 #	if defined(TRUE_PBR)
@@ -3062,6 +3098,15 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		dirSoftShadow = min(PBR::GetFoliageShadowVisibility(dirSoftShadow, material.Thickness), max(dirSoftShadow, foliageLeakCap));
 	}
 #	endif
+
+	// Keep softened foliage and transmission inside the aperture, without squaring coverage.
+	dirDetailedShadow = min(masked ? dirDetailedShadow : dirDetailedShadow * windowVisibility, windowVisibility);
+#	if defined(VOLUMETRIC_SHADOWS)
+	const bool softMasked = UseSkylightingShadowVisibility();
+#	else
+	const bool softMasked = masked || UseSkylightingShadowVisibility();
+#	endif
+	dirSoftShadow = min(softMasked ? dirSoftShadow : dirSoftShadow * windowVisibility, windowVisibility);
 
 	float3 diffuseColor = 0.0.xxx;
 	float3 specularColor = 0.0.xxx;
@@ -3462,7 +3507,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif  // EYE
 
 	// sRGB by default, linear if LL on
-	float3 emitColor = EmitColor;
+	float3 emitColor = EmitColor * Permutation::MaterialEmissiveMultiplier;
 #	if defined(LIGHT_LIMIT_FIX)
 	// Zero on ordinary draws. The native pane multiplier only acts on existing material emittance.
 	emitColor = mad(emitColor, LightLimitFix::NativeWindowDelta.rgb, emitColor);

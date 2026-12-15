@@ -10,6 +10,7 @@
 #include "Effects11.h"
 #include "ExponentialHeightFog.h"
 #include "Globals.h"
+#include "InteriorSun.h"
 #include "LightLimitFix/Common.h"
 #include "PhysicalSky.h"
 #include "PostProcessing.h"
@@ -289,7 +290,7 @@ LinearLighting::PerFrameData LinearLighting::GetCommonBufferData()
 	const float midpoint = std::pow(0.5f, data.diffuseGamma);
 	data.diffuseCurve = reflectance * (1.0f - midpoint) / (midpoint * (data.diffuseWhiteReflectance - reflectance));
 	data.directionalLightMult = 1.0f;
-	data.volumetricLightMult = 1.0f;
+	data.volumetricLightMult = globals::features::interiorSun.GetVolumetricIntensity();
 	data.volumetricLightRolloff = 0.0f;
 	data.pointLightMult = 1.0f;
 	data.ambientMult = 1.0f;
@@ -350,13 +351,13 @@ LinearLighting::PerFrameData LinearLighting::GetCommonBufferData()
 	if (globals::features::physicalSky.loaded && globals::features::skySync.loaded) {
 		auto& physicalSky = globals::features::physicalSky;
 		auto& skySync = globals::features::skySync;
-		physicalSkyEnabled = physicalSky.IsRendering() && physicalSky.settings.overrideDirLight && skySync.loaded && skySync.settings.Enabled;
+		physicalSkyEnabled = physicalSky.OwnsDirectionalLight() && physicalSky.settings.overrideDirLight && skySync.loaded && skySync.settings.Enabled;
 	}
 
 	// Legacy light colors represent the response of a white Lambert surface.
 	data.directionalLightMult = (physicalSkyEnabled ? 1.0f : RE::NI_PI) * settings.directionalLightMult;
 	if (!data.isMainOrLoadingMenu && !globals::state->isMapMenuOpen) {
-		data.volumetricLightMult = bounded(rayStrength, 1.0f, 0.0f, 2.0f);
+		data.volumetricLightMult *= bounded(rayStrength, 1.0f, 0.0f, 2.0f);
 		data.volumetricLightRolloff = bounded(settings.volumetricLightRolloff, 0.0f, 0.0f, 1.0f);
 	}
 	data.pointLightMult = RE::NI_PI * settings.pointLightMult;

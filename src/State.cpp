@@ -58,6 +58,10 @@ static thread_local std::vector<bool> s_perfEventEmitted;
 
 void State::UpdateLightingShaderPermutation(RE::BSRenderPass* a_pass)
 {
+	const auto& sun = globals::features::interiorSun;
+	permutationData.MaterialEmissiveMultiplier = sun.WindowGlowMultiplier(a_pass);
+	// Lighting receives its directional color from the engine's per-geometry buffer.
+	permutationData.InteriorDirectionalIntensity = sun.GetDirectionalIntensity();
 	constexpr auto additiveLighting = static_cast<uint32_t>(ExtraShaderDescriptors::AdditiveLighting);
 	permutationData.ExtraShaderDescriptor &= ~additiveLighting;
 
@@ -242,6 +246,9 @@ void State::Draw()
 			ZoneScopedN("TreeWind::SetShaderResources");
 			globals::features::treeWind.SetShaderResources(context);
 		}
+
+		if (globals::features::interiorSun.loaded)
+			globals::features::interiorSun.OnDraw();
 
 		if (permutationData != permutationDataPrevious) {
 			permutationCB->Update(permutationData);
@@ -1653,19 +1660,22 @@ void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] b
 		const auto shaderManager = globals::game::smState;
 		const RE::NiTransform& dalcTransform = shaderManager->directionalAmbientTransform;
 
-		auto shadowSceneNode = shaderManager->shadowSceneNode[0];
-		auto dirLight = skyrim_cast<RE::NiDirectionalLight*>(shadowSceneNode->GetRuntimeData().sunLight->light.get());
+		// Menu frames reach this while a load has the sun light torn down; a zero direction would normalize to NaN in shaders.
+		data.DirLightDirection = { 0.0f, 0.0f, 1.0f, 0.0f };
+		const auto* sceneNode = shaderManager->shadowSceneNode[0];
+		const auto* sunLight = sceneNode ? sceneNode->GetRuntimeData().sunLight : nullptr;
+		if (auto* dirLight = sunLight ? skyrim_cast<RE::NiDirectionalLight*>(sunLight->light.get()) : nullptr) {
+			auto& lightRuntimeData = dirLight->GetLightRuntimeData();
+			lighting.directionalLight = dirLight;
+			lighting.directional.color = lightRuntimeData.diffuse;
+			lighting.directional.intensity = lightRuntimeData.fade;
+			lighting.directional.intensity *= globals::features::linearLighting.GetSunlightScale(dirLight);
+			lighting.directional.alpha = lighting.directional.intensity;
 
-		auto& lightRuntimeData = dirLight->GetLightRuntimeData();
-		lighting.directionalLight = dirLight;
-		lighting.directional.color = lightRuntimeData.diffuse;
-		lighting.directional.intensity = lightRuntimeData.fade;
-		lighting.directional.intensity *= globals::features::linearLighting.GetSunlightScale(dirLight);
-		lighting.directional.alpha = lighting.directional.intensity;
-
-		const auto& direction = dirLight->GetWorldDirection();
-		data.DirLightDirection = { -direction.x, -direction.y, -direction.z, 0.0f };
-		data.DirLightDirection.Normalize();
+			const auto& direction = dirLight->GetWorldDirection();
+			data.DirLightDirection = { -direction.x, -direction.y, -direction.z, 0.0f };
+			data.DirLightDirection.Normalize();
+		}
 
 		data.CameraData = Util::GetCameraData();
 		data.BufferDim = { (float)globals::game::graphicsState->screenWidth, (float)globals::game::graphicsState->screenHeight, 1.0f / (float)globals::game::graphicsState->screenWidth, 1.0f / (float)globals::game::graphicsState->screenHeight };

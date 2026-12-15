@@ -30,7 +30,7 @@ float SampleDirectionalShadowPCF(float3 positionLS, uint cascadeIndex)
 
 float SampleDirectionalShadow(float3 positionWS)
 {
-	if (SharedData::InInterior || SharedData::HideSky || SharedData::InMapMenu)
+	if (!SharedData::HasDirectionalShadows || SharedData::HideSky || SharedData::InMapMenu)
 		return 1.0f;
 	if (!VolumetricFogHasDirectionalShadowMap)
 		return 1.0f;
@@ -125,9 +125,12 @@ float3 ComputeDirectionalLightColor(float3 positionWS)
 	if (SharedData::physSkyData.enabled) {
 		if (SharedData::physSkyData.volCloudUseSun != 0u && !SharedData::InInterior && !SharedData::HideSky)
 			dirLightColor = Color::DirectionalLight(SharedData::physSkyData.sunlightColor);
-		const float3 planetPosition = PhysSky::GetMediumPlanetPosition(positionWS);
-		float3 physSkyTransmittance = lerp(1.0f, PhysSky::SampleAtmosphereLightTr(PhysSky::TexTrLut, LinearSampler, planetPosition, lightDirection), SharedData::physSkyData.trMix);
-		dirLightColor *= saturate(physSkyTransmittance);
+		// Only light Physical Sky owns crosses the atmosphere; surfaces receive a retained interior light unattenuated
+		if (SharedData::physSkyData.directionalLightEnabled) {
+			const float3 planetPosition = PhysSky::GetMediumPlanetPosition(positionWS);
+			float3 physSkyTransmittance = lerp(1.0f, PhysSky::SampleAtmosphereLightTr(PhysSky::TexTrLut, LinearSampler, planetPosition, lightDirection), SharedData::physSkyData.trMix);
+			dirLightColor *= saturate(physSkyTransmittance);
+		}
 	}
 #endif
 	return dirLightColor * ExponentialHeightFog::EvaluateHeightFogLightTransmittance(positionWS, FrameBuffer::CameraPosAdjust.xyz, lightDirection);

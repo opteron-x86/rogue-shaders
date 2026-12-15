@@ -635,6 +635,8 @@ namespace SIE
 			uint32_t descriptor);
 
 		static std::string GetDefinesString(const RE::BSShader& shader, uint32_t descriptor);
+		/** @brief Reuse the native Utility permutation for the interior caster pixel shader. */
+		static std::vector<std::pair<const char*, const char*>> GetUtilityDefines(uint32_t descriptor);
 
 		uint64_t GetCachedHitTasks();
 		uint64_t GetCompletedTasks();
