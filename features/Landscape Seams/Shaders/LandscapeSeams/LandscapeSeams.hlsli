@@ -84,18 +84,22 @@ namespace LandscapeSeams
 		[branch] if ((Data.Flags & FlagValid) != 0)
 		{
 			float2 grid = saturate((worldXY - Data.Origin) / QuadSize) * GridCells;
-			float2 cellF = min(floor(grid), GridCells - 1.0);
-			float2 blend = grid - cellF;
-			int2 cell = int2(cellF);
+			// Saturation makes truncation equivalent to floor, including the last cell.
+			int2 cell = min(int2(grid), int2(GridCells.xx) - 1);
+			float2 blend = grid - float2(cell);
 			float4 corners = CornerWeights(cell, blend);
 
 			float4 slice0 = FetchSlice(cell, corners, 0);
 			float4 slice1 = FetchSlice(cell, corners, 1);
-			float4 slice2 = FetchSlice(cell, corners, 2);
 
 			weights1 = slice0;
 			weights2.xy = slice1.xy;
-			ExtraWeights = float4(slice1.zw, slice2.xy);
+			// The first two extras share a slice with engine layers 4 and 5.
+			ExtraWeights.xy = slice1.zw;
+			[branch] if (Data.ExtraCount > 2u)
+			{
+				ExtraWeights.zw = FetchSlice(cell, corners, 2).xy;
+			}
 		}
 	}
 }

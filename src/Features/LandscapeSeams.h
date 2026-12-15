@@ -1,8 +1,11 @@
 #pragma once
 
+#include "LandscapeSeamsMath.h"
+
 #include <array>
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <shared_mutex>
 #include <unordered_map>
 #include <vector>
@@ -23,12 +26,11 @@ struct LandscapeSeams : Feature
 				T("feature.landscape_seams.key_feature_4", "No plugin edits, untouched quads render exactly as before") } };
 	}
 
-	static constexpr uint32_t GridSize = 17;
-	static constexpr uint32_t GridVertices = GridSize * GridSize;
-	static constexpr uint32_t PerimeterVertices = 64;
-	static constexpr uint32_t EngineLayers = 6;
-	static constexpr uint32_t MaxExtraLayers = 4;
-	static constexpr uint32_t MaxLayers = EngineLayers + MaxExtraLayers;
+	static constexpr uint32_t GridSize = LandscapeSeamsMath::GridSize;
+	static constexpr uint32_t GridVertices = LandscapeSeamsMath::GridVertices;
+	static constexpr uint32_t EngineLayers = LandscapeSeamsMath::EngineLayers;
+	static constexpr uint32_t MaxExtraLayers = LandscapeSeamsMath::MaxExtraLayers;
+	static constexpr uint32_t MaxLayers = LandscapeSeamsMath::MaxLayers;
 	static constexpr uint32_t TexturesPerExtra = 4;
 	static constexpr uint32_t FirstPSTexture = 104;
 	static constexpr uint32_t NumPSTextures = 2 + MaxExtraLayers * TexturesPerExtra;
@@ -49,28 +51,8 @@ struct LandscapeSeams : Feature
 	virtual void Prepass() override;
 	virtual void Reset() override;
 
-	struct QuadKey
-	{
-		uint32_t worldSpace = 0;
-		int32_t x = 0;
-		int32_t y = 0;
-
-		bool operator==(const QuadKey&) const = default;
-	};
-
-	struct QuadKeyHash
-	{
-		size_t operator()(const QuadKey& a_key) const noexcept
-		{
-			uint64_t hash = a_key.worldSpace;
-			hash = hash * 0x9E3779B97F4A7C15ull + static_cast<uint32_t>(a_key.x);
-			hash = hash * 0x9E3779B97F4A7C15ull + static_cast<uint32_t>(a_key.y);
-			return static_cast<size_t>(hash ^ (hash >> 32));
-		}
-	};
-
-	using WeightGrid = std::array<std::array<uint8_t, GridVertices>, EngineLayers>;
-	using Border = std::array<std::array<uint8_t, PerimeterVertices>, EngineLayers>;
+	using QuadKey = LandscapeSeamsMath::QuadKey;
+	using WeightGrid = LandscapeSeamsMath::WeightGrid;
 
 	struct alignas(16) QuadData
 	{
@@ -93,45 +75,44 @@ struct LandscapeSeams : Feature
 
 	struct Quad
 	{
-		std::array<RE::TESLandTexture*, EngineLayers> slots{};
-		std::array<RE::TESLandTexture*, MaxLayers> renderable{};
-		Border border{};
+		LandscapeSeamsMath::Edge edge;
 		std::unique_ptr<WeightGrid> grid;
-		RE::BSGeometry* geometry = nullptr;
-		std::shared_ptr<Resources> resources;
-		uint64_t generation = 0;
+		RE::NiPointer<RE::BSGeometry> geometry;
+		std::unique_ptr<LandscapeSeamsMath::Plan> plan;
+		bool prepared = false;
 		bool pbr = false;
 	};
 
-	struct Healed
-	{
-		QuadKey key;
-		uint64_t generation = 0;
-		bool active = false;
-		bool pbr = false;
-		uint32_t extraCount = 0;
-		std::array<RE::TESLandTexture*, MaxExtraLayers> extras{};
-		std::array<std::array<uint8_t, GridVertices>, MaxLayers> weights{};
-	};
-
+	/// Reports whether the feature can use the seam shader permutation.
 	bool IsRenderable() const { return loaded && settings.Enabled; }
+	/// Check for published weights for this geometry.
 	bool IsBlended(RE::BSGeometry* a_geometry);
+	/// Bind a retained snapshot of the published shader resources.
 	void Bind(RE::BSGeometry* a_geometry);
+	/// Copy a cell's material inputs while the loader owns its LAND data.
 	void TESObjectLAND_SetupMaterial(RE::TESObjectLAND* a_land);
 
 private:
 	struct Hooks;
 
-	void Heal(const QuadKey& a_key, const Quad& a_quad, Healed& a_out, bool a_extrasOnly) const;
-	std::shared_ptr<Resources> CreateResources(const Healed& a_healed) const;
-	void Rebuild(const std::vector<QuadKey>& a_keys);
-	void RebuildAll();
+	using LoadedQuad = std::pair<QuadKey, Quad>;
+	std::shared_ptr<Resources> CreateResources(QuadKey a_key, const Quad& a_quad, const LandscapeSeamsMath::Weights& a_weights) const;
+	LandscapeSeamsMath::Neighbourhood Neighbours(QuadKey a_key) const;
+	void CollectChanges();
 	void Sweep();
 
-	std::shared_mutex mutex;
-	std::unordered_map<QuadKey, Quad, QuadKeyHash> quads;
-	std::unordered_map<RE::BSGeometry*, QuadKey> loadedQuads;
-	std::vector<RE::BSGeometry*> retiredGeometry;
+	// Producers hand off owning snapshots. Only the render thread touches quads,
+	// pending and scratch, including when a new cell arrives mid-rebuild.
+	std::mutex incomingMutex;
+	std::vector<LoadedQuad> incoming;
+	std::vector<LoadedQuad> arrivals;
+	std::unordered_map<QuadKey, Quad, LandscapeSeamsMath::QuadKeyHash> quads;
+	LandscapeSeamsMath::DirtySet pending;
+	std::vector<QuadKey> batch;
+	LandscapeSeamsMath::Scratch scratch;
 	std::atomic_bool rebuildRequested = false;
-	uint32_t currentWorldSpace = 0;
+
+	// Readers never wait on selection, healing, texture loading or COM releases.
+	std::shared_mutex mutex;
+	std::unordered_map<RE::BSGeometry*, std::shared_ptr<Resources>> loadedQuads;
 };
