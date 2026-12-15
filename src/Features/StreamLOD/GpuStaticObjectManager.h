@@ -5,7 +5,6 @@
 
 #include <array>
 #include <atomic>
-#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <filesystem>
@@ -14,7 +13,6 @@
 #include <optional>
 #include <span>
 #include <string>
-#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -27,6 +25,7 @@
 #include "StaticCellFades.h"
 #include "StaticDrawOrder.h"
 #include "StaticModelInfo.h"
+#include "StreamLodJobPool.h"
 #include "Utils/ReadbackEvent.h"
 #include "streamlod/BsaArchive.h"
 #include "streamlod/DiskCache.h"
@@ -195,7 +194,7 @@ namespace streamlod::adapter
 	{
 		std::uint32_t maxModels = 1024u;               // Resident spatial LRU pool cap; 0 = Unlimited (up to 4096 variants)
 		std::uint32_t maxUploadsPerFrame = 4u;         // Budgeted render-thread GPU upload cap
-		std::uint32_t workerThreads = 4u;              // Async background worker thread pool size (1..8)
+		std::uint32_t workerThreads = 4u;              // Concurrent static prepares (1..4)
 		float targetTriangleRatio = 1.0f;              // Near LOD0 triangle budget (0.10..1.0)
 		std::uint32_t maxSubmeshTriangles = 16384u;    // Cap extreme >16k-tri hero submeshes beyond active 5x5 grid
 		float minStaticSpan = StaticModelInfo::defaultMinSpan;  // Minimum model bounding span (units)
@@ -434,6 +433,10 @@ namespace streamlod::adapter
 	class GpuStaticObjectManager
 	{
 	public:
+		/// The shared job pool must outlive this manager.
+		explicit GpuStaticObjectManager(StreamLodJobPool& pool) :
+			lane_(pool, 1u, [this] { return RunOne(); })
+		{}
 		~GpuStaticObjectManager();
 
 		/** Inject before starting workers. The owner must outlive this manager. */
@@ -463,7 +466,7 @@ namespace streamlod::adapter
 
 		// Activates static object streaming for `worldspaceId` from `worldIndex`, applying optional BOS
 		// rules, uploading all 64-byte GpuStaticInstanceData records, prioritizing landmarks first,
-		// and launching the async background worker pool.
+		// and enabling async prepares.
 		bool BeginWorldspace(
 			ID3D11Device* device,
 			std::shared_ptr<const VirtualFileSystem> vfs,
@@ -833,8 +836,7 @@ namespace streamlod::adapter
 			std::uint32_t variantId = 0u;
 		};
 
-		void StopWorkers();
-		void WorkerLoop(std::stop_token st);
+		bool RunOne();
 		void ProcessPrepareJob(PrepareJob&& job);
 		void PushFailedJob(std::uint64_t generation, std::uint32_t variantId);
 
@@ -1088,13 +1090,13 @@ namespace streamlod::adapter
 		ResidentTextureUsage textureUsage_;
 		std::unordered_set<std::string> loggedMissingDiffuses_;
 
-		// Multi-threaded async worker pool & queues
+		// Concurrent prepares reserve an upload slot until they finish.
 		mutable std::mutex queueMutex_;
-		std::condition_variable_any queueCv_;
 		std::deque<PrepareJob> prepareQueue_;
 		std::deque<ReadyUploadJob> uploadQueue_;
 		std::vector<FailedPrepareJob> failedQueue_;
-		std::vector<std::jthread> workers_;
+		std::size_t pendingPrepares_ = 0;
+		StreamLodJobPool::WorkLane lane_;
 		std::atomic<std::uint64_t> generation_{ 0u };
 
 		// Runtime stats

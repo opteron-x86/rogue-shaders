@@ -143,11 +143,7 @@ GpuDistantVfxManager::~GpuDistantVfxManager()
 
 void GpuDistantVfxManager::StopWorker()
 {
-	if (worker_.joinable()) {
-		worker_.request_stop();
-		queueCv_.notify_all();
-		worker_.join();
-	}
+	lane_.PauseAndDrain();
 	std::scoped_lock lk(queueMutex_);
 	prepareQueue_.clear();
 	readyQueue_.clear();
@@ -576,7 +572,7 @@ bool GpuDistantVfxManager::BeginWorldspace(
 			}
 		}
 
-		worker_ = std::jthread([this](std::stop_token st) { WorkerLoop(st); });
+		lane_.Resume();
 		logger::info(
 			"[StreamLOD] M5B Distant VFX queued for worldspace 0x{:08X}: {} instances across {} unique models",
 			worldspaceId,
@@ -592,106 +588,119 @@ bool GpuDistantVfxManager::BeginWorldspace(
 	}
 }
 
-void GpuDistantVfxManager::WorkerLoop(std::stop_token st)
+bool GpuDistantVfxManager::RunOne()
 {
-	NifLoader loader;
-	while (!st.stop_requested()) {
-		VfxPrepareJob job{};
-		{
-			std::unique_lock lk(queueMutex_);
-			queueCv_.wait(lk, st, [&]() { return !prepareQueue_.empty(); });
-			if (st.stop_requested()) break;
-			job = std::move(prepareQueue_.front());
-			prepareQueue_.pop_front();
-		}
+	constexpr std::size_t kMaxUploadQueueDepth = 8u;
+	VfxPrepareJob job{};
+	{
+		std::scoped_lock lk(queueMutex_);
+		if (prepareQueue_.empty() || readyQueue_.size() >= kMaxUploadQueueDepth)
+			return false;
+		job = std::move(prepareQueue_.front());
+		prepareQueue_.pop_front();
+	}
 
-		if (job.generation != generation_.load(std::memory_order_acquire) || !vfs_) {
-			continue;
-		}
+	if (job.generation != generation_.load(std::memory_order_acquire) || !vfs_) {
+		return true;
+	}
 
-		const auto modelOpt = loader.LoadFromVfs(*vfs_, job.modelPath, nullptr);
-		if (!modelOpt || modelOpt->submeshes.empty()) {
-			continue;
-		}
+	const auto modelOpt = NifLoader{}.LoadFromVfs(*vfs_, job.modelPath, nullptr);
+	if (!modelOpt || modelOpt->submeshes.empty()) {
+		return true;
+	}
 
-		std::string lowerModelPath = job.modelPath;
-		for (char& ch : lowerModelPath) {
-			if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
-		}
-		const bool isRapidsPath = (lowerModelPath.find("fxrapids") != std::string::npos);
-		bool isFlatWaterSurface = isRapidsPath;
-		if (!isFlatWaterSurface && modelOpt->bounds.IsValid()) {
-			const Vec3 sz = modelOpt->bounds.max - modelOpt->bounds.min;
-			if (sz.z < 64.0f && std::max(sz.x, sz.y) > 256.0f &&
-				lowerModelPath.find("waterfall") == std::string::npos &&
-				lowerModelPath.find("fire") == std::string::npos &&
-				lowerModelPath.find("smoke") == std::string::npos) {
-				isFlatWaterSurface = true;
-			}
-		}
-
-		VfxReadyJob ready{};
-		ready.generation = job.generation;
-		ready.groupIndex = job.groupIndex;
-
-		for (const NifSubmesh& sm : modelOpt->submeshes) {
-			if (sm.vertices.empty() || sm.indices.size() < 3u) continue;
-			if (sm.material.isRefraction || sm.material.isBillboard) continue;
-			if (job.isHybridStatic) {
-				// Hybrid campfire/lighthouse statics render opaque & glowing logs in StaticObject3D;
-				// DistantVfx renders ONLY their animated BSEffectShader flames/smoke cones.
-				if (!sm.material.isEffectShader) continue;
-			} else {
-				if (!sm.material.isEffectShader && (!sm.material.alphaBlendEnabled || sm.material.hasGlowMap)) continue;
-			}
-
-			VfxPreparedSubmesh out{};
-			out.vertices.resize(sm.vertices.size());
-			for (std::size_t i = 0u; i < sm.vertices.size(); ++i) {
-				const NifVertex& v = sm.vertices[i];
-				out.vertices[i].posX = v.position.x;
-				out.vertices[i].posY = v.position.y;
-				out.vertices[i].posZ = v.position.z;
-				out.vertices[i].packedNormal = EncodeVfxOctNormalSnorm16x2(v.normal);
-				out.vertices[i].uvX = v.uv.x;
-				out.vertices[i].uvY = v.uv.y;
-				out.vertices[i].packedColor = PackVfxRgba8(v.color);
-			}
-			out.indices = sm.indices;
-
-			out.sourceTexPath = sm.material.textureSlots[0];
-			out.greyscaleTexPath = sm.material.greyscaleTexPath;
-			out.sourceDds = textureCache_->Prepare(*vfs_, out.sourceTexPath, kVfxMaxTextureDim, true);
-			out.greyscaleDds = textureCache_->Prepare(*vfs_, out.greyscaleTexPath, kVfxMaxTextureDim, true);
-
-			out.baseColor = sm.material.baseColor;
-			out.falloffData = sm.material.falloffParams;
-			out.baseColorScale = sm.material.baseColorScale;
-			out.lightingInfluence = sm.material.isEffectShader ? sm.material.lightingInfluence : 0.7f;
-			out.alphaTestThreshold = sm.material.alphaTestEnabled ? sm.material.alphaTestThreshold : 0.5f;
-			out.uvScrollU = job.uvScrollUOverride.value_or(sm.material.uvScrollSpeed[0]);
-			out.uvScrollV = job.uvScrollVOverride.value_or(sm.material.uvScrollSpeed[1]);
-
-			std::uint32_t flags = DistantVfxMaterialFlags::None;
-			if (sm.material.vertexColorsEnabled) flags |= DistantVfxMaterialFlags::VertexColors;
-			if (sm.material.doubleSided) flags |= DistantVfxMaterialFlags::DoubleSided;
-			if (sm.material.isAdditiveBlend) flags |= DistantVfxMaterialFlags::Additive;
-			if (sm.material.isPureAdditiveBlend) flags |= DistantVfxMaterialFlags::PureAdditive;
-			if (sm.material.greyscaleToPaletteColor) flags |= DistantVfxMaterialFlags::GreyscaleColor;
-			if (sm.material.greyscaleToPaletteAlpha) flags |= DistantVfxMaterialFlags::GreyscaleAlpha;
-			if (sm.material.alphaTestEnabled) flags |= DistantVfxMaterialFlags::AlphaTest;
-			if (isFlatWaterSurface) flags |= DistantVfxMaterialFlags::WaterSurface;
-			if (sm.material.useFalloff) flags |= DistantVfxMaterialFlags::UseFalloff;
-			out.materialFlags = flags;
-
-			ready.submeshes.push_back(std::move(out));
-		}
-
-		if (!ready.submeshes.empty() && job.generation == generation_.load(std::memory_order_acquire)) {
-			std::scoped_lock lk(queueMutex_);
-			readyQueue_.push_back(std::move(ready));
+	std::string lowerModelPath = job.modelPath;
+	for (char& ch : lowerModelPath) {
+		if (ch >= 'A' && ch <= 'Z')
+			ch = static_cast<char>(ch - 'A' + 'a');
+	}
+	const bool isRapidsPath = (lowerModelPath.find("fxrapids") != std::string::npos);
+	bool isFlatWaterSurface = isRapidsPath;
+	if (!isFlatWaterSurface && modelOpt->bounds.IsValid()) {
+		const Vec3 sz = modelOpt->bounds.max - modelOpt->bounds.min;
+		if (sz.z < 64.0f && std::max(sz.x, sz.y) > 256.0f &&
+			lowerModelPath.find("waterfall") == std::string::npos &&
+			lowerModelPath.find("fire") == std::string::npos &&
+			lowerModelPath.find("smoke") == std::string::npos) {
+			isFlatWaterSurface = true;
 		}
 	}
+
+	VfxReadyJob ready{};
+	ready.generation = job.generation;
+	ready.groupIndex = job.groupIndex;
+
+	for (const NifSubmesh& sm : modelOpt->submeshes) {
+		if (sm.vertices.empty() || sm.indices.size() < 3u)
+			continue;
+		if (sm.material.isRefraction || sm.material.isBillboard)
+			continue;
+		if (job.isHybridStatic) {
+			// Hybrid campfire/lighthouse statics render opaque & glowing logs in StaticObject3D;
+			// DistantVfx renders ONLY their animated BSEffectShader flames/smoke cones.
+			if (!sm.material.isEffectShader)
+				continue;
+		} else {
+			if (!sm.material.isEffectShader && (!sm.material.alphaBlendEnabled || sm.material.hasGlowMap))
+				continue;
+		}
+
+		VfxPreparedSubmesh out{};
+		out.vertices.resize(sm.vertices.size());
+		for (std::size_t i = 0u; i < sm.vertices.size(); ++i) {
+			const NifVertex& v = sm.vertices[i];
+			out.vertices[i].posX = v.position.x;
+			out.vertices[i].posY = v.position.y;
+			out.vertices[i].posZ = v.position.z;
+			out.vertices[i].packedNormal = EncodeVfxOctNormalSnorm16x2(v.normal);
+			out.vertices[i].uvX = v.uv.x;
+			out.vertices[i].uvY = v.uv.y;
+			out.vertices[i].packedColor = PackVfxRgba8(v.color);
+		}
+		out.indices = sm.indices;
+
+		out.sourceTexPath = sm.material.textureSlots[0];
+		out.greyscaleTexPath = sm.material.greyscaleTexPath;
+		out.sourceDds = textureCache_->Prepare(*vfs_, out.sourceTexPath, kVfxMaxTextureDim, true);
+		out.greyscaleDds = textureCache_->Prepare(*vfs_, out.greyscaleTexPath, kVfxMaxTextureDim, true);
+
+		out.baseColor = sm.material.baseColor;
+		out.falloffData = sm.material.falloffParams;
+		out.baseColorScale = sm.material.baseColorScale;
+		out.lightingInfluence = sm.material.isEffectShader ? sm.material.lightingInfluence : 0.7f;
+		out.alphaTestThreshold = sm.material.alphaTestEnabled ? sm.material.alphaTestThreshold : 0.5f;
+		out.uvScrollU = job.uvScrollUOverride.value_or(sm.material.uvScrollSpeed[0]);
+		out.uvScrollV = job.uvScrollVOverride.value_or(sm.material.uvScrollSpeed[1]);
+
+		std::uint32_t flags = DistantVfxMaterialFlags::None;
+		if (sm.material.vertexColorsEnabled)
+			flags |= DistantVfxMaterialFlags::VertexColors;
+		if (sm.material.doubleSided)
+			flags |= DistantVfxMaterialFlags::DoubleSided;
+		if (sm.material.isAdditiveBlend)
+			flags |= DistantVfxMaterialFlags::Additive;
+		if (sm.material.isPureAdditiveBlend)
+			flags |= DistantVfxMaterialFlags::PureAdditive;
+		if (sm.material.greyscaleToPaletteColor)
+			flags |= DistantVfxMaterialFlags::GreyscaleColor;
+		if (sm.material.greyscaleToPaletteAlpha)
+			flags |= DistantVfxMaterialFlags::GreyscaleAlpha;
+		if (sm.material.alphaTestEnabled)
+			flags |= DistantVfxMaterialFlags::AlphaTest;
+		if (isFlatWaterSurface)
+			flags |= DistantVfxMaterialFlags::WaterSurface;
+		if (sm.material.useFalloff)
+			flags |= DistantVfxMaterialFlags::UseFalloff;
+		out.materialFlags = flags;
+
+		ready.submeshes.push_back(std::move(out));
+	}
+
+	if (!ready.submeshes.empty() && job.generation == generation_.load(std::memory_order_acquire)) {
+		std::scoped_lock lk(queueMutex_);
+		readyQueue_.push_back(std::move(ready));
+	}
+	return true;
 }
 
 bool GpuDistantVfxManager::Tick(
@@ -718,6 +727,7 @@ bool GpuDistantVfxManager::Tick(
 			job = std::move(readyQueue_.front());
 			readyQueue_.pop_front();
 		}
+		lane_.Kick();
 
 		if (job.generation != curGen || job.groupIndex >= modelGroups_.size()) {
 			continue;

@@ -5,7 +5,6 @@
 
 #include <array>
 #include <atomic>
-#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <filesystem>
@@ -13,11 +12,12 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <stop_token>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include "HostBridge.h"
+#include "StreamLodJobPool.h"
 #include "streamlod/BsaArchive.h"
 #include "streamlod/DiskCache.h"
 #include "streamlod/NifLoader.h"
@@ -145,7 +145,7 @@ namespace streamlod::adapter
 	/**
  * @brief Background CPU analytical Mesh-to-2D-Gaussian-Surfel baker + GPU pool & DDC manager.
  *
- * Mirrors `GpuImpostorBaker`'s background `std::jthread` worker and content-addressed DDC
+ * Mirrors `GpuImpostorBaker`'s streaming lane and content-addressed DDC
  * architecture (`StreamLOD/DDC/surfels/<hh>/<hash>.srf`), distilling Skyrim tree NIFs +
  * diffuse/RMAOS textures into compact 32-byte oriented 2D Gaussian surfels in ~10-50 ms
  * on CPU with zero offline DynDOLOD or ML dependencies.
@@ -153,6 +153,10 @@ namespace streamlod::adapter
 	class GpuSurfelBaker
 	{
 	public:
+		/// The shared job pool must outlive this manager.
+		explicit GpuSurfelBaker(StreamLodJobPool& pool) :
+			lane_(pool, 1u, [this] { return RunOne(); })
+		{}
 		~GpuSurfelBaker();
 
 		/** @brief Initializes DiskCache and persistent GPU buffers/constant buffers. */
@@ -238,7 +242,7 @@ namespace streamlod::adapter
 
 	private:
 		// Each in-flight job owns its generation's immutable inputs. Replacing
-		// the queue never invalidates data being read by the persistent worker.
+		// the queue never invalidates data being read by an in-flight bake.
 		struct BakeInputs
 		{
 			SurfelBakeConfig config;
@@ -268,7 +272,7 @@ namespace streamlod::adapter
 		};
 
 		void StopWorker();
-		void WorkerLoop(std::stop_token st);
+		bool RunOne();
 		void ProcessPrepareJob(PrepareJob&& job);
 
 		bool AllocatePoolBuffers(ID3D11Device* device, std::uint32_t modelCount, std::uint32_t slotCount, std::uint32_t surfelsPerSlot);
@@ -296,10 +300,9 @@ namespace streamlod::adapter
 		std::uint64_t albedoRevision_ = 0u;
 
 		mutable std::mutex queueMutex_;
-		std::condition_variable_any queueCv_;
 		std::deque<PrepareJob> prepareQueue_;
 		std::deque<ReadyUploadJob> uploadQueue_;
-		std::jthread worker_;
+		StreamLodJobPool::WorkLane lane_;
 		std::atomic<std::uint64_t> generation_{ 0u };
 
 		std::atomic<std::uint32_t> totalModelsQueued_{ 0u };

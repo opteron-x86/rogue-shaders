@@ -897,7 +897,8 @@ void StreamLOD::ApplyCacheDirectoryOverride(const std::string& newPathUtf8)
 		cacheInventory_ = {};
 		cacheActionStatus_ = T(TKEY("cache_path_updated"), "Cache location updated. Existing files in the previous folder were kept.");
 	}
-	StartAsyncCacheInventoryScan();
+	if (settings.Enabled)
+		StartAsyncCacheInventoryScan();
 	if (dataLoaded_) {
 		// Prevent reactivation with rules or a prepared scene from the previous folder.
 		{
@@ -915,27 +916,27 @@ void StreamLOD::StartAsyncCacheInventoryScan()
 		// Active clear worker automatically refreshes inventory upon completion.
 		return;
 	}
-	bool expected = false;
-	if (!cacheScanInProgress_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
-		// Never drop a rescan request: signal the active scanner to run one more pass before exiting.
-		cacheRescanQueued_.store(true, std::memory_order_release);
-		return;
+	{
+		// Serialize the final rescan check with accepting a new request.
+		std::scoped_lock lock(cacheInventoryMutex_);
+		if (cacheScanInProgress_.exchange(true, std::memory_order_acq_rel)) {
+			cacheRescanQueued_ = true;
+			return;
+		}
 	}
-	if (cacheScanThread_.joinable()) {
-		cacheScanThread_.join();
-	}
-	const std::filesystem::path cacheDir = streamlod::host::GetStreamLODCacheDir();
-	cacheScanThread_ = std::jthread([this, cacheDir](std::stop_token) {
+	if (cacheScanTask_.valid())
+		cacheScanTask_.wait();
+	const auto cacheDir = streamlod::host::GetStreamLODCacheDir();
+	cacheScanTask_ = jobPool_.SubmitBackground([this, cacheDir] {
+		std::unique_lock lock(cacheInventoryMutex_);
+		const SKSE::stl::scope_exit finished([this]() noexcept { cacheScanInProgress_.store(false, std::memory_order_release); });
 		do {
-			cacheRescanQueued_.store(false, std::memory_order_release);
+			lock.unlock();
 			const auto inv = streamlod::ComputeStreamLodCacheInventory(cacheDir);
-			{
-				std::scoped_lock lk(cacheInventoryMutex_);
-				cacheInventory_ = inv;
-			}
+			lock.lock();
+			cacheInventory_ = inv;
 			cacheInventoryValid_.store(true, std::memory_order_release);
-		} while (cacheRescanQueued_.exchange(false, std::memory_order_acq_rel));
-		cacheScanInProgress_.store(false, std::memory_order_release);
+		} while (std::exchange(cacheRescanQueued_, false));
 	});
 }
 
@@ -1014,14 +1015,15 @@ void StreamLOD::ClearCacheBucket(std::string_view bucket)
 		                                         std::format("Clearing '{}' cache in background...", bucket);
 	}
 
-	if (cacheClearThread_.joinable()) {
-		cacheClearThread_.join();
+	if (cacheClearTask_.valid()) {
+		cacheClearTask_.wait();
 	}
 
 	const std::filesystem::path cacheDir = streamlod::host::GetStreamLODCacheDir();
 	const std::string bucketOwned(bucket);
 	const std::string grassCleared = T(TKEY("grass_cache_cleared"), "Cleared the built-in grass cache.");
-	cacheClearThread_ = std::jthread([this, cacheDir, bucketOwned, rebuildMask, retiring, grassCleared](std::stop_token) {
+	cacheClearTask_ = jobPool_.SubmitBackground([this, cacheDir, bucketOwned, rebuildMask, retiring, grassCleared] {
+		const SKSE::stl::scope_exit finished([this]() noexcept { cacheClearInProgress_.store(false, std::memory_order_release); });
 		// Drain in-flight writes off the render thread. Retired loaders cannot
 		// enter the cache again, even if a cell was already dequeued.
 		std::unique_lock<std::shared_mutex> drain;
@@ -1080,7 +1082,6 @@ void StreamLOD::ClearCacheBucket(std::string_view bucket)
 		if (rebuildMask != 0u) {
 			pendingPostClearRebuildMask_.fetch_or(rebuildMask, std::memory_order_acq_rel);
 		}
-		cacheClearInProgress_.store(false, std::memory_order_release);
 	});
 }
 
@@ -1120,7 +1121,10 @@ void StreamLOD::StartAsyncCachePrune(uint64_t maxDdcBytes)
 		cacheActionStatus_ = std::format("Pruning oldest cache files to stay under {}...", streamlod::FormatByteSize(maxDdcBytes));
 	}
 
-	cacheClearThread_ = std::jthread([this, cacheDir, maxDdcBytes]() {
+	if (cacheClearTask_.valid())
+		cacheClearTask_.wait();
+	cacheClearTask_ = jobPool_.SubmitBackground([this, cacheDir, maxDdcBytes] {
+		const SKSE::stl::scope_exit finished([this]() noexcept { cacheClearInProgress_.store(false, std::memory_order_release); });
 		const auto res = streamlod::PruneStreamLodDdcToMaxBytes(cacheDir, maxDdcBytes);
 		const auto inv = streamlod::ComputeStreamLodCacheInventory(cacheDir);
 		std::string statusMsg;
@@ -1143,7 +1147,6 @@ void StreamLOD::StartAsyncCachePrune(uint64_t maxDdcBytes)
 			cacheActionStatus_ = std::move(statusMsg);
 		}
 		cacheInventoryValid_.store(true, std::memory_order_release);
-		cacheClearInProgress_.store(false, std::memory_order_release);
 	});
 }
 
@@ -1350,6 +1353,21 @@ float StreamLOD::GetLastFrameGpuTimeMs() const
 	return totalMs;
 }
 
+StreamLOD::~StreamLOD()
+{
+	// Pool futures do not join on destruction. Cancel long jobs first, then
+	// drain while the mutexes, status strings and world snapshots still exist.
+	RetireGrassBatch();
+	surfelBaker_.PauseForCacheClear();
+	terrainManager_.PauseForCacheClear();
+	for (auto* task : { &grassBatchTask_, &scanTask_, &cacheScanTask_, &cacheClearTask_ }) {
+		if (task->valid())
+			task->wait();
+	}
+	if (sceneBuild_)
+		sceneBuild_->result.wait();
+}
+
 void StreamLOD::SetupResources()
 {
 	SyncCacheDirectory();
@@ -1411,13 +1429,6 @@ void StreamLOD::SetupResources()
 	(void)CreateVisibilityReadbackResources(device);
 	resourcesReady_ = quadOk && statesOk;
 
-	// Run one-time background LRU cache pruning on startup if a disk limit is configured.
-	if (!startupCachePruneDone_ && settings.CacheMaxSizeGB > 0u) {
-		startupCachePruneDone_ = true;
-		const uint64_t capBytes = static_cast<uint64_t>(settings.CacheMaxSizeGB) * 1024ull * 1024ull * 1024ull;
-		StartAsyncCachePrune(capBytes);
-	}
-
 	logger::info("[StreamLOD] SetupResources complete (ready={})", resourcesReady_);
 }
 
@@ -1433,6 +1444,17 @@ void StreamLOD::Reset()
 
 	if (pendingCacheDirectoryChange_)
 		SyncCacheDirectory();
+
+	// Defer automatic work until the first enabled frame if disabled at startup.
+	const bool startDiscovery = discoveryPending_.load(std::memory_order_acquire);
+	if ((startDiscovery || !startupCachePruneDone_) && settings.Enabled && !cacheClearInProgress_.load(std::memory_order_acquire)) {
+		if (startDiscovery)
+			StartAsyncWorldDiscovery();
+		if (resourcesReady_ && !startupCachePruneDone_) {
+			startupCachePruneDone_ = true;
+			StartAsyncCachePrune(static_cast<uint64_t>(settings.CacheMaxSizeGB) * 1024ull * 1024ull * 1024ull);
+		}
+	}
 
 	const bool curLinearLighting = streamlod::host::IsHostLinearLightingActive();
 	if (lastLinearLightingState_ >= 0 && (lastLinearLightingState_ != 0) != curLinearLighting) {
@@ -1502,6 +1524,11 @@ void StreamLOD::DataLoaded()
 
 void StreamLOD::StartAsyncWorldDiscovery(bool forceRescan)
 {
+	if (!settings.Enabled && !forceRescan) {
+		discoveryPending_.store(true, std::memory_order_release);
+		return;
+	}
+	discoveryPending_.store(false, std::memory_order_release);
 	if (scanInProgress_.exchange(true)) {
 		return;
 	}
@@ -1518,11 +1545,12 @@ void StreamLOD::StartAsyncWorldDiscovery(bool forceRescan)
 		scanStatus_ = std::format("Scanning {} active plugins in background...", liveSlots.size());
 	}
 
-	if (scanThread_.joinable()) {
-		scanThread_.join();
+	if (scanTask_.valid()) {
+		scanTask_.wait();
 	}
 
-	scanThread_ = std::jthread([this, dataDir, rulesDir, indexPath, slots = std::move(liveSlots), forceRescan](std::stop_token) {
+	scanTask_ = jobPool_.SubmitBackground([this, dataDir, rulesDir, indexPath, slots = std::move(liveSlots), forceRescan] {
+		const SKSE::stl::scope_exit finished([this]() noexcept { scanInProgress_.store(false, std::memory_order_release); });
 		const auto t0 = std::chrono::steady_clock::now();
 		auto bundle = std::make_shared<WorldDataBundle>();
 
@@ -1641,8 +1669,6 @@ void StreamLOD::StartAsyncWorldDiscovery(bool forceRescan)
 			scanStatus_ = std::string("Scan failed: ") + ex.what();
 			logger::error("[StreamLOD] Background world discovery failed: {}", ex.what());
 		}
-
-		scanInProgress_.store(false, std::memory_order_release);
 	});
 }
 
@@ -1849,7 +1875,6 @@ void StreamLOD::ConfigureGrassLoader()
 void StreamLOD::RetireGrassBatch()
 {
 	// Keep the busy state until the old worker finishes its current cell.
-	// Assigning a new jthread during that interval would join on the UI thread.
 	grassBatchWorker_.request_stop();
 	if (grassBatch_)
 		grassBatch_->retired = true;
@@ -1865,17 +1890,20 @@ void StreamLOD::StartGrassBatch(bool exportFiles)
 	const auto destination = exportFiles ? std::filesystem::path("Data") / "Grass" : std::filesystem::path{};
 	grassBatch_ = std::make_shared<GrassBatch>();
 	grassBatch_->total = grassContext_->cells.size();
-	grassBatchWorker_ = std::jthread([context = grassContext_, access = grassAccess_, batch = grassBatch_,
-										 options, directory, destination](std::stop_token stop) {
+	grassBatchWorker_ = std::stop_source{};
+	grassBatchTask_ = jobPool_.SubmitBackground([context = grassContext_, access = grassAccess_, batch = grassBatch_,
+													options, directory, destination, stop = grassBatchWorker_.get_token()] {
+		const SKSE::stl::scope_exit finished([&]() noexcept { batch->running.store(false, std::memory_order_release); });
+		if (stop.stop_requested() || access->retired.load())
+			return;
 		try {
 			std::shared_lock lock(access->disk);
-			if (!access->retired.load())
+			if (!stop.stop_requested() && !access->retired.load())
 				streamlod::GrassCacheGenerator::GenerateWorldspace(*context, options, directory, destination, batch->progress, stop);
 		} catch (const std::exception& ex) {
 			++batch->progress.failed;
 			logger::warn("[StreamLOD] Grass cache generation interrupted: {}", ex.what());
 		}
-		batch->running.store(false, std::memory_order_release);
 	});
 }
 
@@ -2024,7 +2052,7 @@ bool StreamLOD::PrepareScene(const std::shared_ptr<WorldDataBundle>& bundle,
 
 		auto bos = BuildBosEvaluator(*bundle, id, ws->editorId);
 		auto named = staticObjectManager_.NamedLodsFor(*bundle->vfs, config);
-		auto result = std::async(std::launch::async, [key, config, ws, bos = std::move(bos), named = std::move(named)] {
+		auto result = jobPool_.SubmitBackground([key, config, ws, bos = std::move(bos), named = std::move(named)] {
 			const auto& source = *key.bundle;
 			streamlod::adapter::SeasonalModels models(source.index.models,
 				key.seasons ? source.seasonCatalog.get() : nullptr, key.season, ws->editorId);
@@ -2390,17 +2418,19 @@ void StreamLOD::ActivateWorldspace(
 
 	timings.Mark("World.Trees");
 
-	// Overlap the CPU proxy index with static object setup in large spaces.
-	// Only read immutable inputs. The future joins before the optional
-	// composited section or the tree span can go out of scope.
+	// Only the render thread activates a world and joins the proxy task.
+	// On exceptional exits, drain before the active tree span can be reused.
 	const bool largeWorld = ws->staticPlacements.size() + activeTreeInstances_.size() >= 32768u;
 	const bool usePreparedProxy = prepared && activeTreeInstances_.size() == treeCount;
 	std::future<streamlod::adapter::WorldSceneProxy::SpatialIndex> proxyIndex;
-	if (!usePreparedProxy) {
-		const auto policy = largeWorld ? (std::launch::async | std::launch::deferred) : std::launch::deferred;
-		auto activeTrees = std::span<const streamlod::GpuInstanceData>(activeTreeInstances_);
-		proxyIndex = std::async(policy, [bundle, ws, activeTrees] {
-			return streamlod::adapter::WorldSceneProxy::BuildIndex(bundle->index, *ws, activeTrees);
+	const SKSE::stl::scope_exit drainProxy([&]() noexcept {
+		if (proxyIndex.valid())
+			proxyIndex.wait();
+	});
+	if (!usePreparedProxy && largeWorld) {
+		const auto activeTrees = std::span<const streamlod::GpuInstanceData>(activeTreeInstances_);
+		proxyIndex = jobPool_.SubmitBackground([bundle, grassWorld, activeTrees] {
+			return streamlod::adapter::WorldSceneProxy::BuildIndex(bundle->index, *grassWorld, activeTrees);
 		});
 	}
 
@@ -2466,7 +2496,12 @@ void StreamLOD::ActivateWorldspace(
 
 	timings.Mark("World.Effects");
 	// 6. Phase 2A — Shared World Scene Proxy spatial index (mountains, static architecture, tree canopies)
-	worldSceneProxy_.BeginWorldspace(worldspaceId, usePreparedProxy ? std::move(prepared->proxy) : proxyIndex.get());
+	if (usePreparedProxy)
+		worldSceneProxy_.BeginWorldspace(worldspaceId, std::move(prepared->proxy));
+	else if (proxyIndex.valid())
+		worldSceneProxy_.BeginWorldspace(worldspaceId, proxyIndex.get());
+	else
+		worldSceneProxy_.BeginWorldspace(worldspaceId, streamlod::adapter::WorldSceneProxy::BuildIndex(bundle->index, *ws, activeTreeInstances_));
 
 	logger::info(
 		"[StreamLOD] Activated worldspace '{}' (0x{:08X}, parentComp={}, landWs='{}', season={}): "

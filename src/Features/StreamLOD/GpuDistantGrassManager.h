@@ -66,18 +66,18 @@ namespace streamlod::adapter
 
 #	include <array>
 #	include <atomic>
-#	include <condition_variable>
 #	include <deque>
 #	include <functional>
 #	include <memory>
 #	include <mutex>
 #	include <span>
 #	include <string>
-#	include <thread>
 #	include <unordered_map>
+#	include <unordered_set>
 #	include <vector>
 
 #	include "HostBridge.h"
+#	include "StreamLodJobPool.h"
 #	include "Utils/ReadbackEvent.h"
 #	include "streamlod/BsaArchive.h"
 #	include "streamlod/FoliageAlpha.h"
@@ -326,6 +326,10 @@ public:
 	static constexpr std::uint32_t kMaxBladesPerCachedCell = 4096u;
 	static constexpr std::uint32_t kMaxBuildingMaskDim = 4096u;
 
+	/// The shared job pool must outlive this manager.
+	explicit GpuDistantGrassManager(StreamLodJobPool& pool) :
+		lane_(pool, 1u, [this] { return RunOne(); })
+	{}
 	~GpuDistantGrassManager();
 
 	void SetupResources();
@@ -435,7 +439,9 @@ private:
 	static_assert(sizeof(GpuActiveCachedSlot) == 16);
 
 	void StopWorker();
-	void WorkerLoop(std::stop_token st);
+	bool RunOne();
+	void PrepareSpecies(const SpeciesPrepareJob& speciesJob);
+	void LoadCell(const CachedCellLoadJob& cellJob);
 	bool CreateStaticPipelineResources(ID3D11Device* device);
 	void ReleaseBakeTargets();
 	bool CreateBakeResources(ID3D11Device* device);
@@ -559,12 +565,15 @@ private:
 
 	// Async background worker (species NIF/DDS decode + FoliageAlpha mips + optional .cgid cell loading)
 	mutable std::mutex queueMutex_;
-	std::condition_variable_any queueCv_;
 	std::deque<SpeciesPrepareJob> speciesPrepareQueue_;
 	std::deque<ReadySpeciesUpload> speciesReadyQueue_;
 	std::deque<CachedCellLoadJob> cachedCellLoadQueue_;
 	std::deque<ReadyCachedCellUpload> cachedCellReadyQueue_;
-	std::jthread worker_;
+	// Only the serial lane touches these across successive pool tasks.
+	std::unordered_set<std::string> preparedModels_;
+	std::uint64_t preparedGeneration_ = 0;
+	bool preferCellNext_ = false;
+	StreamLodJobPool::WorkLane lane_;
 	std::atomic<std::uint64_t> generation_{ 0u };
 
 	// Diagnostics

@@ -4,18 +4,17 @@
 #include <winrt/base.h>
 
 #include <atomic>
-#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <filesystem>
 #include <memory>
 #include <mutex>
 #include <string>
-#include <thread>
 #include <unordered_map>
 #include <vector>
 
 #include "HostBridge.h"
+#include "StreamLodJobPool.h"
 #include "streamlod/BsaArchive.h"
 #include "streamlod/DiskCache.h"
 #include "streamlod/ImpostorCacheFormat.h"
@@ -74,6 +73,10 @@ struct ImpostorBakerStats
 class GpuImpostorBaker
 {
 public:
+	/// The shared job pool must outlive this manager.
+	explicit GpuImpostorBaker(StreamLodJobPool& pool) :
+		lane_(pool, 1u, [this] { return RunOne(); })
+	{}
 	~GpuImpostorBaker();
 
 	void SetupResources(const ImpostorBakeConfig& config = {});
@@ -170,8 +173,7 @@ private:
 		bool fromCache = false;
 	};
 
-	void StopWorker();
-	void WorkerLoop(std::stop_token st);
+	bool RunOne();
 	void ProcessPrepareJob(PrepareJob&& job);
 	void ProcessCompressJob(CompressJob&& job);
 
@@ -238,14 +240,13 @@ private:
 	std::vector<GpuImpostorModelMeta> modelMetaCPU_;
 	std::unique_ptr<Buffer> modelMetaBuf_;
 
-	// Async worker thread & thread-safe queues
+	// Streaming lane & queues
 	mutable std::mutex queueMutex_;
-	std::condition_variable_any queueCv_;
 	std::deque<PrepareJob> prepareQueue_;
 	std::deque<GpuBakeJob> gpuBakeQueue_;
 	std::deque<CompressJob> compressQueue_;
 	std::deque<ReadyUploadJob> uploadQueue_;
-	std::jthread worker_;
+	StreamLodJobPool::WorkLane lane_;
 	std::uint64_t generation_ = 0u;
 
 	std::atomic<std::uint32_t> totalModelsQueued_{ 0u };
