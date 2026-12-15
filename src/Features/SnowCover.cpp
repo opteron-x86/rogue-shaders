@@ -44,6 +44,7 @@ void copyString(const std::string& input, char* dst, size_t dst_size)
 struct SnowCover::SnowMapData
 {
 	Util::ContentHash::Hash128 hash;
+	bool boundsRedChannel = false;
 	std::vector<SnowMapLevel> levels;
 };
 
@@ -68,6 +69,10 @@ struct SnowCover::SnowMapCache
 		}
 		auto result = std::make_shared<SnowMapData>();
 		result->hash = hash;
+		// A custom RGB map converted to R8 can store luminance instead of
+		// the red channel sampled by SnowCoverAt. Only cull on known formats.
+		const auto format = source.GetMetadata().format;
+		result->boundsRedChannel = format == DXGI_FORMAT_R8_UNORM || format == DXGI_FORMAT_BC4_UNORM;
 		auto& levels = result->levels;
 		SnowMapLevel base;
 		base.width = static_cast<uint32_t>(image->width);
@@ -1256,6 +1261,28 @@ bool SnowCover::GetSnowMapMax(float a_u0, float a_v0, float a_u1, float a_v1, fl
 	return true;
 }
 
+SnowCover::LandCoverage SnowCover::GetLandCoverage() const
+{
+	const auto& world = perFrame.wsettings;
+	return { world.mapScale, world.mapOffset, world.mapZscale, perFrame.settings.SnowHeightOffset,
+		perFrame.SeasonalAltitude, perFrame.TimeSnowing, world.BlendSmoothness };
+}
+
+bool SnowCover::IsSnowFree(const LandCoverage& a_cover, float a_x, float a_y, float a_halfSize, float a_top) const
+{
+	if (!snowMap || !snowMap->boundsRedChannel || !(a_cover.timeSnowing <= 0.0f && a_cover.mapZscale >= 0.0f && a_cover.blendSmoothness > 0.0f))
+		return false;
+
+	float peak = 0.0f;
+	if (!GetSnowMapMax((a_x - a_halfSize) * a_cover.mapScale.x + a_cover.mapOffset.x, (a_y - a_halfSize) * a_cover.mapScale.y + a_cover.mapOffset.y,
+			(a_x + a_halfSize) * a_cover.mapScale.x + a_cover.mapOffset.x, (a_y + a_halfSize) * a_cover.mapScale.y + a_cover.mapOffset.y, peak))
+		return false;
+
+	// Include the CPU map's R8 conversion error and a margin at the snow line.
+	const float height = a_top - a_cover.heightOffset + (peak + 2.0f / 255.0f - 0.5f) * a_cover.mapZscale + a_cover.seasonalAltitude;
+	return height < -0.01f * std::max(a_cover.blendSmoothness, 1.0f);
+}
+
 bool SnowCover::IsSnowFree(RE::BSRenderPass* a_pass, uint32_t a_descriptor, uint32_t a_vanillaDescriptor) const
 {
 	using Flags = SIE::ShaderCache::LightingShaderFlags;
@@ -1272,7 +1299,16 @@ bool SnowCover::IsSnowFree(RE::BSRenderPass* a_pass, uint32_t a_descriptor, uint
 	if (!wsettings.EnableSnowCover)
 		return true;
 
-	if (technique == Techniques::MTLand || technique == Techniques::MTLandLODBlend || technique == Techniques::LODLand || technique == Techniques::LODLandNoise)
+	if (technique == Techniques::MTLand || technique == Techniques::MTLandLODBlend) {
+		// PBR terrain has independent displacement scales per layer, unlike object materials.
+		if (truePbr || !a_pass || !a_pass->geometry)
+			return false;
+		const auto& land = a_pass->geometry->worldBound;
+		const auto cover = GetLandCoverage();
+		return land.radius > 0.0f && IsSnowFree(cover, land.center.x, land.center.y, land.radius,
+										 land.center.z + land.radius + 512.0f + 2.5f * std::max(cover.blendSmoothness, 1.0f));
+	}
+	if (technique == Techniques::LODLand || technique == Techniques::LODLandNoise)
 		return false;
 
 	const auto extra = globals::state->permutationData.ExtraShaderDescriptor;

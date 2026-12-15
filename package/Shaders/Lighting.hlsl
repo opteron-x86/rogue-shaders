@@ -49,10 +49,8 @@
 #	undef SNOW_COVER
 #endif
 
-#if defined(SNOW_COVER)
-#	if defined(TRUE_PBR)
-#		define GLINT
-#	endif
+#if defined(SNOW_COVER) && defined(TRUE_PBR) && !defined(GLINT)
+#	define GLINT
 #endif
 
 #if defined(VSHADER)
@@ -2836,8 +2834,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float2 uvOriginal_ddy = ddy(uvOriginal);
 
 	// Deferred glint precompute (after Snow Cover so it can override glint params); skip when disabled (density<=1.1), matching the BRDF gate in Common/PBR.hlsli.
-#	if defined(GLINT)
-	if (material.GlintLogMicrofacetDensity > 1.1) {
+#	if defined(TRUE_PBR) && defined(GLINT)
+	const bool hasGlints = material.GlintLogMicrofacetDensity > 1.1;
+	[branch] if (hasGlints) {
 		float glintNoise = Random::R1Modified(float(SharedData::FrameCount), (Random::pcg2d(uint2(input.Position.xy)) / 4294967296.0).x);
 		Glints::PrecomputeGlints(glintNoise, uvOriginal, uvOriginal_ddx, uvOriginal_ddy, material.GlintScreenSpaceScale, material.GlintCache);
 	}
@@ -3231,7 +3230,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #						endif
 #					endif
 #					if defined(GLINT)
-	ltcBaseEligible = ltcBaseEligible && (material.GlintLogMicrofacetDensity <= 1.1f);
+	ltcBaseEligible = ltcBaseEligible && !hasGlints;
 #					endif
 	[branch] if (ltcBaseEligible)
 	{

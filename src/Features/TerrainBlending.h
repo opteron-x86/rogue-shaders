@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Utils/AsyncShaderSet.h"
 #include "Utils/VersionedRelocation.h"
 
 /** @brief Provides seamless depth-based blending between terrain and objects to eliminate harsh transitions. */
@@ -82,6 +83,9 @@ public:
 	/** @brief Applies terrain-specific vertex shader overrides and render target swaps during depth rendering. */
 	void TerrainShaderHacks();
 
+	/** @brief Requests a single offset resolve when a near terrain draw binds snow tessellation. */
+	void RequestDepthReuse();
+
 	/** @brief Clears the terrain depth stencil buffer to prepare for a new depth pass. */
 	void ResetDepth();
 	/** @brief Restores the original vertex shader and marks render targets dirty after terrain depth rendering. */
@@ -107,6 +111,17 @@ public:
 	/** @brief Executes deferred terrain and no-blend render passes with appropriate depth and alpha blending states. */
 	void RenderTerrainBlendingPasses();
 
+private:
+	void ResolveOffsetDepth();
+	winrt::com_ptr<ID3D11VertexShader> resolveVS;
+	winrt::com_ptr<ID3D11PixelShader> resolvePS;
+	Util::AsyncShaderSet resolveShaders;
+	eastl::unique_ptr<ConstantBuffer> resolveConstants;
+	D3D11_VIEWPORT resolveViewport{};
+	bool resolveRequested = false;
+	bool reuseDepth = false;
+
+public:
 	struct Hooks
 	{
 		struct Main_RenderDepth
