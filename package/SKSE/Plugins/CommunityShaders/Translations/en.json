@@ -5502,6 +5502,7 @@
     "feature.sparse_volumetrics.debug_dx12_status": "DX12 Status: %s",
     "feature.sparse_volumetrics.debug_emitter_stats": "Emitters: %u active (%u dynamic, %u tracked static) | Colliders: %u | Suppressed Sprites: %u",
     "feature.sparse_volumetrics.debug_grid_origin": "Grid Origin WS: (%.0f, %.0f, %.0f) | Raymarch Target: %ux%u",
+    "feature.sparse_volumetrics.debug_hearth_stats": "Hearths: %u | Torches: %u | Candles: %u | Skipped torch passes: %u",
     "feature.sparse_volumetrics.debug_hint": "Spawn an interactive test bonfire ahead of the player, reset the sparse 3D brick pool, and inspect live volumetric raymarch buffers.",
     "feature.sparse_volumetrics.debug_inject_bonfire": "Inject Test Bonfire",
     "feature.sparse_volumetrics.debug_inject_bonfire_tooltip": "Spawns a roaring interactive campfire and swirling smoke plume right in front of the player so you can walk through it and test immediately.",
