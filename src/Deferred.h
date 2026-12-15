@@ -42,8 +42,12 @@ public:
 		float4x4 InvShadowProj[2];
 		float2 EndSplitDistances;
 		float2 StartSplitDistances;
+		float DistantEndSplit;
+		float padding[3];
+		float4x4 DistantShadowProj;
 	};
 	STATIC_ASSERT_ALIGNAS_16(DirectionalShadowLightData);
+	static_assert(sizeof(DirectionalShadowLightData) == 5 * sizeof(float4x4) + 2 * sizeof(float4));
 
 	/** @brief Creates render targets, samplers, and the directional shadow structured buffer. */
 	void SetupResources();
@@ -93,7 +97,7 @@ public:
 	/** @brief Retains the engine's directional shadow array for later medium passes. */
 	void CaptureDirectionalShadowMap();
 
-	/** @brief Returns the directional shadow array only with current-frame cascade data. */
+	/** @brief Returns the directional shadow array only with current-frame cascade data; in a sunlit interior without a shadow mask pass, the cascade depth itself. */
 	ID3D11ShaderResourceView* GetDirectionalShadowMap() const;
 
 	ID3D11BlendState* deferredBlendStates[7][2][13][2];
