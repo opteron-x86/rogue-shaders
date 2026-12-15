@@ -202,6 +202,13 @@ public:
 		float DistantGrassDensity = 1.0f;
 		float DistantGrassHeightScale = 1.0f;
 		float DistantGrassWindStrength = 1.0f;
+		float DistantGrassBrightness = 1.0f;
+		float DistantGrassSaturation = 1.0f;
+		float DistantGrassTerrainBlend = 0.35f;
+		float DistantGrassSubsurfaceScale = 1.0f;
+		float DistantGrassRootAO = 0.40f;
+		float DistantGrassWidthScale = 1.12f;
+		uint32_t DistantGrassCardResolution = 256u;
 
 		// Milestone 0 — Rendering Proof-of-Concept mode (diagnostic test scene)
 		bool EnableTestScene = false;
@@ -234,6 +241,7 @@ public:
 		bool AdaptiveLodAggressive = false;  // Allow trimming max horizon distances below 40% floor
 
 		// Disk cache management
+		std::string CacheDirectoryOverride;
 		uint32_t CacheMaxSizeGB = 8u;  // Automatic LRU DDC disk limit in GB (0 = Unlimited)
 
 		bool operator==(const Settings&) const = default;
@@ -828,6 +836,9 @@ private:
 	[[nodiscard]] streamlod::QualityPresetValues ExtractCurrentPresetValues() const noexcept;
 	void MarkPresetCustomIfDiverged() noexcept;
 	void RefreshGpuVramInfo(bool force = false);
+	void ApplyCacheDirectoryOverride(const std::string& newPathUtf8);
+	void SyncCacheDirectory();
+	void DrawCacheDirectoryControls();
 	void StartAsyncCacheInventoryScan();
 	void StartAsyncCachePrune(uint64_t maxDdcBytes);
 	void ClearCacheBucket(std::string_view bucket);
@@ -852,6 +863,9 @@ private:
 	std::jthread cacheScanThread_;
 	std::jthread cacheClearThread_;
 	std::string cacheActionStatus_;
+	std::string cacheDirectoryInput_;
+	std::future<std::filesystem::path> cacheFolderPicker_;
+	bool pendingCacheDirectoryChange_ = false;
 	bool confirmClearAllCache_ = false;
 	bool startupCachePruneDone_ = false;
 

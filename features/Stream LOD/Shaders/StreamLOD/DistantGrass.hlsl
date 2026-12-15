@@ -45,7 +45,7 @@ struct GpuGrassSpeciesMeta
 
 	float densityWeight;
 	uint atlasSlice;
-	uint flags;           // bit0=fitToSlope, bit1=uniformScaling, bit2=underwater, bit3=resident
+	uint flags;           // bit0=fitToSlope, bit1=uniformScaling, bit2=underwater, bit3=resident, bit4=complex, bit5=TruePBR
 	uint packedMedianRgb; // rgb8=median vertex color, a8=alphaCutoff*255
 };
 
@@ -65,13 +65,14 @@ cbuffer RenderParams : register(b0)
 	float2 TimingReserved;       // x = PreviousTimer
 };
 
-// Byte-for-byte match with `streamlod::adapter::DistantGrassDrawParamsCB` (64 bytes).
+// Byte-for-byte match with `streamlod::adapter::DistantGrassDrawParamsCB` (80 bytes).
 cbuffer DistantGrassDrawParams : register(b1)
 {
 	float2 AtlasWorldMin;
 	float2 AtlasInvWorldSize;
 
-	float2 AtlasTexSize;
+	float GrassBlendStart;
+	float GrassInvBlendRange;
 	float2 AtlasInvTexSize;
 
 	float BladeHeightScale;
@@ -82,7 +83,12 @@ cbuffer DistantGrassDrawParams : register(b1)
 	uint SpeciesCount;
 	uint MaxBlades;
 	uint GrassFlags; // bit0=hasMacroAlbedo, bit1=hasVertexColor, bit2=reverseZ
-	uint Reserved;
+	float GrassRootAO;
+
+	float GrassBrightness;
+	float GrassSaturation;
+	float GrassTerrainBlend;
+	float GrassSubsurfaceScale;
 };
 
 // Byte-for-byte match with `StreamLOD::CellFadeCB` (256 bytes).
@@ -91,6 +97,8 @@ cbuffer CellFadeParams : register(b2)
 	float4 CellFade[16];
 };
 
+static const uint kSpeciesFlagComplexGrass = 1u << 4;
+static const uint kSpeciesFlagTruePbr = 1u << 5;
 static const uint kBladeFlagFitToSlope = 1u << 0;
 static const uint kGrassDrawFlagHasMacroAlbedo = 1u << 0;
 static const uint kGrassDrawFlagHasVertexColor = 1u << 1;
@@ -105,6 +113,7 @@ struct VS_OUTPUT
 	float2 AtlasUV : TEXCOORD1;               // Macro albedo / VCLR UV in [0..1]
 	float4 TintAndFade : COLOR0;              // rgb = species+blade tint, a = smooth fade [0..1]
 	float4 FogData : TEXCOORD2;               // rgb = raw fog color, a = raw fog factor
+	nointerpolation uint MaterialFlags : TEXCOORD4;
 	float4 CardMeta : TEXCOORD3;              // x = atlasSlice, y = heightT [0..1], z = alphaCutoff, w = vclrAtlasU/valid
 };
 
@@ -196,6 +205,7 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 		meshW = max(sp.meshWidth, 8.0f);
 		meshH = max(sp.meshHeight, 8.0f);
 		atlasSlice = sp.atlasSlice;
+		vsout.MaterialFlags = sp.flags;
 		const float4 med = UnpackRgba8(sp.packedMedianRgb);
 		speciesMedianRgb = med.rgb;
 		alphaCutoff = clamp(med.a, 0.20f, 0.65f);
@@ -217,7 +227,7 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 	const uint cornerIdx = vertexID % 6u;
 	const float2 localCorner = kCardCornerPos[cornerIdx];
 	const float2 rawUv = kCardCornerUV[cornerIdx];
-	// Each baked 256x256 species slice packs 2 orthogonal 3D-NIF views side-by-side:
+	// Each baked species slice packs 2 orthogonal 3D-NIF views side-by-side:
 	//   cardIdx 0 -> left half  U=[0.01..0.49] (0 deg front silhouette)
 	//   cardIdx 1 -> right half U=[0.51..0.99] (90 deg side silhouette)
 	const float2 uv = float2(
@@ -303,6 +313,16 @@ Texture2D<float4> TexVertexColor : register(t2);
 #		undef IBL
 #	endif
 
+#	if defined(GRASS_LIGHTING)
+#		include "GrassLighting/GrassLighting.hlsli"
+#	else
+#		include "Common/PBRMath.hlsli"
+#	endif
+
+#	if defined(SKYLIGHTING)
+#		include "Skylighting/Skylighting.hlsli"
+#	endif
+
 #	if defined(IBL)
 #		include "IBL/IBL.hlsli"
 #	endif
@@ -317,7 +337,16 @@ Texture2D<float4> TexVertexColor : register(t2);
 #	endif
 #	include "StreamLOD/HostBridge.hlsli"
 
+#	if defined(PHYSICAL_SKY)
+	// s1 is linear clamp, suitable for both LUTs and the cloud shadow volume.
+#		define PS_LINEAR_SHADOW_SAMPLER
+#		include "PhysicalSky/Common.hlsli"
+#	endif
+
 #	if defined(EXP_HEIGHT_FOG)
+	// The interior-only cubemap (t31) is published after deferred rendering.
+	// Exterior grass uses sky IBL for fog, including during reflections.
+#		undef DYNAMIC_CUBEMAPS
 #		include "ExponentialHeightFog/ExponentialHeightFog.hlsli"
 #	endif
 
@@ -344,7 +373,7 @@ PS_OUTPUT main(VS_OUTPUT input)
 	// Sample all textures unconditionally BEFORE any discard so d3dcompiler emits 0 gradient warnings.
 	const float4 grassTex = TexGrassAtlas.Sample(AnisoClampSampler, float3(input.TexCoord, input.CardMeta.x));
 	const float4 macroSample = TexMacroAlbedo.Sample(LinearSampler, input.AtlasUV);
-	const float2 vclrUV = (input.AtlasUV * (AtlasTexSize - 1.0f) + 0.5f) * AtlasInvTexSize;
+	const float2 vclrUV = lerp(input.AtlasUV, float2(0.5f, 0.5f), AtlasInvTexSize);
 	const float4 vclrSample = TexVertexColor.Sample(LinearSampler, vclrUV);
 
 	const float alphaCutoff = max(input.CardMeta.z, 0.20f);
@@ -364,7 +393,7 @@ PS_OUTPUT main(VS_OUTPUT input)
 	const float heightT = saturate(input.CardMeta.y);
 	const bool inAtlas = input.CardMeta.w > 0.5f;
 	const float viewDist = length(input.WorldPosition.xyz);
-	const float distT = saturate((viewDist - 6000.0f) / 14000.0f);
+	const float distT = saturate((viewDist - GrassBlendStart) * GrassInvBlendRange);
 
 	float3 bladeTint = input.TintAndFade.rgb;
 #	if defined(LOD_BLENDING)
@@ -372,11 +401,6 @@ PS_OUTPUT main(VS_OUTPUT input)
 		bladeTint = 1.0f;
 #	endif
 	float3 rawAlbedo = saturate(grassTex.rgb * bladeTint);
-
-	// Softly mute high-chroma distant flower/tip pixels at far range so sub-pixel blooms average
-	// naturally into tundra/meadow turf instead of popping as neon confetti.
-	const float rawLum = dot(rawAlbedo, float3(0.2126f, 0.7152f, 0.0722f));
-	rawAlbedo = lerp(rawAlbedo, float3(rawLum, rawLum, rawLum), distT * 0.35f);
 
 	// Blend smoothly with M2 terrain macro albedo + VCLR so distant grass merges seamlessly into terrain.
 	float3 terrainColor = float3(1.0f, 1.0f, 1.0f);
@@ -403,19 +427,32 @@ PS_OUTPUT main(VS_OUTPUT input)
 	}
 	if (hasTerrainColor) {
 		// Progressive terrain harmonization: match baked species near active edge, melt cleanly into M2 turf far away.
-		const float terrainBlend = lerp(0.26f, 0.68f, distT) * lerp(1.0f, 0.60f, heightT);
-		rawAlbedo = lerp(rawAlbedo, saturate(terrainColor * 1.04f), terrainBlend);
+		const float terrainBlend = GrassTerrainBlend * distT * lerp(1.0f, 0.60f, heightT);
+		rawAlbedo = lerp(rawAlbedo, terrainColor, terrainBlend);
 	}
 
-	// Ground-contact root AO darkening transitioning to natural blade tips.
-	const float rootAO = lerp(0.60f, 1.0f, smoothstep(0.0f, 0.80f, heightT));
+	const float luminance = dot(rawAlbedo, float3(0.2126f, 0.7152f, 0.0722f));
+	const float chroma = GrassSaturation * (1.0f - 0.35f * distT * saturate(2.0f - GrassSaturation));
+	rawAlbedo = saturate(lerp(luminance.xxx, rawAlbedo, chroma));
+
+	float visibility = 1.0f - GrassRootAO * (1.0f - smoothstep(0.0f, 0.80f, heightT));
+#	if defined(GRASS_LIGHTING)
+	visibility *= GrassLighting::GetCanopyVisibility(heightT);
+#	endif
 
 	float3 normalWS = StreamLODSafeNormalize(input.NormalWS, float3(0.0f, 0.0f, 1.0f));
 	normalWS = StreamLODSafeNormalize(lerp(normalWS, float3(0.0f, 0.0f, 1.0f), 0.35f), float3(0.0f, 0.0f, 1.0f));
 
 	float roughness = 0.88f;
 	float3 reflectance = float3(0.02f, 0.02f, 0.02f);
-	float3 baseAlbedo = StreamLODHost::AlbedoToWorking(rawAlbedo) * rootAO;
+	const bool isTruePbr = (input.MaterialFlags & kSpeciesFlagTruePbr) != 0u;
+	float3 baseAlbedo = isTruePbr ? StreamLODHost::PbrAlbedoToWorking(rawAlbedo) : StreamLODHost::AlbedoToWorking(rawAlbedo);
+#	if defined(GRASS_LIGHTING)
+	const bool complex = (input.MaterialFlags & kSpeciesFlagComplexGrass) != 0u;
+	if ((!complex && !isTruePbr) || SharedData::grassLightingSettings.OverrideComplexGrassSettings)
+		baseAlbedo *= SharedData::grassLightingSettings.BasicGrassBrightness;
+#	endif
+	baseAlbedo *= GrassBrightness;
 
 #	if defined(SNOW_COVER)
 	// Use the active grass snow line, seasonal tint, weather and melt data.
@@ -453,27 +490,58 @@ PS_OUTPUT main(VS_OUTPUT input)
 		roughness,
 		reflectance);
 
-	// Soft wrapped foliage Lambert + subtle sunlit translucency on blade tips.
 	const float3 sunDir = StreamLODSafeNormalize(SharedData::DirLightDirection.xyz, float3(0.0f, 0.0f, 1.0f));
-	const float3 viewDir = StreamLODSafeNormalize(-input.WorldPosition.xyz, float3(0.0f, 1.0f, 0.0f));
-	const float ndotl = saturate((dot(normalWS, sunDir) + 0.35f) / 1.35f);
-	const float backlit = pow(saturate(dot(-viewDir, sunDir)), 3.0f) * 0.22f * heightT;
-	const float worldShadow = ShadowSampling::GetWorldShadow(
-		input.WorldPosition.xyz,
-		StreamLODCameraPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz);
-
-	float3 directLight = StreamLODHost::EvaluateDirectionalLightColor() * (ndotl + backlit) * worldShadow;
-
-#	if defined(EXP_HEIGHT_FOG)
-	if (SharedData::exponentialHeightFogSettings.enabled) {
-		directLight *= ExponentialHeightFog::GetSunlightFogAttenuation(
-			input.WorldPosition.xyz,
-			StreamLODCameraPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz);
+	const float3 cameraOffset = StreamLODCameraPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz;
+	float3 sunlight = StreamLODHost::EvaluateDirectionalLightColor() * ShadowSampling::GetWorldShadow(input.WorldPosition.xyz, cameraOffset);
+#	if defined(PHYSICAL_SKY)
+	if (SharedData::physSkyData.enabled) {
+		sunlight *= PhysSky::SampleDirLightTr(LinearSampler);
+		sunlight *= PhysSky::GetDirlightTransmittance(input.WorldPosition.xyz + cameraOffset, LinearSampler, true);
 	}
 #	endif
+#	if defined(EXP_HEIGHT_FOG)
+	if (SharedData::exponentialHeightFogSettings.enabled)
+		sunlight *= ExponentialHeightFog::GetSunlightFogAttenuation(input.WorldPosition.xyz, cameraOffset);
+#	endif
 
-	const float3 ambientLight = StreamLODHost::EvaluateAmbientColor(normalWS, input.WorldPosition.xyz);
-	float3 litColor = (directLight + ambientLight) * baseAlbedo;
+	float3 reflectionAlbedo, frontTransmission, backTransmission;
+#	if defined(GRASS_LIGHTING)
+	const float amount = saturate(SharedData::grassLightingSettings.SubsurfaceScatteringAmount * min(GrassSubsurfaceScale, 1.0f));
+	GrassLighting::GetSubsurfaceAlbedos(baseAlbedo, amount, SharedData::grassLightingSettings.SubsurfaceBalance,
+		reflectionAlbedo, frontTransmission, backTransmission);
+#	else
+	const float amount = 0.5f * min(GrassSubsurfaceScale, 1.0f);
+	float reflectionWeight;
+	PBR::GetThinSurfaceSubsurfaceAlbedos(baseAlbedo, baseAlbedo, 1.0f - 0.5f * amount, 1.0f,
+		reflectionWeight, frontTransmission, backTransmission);
+	reflectionAlbedo = baseAlbedo * reflectionWeight;
+#	endif
+	const float opacity = 1.0f - 0.5f * amount;
+	float3 reflected, transmitted;
+	PBR::GetThinSurfaceDirectScattering(reflectionAlbedo, frontTransmission, backTransmission,
+		baseAlbedo, opacity, sunlight, dot(normalWS, sunDir), 0.0f, visibility, visibility.xx,
+		reflected, transmitted, LightDisk::DirectionalSource());
+
+	// Share the front hemisphere lookup between reflection and transmission.
+	// A single nearby probe suffices for both hemispheres on a distant card.
+	const float3 frontAlbedo = reflectionAlbedo + frontTransmission;
+	float3 ambientContribution = StreamLODHost::EvaluateAmbientColor(normalWS, input.WorldPosition.xyz) * frontAlbedo * visibility;
+	float3 litColor = reflected + transmitted * max(GrassSubsurfaceScale, 1.0f) + ambientContribution;
+#	if defined(SKYLIGHTING)
+	const sh2 sky = Skylighting::Sample(input.WorldPosition.xyz, normalWS);
+	const float skyDiffuse = Skylighting::GetSkylightingDiffuse(sky, input.WorldPosition.xyz, normalWS);
+	Skylighting::ApplySkylighting(litColor, ambientContribution, frontAlbedo, PBR::GetFoliageShadowVisibility(skyDiffuse, opacity));
+#	endif
+	[branch] if (any(backTransmission > 0.0f)) {
+		float3 backAmbient = StreamLODHost::EvaluateAmbientColor(-normalWS, input.WorldPosition.xyz) * backTransmission * visibility;
+#	if defined(SKYLIGHTING)
+		const float backDiffuse = Skylighting::EvaluateDiffuse(sky, -normalWS, Skylighting::GetFadeOutFactor(input.WorldPosition.xyz));
+		float3 backColor = backAmbient;
+		Skylighting::ApplySkylighting(backColor, backAmbient, backTransmission, PBR::GetFoliageShadowVisibility(backDiffuse, opacity));
+#	endif
+		litColor += backAmbient;
+		ambientContribution += backAmbient;
+	}
 
 #	if !defined(DEFERRED)
 	// Forward / water-reflection pass applies weather fog + Exponential Height Fog directly.
@@ -487,11 +555,12 @@ PS_OUTPUT main(VS_OUTPUT input)
 			input.Position.xy * FrameBuffer::DynamicResolutionParams2.xy,
 			input.Position.z,
 			1.0f);
-		const float4 expFog = inReflection
-			? ExponentialHeightFog::GetExponentialHeightFogNoVolumetric(
-				input.WorldPosition.xyz, StreamLODCameraPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz, fogColor, screenPos)
-			: ExponentialHeightFog::GetExponentialHeightFog(
-				input.WorldPosition.xyz, StreamLODCameraPosAdjust(StreamLODGetEyeIndex(RenderFlags)).xyz, fogColor, screenPos);
+		// The main-view scattering volumes (t19/t22) are unavailable in reflections.
+		float4 expFog;
+		[branch] if (inReflection)
+			expFog = ExponentialHeightFog::GetExponentialHeightFogNoVolumetric(input.WorldPosition.xyz, cameraOffset, fogColor, screenPos);
+		else
+			expFog = ExponentialHeightFog::GetExponentialHeightFog(input.WorldPosition.xyz, cameraOffset, fogColor, screenPos);
 
 		if (!ExponentialHeightFog::ShouldDisableVanillaFog()) {
 			litColor = lerp(litColor, fogColor, fogFactor);
@@ -514,11 +583,10 @@ PS_OUTPUT main(VS_OUTPUT input)
 
 	const float3 normalVS = StreamLODSafeNormalize(StreamLODWorldToView(normalWS, false, StreamLODGetEyeIndex(RenderFlags)), float3(0.0f, 0.0f, -1.0f));
 	psout.NormalRoughness = float4(StreamLODSanitizeFloat2(GBuffer::EncodeNormal(normalVS)), saturate(1.0f - roughness), 1.0f);
-	psout.Albedo = float4(StreamLODSanitizeColor(baseAlbedo), 1.0f);
+	psout.Albedo = float4(StreamLODSanitizeColor(reflectionAlbedo), 1.0f);
 	psout.Specular = float4(0.0f, 0.0f, 0.0f, 1.0f);
 	psout.Reflectance = float4(StreamLODSanitizeColor(reflectance), 1.0f);
 
-	const float3 ambientContribution = StreamLODSanitizeColor(ambientLight * baseAlbedo);
 	const float masksZ = StreamLODSanitizeScalar(Color::RGBToYCoCg(ambientContribution).x, 0.0f);
 	psout.Masks = float4(0.0f, 0.0f, masksZ, 1.0f);
 	psout.Masks2 = float4(0.0f, 0.0f, 0.0f, 1.0f);

@@ -18,6 +18,7 @@
 #include <format>
 #include <fstream>
 #include <future>
+#include <imgui_stdlib.h>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
@@ -109,6 +110,13 @@ inline void to_json(nlohmann::json& j, const StreamLOD::Settings& s)
 		{ "DistantGrassMinDistanceOverride", s.DistantGrassMinDistanceOverride },
 		{ "DistantGrassDensity", s.DistantGrassDensity },
 		{ "DistantGrassHeightScale", s.DistantGrassHeightScale },
+		{ "DistantGrassBrightness", s.DistantGrassBrightness },
+		{ "DistantGrassSaturation", s.DistantGrassSaturation },
+		{ "DistantGrassTerrainBlend", s.DistantGrassTerrainBlend },
+		{ "DistantGrassSubsurfaceScale", s.DistantGrassSubsurfaceScale },
+		{ "DistantGrassRootAO", s.DistantGrassRootAO },
+		{ "DistantGrassWidthScale", s.DistantGrassWidthScale },
+		{ "DistantGrassCardResolution", s.DistantGrassCardResolution },
 		{ "DistantGrassWindStrength", s.DistantGrassWindStrength },
 		{ "EnableTestScene", s.EnableTestScene },
 		{ "TestInstanceCount", s.TestInstanceCount },
@@ -130,6 +138,7 @@ inline void to_json(nlohmann::json& j, const StreamLOD::Settings& s)
 		{ "AdaptiveTargetFps", s.AdaptiveTargetFps },
 		{ "AdaptiveTargetGpuMs", s.AdaptiveTargetGpuMs },
 		{ "AdaptiveLodAggressive", s.AdaptiveLodAggressive },
+		{ "CacheDirectoryOverride", s.CacheDirectoryOverride },
 		{ "CacheMaxSizeGB", s.CacheMaxSizeGB }
 	};
 }
@@ -234,6 +243,13 @@ inline void from_json(const nlohmann::json& j, StreamLOD::Settings& s)
 	read("DistantGrassMinDistanceOverride", s.DistantGrassMinDistanceOverride, def.DistantGrassMinDistanceOverride);
 	read("DistantGrassDensity", s.DistantGrassDensity, def.DistantGrassDensity);
 	read("DistantGrassHeightScale", s.DistantGrassHeightScale, def.DistantGrassHeightScale);
+	read("DistantGrassBrightness", s.DistantGrassBrightness, def.DistantGrassBrightness);
+	read("DistantGrassSaturation", s.DistantGrassSaturation, def.DistantGrassSaturation);
+	read("DistantGrassTerrainBlend", s.DistantGrassTerrainBlend, def.DistantGrassTerrainBlend);
+	read("DistantGrassSubsurfaceScale", s.DistantGrassSubsurfaceScale, def.DistantGrassSubsurfaceScale);
+	read("DistantGrassRootAO", s.DistantGrassRootAO, def.DistantGrassRootAO);
+	read("DistantGrassWidthScale", s.DistantGrassWidthScale, def.DistantGrassWidthScale);
+	read("DistantGrassCardResolution", s.DistantGrassCardResolution, def.DistantGrassCardResolution);
 	read("DistantGrassWindStrength", s.DistantGrassWindStrength, def.DistantGrassWindStrength);
 	read("EnableTestScene", s.EnableTestScene, def.EnableTestScene);
 	read("TestInstanceCount", s.TestInstanceCount, def.TestInstanceCount);
@@ -255,6 +271,7 @@ inline void from_json(const nlohmann::json& j, StreamLOD::Settings& s)
 	read("AdaptiveTargetFps", s.AdaptiveTargetFps, def.AdaptiveTargetFps);
 	read("AdaptiveTargetGpuMs", s.AdaptiveTargetGpuMs, def.AdaptiveTargetGpuMs);
 	read("AdaptiveLodAggressive", s.AdaptiveLodAggressive, def.AdaptiveLodAggressive);
+	read("CacheDirectoryOverride", s.CacheDirectoryOverride, def.CacheDirectoryOverride);
 	read("CacheMaxSizeGB", s.CacheMaxSizeGB, def.CacheMaxSizeGB);
 }
 
@@ -340,6 +357,7 @@ namespace
 		}
 		s.DistantGrassDensity = std::clamp(s.DistantGrassDensity, 0.25f, 2.0f);
 		s.DistantGrassHeightScale = std::clamp(s.DistantGrassHeightScale, 0.5f, 2.0f);
+		streamlod::adapter::ClampGrassAppearance(s);
 		s.DistantGrassWindStrength = std::clamp(s.DistantGrassWindStrength, 0.0f, 2.0f);
 		s.MaxRenderDistance = std::clamp(s.MaxRenderDistance, 8192.0f, 524288.0f);
 		s.AdaptiveLodMode = std::min(s.AdaptiveLodMode, 1u);
@@ -725,6 +743,10 @@ void StreamLOD::InvalidateBuildInputs(const Settings& prev)
 	                      cur.StaticUltraFarLodRatio != prev.StaticUltraFarLodRatio || cur.StaticFarLodDistance != prev.StaticFarLodDistance ||
 	                      cur.StaticUltraFarLodDistance != prev.StaticUltraFarLodDistance || cur.StaticOccluderMinRadius != prev.StaticOccluderMinRadius ||
 	                      cur.PreferAuthoredStaticLod != prev.PreferAuthoredStaticLod;
+	if (cur.DistantGrassCardResolution != prev.DistantGrassCardResolution) {
+		grassInitializedAtlasGen_ = 0u;
+		grassConfigDirty_ = true;
+	}
 	grassConfigDirty_ |= cur.EnableDistantGrassLOD != prev.EnableDistantGrassLOD ||
 	                     cur.PreferGrassCacheCgid != prev.PreferGrassCacheCgid || cur.AutoGenerateGrassCache != prev.AutoGenerateGrassCache ||
 	                     cur.DistantGrassDensity != prev.DistantGrassDensity;
@@ -751,6 +773,7 @@ void StreamLOD::LoadSettings(json& o_json)
 	if (settings.QualityPreset == static_cast<uint32_t>(streamlod::QualityPreset::Auto)) {
 		ApplyQualityPreset(streamlod::QualityPreset::Auto, false);
 	}
+	SyncCacheDirectory();
 	InvalidateBuildInputs(previous);
 }
 
@@ -762,6 +785,8 @@ void StreamLOD::SaveSettings(json& o_json)
 void StreamLOD::RestoreDefaultSettings()
 {
 	settings = {};
+	cacheDirectoryInput_.clear();
+	SyncCacheDirectory();
 	useCustomAnchor_ = false;
 	autoPresetApplied_ = false;
 	if (settings.QualityPreset == static_cast<uint32_t>(streamlod::QualityPreset::Auto)) {
@@ -774,6 +799,8 @@ void StreamLOD::RestoreDefaultSettings()
 	tree3DConfigDirty_ = true;
 	terrainConfigDirty_ = true;
 	staticConfigDirty_ = true;
+	grassInitializedAtlasGen_ = 0u;
+	grassConfigDirty_ = true;
 }
 
 streamlod::QualityPresetValues StreamLOD::ExtractCurrentPresetValues() const noexcept
@@ -883,6 +910,138 @@ void StreamLOD::RefreshGpuVramInfo(bool force)
 	}
 	lastVramPollTime_ = now;
 	gpuVramInfo_ = streamlod::host::QueryGpuVramInfo(device);
+}
+
+// Settings can also change through preset loads while the cache UI is closed.
+// Defer a live switch until workers with captured inventory/index paths have published their results.
+void StreamLOD::SyncCacheDirectory()
+{
+	const auto requested = streamlod::host::NormalizeCacheDirectory(streamlod::PathFromBytes(settings.CacheDirectoryOverride));
+	pendingCacheDirectoryChange_ = false;
+	if (requested == streamlod::host::GetStreamLODCacheDirOverride())
+		return;
+	if (!resourcesReady_ && !autotest_.dataLoaded) {
+		streamlod::host::SetStreamLODCacheDirOverride(requested);
+		settings.CacheDirectoryOverride = streamlod::PathToUtf8(requested);
+		cacheDirectoryInput_ = settings.CacheDirectoryOverride;
+		return;
+	}
+	if (cacheScanInProgress_.load() || cacheClearInProgress_.load() || scanInProgress_.load()) {
+		pendingCacheDirectoryChange_ = true;
+		return;
+	}
+	cacheDirectoryInput_ = settings.CacheDirectoryOverride;
+	ApplyCacheDirectoryOverride(cacheDirectoryInput_);
+}
+
+void StreamLOD::ApplyCacheDirectoryOverride(const std::string& newPathUtf8)
+{
+	const auto requested = streamlod::host::NormalizeCacheDirectory(streamlod::PathFromBytes(newPathUtf8));
+	const auto previous = streamlod::host::GetStreamLODCacheDir();
+	std::string error;
+	if (!requested.empty() && !streamlod::host::ValidateWritableCacheDir(requested, error)) {
+		settings.CacheDirectoryOverride = streamlod::PathToUtf8(streamlod::host::GetStreamLODCacheDirOverride());
+		std::scoped_lock lock(cacheInventoryMutex_);
+		cacheActionStatus_ = std::move(error);
+		return;
+	}
+	const auto publish = [&] {
+		streamlod::host::SetStreamLODCacheDirOverride(requested, true);
+		settings.CacheDirectoryOverride = streamlod::PathToUtf8(requested);
+		cacheDirectoryInput_ = settings.CacheDirectoryOverride;
+	};
+	const auto destination = requested.empty() ? streamlod::host::GetDefaultStreamLODCacheDir() : requested;
+	if (previous == destination) {
+		publish();
+		std::scoped_lock lock(cacheInventoryMutex_);
+		cacheActionStatus_ = T(TKEY("cache_path_unchanged"), "This cache folder is already active.");
+		return;
+	}
+
+	// Workers own immutable paths. Retire the old generation before any manager
+	// can receive a new configuration, without clearing or moving the old files.
+	RetireGrassBatch();
+	grassAccess_->retired.store(true);
+	grassAccess_ = std::make_shared<GrassCacheAccess>();
+	distantGrassManager_.EndWorldspace();  // Also detaches the cell loader.
+	grassInitializedAtlasGen_ = 0u;
+	grassContext_.reset();
+	grassSource_.reset();
+	impostorBaker_.PauseForCacheClear();
+	surfelBaker_.PauseForCacheClear();
+	tree3DManager_.PauseForCacheClear();
+	terrainManager_.PauseForCacheClear();
+	staticObjectManager_.PauseForCacheClear();
+	publish();
+
+	worldspaceDirty_ = true;
+	bakerConfigDirty_ = true;
+	surfelConfigDirty_ = true;
+	tree3DConfigDirty_ = true;
+	terrainConfigDirty_ = true;
+	staticConfigDirty_ = true;
+	grassConfigDirty_ = true;
+	terrainShadowsFedAtlasGen_ = 0u;
+	confirmClearAllCache_ = false;
+	cacheInventoryValid_.store(false);
+	{
+		std::scoped_lock lock(cacheInventoryMutex_);
+		cacheInventory_ = {};
+		cacheActionStatus_ = T(TKEY("cache_path_updated"), "Cache location updated. Existing files in the previous folder were kept.");
+	}
+	StartAsyncCacheInventoryScan();
+	if (autotest_.dataLoaded) {
+		// Prevent reactivation with rules or a prepared scene from the previous folder.
+		{
+			std::scoped_lock lock(worldDataMutex_);
+			worldData_.reset();
+			worldDataChanged_ = false;
+		}
+		StartAsyncWorldDiscovery(false);
+	}
+}
+
+void StreamLOD::DrawCacheDirectoryControls()
+{
+	const auto active = streamlod::host::GetStreamLODCacheDir();
+	ImGui::TextWrapped(T(TKEY("cache_location"), "Location: %s"), streamlod::PathToUtf8(active).c_str());
+	const auto configured = streamlod::host::GetStreamLODCacheDirOverride();
+	if (!configured.empty() && configured != active)
+		ImGui::TextWrapped("%s", T(TKEY("cache_path_fallback"), "The configured folder is unavailable. Dynamic LOD is using the default cache folder."));
+
+	const auto reportPickerError = [this] {
+		std::scoped_lock lock(cacheInventoryMutex_);
+		cacheActionStatus_ = T(TKEY("cache_picker_failed"), "Cannot open the folder picker. Enter the full path in Cache Folder.");
+	};
+	if (cacheFolderPicker_.valid() && cacheFolderPicker_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+		try {
+			const auto folder = cacheFolderPicker_.get();
+			if (!folder.empty())
+				cacheDirectoryInput_ = streamlod::PathToUtf8(folder);
+		} catch (const std::exception&) {
+			reportPickerError();
+		}
+	}
+
+	const bool busy = cacheFolderPicker_.valid() || cacheScanInProgress_.load() || cacheClearInProgress_.load() ||
+	                  scanInProgress_.load() || (grassBatch_ && grassBatch_->running.load()) || pendingCacheDirectoryChange_;
+	Util::DisableGuard disabled(busy);
+	ImGui::InputText(T(TKEY("cache_folder"), "Cache Folder"), &cacheDirectoryInput_);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted(T(TKEY("cache_folder_tooltip"), "Choose a dedicated, writable folder for the world index and generated files. Leave blank to use the default location."));
+	if (Util::Button(T(TKEY("cache_browse"), "Browse..."))) {
+		try {
+			cacheFolderPicker_ = std::async(std::launch::async, streamlod::host::BrowseForCacheFolder, active);
+		} catch (const std::exception&) {
+			reportPickerError();
+		}
+	}
+	ImGui::SameLine();
+	if (Util::Button(T(TKEY("cache_apply"), "Apply")))
+		ApplyCacheDirectoryOverride(cacheDirectoryInput_);
+	ImGui::SameLine();
+	if (Util::Button(T(TKEY("cache_reset_path"), "Reset to Default")))
+		ApplyCacheDirectoryOverride({});
 }
 
 void StreamLOD::StartAsyncCacheInventoryScan()
@@ -2171,6 +2330,40 @@ void StreamLOD::DrawWorldAndEffectsTab()
 		grassConfigDirty_ |= ImGui::IsItemDeactivatedAfterEdit();
 		ImGui::SliderFloat(T(TKEY("grass_height"), "Grass Height Scale"), &settings.DistantGrassHeightScale, 0.5f, 2.0f, T(TKEY("grass_multiplier"), "%.2fx"));
 		ImGui::SliderFloat(T(TKEY("grass_wind"), "Grass Wind Strength"), &settings.DistantGrassWindStrength, 0.0f, 2.0f, T(TKEY("grass_multiplier"), "%.2fx"));
+
+		if (ImGui::TreeNodeEx(T(TKEY("grass_appearance"), "Lighting & Appearance"), ImGuiTreeNodeFlags_SpanAvailWidth)) {
+			ImGui::SliderFloat(T(TKEY("grass_brightness"), "Brightness"), &settings.DistantGrassBrightness, 0.25f, 2.0f, T(TKEY("grass_multiplier"), "%.2fx"), ImGuiSliderFlags_AlwaysClamp);
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::TextUnformatted(T(TKEY("grass_brightness_tooltip"), "Scale distant grass albedo after applying Grass Lighting."));
+			ImGui::SliderFloat(T(TKEY("grass_saturation"), "Saturation"), &settings.DistantGrassSaturation, 0.0f, 2.0f, T(TKEY("grass_multiplier"), "%.2fx"), ImGuiSliderFlags_AlwaysClamp);
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::TextUnformatted(T(TKEY("grass_saturation_tooltip"), "Use 0 for grayscale or 1 for natural color. Higher values also reduce fading of color with distance."));
+			ImGui::SliderFloat(T(TKEY("grass_terrain_blend"), "Terrain Blend"), &settings.DistantGrassTerrainBlend, 0.0f, 1.0f, T(TKEY("grass_factor"), "%.2f"), ImGuiSliderFlags_AlwaysClamp);
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::TextUnformatted(T(TKEY("grass_terrain_blend_tooltip"), "Blend more terrain color into distant roots as distance increases. At 0 the cards keep their grass color and vertex tint."));
+			ImGui::SliderFloat(T(TKEY("grass_subsurface"), "Subsurface Scattering"), &settings.DistantGrassSubsurfaceScale, 0.0f, 2.0f, T(TKEY("grass_multiplier"), "%.2fx"), ImGuiSliderFlags_AlwaysClamp);
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::TextUnformatted(T(TKEY("grass_subsurface_tooltip"), "Adjust how much sunlight passes through blades. Use 0 for opaque grass or 1 to follow Grass Lighting."));
+			ImGui::SliderFloat(T(TKEY("grass_root_ao"), "Root Darkening"), &settings.DistantGrassRootAO, 0.0f, 1.0f, T(TKEY("grass_factor"), "%.2f"), ImGuiSliderFlags_AlwaysClamp);
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::TextUnformatted(T(TKEY("grass_root_ao_tooltip"), "Darken grass near the ground while keeping blade tips bright. Grass Lighting canopy occlusion still applies."));
+			ImGui::SliderFloat(T(TKEY("grass_width"), "Clump Width"), &settings.DistantGrassWidthScale, 0.5f, 2.0f, T(TKEY("grass_multiplier"), "%.2fx"), ImGuiSliderFlags_AlwaysClamp);
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::TextUnformatted(T(TKEY("grass_width_tooltip"), "Scale the width of each clump without changing its height or the number of grass instances."));
+			const char* resolutions[] = {
+				T(TKEY("grass_resolution_standard"), "Standard (256)"),
+				T(TKEY("grass_resolution_high"), "High (512)")
+			};
+			int resolution = settings.DistantGrassCardResolution == 512u ? 1 : 0;
+			if (ImGui::Combo(T(TKEY("grass_resolution"), "Card Resolution"), &resolution, resolutions, IM_ARRAYSIZE(resolutions))) {
+				settings.DistantGrassCardResolution = resolution == 1 ? 512u : 256u;
+				grassInitializedAtlasGen_ = 0u;
+				grassConfigDirty_ = true;
+			}
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::TextUnformatted(T(TKEY("grass_resolution_tooltip"), "Rebake only the grass cards. High doubles each dimension and uses up to 224 MB of atlas memory compared with 56 MB for Standard."));
+			ImGui::TreePop();
+		}
 		const bool busy = grassBatch_ && grassBatch_->running.load(std::memory_order_acquire);
 		if (grassBatch_) {
 			ImGui::Text(T(TKEY("grass_batch_progress"), "%zu / %zu cells, %zu errors"),
@@ -2282,7 +2475,7 @@ void StreamLOD::DrawCacheAndStatsTab()
 	ImGui::Spacing();
 	ImGui::SeparatorText(T(TKEY("cache_manager"), "Disk Cache Manager"));
 
-	ImGui::TextDisabled(T(TKEY("cache_location"), "Location: %s"), streamlod::PathToUtf8(streamlod::host::GetStreamLODCacheDir()).c_str());
+	DrawCacheDirectoryControls();
 
 	int cacheMaxGb = static_cast<int>(std::min(settings.CacheMaxSizeGB, 32u));
 	const char* cacheMaxFmt = (cacheMaxGb == 0) ? T(TKEY("cache_unlimited"), "Unlimited") : "%d GB";
@@ -2295,7 +2488,7 @@ void StreamLOD::DrawCacheAndStatsTab()
 	}
 
 	const bool scanning = cacheScanInProgress_.load(std::memory_order_acquire);
-	const bool cacheBusy = scanning || clearing;
+	const bool cacheBusy = scanning || clearing || cacheFolderPicker_.valid();
 	ImGui::BeginDisabled(cacheBusy);
 	if (Util::Button(clearing ? T(TKEY("cache_working"), "Working...") : (scanning ? T(TKEY("cache_scanning"), "Scanning...") : T(TKEY("cache_refresh"), "Refresh Cache Sizes")))) {
 		StartAsyncCacheInventoryScan();
@@ -2402,7 +2595,7 @@ void StreamLOD::DrawCacheAndStatsTab()
 	}
 
 	if (!statusSnapshot.empty()) {
-		ImGui::TextDisabled("%s", statusSnapshot.c_str());
+		ImGui::TextWrapped("%s", statusSnapshot.c_str());
 	}
 
 	ImGui::Spacing();
@@ -2980,17 +3173,24 @@ void StreamLOD::PrepareShaders()
 		Defines vs;
 		streamlod::host::AppendHostShaderDefines(vs, false, false);
 		programs.Queue(L"Data\\Shaders\\StreamLOD\\DistantGrass.hlsl", vs, "vs_5_0");
-		programs.Queue(L"Data\\Shaders\\StreamLOD\\DistantGrass.hlsl", host(true), "ps_5_0");
+		for (const bool deferred : { true, false }) {
+			if (!deferred && !reflections)
+				continue;
+			Defines grass;
+			streamlod::host::AppendGrassShaderDefines(grass, deferred, reverseZ);
+			programs.Queue(L"Data\\Shaders\\StreamLOD\\DistantGrass.hlsl", grass, "ps_5_0");
+		}
 		programs.Queue(L"Data\\Shaders\\StreamLOD\\GenerateDistantGrass.cs.hlsl", {}, "cs_5_0");
 		programs.Queue(L"Data\\Shaders\\StreamLOD\\GenerateDistantGrass.cs.hlsl", { { "CULL_CACHED_BLADES", "1" } }, "cs_5_0");
-		programs.Queue(L"Data\\Shaders\\StreamLOD\\BakeGrassCard.hlsl", { { "VSHADER", "1" } }, "vs_5_0");
-		programs.Queue(L"Data\\Shaders\\StreamLOD\\BakeGrassCard.hlsl", { { "PSHADER", "1" } }, "ps_5_0");
+		programs.Queue(L"Data\\Shaders\\StreamLOD\\BakeGrassCard.hlsl", {}, "vs_5_0");
+		programs.Queue(L"Data\\Shaders\\StreamLOD\\BakeGrassCard.hlsl", {}, "ps_5_0");
 		programs.Queue(L"Data\\Shaders\\StreamLOD\\BakeGrassCard.hlsl", { { "CSHADER", "1" } }, "cs_5_0");
 	}
 }
 
 void StreamLOD::SetupResources()
 {
+	SyncCacheDirectory();
 	auto* device = globals::d3d::device;
 	if (!device) {
 		return;
@@ -3058,6 +3258,9 @@ void StreamLOD::SetupResources()
 
 void StreamLOD::Reset()
 {
+	if (pendingCacheDirectoryChange_)
+		SyncCacheDirectory();
+
 #if STREAMLOD_HOST_HAS_LINEAR_LIGHTING
 	const bool curLinearLighting = streamlod::host::IsHostLinearLightingActive(globals::features::linearLighting);
 	if (lastLinearLightingState_ >= 0 && (lastLinearLightingState_ != 0) != curLinearLighting) {
@@ -3164,6 +3367,7 @@ void StreamLOD::DataLoaded()
 	if (!loaded) {
 		return;
 	}
+	SyncCacheDirectory();
 	autotest_.dataLoaded = true;
 	autotest_.dataLoadedTime = std::chrono::steady_clock::now();
 	StartAsyncWorldDiscovery(false);
@@ -3380,6 +3584,8 @@ void StreamLOD::SyncTerrainShadowsAndGrassAfterAtlasReady(ID3D11Device* device)
 		const auto& meta = terrainManager_.GetAtlasMeta();
 		streamlod::adapter::DistantGrassWorldInput gi{};
 		gi.context = grassContext_.get();
+		gi.cardResolution = settings.DistantGrassCardResolution;
+		gi.pbrCatalog = grassSource_->pbrCatalog;
 		gi.atlasMinX = meta.WorldOriginX();
 		gi.atlasMinY = meta.WorldOriginY();
 		gi.atlasExtentX = meta.WorldExtentX();
@@ -3749,7 +3955,7 @@ void StreamLOD::PollWorldDataAndActivateWorldspace(ID3D11Device* device, ID3D11D
 		cachedSeasonConfigSource_ = bundle->seasonCatalog.get();
 	}
 
-	if (!settings.EnableDistantGrassLOD && grassInitializedAtlasGen_) {
+	if (!settings.EnableDistantGrassLOD && (grassInitializedAtlasGen_ || distantGrassManager_.IsReady())) {
 		RetireGrassBatch();
 		distantGrassManager_.EndWorldspace();
 		grassInitializedAtlasGen_ = 0;
@@ -6529,7 +6735,7 @@ void StreamLOD::RenderWorldPass(
 				gi.activeCells = terrainCullGrid;
 				gi.enableFrustumCull = settings.EnableFrustumCulling;
 				gi.reverseZ = reverseZ;
-				gi.deferredPass = true;
+				gi.deferredPass = isDeferredColor;
 
 				// Align M7 Distant Grass near handoff with the TRUE active-cell grass extent:
 				// When GrassOptimizations.RenderDistanceOverride is huge (e.g. 100000 = unlimited within uGrids),
@@ -6555,6 +6761,12 @@ void StreamLOD::RenderWorldPass(
 				gi.maxDistance = std::max(gi.minDistance + 4096.0f, std::min(settings.DistantGrassMaxDistance, settings.MaxRenderDistance));
 				gi.densityScale = settings.DistantGrassDensity;
 				gi.bladeHeightScale = settings.DistantGrassHeightScale;
+				gi.brightness = settings.DistantGrassBrightness;
+				gi.saturation = settings.DistantGrassSaturation;
+				gi.terrainBlend = settings.DistantGrassTerrainBlend;
+				gi.subsurfaceScale = settings.DistantGrassSubsurfaceScale;
+				gi.rootAO = settings.DistantGrassRootAO;
+				gi.widthScale = settings.DistantGrassWidthScale;
 				gi.windStrength = settings.DistantGrassWindStrength;
 				gi.fadeWidth = 2048.0f;
 
@@ -6777,6 +6989,7 @@ void StreamLOD::ApplyAutotestSettings(const json& mergedJson)
 	}
 	ClampStreamLODSettings(next);
 	settings = next;
+	SyncCacheDirectory();
 
 	InvalidateBuildInputs(prev);
 	if (settings.EnableDepthPrepass && !prev.EnableDepthPrepass) {

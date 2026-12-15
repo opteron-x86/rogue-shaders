@@ -1,5 +1,7 @@
 #pragma once
 
+#ifdef _WIN32
+
 // ============================================================================
 // StreamLOD Host Bridge (Fork Portability Shim)
 // ----------------------------------------------------------------------------
@@ -193,6 +195,15 @@
 #else
 #	error "StreamLOD HostBridge: could not locate HiZPyramid.h in host repository"
 #endif
+
+#	include "I18n/I18n.h"
+#	include <ShObjIdl.h>
+#	include <memory>
+#	include <mutex>
+
+#	if __has_include("Features/GrassLighting.h")
+#		include "Features/GrassLighting.h"
+#	endif
 
 namespace streamlod::host
 {
@@ -1215,6 +1226,25 @@ inline void AppendHostShaderDefines(
 #endif
 }
 
+/// Keep grass-only includes out of other passes and use identical warmup and draw keys.
+inline void AppendGrassShaderDefines(
+	std::vector<std::pair<const char*, const char*>>& defines, bool deferredPass, bool reverseZ)
+{
+	AppendHostShaderDefines(defines, deferredPass, reverseZ);
+#	if __has_include("Features/GrassLighting.h")
+	if (globals::features::grassLighting.loaded)
+		defines.emplace_back("GRASS_LIGHTING", "1");
+#	endif
+#	if __has_include("Features/PhysicalSky.h")
+	if (const auto* sky = Feature::FindFeatureByShortName("PhysicalSky"); sky && sky->loaded)
+		defines.emplace_back("PHYSICAL_SKY", "1");
+#	endif
+#	if STREAMLOD_HOST_HAS_SKYLIGHTING
+	if (globals::features::skylighting.loaded)
+		defines.emplace_back("SKYLIGHTING", "1");
+#	endif
+}
+
 // Returns the dedicated "LOD" feature category on hosts that define FeatureCategories::kLOD
 // (e.g. Bottled-Shaders), falling back cleanly to kLandscapeAndTextures on older forks.
 [[nodiscard]] inline std::string_view GetStreamLodFeatureCategory() noexcept
@@ -1453,9 +1483,9 @@ struct CellLiveFadeReadiness
 // Returns the persistent writable cache directory for StreamLOD (`world_index.bin` and `DDC/`).
 // Stored outside Skyrim's Data/ tree in `%LOCALAPPDATA%\StreamLOD` so MO2 USVFS and Linux/Fluorine
 // FUSE VFS_staging never index or fsync-copy gigabytes of baked DDC files into `overwrite/`.
-[[nodiscard]] inline std::filesystem::path GetStreamLODCacheDir()
+[[nodiscard]] inline std::filesystem::path GetDefaultStreamLODCacheDir()
 {
-	static const std::filesystem::path cachedPath = []() -> std::filesystem::path {
+	static const auto cachedPath = [] {
 		std::filesystem::path baseDir;
 		PWSTR knownPath = nullptr;
 		if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_CREATE, nullptr, &knownPath)) && knownPath) {
@@ -2104,3 +2134,161 @@ struct GpuVramInfo
 }
 
 } // namespace streamlod::host
+
+namespace streamlod::host
+{
+	/// Open on a dedicated STA. A cancelled dialog leaves the edit field unchanged.
+	[[nodiscard]] inline std::filesystem::path BrowseForCacheFolder(const std::filesystem::path& initialDir)
+	{
+		const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+		if (init != RPC_E_CHANGED_MODE)
+			winrt::check_hresult(init);
+		struct Apartment
+		{
+			bool owns;
+			~Apartment()
+			{
+				if (owns)
+					CoUninitialize();
+			}
+		} apartment{ SUCCEEDED(init) };
+
+		winrt::com_ptr<IFileOpenDialog> dialog;
+		winrt::check_hresult(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(dialog.put())));
+		FILEOPENDIALOGOPTIONS options{};
+		winrt::check_hresult(dialog->GetOptions(&options));
+		winrt::check_hresult(dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST));
+		winrt::com_ptr<IShellItem> folder;
+		if (!initialDir.empty() && SUCCEEDED(SHCreateItemFromParsingName(initialDir.c_str(), nullptr, IID_PPV_ARGS(folder.put()))))
+			dialog->SetFolder(folder.get());
+
+		const HRESULT shown = dialog->Show(nullptr);
+		if (shown == HRESULT_FROM_WIN32(ERROR_CANCELLED))
+			return {};
+		winrt::check_hresult(shown);
+		winrt::com_ptr<IShellItem> selected;
+		winrt::check_hresult(dialog->GetResult(selected.put()));
+		PWSTR name = nullptr;
+		winrt::check_hresult(selected->GetDisplayName(SIGDN_FILESYSPATH, &name));
+		const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> path(name, CoTaskMemFree);
+		return std::filesystem::path(path.get());
+	}
+}  // namespace streamlod::host
+#else
+#	include <cstdio>
+#	include <filesystem>
+#	include <mutex>
+#	include <string>
+#endif  // _WIN32
+
+namespace streamlod::host
+{
+	/// Normalize the configured location without turning an empty override into the current directory.
+	[[nodiscard]] inline std::filesystem::path NormalizeCacheDirectory(const std::filesystem::path& path)
+	{
+		auto normalized = path.lexically_normal();
+		if (normalized.has_relative_path() && !normalized.has_filename())
+			normalized = normalized.parent_path();
+		return normalized;
+	}
+
+	/// Require a real write and delete, including for drive roots or directories with inherited ACLs.
+	[[nodiscard]] inline bool ValidateWritableCacheDir(const std::filesystem::path& path, std::string& outError)
+	{
+		outError.clear();
+		if (path.empty() || !path.is_absolute() || path.native().find(std::filesystem::path::value_type{}) != std::filesystem::path::string_type::npos) {
+			outError = T("feature.stream_lod.cache_path_absolute", "Enter an absolute path to a cache folder.");
+			return false;
+		}
+
+		const auto directory = NormalizeCacheDirectory(path);
+		std::error_code ec;
+		std::filesystem::create_directories(directory, ec);
+		if (ec || !std::filesystem::is_directory(directory, ec)) {
+			outError = T("feature.stream_lod.cache_path_create", "Cannot create the cache folder. Check the path and folder permissions.");
+			return false;
+		}
+
+		// Exclusive creation ensures a pre-existing file or symlink is never truncated or deleted.
+		const auto sentinel = directory / ".streamlod_write_test";
+#ifdef _WIN32
+		const HANDLE file = CreateFileW(sentinel.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW,
+			FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+		const bool created = file != INVALID_HANDLE_VALUE;
+#else
+		std::FILE* file = std::fopen(sentinel.c_str(), "wbx");
+		const bool created = file != nullptr;
+#endif
+		if (!created) {
+			outError = T("feature.stream_lod.cache_path_probe", "Cannot create a test file in this folder. Check write access and any existing .streamlod_write_test file.");
+			return false;
+		}
+#ifdef _WIN32
+		DWORD count = 0;
+		const bool written = WriteFile(file, "", 1, &count, nullptr) && count == 1;
+		const bool closed = CloseHandle(file) != 0;
+		const bool removed = !std::filesystem::exists(sentinel, ec) && !ec;
+#else
+		const bool written = std::fputc(0, file) != EOF;
+		const bool closed = std::fclose(file) == 0;
+		const bool removed = std::filesystem::remove(sentinel, ec);
+#endif
+		if (!removed) {
+			outError = T("feature.stream_lod.cache_path_delete", "Cannot remove the test file. Choose a folder with delete permission.");
+			return false;
+		}
+		if (!written || !closed) {
+			outError = T("feature.stream_lod.cache_path_write", "Writing to the cache folder failed. Check free disk space.");
+			return false;
+		}
+		return true;
+	}
+
+	namespace detail
+	{
+		struct CacheDirectory
+		{
+			std::mutex mutex;
+			std::filesystem::path configured;
+			bool checked = false;
+			bool usable = false;
+		};
+		inline CacheDirectory cacheDirectory;
+	}
+
+	/// Publish a preference. Live switches have already verified access before pausing
+	/// workers. Preferences from disk are checked on first use.
+	inline void SetStreamLODCacheDirOverride(const std::filesystem::path& path, bool validated = false)
+	{
+		auto& state = detail::cacheDirectory;
+		std::scoped_lock lock(state.mutex);
+		state.configured = NormalizeCacheDirectory(path);
+		state.checked = validated || state.configured.empty();
+		state.usable = validated && !state.configured.empty();
+	}
+
+	/// Return the normalized preference, including an unavailable path loaded from disk.
+	[[nodiscard]] inline std::filesystem::path GetStreamLODCacheDirOverride()
+	{
+		auto& state = detail::cacheDirectory;
+		std::scoped_lock lock(state.mutex);
+		return state.configured;
+	}
+
+	/// Return the effective path. No filesystem I/O is needed on the render thread after setup.
+	[[nodiscard]] inline std::filesystem::path GetStreamLODCacheDir()
+	{
+		auto& state = detail::cacheDirectory;
+		std::scoped_lock lock(state.mutex);
+		if (!state.checked && !state.configured.empty()) {
+			std::string error;
+			state.usable = ValidateWritableCacheDir(state.configured, error);
+			state.checked = true;
+#ifdef _WIN32
+			if (!state.usable)
+				logger::warn("[StreamLOD] Invalid cache folder '{}', using the default. {}", PathToUtf8(state.configured), error);
+#endif
+		}
+		return state.usable ? state.configured : GetDefaultStreamLODCacheDir();
+	}
+}  // namespace streamlod::host
