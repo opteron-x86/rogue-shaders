@@ -29,6 +29,8 @@ constexpr std::uint32_t kSpeciesFlagFitToSlope = 1u << 0;
 constexpr std::uint32_t kSpeciesFlagUniformScaling = 1u << 1;
 constexpr std::uint32_t kSpeciesFlagUnderwater = 1u << 2;
 constexpr std::uint32_t kSpeciesFlagResident = 1u << 3;
+constexpr std::uint32_t kSpeciesFlagComplexGrass = 1u << 4;
+constexpr std::uint32_t kSpeciesFlagTruePbr = 1u << 5;
 
 constexpr std::uint32_t kLutFlagRoadOrExclusion = 1u << 0;
 constexpr std::uint32_t kLutFlagHasValidSpecies = 1u << 1;
@@ -47,13 +49,16 @@ constexpr std::uint32_t kGrassDrawFlagReverseZ = 1u << 2;
 
 constexpr std::uint32_t kGrassBakeFlagAlphaTest = 1u << 0;
 constexpr std::uint32_t kGrassBakeFlagVertexColors = 1u << 1;
-constexpr std::uint32_t kGrassBakeSupersampleRes = 512u; // 2x SSAA: left 256x512 (0 deg), right 256x512 (90 deg)
+constexpr std::uint32_t kGrassBakeFlagTruePbr = 1u << 2;
+constexpr float kDefaultComplexGrassThreshold = 0.03f;
 
 struct alignas(16) GrassBakeParamsCB
 {
 	float boundsMinAndCutoff[4]{ 0.0f, 0.0f, 0.0f, 0.35f };
 	float boundsSizeAndFlags[4]{ 1.0f, 1.0f, 1.0f, 0.0f };
-	float viewRightAndHalfW[4]{ 1.0f, 0.0f, 0.0f, 24.0f };
+	float viewRight[2]{ 1.0f, 0.0f };
+	float complexGrassThreshold = kDefaultComplexGrassThreshold;
+	float halfWidth = 24.0f;
 	float viewFwdAndHalfD[4]{ 0.0f, 1.0f, 0.0f, 24.0f };
 	float uvScaleOffset[4]{ 1.0f, 1.0f, 0.0f, 0.0f };
 };
@@ -129,9 +134,40 @@ static_assert(sizeof(DrawInstancedIndirectArgs) == 20);
 	return out;
 }
 
+// Read only the block containing (0, height - 1) for the live brightness rule.
+// The bake shader samples the actual SRV per submesh, without a GPU readback.
+[[nodiscard]] bool HasComplexGrassNormal(const DirectX::Image& source, float threshold)
+{
+	DirectX::Image tile = source;
+	tile.format = DirectX::MakeLinear(source.format);
+	const bool compressed = DirectX::IsCompressed(tile.format);
+	const std::size_t side = compressed ? 4u : 1u;
+	tile.width = side;
+	tile.height = side;
+	tile.pixels += ((source.height - 1u) / side) * source.rowPitch;
+	if (FAILED(DirectX::ComputePitch(tile.format, side, side, tile.rowPitch, tile.slicePitch)) ||
+		tile.rowPitch > source.rowPitch)
+		return false;
+
+	DirectX::ScratchImage decoded;
+	constexpr auto rgba = DXGI_FORMAT_R8G8B8A8_UNORM;
+	if (tile.format != rgba) {
+		const HRESULT hr = compressed ? DirectX::Decompress(tile, rgba, decoded) :
+				                        DirectX::Convert(tile, rgba, DirectX::TEX_FILTER_DEFAULT, DirectX::TEX_THRESHOLD_DEFAULT, decoded);
+		if (FAILED(hr))
+			return false;
+		tile = *decoded.GetImage(0, 0, 0);
+	}
+	const auto* rgb = tile.pixels + ((source.height - 1u) % side) * tile.rowPitch;
+	return IsComplexGrass(rgb[0] / 255.0f, rgb[1] / 255.0f, rgb[2] / 255.0f, false, threshold);
+}
+
 [[nodiscard]] winrt::com_ptr<ID3D11ShaderResourceView> CreateGrassBakeSrvFromDdsBytes(
 	ID3D11Device* device,
-	std::span<const std::uint8_t> ddsBytes)
+	std::span<const std::uint8_t> ddsBytes,
+	bool isTruePbr,
+	float threshold,
+	std::uint32_t& flags)
 {
 	if (!device || ddsBytes.empty()) {
 		return nullptr;
@@ -166,6 +202,10 @@ static_assert(sizeof(DrawInstancedIndirectArgs) == 20);
 	srv->GetResource(texture.put());
 	Util::SetResourceName(texture.get(), "StreamLOD::GrassBakeDiffuse");
 	Util::SetResourceName(srv.get(), "StreamLOD::GrassBakeDiffuseSRV");
+	if (isTruePbr)
+		flags |= kSpeciesFlagTruePbr;
+	else if (const auto* image = img.GetImage(0, 0, 0); image && image->height >= 2u && HasComplexGrassNormal(*image, threshold))
+		flags |= kSpeciesFlagComplexGrass;
 	return srv;
 }
 
@@ -352,6 +392,8 @@ void GpuDistantGrassManager::SetupResources()
 
 	const bool staticOk = CreateStaticPipelineResources(device);
 	const bool bakeOk = CreateBakeResources(device);
+	if (!bakeOk)
+		ReleaseBakeTargets();
 	const bool procOk = CreateProceduralBuffers(device);
 	initialized_ = staticOk && bakeOk && procOk;
 
@@ -360,8 +402,8 @@ void GpuDistantGrassManager::SetupResources()
 		initialized_,
 		kProceduralGridDim * kProceduralGridDim,
 		kMaxRenderedBlades,
-		kAtlasResolution,
-		kAtlasResolution,
+		atlasResolution_,
+		atlasResolution_,
 		kMaxAtlasSlices);
 }
 
@@ -469,6 +511,18 @@ bool GpuDistantGrassManager::CreateStaticPipelineResources(ID3D11Device* device)
 	       fallbackNeutralWhiteSRV_;
 }
 
+void GpuDistantGrassManager::ReleaseBakeTargets()
+{
+	bakeColorRTV_ = nullptr;
+	bakeColorSRV_ = nullptr;
+	bakeColorTex_ = nullptr;
+	bakeDepthDSV_ = nullptr;
+	bakeDepthTex_ = nullptr;
+	for (auto& s : bakeMipSRVs_) s = nullptr;
+	for (auto& u : bakeMipUAVs_) u = nullptr;
+	bakeMipTex_ = nullptr;
+}
+
 bool GpuDistantGrassManager::CreateBakeResources(ID3D11Device* device)
 {
 	if (!device) {
@@ -510,8 +564,8 @@ bool GpuDistantGrassManager::CreateBakeResources(ID3D11Device* device)
 
 	if (!bakeColorTex_) {
 		D3D11_TEXTURE2D_DESC td{};
-		td.Width = kGrassBakeSupersampleRes;
-		td.Height = kGrassBakeSupersampleRes;
+		td.Width = atlasResolution_ * 2u;
+		td.Height = atlasResolution_ * 2u;
 		td.MipLevels = 1u;
 		td.ArraySize = 1u;
 		td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -534,8 +588,8 @@ bool GpuDistantGrassManager::CreateBakeResources(ID3D11Device* device)
 
 	if (!bakeDepthTex_) {
 		D3D11_TEXTURE2D_DESC dd{};
-		dd.Width = kGrassBakeSupersampleRes;
-		dd.Height = kGrassBakeSupersampleRes;
+		dd.Width = atlasResolution_ * 2u;
+		dd.Height = atlasResolution_ * 2u;
 		dd.MipLevels = 1u;
 		dd.ArraySize = 1u;
 		dd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
@@ -554,9 +608,9 @@ bool GpuDistantGrassManager::CreateBakeResources(ID3D11Device* device)
 
 	if (!bakeMipTex_) {
 		D3D11_TEXTURE2D_DESC md{};
-		md.Width = kAtlasResolution;
-		md.Height = kAtlasResolution;
-		md.MipLevels = kAtlasMipLevels;
+		md.Width = atlasResolution_;
+		md.Height = atlasResolution_;
+		md.MipLevels = atlasMipLevels_;
 		md.ArraySize = 1u;
 		md.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
 		md.SampleDesc.Count = 1u;
@@ -566,7 +620,7 @@ bool GpuDistantGrassManager::CreateBakeResources(ID3D11Device* device)
 			return false;
 		}
 		Util::SetResourceName(bakeMipTex_.get(), "StreamLOD::GrassBakeMipChain");
-		for (std::uint32_t m = 0u; m < kAtlasMipLevels; ++m) {
+		for (std::uint32_t m = 0u; m < atlasMipLevels_; ++m) {
 			D3D11_SHADER_RESOURCE_VIEW_DESC srvd{};
 			srvd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
 			srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
@@ -736,14 +790,7 @@ void GpuDistantGrassManager::Release()
 	nextAtlasSlice_ = 1u;
 	modelKeyToSlice_.clear();
 
-	bakeColorRTV_ = nullptr;
-	bakeColorSRV_ = nullptr;
-	bakeColorTex_ = nullptr;
-	bakeDepthDSV_ = nullptr;
-	bakeDepthTex_ = nullptr;
-	for (auto& s : bakeMipSRVs_) s = nullptr;
-	for (auto& u : bakeMipUAVs_) u = nullptr;
-	bakeMipTex_ = nullptr;
+	ReleaseBakeTargets();
 	bakeParamsCB_.reset();
 	bakeMipGenCB_.reset();
 	bakeLinearWrapSampler_ = nullptr;
@@ -792,6 +839,7 @@ void GpuDistantGrassManager::Release()
 	fallbackNeutralWhiteSRV_ = nullptr;
 
 	vfs_.reset();
+	pbrCatalog_.reset();
 	worldReady_ = false;
 	activeWorldspaceId_ = kInvalidFormId;
 	speciesResident_.store(0u, std::memory_order_relaxed);
@@ -850,7 +898,7 @@ ID3D11PixelShader* GpuDistantGrassManager::GetGrassPS(bool deferredPass, bool re
 	ID3D11PixelShader*& slot = deferredPass ? grassPSDeferred_ : grassPSForward_;
 	if (!slot) {
 		std::vector<std::pair<const char*, const char*>> defines;
-		host::AppendHostShaderDefines(defines, deferredPass, reverseZ);
+		host::AppendGrassShaderDefines(defines, deferredPass, reverseZ);
 		slot = static_cast<ID3D11PixelShader*>(
 			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\DistantGrass.hlsl", defines, "ps_5_0"));
 		if (!slot) {
@@ -866,9 +914,8 @@ ID3D11PixelShader* GpuDistantGrassManager::GetGrassPS(bool deferredPass, bool re
 ID3D11VertexShader* GpuDistantGrassManager::GetBakeVS()
 {
 	if (!bakeVS_) {
-		const std::vector<std::pair<const char*, const char*>> defines{ { "VSHADER", "1" } };
 		bakeVS_ = static_cast<ID3D11VertexShader*>(
-			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\BakeGrassCard.hlsl", defines, "vs_5_0"));
+			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\BakeGrassCard.hlsl", {}, "vs_5_0"));
 		if (!bakeVS_) {
 			logger::error("[StreamLOD] M7 Failed to compile BakeGrassCard.hlsl (vs_5_0)");
 		}
@@ -879,9 +926,8 @@ ID3D11VertexShader* GpuDistantGrassManager::GetBakeVS()
 ID3D11PixelShader* GpuDistantGrassManager::GetBakePS()
 {
 	if (!bakePS_) {
-		const std::vector<std::pair<const char*, const char*>> defines{ { "PSHADER", "1" } };
 		bakePS_ = static_cast<ID3D11PixelShader*>(
-			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\BakeGrassCard.hlsl", defines, "ps_5_0"));
+			streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\BakeGrassCard.hlsl", {}, "ps_5_0"));
 		if (!bakePS_) {
 			logger::error("[StreamLOD] M7 Failed to compile BakeGrassCard.hlsl (ps_5_0)");
 		}
@@ -906,7 +952,8 @@ bool GpuDistantGrassManager::BakeSpeciesNifToSlice(
 	ID3D11Device* device,
 	ID3D11DeviceContext* ctx,
 	const ReadySpeciesUpload& job,
-	std::uint32_t targetSlice)
+	std::uint32_t targetSlice,
+	std::uint32_t& materialFlags)
 {
 	if (!device || !ctx || !atlasTex_ || !bakeColorRTV_ || !bakeColorSRV_ || !bakeDepthDSV_ || !bakeMipTex_ ||
 		targetSlice >= atlasSliceCapacity_ || job.bakeSubmeshes.empty() || !job.modelBounds.IsValid()) {
@@ -947,11 +994,11 @@ bool GpuDistantGrassManager::BakeSpeciesNifToSlice(
 	ID3D11Buffer* bakeCB[1]{ bakeParamsCB_->CB() };
 	ctx->VSSetConstantBuffers(0, 1, bakeCB);
 	ctx->PSSetConstantBuffers(0, 1, bakeCB);
-	ID3D11SamplerState* bakeSamps[1]{ bakeLinearWrapSampler_.get() };
-	ctx->PSSetSamplers(0, 1, bakeSamps);
+	ID3D11SamplerState* bakeSampler = bakeLinearWrapSampler_.get();
+	ctx->PSSetSamplers(0, 1, &bakeSampler);
 
-	const float halfRes = static_cast<float>(kGrassBakeSupersampleRes / 2u);
-	const float fullRes = static_cast<float>(kGrassBakeSupersampleRes);
+	const float halfRes = static_cast<float>(atlasResolution_);
+	const float fullRes = static_cast<float>(atlasResolution_ * 2u);
 	const D3D11_VIEWPORT viewports[2]{
 		{ 0.0f,    0.0f, halfRes, fullRes, 0.0f, 1.0f }, // 0 deg front silhouette
 		{ halfRes, 0.0f, halfRes, fullRes, 0.0f, 1.0f }  // 90 deg side silhouette
@@ -959,15 +1006,18 @@ bool GpuDistantGrassManager::BakeSpeciesNifToSlice(
 	constexpr float kViewRight[2][2]{ { 1.0f, 0.0f }, { 0.0f, 1.0f } };
 	constexpr float kViewFwd[2][2]{   { 0.0f, 1.0f }, { -1.0f, 0.0f } };
 
+	float threshold = kDefaultComplexGrassThreshold;
+#if __has_include("Features/GrassLighting.h")
+	if (globals::features::grassLighting.loaded)
+		threshold = globals::features::grassLighting.settings.ComplexGrassThreshold;
+#endif
 	bool drewAny = false;
 	for (const GrassBakeSubmeshCpu& sm : job.bakeSubmeshes) {
 		if (sm.vertices.empty() || sm.indices.size() < 3u) {
 			continue;
 		}
 
-		winrt::com_ptr<ID3D11ShaderResourceView> diffSRV = !sm.diffuseDdsBytes.empty()
-			? CreateGrassBakeSrvFromDdsBytes(device, sm.diffuseDdsBytes)
-			: nullptr;
+		winrt::com_ptr<ID3D11ShaderResourceView> diffSRV = !sm.diffuseDdsBytes.empty() ? CreateGrassBakeSrvFromDdsBytes(device, sm.diffuseDdsBytes, sm.isTruePbr, threshold, materialFlags) : nullptr;
 		if (!diffSRV) {
 			continue;
 		}
@@ -1014,7 +1064,8 @@ bool GpuDistantGrassManager::BakeSpeciesNifToSlice(
 
 		const std::uint32_t bFlags =
 			(sm.alphaTestEnabled ? kGrassBakeFlagAlphaTest : 0u) |
-			(sm.vertexColorsEnabled ? kGrassBakeFlagVertexColors : 0u);
+			(sm.vertexColorsEnabled ? kGrassBakeFlagVertexColors : 0u) |
+			(sm.isTruePbr ? kGrassBakeFlagTruePbr : 0u);
 
 		for (int vIdx = 0; vIdx < 2; ++vIdx) {
 			GrassBakeParamsCB cb{};
@@ -1026,10 +1077,10 @@ bool GpuDistantGrassManager::BakeSpeciesNifToSlice(
 			cb.boundsSizeAndFlags[1] = sizeY;
 			cb.boundsSizeAndFlags[2] = sizeZ;
 			cb.boundsSizeAndFlags[3] = std::bit_cast<float>(bFlags);
-			cb.viewRightAndHalfW[0] = kViewRight[vIdx][0];
-			cb.viewRightAndHalfW[1] = kViewRight[vIdx][1];
-			cb.viewRightAndHalfW[2] = 0.0f;
-			cb.viewRightAndHalfW[3] = halfW;
+			cb.viewRight[0] = kViewRight[vIdx][0];
+			cb.viewRight[1] = kViewRight[vIdx][1];
+			cb.complexGrassThreshold = threshold;
+			cb.halfWidth = halfW;
 			cb.viewFwdAndHalfD[0] = kViewFwd[vIdx][0];
 			cb.viewFwdAndHalfD[1] = kViewFwd[vIdx][1];
 			cb.viewFwdAndHalfD[2] = 0.0f;
@@ -1057,14 +1108,14 @@ bool GpuDistantGrassManager::BakeSpeciesNifToSlice(
 		return false;
 	}
 
-	// Resolve 512x512 -> 256x256 mip 0 (edge-bled, alpha-weighted) + mips 1..8 (midline-isolated, non-bloating).
+	// Resolve the supersampled views, then reduce each half independently.
 	ctx->CSSetShader(mipCS, nullptr, 0);
 	ID3D11Buffer* mipCB[1]{ bakeMipGenCB_->CB() };
 	ctx->CSSetConstantBuffers(0, 1, mipCB);
 
-	for (std::uint32_t m = 0u; m < kAtlasMipLevels; ++m) {
-		const std::uint32_t dstDim = std::max(1u, kAtlasResolution >> m);
-		const std::uint32_t srcDim = (m == 0u) ? kGrassBakeSupersampleRes : std::max(1u, kAtlasResolution >> (m - 1u));
+	for (std::uint32_t m = 0u; m < atlasMipLevels_; ++m) {
+		const std::uint32_t dstDim = std::max(1u, atlasResolution_ >> m);
+		const std::uint32_t srcDim = (m == 0u) ? atlasResolution_ * 2u : std::max(1u, atlasResolution_ >> (m - 1u));
 		ID3D11ShaderResourceView* srcSRV = (m == 0u) ? bakeColorSRV_.get() : bakeMipSRVs_[m - 1u].get();
 		ID3D11UnorderedAccessView* dstUAV = bakeMipUAVs_[m].get();
 
@@ -1090,8 +1141,8 @@ bool GpuDistantGrassManager::BakeSpeciesNifToSlice(
 	ctx->CSSetShader(nullptr, nullptr, 0);
 
 	// Copy all 9 baked mips directly on GPU into atlasTex_ slice targetSlice (zero CPU stall!).
-	for (std::uint32_t m = 0u; m < kAtlasMipLevels; ++m) {
-		const UINT dstSubres = D3D11CalcSubresource(m, targetSlice, kAtlasMipLevels);
+	for (std::uint32_t m = 0u; m < atlasMipLevels_; ++m) {
+		const UINT dstSubres = D3D11CalcSubresource(m, targetSlice, atlasMipLevels_);
 		ctx->CopySubresourceRegion(atlasTex_.get(), dstSubres, 0u, 0u, 0u, bakeMipTex_.get(), m, nullptr);
 	}
 	return true;
@@ -1099,7 +1150,7 @@ bool GpuDistantGrassManager::BakeSpeciesNifToSlice(
 
 bool GpuDistantGrassManager::AllocateSpeciesAtlas(
 	ID3D11Device* device,
-	ID3D11DeviceContext* /*ctx*/,
+	ID3D11DeviceContext* ctx,
 	std::uint32_t sliceCapacity)
 {
 	atlasSRV_ = nullptr;
@@ -1108,40 +1159,27 @@ bool GpuDistantGrassManager::AllocateSpeciesAtlas(
 	nextAtlasSlice_ = 1u;
 	modelKeyToSlice_.clear();
 
-	if (!device) {
+	if (!device || !ctx) {
 		return false;
 	}
 
 	const std::uint32_t clampedSlices = std::clamp(sliceCapacity, 2u, kMaxAtlasSlices);
-	const auto fallbackChain = BuildProceduralFallbackGrassMipChain(kAtlasResolution, kAtlasMipLevels);
-	if (fallbackChain.size() < kAtlasMipLevels) {
+	const auto fallbackChain = BuildProceduralFallbackGrassMipChain(atlasResolution_, atlasMipLevels_);
+	if (fallbackChain.size() < atlasMipLevels_) {
 		return false;
 	}
 
-	// Pre-fill all slices with the procedural green-blade fallback mip chain at zero extra RAM cost
-	// so rendering is 100% stall-free from Frame 1 before async species NIF/DDS uploads complete.
-	std::vector<D3D11_SUBRESOURCE_DATA> initSubres(static_cast<std::size_t>(clampedSlices) * kAtlasMipLevels);
-	for (std::uint32_t slice = 0u; slice < clampedSlices; ++slice) {
-		for (std::uint32_t mip = 0u; mip < kAtlasMipLevels; ++mip) {
-			const Rgba8Image& img = fallbackChain[mip];
-			const UINT subIdx = D3D11CalcSubresource(mip, slice, kAtlasMipLevels);
-			initSubres[subIdx].pSysMem = img.pixels.data();
-			initSubres[subIdx].SysMemPitch = img.width * 4u;
-			initSubres[subIdx].SysMemSlicePitch = img.width * img.height * 4u;
-		}
-	}
-
 	D3D11_TEXTURE2D_DESC td{};
-	td.Width = kAtlasResolution;
-	td.Height = kAtlasResolution;
-	td.MipLevels = kAtlasMipLevels;
+	td.Width = atlasResolution_;
+	td.Height = atlasResolution_;
+	td.MipLevels = atlasMipLevels_;
 	td.ArraySize = clampedSlices;
 	td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
 	td.SampleDesc.Count = 1u;
 	td.Usage = D3D11_USAGE_DEFAULT;
 	td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 
-	if (FAILED(device->CreateTexture2D(&td, initSubres.data(), atlasTex_.put())) || !atlasTex_) {
+	if (FAILED(device->CreateTexture2D(&td, nullptr, atlasTex_.put())) || !atlasTex_) {
 		logger::error("[StreamLOD] M7 Failed to create grass species Texture2DArray ({} slices)", clampedSlices);
 		return false;
 	}
@@ -1151,7 +1189,7 @@ bool GpuDistantGrassManager::AllocateSpeciesAtlas(
 	srvd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
 	srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
 	srvd.Texture2DArray.MostDetailedMip = 0u;
-	srvd.Texture2DArray.MipLevels = kAtlasMipLevels;
+	srvd.Texture2DArray.MipLevels = atlasMipLevels_;
 	srvd.Texture2DArray.FirstArraySlice = 0u;
 	srvd.Texture2DArray.ArraySize = clampedSlices;
 
@@ -1161,6 +1199,11 @@ bool GpuDistantGrassManager::AllocateSpeciesAtlas(
 	}
 	Util::SetResourceName(atlasSRV_.get(), "StreamLOD::DistantGrassSpeciesAtlasSRV");
 
+	// Only slice zero is referenced until all mips of a real slice have been copied.
+	for (std::uint32_t mip = 0u; mip < atlasMipLevels_; ++mip) {
+		const auto& image = fallbackChain[mip];
+		ctx->UpdateSubresource(atlasTex_.get(), mip, nullptr, image.pixels.data(), image.width * 4u, 0u);
+	}
 	atlasSliceCapacity_ = clampedSlices;
 	return true;
 }
@@ -1381,6 +1424,7 @@ void GpuDistantGrassManager::EndWorldspace()
 		speciesReadyQueue_.clear();
 	}
 	vfs_.reset();
+	pbrCatalog_.reset();
 	cachedBladesBuf_.reset();
 	activeCachedSlotsBuf_.reset();
 	speciesDescsCPU_.clear();
@@ -1423,6 +1467,13 @@ bool GpuDistantGrassManager::BeginWorldspace(
 	if (!device) {
 		return false;
 	}
+	const auto resolution = input.cardResolution == 512u ? 512u : 256u;
+	if (resolution != atlasResolution_) {
+		ReleaseBakeTargets();
+		atlasResolution_ = resolution;
+		atlasMipLevels_ = static_cast<std::uint32_t>(std::bit_width(resolution));
+		initialized_ = false;
+	}
 	if (!initialized_) {
 		SetupResources();
 		if (!initialized_) {
@@ -1435,11 +1486,12 @@ bool GpuDistantGrassManager::BeginWorldspace(
 	}
 
 	vfs_ = std::move(vfs);
+	pbrCatalog_ = input.pbrCatalog;
 
 	const std::uint32_t sliceNeed = static_cast<std::uint32_t>(std::min<std::size_t>(
 		input.species.size() + 1u,
 		kMaxAtlasSlices));
-	if (!AllocateSpeciesAtlas(device, nullptr, std::max(2u, sliceNeed))) {
+	if (!AllocateSpeciesAtlas(device, globals::d3d::context, std::max(2u, sliceNeed))) {
 		return false;
 	}
 
@@ -1591,6 +1643,7 @@ bool GpuDistantGrassManager::BeginWorldspace(
 				SpeciesPrepareJob job{};
 				job.generation = gen;
 				job.vfs = vfs_;
+				job.pbrCatalog = pbrCatalog_;
 				job.speciesIndex = i;
 				job.modelPath = input.species[i].modelPath;
 				job.widthScale = input.species[i].widthScale;
@@ -1676,7 +1729,7 @@ void GpuDistantGrassManager::WorkerLoop(std::stop_token st)
 			// Real NIF vertex colors are baked directly into the 3D ortho card; keep runtime tint neutral white + 0.32 cutoff.
 			ready.packedMedianRgb = PackRgba8(1.0f, 1.0f, 1.0f, 0.32f);
 
-			const auto modelOpt = nifLoader.LoadFromVfs(*speciesJob.vfs, speciesJob.modelPath, nullptr);
+			const auto modelOpt = nifLoader.LoadFromVfs(*speciesJob.vfs, speciesJob.modelPath, speciesJob.pbrCatalog.get());
 			if (modelOpt && !modelOpt->submeshes.empty() && modelOpt->bounds.IsValid()) {
 				ready.modelBounds = modelOpt->bounds;
 				const float dx = std::max(0.0f, modelOpt->bounds.max.x - modelOpt->bounds.min.x);
@@ -1714,6 +1767,7 @@ void GpuDistantGrassManager::WorkerLoop(std::stop_token st)
 							? std::clamp(sm.material.alphaTestThreshold, 0.18f, 0.65f)
 							: 0.35f;
 						bsm.vertexColorsEnabled = sm.material.vertexColorsEnabled;
+						bsm.isTruePbr = sm.material.pbr.isTruePbr;
 						ready.bakeSubmeshes.push_back(std::move(bsm));
 					}
 					if (!ready.bakeSubmeshes.empty()) {
@@ -1923,23 +1977,23 @@ bool GpuDistantGrassManager::Tick(
 		meta.meshHeight = job.meshHeight;
 		meta.packedMedianRgb = job.packedMedianRgb;
 
-		std::uint32_t assignedSlice = 0u;
+		BakedSlice baked{};
 		if (!job.modelKey.empty()) {
 			if (const auto it = modelKeyToSlice_.find(job.modelKey); it != modelKeyToSlice_.end()) {
-				assignedSlice = it->second;
+				baked = it->second;
 			} else if (!job.bakeSubmeshes.empty() && atlasTex_ && nextAtlasSlice_ < atlasSliceCapacity_) {
 				const std::uint32_t candSlice = nextAtlasSlice_;
-				if (BakeSpeciesNifToSlice(device, ctx, job, candSlice)) {
-					assignedSlice = candSlice;
+				if (BakeSpeciesNifToSlice(device, ctx, job, candSlice, baked.materialFlags)) {
+					baked.slice = candSlice;
 					++nextAtlasSlice_;
-					modelKeyToSlice_.emplace(job.modelKey, assignedSlice);
+					modelKeyToSlice_.emplace(job.modelKey, baked);
 					anyUploaded = true;
 				}
 			}
 		}
 
-		meta.atlasSlice = assignedSlice;
-		meta.flags |= kSpeciesFlagResident;
+		meta.atlasSlice = baked.slice;
+		meta.flags |= kSpeciesFlagResident | (baked.slice ? baked.materialFlags : 0u);
 		speciesMetaDirty_ = true;
 		speciesResident_.fetch_add(1u, std::memory_order_relaxed);
 		++uploaded;
@@ -2017,6 +2071,7 @@ bool GpuDistantGrassManager::Tick(
 					SpeciesPrepareJob sjob{};
 					sjob.generation = curGen;
 					sjob.vfs = vfs_;
+					sjob.pbrCatalog = pbrCatalog_;
 					sjob.speciesIndex = spIdx;
 					sjob.modelPath = speciesDescsCPU_[spIdx].modelPath;
 					sjob.widthScale = speciesDescsCPU_[spIdx].widthScale;
@@ -2064,7 +2119,8 @@ bool GpuDistantGrassManager::GenerateAndRender(
 	ID3D11Buffer* perFrameCB = input.perFrameCBOverride
 		? input.perFrameCBOverride
 		: (globals::game::perFrame.get() ? *globals::game::perFrame.get() : nullptr);
-	if (!perFrameCB) {
+	if (!perFrameCB || !globals::state || !globals::state->permutationCB ||
+		!globals::state->sharedDataCB || !globals::state->featureDataCB) {
 		lastDrawCalls_.store(0u, std::memory_order_relaxed);
 		return false;
 	}
@@ -2315,12 +2371,18 @@ bool GpuDistantGrassManager::GenerateAndRender(
 	drawCB.atlasWorldMin[1] = input.atlasMinY;
 	drawCB.atlasInvWorldSize[0] = 1.0f / extentX;
 	drawCB.atlasInvWorldSize[1] = 1.0f / extentY;
-	drawCB.atlasTexSize[0] = genCB.atlasTexSize[0];
-	drawCB.atlasTexSize[1] = genCB.atlasTexSize[1];
+	// Keep terrain blending and distance desaturation out of the active grass handoff.
+	drawCB.blendStart = minDist + std::min(fadeWidth, (maxDist - minDist) * 0.5f);
+	drawCB.invBlendRange = 1.0f / std::max(maxDist - drawCB.blendStart, 1.0f);
 	drawCB.atlasInvTexSize[0] = genCB.atlasInvTexSize[0];
 	drawCB.atlasInvTexSize[1] = genCB.atlasInvTexSize[1];
 	drawCB.bladeHeightScale = std::clamp(input.bladeHeightScale, 0.1f, 3.0f);
-	drawCB.bladeWidthScale = 1.12f;
+	drawCB.brightness = std::clamp(input.brightness, 0.25f, 2.0f);
+	drawCB.saturation = std::clamp(input.saturation, 0.0f, 2.0f);
+	drawCB.terrainBlend = std::clamp(input.terrainBlend, 0.0f, 1.0f);
+	drawCB.subsurfaceScale = std::clamp(input.subsurfaceScale, 0.0f, 2.0f);
+	drawCB.rootAO = std::clamp(input.rootAO, 0.0f, 1.0f);
+	drawCB.bladeWidthScale = std::clamp(input.widthScale, 0.5f, 2.0f);
 	drawCB.windStrength = std::clamp(input.windStrength, 0.0f, 3.0f);
 	drawCB.defaultAlphaCutoff = 0.32f;
 	drawCB.speciesCount = static_cast<std::uint32_t>(speciesMetaCPU_.size());
@@ -2331,19 +2393,11 @@ bool GpuDistantGrassManager::GenerateAndRender(
 		(input.reverseZ ? kGrassDrawFlagReverseZ : 0u);
 	drawParamsCB_->Update(drawCB);
 
-	ID3D11Buffer* permutationCB = (globals::state && globals::state->permutationCB)
-		? globals::state->permutationCB->CB()
-		: nullptr;
-	ID3D11Buffer* sharedDataCB = (globals::state && globals::state->sharedDataCB)
-		? globals::state->sharedDataCB->CB()
-		: nullptr;
-	ID3D11Buffer* featureDataCB = (globals::state && globals::state->featureDataCB)
-		? globals::state->featureDataCB->CB()
-		: nullptr;
-
 	ID3D11Buffer* vsCBs[3]{ input.renderParamsCB, drawParamsCB_->CB(), input.cellFadeCB };
 	ID3D11Buffer* psCBs[2]{ input.renderParamsCB, drawParamsCB_->CB() };
-	ID3D11Buffer* hostPSCBs[3]{ permutationCB, sharedDataCB, featureDataCB };
+	ID3D11Buffer* hostPSCBs[3]{
+		globals::state->permutationCB->CB(), globals::state->sharedDataCB->CB(), globals::state->featureDataCB->CB()
+	};
 
 	ID3D11ShaderResourceView* vsSRVs[2]{
 		renderedBladesBuf_->srv.get(),
@@ -2370,9 +2424,7 @@ bool GpuDistantGrassManager::GenerateAndRender(
 
 	ctx->VSSetShader(vs, nullptr, 0);
 	ctx->VSSetConstantBuffers(0, 3, vsCBs);
-	if (sharedDataCB) {
-		ctx->VSSetConstantBuffers(5, 1, &sharedDataCB);
-	}
+	ctx->VSSetConstantBuffers(5, 1, &hostPSCBs[1]);
 	ctx->VSSetConstantBuffers(12, 1, &perFrameCB);
 	ctx->VSSetShaderResources(0, 2, vsSRVs);
 
@@ -2383,7 +2435,42 @@ bool GpuDistantGrassManager::GenerateAndRender(
 	ctx->PSSetShaderResources(0, 3, psSRVs);
 	ctx->PSSetSamplers(0, 2, psSamps);
 
-	ctx->DrawInstancedIndirect(indirectArgsBuf_->resource.get(), 0u);
+	// Main and reflection prepasses publish cloud/terrain shadows (t25/t60),
+	// Physical Sky (t34/t61/t69), IBL (t76/t77) and View Atmosphere (t127).
+	// Only the main prepass publishes snow and skylighting. Preserve the
+	// previous high slots explicitly for forward draws outside the state guard.
+	if (input.deferredPass) {
+		ctx->DrawInstancedIndirect(indirectArgsBuf_->resource.get(), 0u);
+	} else {
+		ID3D11ShaderResourceView* saved[5]{};
+		constexpr UINT slots[]{ 38u, 44u, 50u, 51u, 52u };
+		ID3D11ShaderResourceView* views[5]{};
+#if STREAMLOD_HOST_HAS_SNOW_COVER
+		const auto& snow = globals::features::snowCover;
+		if (snow.loaded) {
+			views[0] = snow.views[0].get();
+			views[1] = snow.views[6].get();
+		}
+#endif
+#if STREAMLOD_HOST_HAS_SKYLIGHTING
+		const auto& sky = globals::features::skylighting;
+		if (sky.loaded && sky.texProbeArray && sky.texProbeCoverage && sky.texZenithOcclusion) {
+			views[2] = sky.texProbeArray->srv.get();
+			views[3] = sky.texProbeCoverage->srv.get();
+			views[4] = sky.texZenithOcclusion->srv.get();
+		}
+#endif
+		for (std::size_t i = 0; i < std::size(slots); ++i) {
+			ctx->PSGetShaderResources(slots[i], 1, &saved[i]);
+			ctx->PSSetShaderResources(slots[i], 1, &views[i]);
+		}
+		ctx->DrawInstancedIndirect(indirectArgsBuf_->resource.get(), 0u);
+		for (std::size_t i = 0; i < std::size(slots); ++i) {
+			ctx->PSSetShaderResources(slots[i], 1, &saved[i]);
+			if (saved[i])
+				saved[i]->Release();
+		}
+	}
 
 	// Non-blocking readback of total and procedural counts from the same frame.
 	if (countReadbackBufs_[0] && countReadbackBufs_[1]) {

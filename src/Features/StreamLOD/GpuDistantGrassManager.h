@@ -1,29 +1,89 @@
 #pragma once
 
-#include <d3d11.h>
-#include <winrt/base.h>
-
-#include <array>
-#include <atomic>
-#include <condition_variable>
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
-#include <deque>
-#include <functional>
-#include <memory>
-#include <mutex>
-#include <span>
-#include <string>
-#include <thread>
-#include <unordered_map>
-#include <vector>
 
-#include "HostBridge.h"
-#include "Utils/ReadbackEvent.h"
-#include "streamlod/BsaArchive.h"
-#include "streamlod/FoliageAlpha.h"
-#include "streamlod/GrassCacheGenerator.h"
-#include "streamlod/NifLoader.h"
-#include "streamlod/Types.h"
+namespace streamlod::adapter
+{
+	/// Mirrors the bottom-left normal test in RunGrass and BakeGrassCard.
+	[[nodiscard]] inline bool IsComplexGrass(float r, float g, float b, bool isTruePbr, float threshold) noexcept
+	{
+		const float x = r * 2.0f - 1.0f;
+		const float y = g * 2.0f - 1.0f;
+		const float z = b * 2.0f - 1.0f;
+		return !isTruePbr && z > 0.0f && std::abs(std::sqrt(x * x + y * y + z * z) - 1.0f) < threshold;
+	}
+
+	/// Validate the draw controls independently of any D3D or game state.
+	template <typename Settings>
+	inline void ClampGrassAppearance(Settings& values) noexcept
+	{
+		const auto bounded = [](float value, float low, float high, float fallback) {
+			return std::isfinite(value) ? std::clamp(value, low, high) : fallback;
+		};
+		values.DistantGrassBrightness = bounded(values.DistantGrassBrightness, 0.25f, 2.0f, 1.0f);
+		values.DistantGrassSaturation = bounded(values.DistantGrassSaturation, 0.0f, 2.0f, 1.0f);
+		values.DistantGrassTerrainBlend = bounded(values.DistantGrassTerrainBlend, 0.0f, 1.0f, 0.35f);
+		values.DistantGrassSubsurfaceScale = bounded(values.DistantGrassSubsurfaceScale, 0.0f, 2.0f, 1.0f);
+		values.DistantGrassRootAO = bounded(values.DistantGrassRootAO, 0.0f, 1.0f, 0.40f);
+		values.DistantGrassWidthScale = bounded(values.DistantGrassWidthScale, 0.5f, 2.0f, 1.12f);
+		values.DistantGrassCardResolution = values.DistantGrassCardResolution == 512u ? 512u : 256u;
+	}
+
+	// Draw pass parameters (`cbuffer DistantGrassDrawParams : register(b1)` in DistantGrass.hlsl).
+	struct alignas(16) DistantGrassDrawParamsCB
+	{
+		float atlasWorldMin[2]{ 0.0f, 0.0f };
+		float atlasInvWorldSize[2]{ 1.0f / 4096.0f, 1.0f / 4096.0f };
+
+		float blendStart = 0.0f;
+		float invBlendRange = 0.0f;
+		float atlasInvTexSize[2]{ 1.0f / 33.0f, 1.0f / 33.0f };
+
+		float bladeHeightScale = 1.0f;
+		float bladeWidthScale = 1.12f;
+		float windStrength = 1.0f;
+		float defaultAlphaCutoff = 0.35f;
+
+		std::uint32_t speciesCount = 0u;
+		std::uint32_t maxBlades = 65536u;
+		std::uint32_t grassFlags = 0u;  // bit0=hasMacroAlbedo, bit1=hasVertexColor, bit2=reverseZ
+		float rootAO = 0.40f;
+
+		float brightness = 1.0f;
+		float saturation = 1.0f;
+		float terrainBlend = 0.35f;
+		float subsurfaceScale = 1.0f;
+	};
+	static_assert(sizeof(DistantGrassDrawParamsCB) == 80);
+	static_assert(alignof(DistantGrassDrawParamsCB) == 16);
+}  // namespace streamlod::adapter
+
+#ifdef _WIN32
+#	include <d3d11.h>
+#	include <winrt/base.h>
+
+#	include <array>
+#	include <atomic>
+#	include <condition_variable>
+#	include <deque>
+#	include <functional>
+#	include <memory>
+#	include <mutex>
+#	include <span>
+#	include <string>
+#	include <thread>
+#	include <unordered_map>
+#	include <vector>
+
+#	include "HostBridge.h"
+#	include "Utils/ReadbackEvent.h"
+#	include "streamlod/BsaArchive.h"
+#	include "streamlod/FoliageAlpha.h"
+#	include "streamlod/GrassCacheGenerator.h"
+#	include "streamlod/NifLoader.h"
+#	include "streamlod/Types.h"
 
 namespace streamlod::adapter
 {
@@ -73,6 +133,8 @@ using CachedCellLoaderFn = std::function<bool(std::int32_t cellX, std::int32_t c
 
 struct DistantGrassWorldInput
 {
+	std::uint32_t cardResolution = 256u;
+	std::shared_ptr<const TruePbrCatalog> pbrCatalog;
 	std::vector<GrassSpeciesDesc> species;
 	std::vector<GrassTerrainLayerLink> terrainLayers;
 	const GrassCacheWorldContext* context = nullptr;  // Borrowed only for atlas initialization
@@ -125,6 +187,12 @@ struct DistantGrassRenderInput
 	float densityScale = 1.0f;
 	float bladeHeightScale = 1.0f;
 	float windStrength = 1.0f;
+	float brightness = 1.0f;
+	float saturation = 1.0f;
+	float terrainBlend = 0.35f;
+	float subsurfaceScale = 1.0f;
+	float rootAO = 0.40f;
+	float widthScale = 1.12f;
 	float fadeWidth = 1200.0f;
 
 	// Pass mode (true = Deferred 8-target GBuffer; false = Forward / Water Reflections)
@@ -174,7 +242,7 @@ struct alignas(16) GpuGrassSpeciesMeta
 
 	float densityWeight = 0.8f;
 	std::uint32_t atlasSlice = 0u; // 0 = procedural green fallback, 1..127 = streamed species slice
-	std::uint32_t flags = 0x3u;    // bit0=fitToSlope, bit1=uniformScaling, bit2=underwater, bit3=resident
+	std::uint32_t flags = 0x3u;    // bit0=fitToSlope, bit1=uniformScaling, bit2=underwater, bit3=resident, bit4=complex, bit5=TruePBR
 	std::uint32_t packedMedianRgb = 0x59FFFFFFu; // rgb8=median vertex color (neutral white), a8=alphaCutoff*255 (~0.35 = 89)
 };
 static_assert(sizeof(GpuGrassSpeciesMeta) == 32);
@@ -241,28 +309,6 @@ struct alignas(16) GrassGenParamsCB
 static_assert(sizeof(GrassGenParamsCB) == 288);
 STATIC_ASSERT_ALIGNAS_16(GrassGenParamsCB);
 
-// Draw pass parameters (`cbuffer DistantGrassDrawParams : register(b1)` in DistantGrass.hlsl).
-struct alignas(16) DistantGrassDrawParamsCB
-{
-	float atlasWorldMin[2]{ 0.0f, 0.0f };
-	float atlasInvWorldSize[2]{ 1.0f / 4096.0f, 1.0f / 4096.0f };
-
-	float atlasTexSize[2]{ 33.0f, 33.0f };
-	float atlasInvTexSize[2]{ 1.0f / 33.0f, 1.0f / 33.0f };
-
-	float bladeHeightScale = 1.0f;
-	float bladeWidthScale = 1.0f;
-	float windStrength = 1.0f;
-	float defaultAlphaCutoff = 0.35f;
-
-	std::uint32_t speciesCount = 0u;
-	std::uint32_t maxBlades = 65536u;
-	std::uint32_t grassFlags = 0u; // bit0=hasMacroAlbedo, bit1=hasVertexColor, bit2=reverseZ
-	std::uint32_t reserved = 0u;
-};
-static_assert(sizeof(DistantGrassDrawParamsCB) == 64);
-STATIC_ASSERT_ALIGNAS_16(DistantGrassDrawParamsCB);
-
 // ============================================================================
 // Milestone 7 — Hybrid Distant Grass LOD GPU Pipeline Manager
 // ----------------------------------------------------------------------------
@@ -273,8 +319,7 @@ STATIC_ASSERT_ALIGNAS_16(DistantGrassDrawParamsCB);
 class GpuDistantGrassManager
 {
 public:
-	static constexpr std::uint32_t kAtlasResolution = 256u;
-	static constexpr std::uint32_t kAtlasMipLevels = 9u;
+	static constexpr std::uint32_t kMaxAtlasMipLevels = 10u;
 	static constexpr std::uint32_t kMaxAtlasSlices = 160u;
 	static constexpr std::uint32_t kMaxRenderedBlades = 131072u;
 	static constexpr std::uint32_t kMaxCachedCells = 128u;
@@ -327,6 +372,7 @@ private:
 		std::uint32_t speciesIndex = 0u;
 		std::string modelPath;
 		std::shared_ptr<const VirtualFileSystem> vfs;
+		std::shared_ptr<const TruePbrCatalog> pbrCatalog;
 		float widthScale = 1.0f;
 		float heightScale = 1.0f;
 	};
@@ -341,6 +387,7 @@ private:
 		float alphaCutoff = 0.35f;
 		bool alphaTestEnabled = true;
 		bool vertexColorsEnabled = false;
+		bool isTruePbr = false;
 	};
 
 	struct ReadySpeciesUpload
@@ -390,6 +437,7 @@ private:
 	void StopWorker();
 	void WorkerLoop(std::stop_token st);
 	bool CreateStaticPipelineResources(ID3D11Device* device);
+	void ReleaseBakeTargets();
 	bool CreateBakeResources(ID3D11Device* device);
 	bool CreateProceduralBuffers(ID3D11Device* device);
 	bool AllocateSpeciesAtlas(ID3D11Device* device, ID3D11DeviceContext* ctx, std::uint32_t sliceCapacity);
@@ -397,7 +445,8 @@ private:
 		ID3D11Device* device,
 		ID3D11DeviceContext* ctx,
 		const ReadySpeciesUpload& job,
-		std::uint32_t targetSlice);
+		std::uint32_t targetSlice,
+		std::uint32_t& materialFlags);
 	bool RasterizeBuildingMask(ID3D11Device* device, const DistantGrassWorldInput& input);
 	bool EnsureCachedRingBuffer(ID3D11Device* device);
 	void RequestCachedCellsAround(const Vec3& cameraPos, float maxDistance);
@@ -418,25 +467,33 @@ private:
 	WorldspaceId activeWorldspaceId_ = kInvalidFormId;
 
 	std::shared_ptr<const VirtualFileSystem> vfs_;
+	std::shared_ptr<const TruePbrCatalog> pbrCatalog_;
 	std::shared_ptr<const CachedCellLoaderFn> cachedCellLoader_;
 	std::atomic<std::uint64_t> cellGeneration_{ 0u };
 
-	// Species cross-card Texture2DArray atlas (256x256 RGBA8, up to 160 slices, 2-view GPU-baked 3D NIFs)
+	// Species cross-card Texture2DArray atlas (RGBA8, up to 160 slices, 2-view GPU-baked 3D NIFs)
 	winrt::com_ptr<ID3D11Texture2D> atlasTex_;
 	winrt::com_ptr<ID3D11ShaderResourceView> atlasSRV_;
 	std::uint32_t atlasSliceCapacity_ = 0u;
 	std::uint32_t nextAtlasSlice_ = 1u; // Slice 0 reserved for procedural green-blade fallback
-	std::unordered_map<std::string, std::uint32_t> modelKeyToSlice_;
+	struct BakedSlice
+	{
+		std::uint32_t slice = 0u;
+		std::uint32_t materialFlags = 0u;
+	};
+	std::unordered_map<std::string, BakedSlice> modelKeyToSlice_;
 
-	// Reusable offscreen GPU 3D-NIF orthographic grass baker targets (512x512 2x SSAA -> 256x256x9 mips)
+	// Reusable offscreen GPU 3D-NIF orthographic grass baker targets (2x SSAA, two views per slice)
+	std::uint32_t atlasResolution_ = 256u;
+	std::uint32_t atlasMipLevels_ = 9u;
 	winrt::com_ptr<ID3D11Texture2D> bakeColorTex_;
 	winrt::com_ptr<ID3D11RenderTargetView> bakeColorRTV_;
 	winrt::com_ptr<ID3D11ShaderResourceView> bakeColorSRV_;
 	winrt::com_ptr<ID3D11Texture2D> bakeDepthTex_;
 	winrt::com_ptr<ID3D11DepthStencilView> bakeDepthDSV_;
 	winrt::com_ptr<ID3D11Texture2D> bakeMipTex_;
-	std::array<winrt::com_ptr<ID3D11ShaderResourceView>, kAtlasMipLevels> bakeMipSRVs_;
-	std::array<winrt::com_ptr<ID3D11UnorderedAccessView>, kAtlasMipLevels> bakeMipUAVs_;
+	std::array<winrt::com_ptr<ID3D11ShaderResourceView>, kMaxAtlasMipLevels> bakeMipSRVs_;
+	std::array<winrt::com_ptr<ID3D11UnorderedAccessView>, kMaxAtlasMipLevels> bakeMipUAVs_;
 	std::unique_ptr<ConstantBuffer> bakeParamsCB_;
 	std::unique_ptr<ConstantBuffer> bakeMipGenCB_;
 	winrt::com_ptr<ID3D11SamplerState> bakeLinearWrapSampler_;
@@ -519,3 +576,5 @@ private:
 };
 
 } // namespace streamlod::adapter
+
+#endif  // _WIN32
