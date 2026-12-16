@@ -39,7 +39,7 @@ public:
 			ProceduralAnalytic,
 			Ultra3D
 		};
-		Settings::FluidMode FluidMode = FluidMode::FluidCards;
+		Settings::FluidMode FluidMode = FluidMode::ProceduralAnalytic;
 		uint32_t CardBudget = 32;
 		float SoftParticleDepthRange = 6.f;
 		bool EnableHeatShimmer = true;

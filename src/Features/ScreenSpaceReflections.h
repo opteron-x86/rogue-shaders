@@ -60,7 +60,7 @@ struct ScreenSpaceReflections : Feature
 
 	struct Settings
 	{
-		bool Enabled = true;
+		bool Enabled = false;
 		bool HalfRes = true;
 
 		float SpecularMult = 1.0f;

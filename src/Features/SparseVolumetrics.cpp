@@ -77,7 +77,7 @@ void SparseVolumetrics::LoadSettings(json& o_json)
 	const Settings defaults{};
 	settings = o_json;
 	if (settings.FluidMode > Settings::FluidMode::Ultra3D)
-		settings.FluidMode = Settings::FluidMode::FluidCards;
+		settings.FluidMode = defaults.FluidMode;
 	settings.CardBudget = settings.CardBudget <= 16 ? 16 : 32;
 	ClampFloatSetting(settings.SoftParticleDepthRange, .25f, 32.f, defaults.SoftParticleDepthRange);
 	ClampFloatSetting(settings.HeatShimmerStrength, 0.f, 2.f, defaults.HeatShimmerStrength);
