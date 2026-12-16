@@ -12,6 +12,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from tools import fetch_fsr_sdk as fsr
+from tools import fetch_xess_sdk as xess_sdk
 from tools import package_rogue_native as release
 
 
@@ -322,6 +323,42 @@ class NativePackageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "LFS"):
             release.package({"texture.dds": b"version https://git-lfs.github.com/spec/v1\n"}, first)
         self.assertEqual(first.read_bytes(), second.read_bytes())
+
+    def test_optional_xess_sdk_packaging_and_validation(self):
+        folder = self.root / "verified_xess"
+        dlls = (*xess_sdk.REQUIRED_DLLS, xess_sdk.OPTIONAL_DX11_DLL)
+        payloads = {n: xess_sdk._build_synthetic_x64_dll() + n.encode() for n in dlls}
+        with redirect_stdout(io.StringIO()):
+            xess_sdk.install_dll_payloads(
+                payloads,
+                folder,
+                "v3.0.2",
+                {n: "/home/user/private/" + n for n in payloads},
+                license_bytes=b"Intel Simplified Software License\n",
+            )
+        files = release.inventory(self.plugin, None, xess=folder)
+        manifest = files[f"{release.XESS}/{xess_sdk.MANIFEST_NAME}"]
+        self.assertNotIn(b"/home/user", manifest)
+        self.assertNotIn(b"installed_utc", manifest)
+        records = json.loads(manifest)["files"]
+        self.assertEqual(set(records), set(dlls))
+        self.assertIn(f"{release.XESS}/{xess_sdk.LICENSE_FILENAME}", files)
+        for name in dlls:
+            source = files[f"{release.XESS}/{name}"]
+            self.assertEqual(source, folder / name)
+            self.assertEqual(records[name]["sha256"], hashlib.sha256(source.read_bytes()).hexdigest())
+
+        # Tampered DLL fails closed before replacing existing ZIP
+        orig = (folder / xess_sdk.REQUIRED_DLLS[0]).read_bytes()
+        (folder / xess_sdk.REQUIRED_DLLS[0]).write_bytes(orig + b"tampered")
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            release.xess_manifest(folder)
+        (folder / xess_sdk.REQUIRED_DLLS[0]).write_bytes(orig)
+
+        # Missing LICENSE.txt fails closed
+        (folder / xess_sdk.LICENSE_FILENAME).unlink()
+        with self.assertRaisesRegex(ValueError, "Missing"):
+            release.xess_manifest(folder)
 
 
 if __name__ == "__main__":

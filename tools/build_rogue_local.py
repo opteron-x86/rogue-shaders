@@ -546,39 +546,44 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest().lower()
 
 
-def _collect_preserved_fsr_dlls(deploy_dir: Path) -> dict[Path, str]:
-    """Returns resolved destination paths of fetch_fsr_sdk.py-installed DLLs to preserve across deploys."""
-    ffx_dir = deploy_dir / "Shaders" / "Upscaling" / "FidelityFX"
-    manifest_path = ffx_dir / "fsr_sdk_manifest.json"
-    if not manifest_path.is_file():
-        return {}
-
-    try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        print(f"[ROGUE SHADERS] Warning: could not parse {manifest_path} ({exc}); deploying repo FidelityFX files")
-        return {}
-
-    files = manifest.get("files")
-    if not isinstance(files, dict):
-        return {}
-
-    release_tag = str(manifest.get("release_tag") or "unknown")
+def _collect_preserved_sdk_dlls(deploy_dir: Path) -> dict[Path, str]:
+    """Returns resolved destination paths of fetch_fsr_sdk.py / fetch_xess_sdk.py-installed files to preserve across deploys."""
     preserved: dict[Path, str] = {}
-    for filename, meta in files.items():
-        if not isinstance(filename, str) or not filename:
+    sdk_specs = (
+        ("FidelityFX", "fsr_sdk_manifest.json", "fetch_fsr_sdk.py"),
+        ("XeSS", "xess_sdk_manifest.json", "fetch_xess_sdk.py"),
+    )
+    for subdir, manifest_name, helper_name in sdk_specs:
+        sdk_dir = deploy_dir / "Shaders" / "Upscaling" / subdir
+        manifest_path = sdk_dir / manifest_name
+        if not manifest_path.is_file():
             continue
-        dst_file = ffx_dir / filename
-        if not dst_file.is_file():
+
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            print(f"[ROGUE SHADERS] Warning: could not parse {manifest_path} ({exc}); deploying repo {subdir} files")
             continue
-        expected_sha = str(meta.get("sha256", "")).strip().lower() if isinstance(meta, dict) else ""
-        if expected_sha:
-            actual_sha = _sha256_file(dst_file)
-            if actual_sha != expected_sha:
+
+        files = manifest.get("files")
+        if not isinstance(files, dict):
+            continue
+
+        release_tag = str(manifest.get("release_tag") or "unknown")
+        for filename, meta in files.items():
+            if not isinstance(filename, str) or not filename:
                 continue
-            preserved[dst_file.resolve()] = f"{release_tag}, sha256={actual_sha[:12]}..."
-        else:
-            preserved[dst_file.resolve()] = release_tag
+            dst_file = sdk_dir / filename
+            if not dst_file.is_file():
+                continue
+            expected_sha = str(meta.get("sha256", "")).strip().lower() if isinstance(meta, dict) else ""
+            if expected_sha:
+                actual_sha = _sha256_file(dst_file)
+                if actual_sha != expected_sha:
+                    continue
+                preserved[dst_file.resolve()] = f"{helper_name}, {release_tag}, sha256={actual_sha[:12]}..."
+            else:
+                preserved[dst_file.resolve()] = f"{helper_name}, {release_tag}"
     return preserved
 
 
@@ -631,17 +636,17 @@ def deploy_to_mo2(
         deploy_dir.mkdir(parents=True, exist_ok=True)
         subprocess.run(["7z", "x", "-y", str(CS203_AIO_7Z), f"-o{deploy_dir}"], check=True, stdout=subprocess.DEVNULL)
 
-    preserved_fsr = _collect_preserved_fsr_dlls(deploy_dir)
+    preserved_sdk = _collect_preserved_sdk_dlls(deploy_dir)
     logged_preserved: set[Path] = set()
 
     def copy_preserving_fsr(src: str, dst: str) -> str:
         dst_resolved = Path(dst).resolve()
-        if dst_resolved in preserved_fsr:
+        if dst_resolved in preserved_sdk:
             if dst_resolved not in logged_preserved:
                 logged_preserved.add(dst_resolved)
                 print(
-                    f"[ROGUE SHADERS] Preserved fetch_fsr_sdk.py DLL: {dst_resolved.name} "
-                    f"({preserved_fsr[dst_resolved]})"
+                    f"[ROGUE SHADERS] Preserved SDK DLL: {dst_resolved.name} "
+                    f"({preserved_sdk[dst_resolved]})"
                 )
             return dst
         return shutil.copy2(src, dst)

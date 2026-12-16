@@ -19,9 +19,11 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 if __package__:
     from . import fetch_fsr_sdk as fsr
+    from . import fetch_xess_sdk as xess_sdk
     from .build_rogue_local import ROGUE_PACK_NAMES, _classify_feature_release_gate
 else:
     import fetch_fsr_sdk as fsr
+    import fetch_xess_sdk as xess_sdk
     from build_rogue_local import ROGUE_PACK_NAMES, _classify_feature_release_gate
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,7 +33,9 @@ PACK_NAMES = ROGUE_PACK_NAMES
 PACKS = {f"{PLUGIN}/Presets/{name}": name for name in PACK_NAMES}
 PACK = f"{PLUGIN}/Presets/{PACK_NAMES[0]}"
 FFX = "Shaders/Upscaling/FidelityFX"
+XESS = "Shaders/Upscaling/XeSS"
 SDK_FILES = (*fsr.REQUIRED_DLLS, fsr.OPTIONAL_FRAMEGEN_DLL)
+XESS_ALLOWED_DLLS = (*xess_sdk.REQUIRED_DLLS, xess_sdk.OPTIONAL_DX11_DLL)
 BUNDLED_FFX = (fsr.REQUIRED_DLLS[0], fsr.OPTIONAL_FRAMEGEN_DLL)
 STREAMLINE = ("nvngx_dlss.dll", "sl.common.dll", "sl.dlss.dll", "sl.interposer.dll", "sl.pcl.dll", "sl.reflex.dll")
 VENDOR_DLLS = {f"{FFX}/{n}" for n in BUNDLED_FFX} | {f"Shaders/Upscaling/Streamline/{n}" for n in STREAMLINE}
@@ -138,6 +142,43 @@ def sdk_manifest(sdk: Path) -> bytes:
     return (json.dumps(clean, indent=2, sort_keys=True) + "\n").encode()
 
 
+def xess_manifest(xess_dir: Path) -> tuple[bytes, list[str]]:
+    """Validate verified Intel XeSS DLLs and license from fetch_xess_sdk.py without private metadata."""
+    if xess_dir.is_symlink():
+        raise ValueError(f"Linked XeSS directory {xess_dir}")
+    manifest = read_object(xess_dir / xess_sdk.MANIFEST_NAME)
+    records = manifest.get("files")
+    if not isinstance(records, dict):
+        raise ValueError("Missing XeSS file records")
+    tag = manifest.get("release_tag", "local")
+    if not isinstance(tag, str) or not re.fullmatch(r"v?[23]\.\d+(?:\.\d+)*(?:[-.][a-zA-Z0-9.-]+)?|local(?:-dir|-zip)?", tag):
+        raise ValueError("Expected an Intel XeSS 2.x/3.x or local release tag")
+    check_file(xess_dir / xess_sdk.LICENSE_FILENAME)
+
+    selected_dlls: list[str] = []
+    verified: dict[str, dict] = {}
+    for name in XESS_ALLOWED_DLLS:
+        required = name in xess_sdk.REQUIRED_DLLS
+        if not required and name not in records:
+            continue
+        source = xess_dir / name
+        check_file(source)
+        payload = source.read_bytes()
+        info = xess_sdk.verify_x64_pe_dll(payload, name)
+        digest = hashlib.sha256(payload).hexdigest()
+        record = records.get(name)
+        if not isinstance(record, dict) or str(record.get("sha256", "")).lower() != digest:
+            raise ValueError(f"Missing or mismatched XeSS SHA-256 for {name}")
+        if record.get("size_bytes", len(payload)) != len(payload):
+            raise ValueError(f"XeSS size mismatch for {name}")
+        verified[name] = {"sha256": digest, "size_bytes": len(payload), "authenticode_present": True,
+                          "authenticode_size": info["authenticode_size"]}
+        selected_dlls.append(name)
+
+    clean = {"sdk_repo": xess_sdk.GITHUB_REPO, "release_tag": tag, "files": verified}
+    return (json.dumps(clean, indent=2, sort_keys=True) + "\n").encode(), selected_dlls
+
+
 def check_paths(names: Iterable[str]) -> None:
     """Windows and mod managers collapse path spellings that Linux can keep separate."""
     spellings = {}
@@ -176,6 +217,8 @@ def release_asset(dest: str, replace_sdk: bool) -> bool:
     suffix = Path(dest).suffix.casefold()
     if parts[-1] == fsr.MANIFEST_NAME:
         raise ValueError("Provide a verified SDK via --fidelityfx")
+    if parts[-1] == xess_sdk.MANIFEST_NAME:
+        raise ValueError("Provide a verified XeSS SDK via --xess")
     if suffix == ".dll":
         if dest not in VENDOR_DLLS:
             raise ValueError(f"Unexpected binary {dest}")
@@ -220,6 +263,9 @@ def validate_files(files: Files) -> None:
         required += [f"{pack}/Baseline/SparseVolumetrics.json" for pack in PACKS]
     if f"{FFX}/{fsr.MANIFEST_NAME}" in files:
         required += [f"{FFX}/{n}" for n in SDK_FILES]
+    if f"{XESS}/{xess_sdk.MANIFEST_NAME}" in files:
+        required += [f"{XESS}/{n}" for n in xess_sdk.REQUIRED_DLLS]
+        required.append(f"{XESS}/{xess_sdk.LICENSE_FILENAME}")
     required += [f"Shaders/SnowCover/default/main{s}.dds" for s in ("", "_n", "_rmaos")]
     required += [f"Interface/CommunityShaders/Icons/glyphs/{n}" for n in (
         "fa-solid-900.ttf", "game-icons.ttf", "tabler-icons.ttf",
@@ -317,7 +363,7 @@ def install_guide(source: Path) -> bytes:
     return text.encode("utf-8")
 
 
-def inventory(dll: Path, sdk: Path | None, *, include_hearths: bool = False, include_effects11: bool = False) -> Files:
+def inventory(dll: Path, sdk: Path | None, *, xess: Path | None = None, include_hearths: bool = False, include_effects11: bool = False) -> Files:
     verify_plugin(dll)
     files: Files = {}
 
@@ -389,6 +435,12 @@ def inventory(dll: Path, sdk: Path | None, *, include_hearths: bool = False, inc
         add(sdk_manifest(sdk), f"{FFX}/{fsr.MANIFEST_NAME}")
         for name in SDK_FILES:
             add(sdk / name, f"{FFX}/{name}")
+    if xess:
+        xess_manifest_bytes, xess_dlls = xess_manifest(xess)
+        add(xess_manifest_bytes, f"{XESS}/{xess_sdk.MANIFEST_NAME}")
+        add(xess / xess_sdk.LICENSE_FILENAME, f"{XESS}/{xess_sdk.LICENSE_FILENAME}")
+        for name in xess_dlls:
+            add(xess / name, f"{XESS}/{name}")
     validate_files(files)
     return files
 
@@ -399,6 +451,8 @@ def package(files: Files, destination: Path) -> None:
     check_paths(files)
     manifest = files.get(f"{FFX}/{fsr.MANIFEST_NAME}")
     sdk_files = json.loads(manifest)["files"] if isinstance(manifest, bytes) else {}
+    xess_manifest_blob = files.get(f"{XESS}/{xess_sdk.MANIFEST_NAME}")
+    xess_files = json.loads(xess_manifest_blob)["files"] if isinstance(xess_manifest_blob, bytes) else {}
     destination.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=destination.parent) as scratch:
         output = Path(scratch) / "staging.zip"
@@ -421,6 +475,9 @@ def package(files: Files, destination: Path) -> None:
                 if name.startswith(f"{FFX}/") and name.endswith(".dll") and sdk_files:
                     if hashlib.sha256(payload).hexdigest() != sdk_files[Path(name).name]["sha256"]:
                         raise ValueError(f"FidelityFX file changed during packaging: {name}")
+                if name.startswith(f"{XESS}/") and name.endswith(".dll") and xess_files:
+                    if hashlib.sha256(payload).hexdigest() != xess_files[Path(name).name]["sha256"]:
+                        raise ValueError(f"XeSS file changed during packaging: {name}")
                 archive.writestr(entry, payload, compress_type=ZIP_DEFLATED, compresslevel=6)
         with ZipFile(output) as archive:
             if archive.namelist() != sorted(files) or archive.testzip() is not None:
@@ -435,6 +492,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dll", required=True, type=Path, help="Release CommunityShaders.dll")
     parser.add_argument("--fidelityfx", type=Path, help="Verified FidelityFX directory including SDK manifest")
+    parser.add_argument("--xess", type=Path, help="Verified Intel XeSS directory including SDK manifest and LICENSE.txt")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--include-hearths", action="store_true",
                         help="Compatibility option. Sparse Volumetrics is included by default.")
@@ -442,7 +500,7 @@ def main() -> None:
                         help="Include RS support for player-supplied Effects 11 presets")
     args = parser.parse_args()
     try:
-        package(inventory(args.dll, args.fidelityfx, include_hearths=args.include_hearths,
+        package(inventory(args.dll, args.fidelityfx, xess=args.xess, include_hearths=args.include_hearths,
                           include_effects11=args.include_effects11), args.output)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
