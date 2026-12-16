@@ -111,7 +111,7 @@ namespace RadianceCascades
 
 	static const float kFirstPersonZ = 18.0;
 	static const float kSkyDepthEpsilon = 1e-6;
-	static const float kMaxBounceLuminance = 24.0;
+	static const float kMaxBounceLuminance = 8.0;
 
 	// IEEE-754 exponent-mask finite check: guaranteed not stripped by FXC without /Gis and matches DXC SM 6.6.
 	bool IsFiniteFloat(float v)
@@ -202,12 +202,12 @@ namespace RadianceCascades
 		if ((packed >> 26u) == 0u || !IsFiniteFloat(depth) || !IsFiniteFloat(predictedDepth) || predictedDepth < kFirstPersonZ)
 			return 0.0;
 
-		// Allow small subpixel depth differences on a sloped surface. The previous
-		// 15% cutoff accepted a background plane behind a projecting doorframe.
+		// Allow small subpixel depth differences on sloped bark and foliage while
+		// still rejecting foreground-to-background disocclusions (>= 5.5%).
 		float relDiff = abs(predictedDepth - depth) / max(predictedDepth, 64.0);
 		float2 oct = float2((packed >> 16u) & 31u, (packed >> 21u) & 31u) / 31.0;
 		float alignment = dot(normalWS, OctDecode(oct));
-		return (1.0 - smoothstep(0.01, 0.04, relDiff)) * smoothstep(0.75, 0.95, alignment);
+		return (1.0 - smoothstep(0.015, 0.05, relDiff)) * smoothstep(0.65, 0.90, alignment);
 	}
 
 	// Direction-first probe atlas indexing: each angular cell owns a contiguous (probeGridDim.x x probeGridDim.y) spatial tile.

@@ -360,11 +360,10 @@ groupshared FilterSample gsSamples[100];
 
 				// History weight 1 - 1/N over N accumulated frames: converges like a running average after a
 				// disocclusion, then settles at TemporalBlend once N reaches MaxHistoryFrames.
-				// Compare the unclipped incident light with the current local signal. Leave
-				// ordinary weather blends alone and shorten history for sudden lighting changes.
-				const float signal = max(max(ycocgMean.x, currY.x), 0.05);
+				// Tolerate ordinary probe/ray-jitter variance while still shortening history for genuine lighting jumps.
+				const float signal = max(max(ycocgMean.x, max(currY.x, prevY.x)), 0.12);
 				const float residual = max(abs(prevY.x - currY.x) - 2.0 * ycocgStd.x, 0.0);
-				const float lightConfidence = 1.0 - smoothstep(0.20, 0.75, residual / signal);
+				const float lightConfidence = 1.0 - smoothstep(0.40, 0.80, residual / signal);
 				const float prevLen = prevLenSum * invHistW;
 				histLen = clamp(prevLen * histConfidence * lightConfidence + 1.0, 1.0, MaxHistoryFrames);
 				const float motionConfidence = 1.0 - min(motionPx * 0.02, 0.50) * (1.0 - cameraConfidence);
@@ -373,7 +372,7 @@ groupshared FilterSample gsSamples[100];
 				// A moving blocker can leave a shadow on an otherwise unchanged wall.
 				// Reject large visibility changes separately from changes in incident light.
 				const float aoResidual = abs(prevAo - currAo) - 2.0 * aoStd;
-				const float aoConfidence = 1.0 - smoothstep(0.20, 0.50, aoResidual);
+				const float aoConfidence = 1.0 - smoothstep(0.30, 0.65, aoResidual);
 				const float aoLen = min(prevLen * histConfidence * aoConfidence + 1.0, MaxHistoryFrames);
 				currAo = AOPower > 0.0 ? lerp(currAo, clampedPrevAo, (1.0 - rcp(aoLen)) * motionConfidence) : 0.0;
 				currY = lerp(currY, float4(clampedPrevYCoCg.x, clampedPrevShL1), alpha);

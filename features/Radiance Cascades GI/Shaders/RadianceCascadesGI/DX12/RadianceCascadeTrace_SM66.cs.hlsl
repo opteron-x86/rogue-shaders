@@ -121,7 +121,7 @@ typedef min16float3 rc_half3;
 
 static const float kFirstPersonZ = 18.0;
 static const float kSkyDepthEpsilon = 1e-6;
-static const float kMaxBounceLuminance = 24.0;
+static const float kMaxBounceLuminance = 8.0;
 static const float kMaxFiniteFP16 = 65000.0;
 
 rc_half ToHalf(float v)
@@ -399,7 +399,12 @@ void TraceNearFieldWaveCoherent(
 					rc_half hitWeight = saturate(thickConfidence * edgeFade);
 
 					if (hitWeight > rc_half(1e-3)) {
-						rc_half3 hitRad = ToHalf3(RadiancePyramidTexture.SampleLevel(SamplerLinearClamp, sampleScreen.xy * frameScale, radianceMip));
+						const float hitDist = max(lerp(tStart, tEnd, t), 1.0);
+						const float coneRadiusPx = (hitDist / max(rayLinZ, 1.0)) * (FrameDim.y * 0.5 / float(max(AngularRes, 1u)));
+						const float coneBoost = (EnableSpecularGI != 0u) ? 0.25 : 0.5;
+						const float minMip = (EnableSpecularGI != 0u) ? radianceMip : max(radianceMip, 1.0);
+						const float sampleMip = clamp(max(minMip, log2(max(coneRadiusPx * coneBoost, 1.0))), 0.0, 4.0);
+						rc_half3 hitRad = ToHalf3(RadiancePyramidTexture.SampleLevel(SamplerLinearClamp, sampleScreen.xy * frameScale, sampleMip));
 						rc_half3 weightedHit = hitRad * (frontFacing * ToHalf(GIStrength));
 						outRadiance = ToHalf3(CompressRadiance(float3(weightedHit))) * hitWeight;
 						outTransmittance = rc_half(1.0) - hitWeight;

@@ -1432,10 +1432,21 @@ void RadianceCascadesGI::CompileComputeShaders()
 	pendingShaders.Add(prepareProbesCS, L"Data\\Shaders\\RadianceCascadesGI\\PrepareProbes.cs.hlsl");
 	traceDefines.push_back({ "RCGI_CACHED_ORIGIN", "1" });
 	pendingShaders.Add(traceCachedCS, L"Data\\Shaders\\RadianceCascadesGI\\TraceCascade.cs.hlsl", traceDefines);
-	pendingShaders.Add(mergeCascadeCS, L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl");
+	std::vector<std::pair<const char*, const char*>> mergeDefines;
+	if (globals::features::physicalSky.loaded)
+		mergeDefines.push_back({ "PHYSICAL_SKY", "" });
+	if (globals::features::dynamicCubemaps.loaded)
+		mergeDefines.push_back({ "DYNAMIC_CUBEMAPS", "" });
+
+	std::vector<std::pair<const char*, const char*>> mergeReducedDefines = mergeDefines;
+	mergeReducedDefines.push_back({ "RCGI_REDUCED_INPUT", "1" });
+	std::vector<std::pair<const char*, const char*>> mergeEmptyDefines = mergeReducedDefines;
+	mergeEmptyDefines.push_back({ "RCGI_EMPTY_INTERVAL", "1" });
+
+	pendingShaders.Add(mergeCascadeCS, L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl", mergeDefines);
 	pendingShaders.Add(reduceCascadeCS, L"Data\\Shaders\\RadianceCascadesGI\\ReduceCascade.cs.hlsl");
-	pendingShaders.Add(mergeReducedCS, L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl", { { "RCGI_REDUCED_INPUT", "1" } });
-	pendingShaders.Add(mergeEmptyCS, L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl", { { "RCGI_REDUCED_INPUT", "1" }, { "RCGI_EMPTY_INTERVAL", "1" } });
+	pendingShaders.Add(mergeReducedCS, L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl", mergeReducedDefines);
+	pendingShaders.Add(mergeEmptyCS, L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl", mergeEmptyDefines);
 	const auto baseAngularRes = std::to_string(kBaseAngularRes);
 	pendingShaders.Add(resolveDiffuseCS, L"Data\\Shaders\\RadianceCascadesGI\\ResolveGI.cs.hlsl", { { "RCGI_DIFFUSE_ONLY", "1" }, { "RCGI_BASE_ANGULAR_RES", baseAngularRes.c_str() } });
 	pendingShaders.Add(bilateralDiffuseCS, L"Data\\Shaders\\RadianceCascadesGI\\BilateralFilter.cs.hlsl", { { "RCGI_DIFFUSE_ONLY", "1" } });
@@ -2201,16 +2212,22 @@ void RadianceCascadesGI::DrawRadianceCascades()
 					empty ? depthSRV : texProbeDepth[depthWriteIdx]->srv.get(),
 					texProbeDepth[depthReadIdx]->srv.get()
 				};
+				std::array<ID3D11ShaderResourceView*, 2> mergeSkySRVs = {
+					physSkyReady ? physSky.texSvLut->srv.get() : nullptr,                      // t16 PhysSkySvLut
+					dynCubeReady ? dynamicCubemaps.envReflectionsTexture->srv.get() : nullptr  // t17 EnvReflectionsTexture
+				};
 				ID3D11UnorderedAccessView* mergeUAVs[] = {
 					merged->uav.get(),
 					empty ? texProbeDepth[depthWriteIdx]->uav.get() : nullptr
 				};
 				auto* mergeShader = empty ? mergeEmptyCS.get() : (useReducedMerge ? mergeReducedCS.get() : mergeCascadeCS.get());
 				context->CSSetShaderResources(0, static_cast<UINT>(mergeSRVs.size()), mergeSRVs.data());
+				context->CSSetShaderResources(16, static_cast<UINT>(mergeSkySRVs.size()), mergeSkySRVs.data());
 				context->CSSetUnorderedAccessViews(0, 2, mergeUAVs, nullptr);
 				context->CSSetShader(mergeShader, nullptr, 0);
 				context->Dispatch((currDims.atlasW + 7u) / 8u, (currDims.atlasH + 7u) / 8u, 1u);
 				context->CSSetShaderResources(0, 4, nullSRVs);
+				context->CSSetShaderResources(16, 2, nullSRVs);
 				context->CSSetUnorderedAccessViews(0, 2, nullUAVs, nullptr);
 				globals::profiler->EndPass();
 			}

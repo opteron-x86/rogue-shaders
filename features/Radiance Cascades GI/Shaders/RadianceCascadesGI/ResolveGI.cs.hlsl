@@ -37,8 +37,19 @@ float3 ReprojectBounce(uint2 pixel, float2 uv, float3 worldPos, float3 normalWS)
 
 	const float3 prevWS = worldPos + FrameBuffer::CameraPosAdjust.xyz - FrameBuffer::CameraPreviousPosAdjust.xyz;
 	const float prevDepth = mul(FrameBuffer::CameraPreviousViewProjUnjittered, float4(prevWS, 1.0)).w;
-	const uint packed = PrevHistoryTexture.Load(int3(int2(prevUV * FrameDim), 0));
-	const float confidence = RadianceCascades::HistoryConfidence(packed, prevDepth, normalWS);
+	const float2 prevPxF = prevUV * FrameDim - 0.5;
+	const int2 prevBase = int2(floor(prevPxF));
+	const float2 prevFrac = saturate(prevPxF - float2(prevBase));
+	const int2 maxCoord = max(int2(FrameDim) - 1, int2(0, 0));
+	const float w00 = (1.0 - prevFrac.x) * (1.0 - prevFrac.y);
+	const float w10 = prevFrac.x * (1.0 - prevFrac.y);
+	const float w01 = (1.0 - prevFrac.x) * prevFrac.y;
+	const float w11 = prevFrac.x * prevFrac.y;
+	const float confidence = saturate(
+		w00 * RadianceCascades::HistoryConfidence(PrevHistoryTexture.Load(int3(clamp(prevBase + int2(0, 0), int2(0, 0), maxCoord), 0)), prevDepth, normalWS) +
+		w10 * RadianceCascades::HistoryConfidence(PrevHistoryTexture.Load(int3(clamp(prevBase + int2(1, 0), int2(0, 0), maxCoord), 0)), prevDepth, normalWS) +
+		w01 * RadianceCascades::HistoryConfidence(PrevHistoryTexture.Load(int3(clamp(prevBase + int2(0, 1), int2(0, 0), maxCoord), 0)), prevDepth, normalWS) +
+		w11 * RadianceCascades::HistoryConfidence(PrevHistoryTexture.Load(int3(clamp(prevBase + int2(1, 1), int2(0, 0), maxCoord), 0)), prevDepth, normalWS));
 	if (confidence <= 0.0)
 		return 0.0;
 

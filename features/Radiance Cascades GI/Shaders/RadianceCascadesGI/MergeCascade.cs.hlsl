@@ -15,10 +15,46 @@ Texture2D<float4> FarCascadeAtlas : register(t1);
 Texture2D<float> NearProbeDepth : register(t2);
 Texture2D<float> FarProbeDepth : register(t3);
 
+#if defined(PHYSICAL_SKY)
+Texture2D<float4> PhysSkySvLut : register(t16);
+#endif
+
+#if defined(DYNAMIC_CUBEMAPS)
+TextureCube<float3> EnvReflectionsTexture : register(t17);
+#endif
+
 RWTexture2D<float4> OutMergedCascade : register(u0);
 #ifdef RCGI_EMPTY_INTERVAL
 RWTexture2D<float> OutProbeDepth : register(u1);
 #endif
+
+// Mirrors TraceCascade's exterior sky closure when thin foreground silhouettes
+// (tree trunks, twigs, posts) have no non-sky coarse probes in their 4x4 ring.
+float3 EvaluateExteriorSkyFallback(uint2 dirCoord)
+{
+	if (SharedData::InInterior || SharedData::HideSky || SkyRadianceWeight <= 0.0 || GIStrength <= 0.0)
+		return 0.0;
+
+	const float2 octUV = (float2(dirCoord) + 0.5) / float(max(AngularRes, 1u));
+	const float3 rayDirWS = RadianceCascades::OctDecode(octUV);
+	const float upMask = smoothstep(-0.15, 0.15, rayDirWS.z);
+	float3 skyColor = 0.0;
+#if defined(PHYSICAL_SKY)
+	if (EnablePhysicalSky != 0u) {
+		skyColor = RadianceCascades::SamplePhysicalSkyLUT(PhysSkySvLut, SamplerSkyWrapLinear, rayDirWS);
+	} else
+#endif
+#if defined(DYNAMIC_CUBEMAPS)
+		if (EnableDynamicCubemaps != 0u) {
+		skyColor = ColorManagement::SceneToLinear(max(EnvReflectionsTexture.SampleLevel(SamplerLinearClamp, rayDirWS, 3.0), 0.0));
+	} else
+#endif
+	{
+		skyColor = ColorManagement::SceneToLinear(Color::Ambient(max(0.0, SharedData::GetAmbient(rayDirWS))));
+	}
+	const float3 groundBounce = ColorManagement::SceneToLinear(Color::Ambient(max(0.0, SharedData::GetAmbient(float3(0.0, 0.0, 1.0))))) * 0.2;
+	return RadianceCascades::CompressRadiance(lerp(groundBounce, skyColor, upMask) * (SkyRadianceWeight * GIStrength));
+}
 
 [numthreads(8, 8, 1)] void main(uint2 dtid : SV_DispatchThreadID) {
 	const uint2 atlasExtent = ProbeGridDim * AngularRes;
@@ -101,19 +137,78 @@ RWTexture2D<float> OutProbeDepth : register(u1);
 		weightSum += spatialWeights[k];
 	}
 
-	// If all 4 coarse probes sit on sky or across a large silhouette jump, prefer the closest
-	// depth-matched non-sky probe when close in depth, or keep the near interval cleanly so
-	// distant background probes never bleed dark halos onto foreground arches or foliage.
-	if (weightSum <= 1e-5) {
-		if (bestValidIdx >= 0 && bestRelDiff < 0.50) {
-			[unroll] for (uint j = 0u; j < 4u; ++j)
-			{
-				spatialWeights[j] = (int(j) == bestValidIdx) ? 1.0 : 0.0;
+	// If all 4 immediate coarse probes sit on sky or across a large silhouette jump,
+	// search the surrounding 4x4 coarse ring before falling back to distant far radiance
+	// or open-sky closure so thin tree trunks, foliage, and posts never strobe to black.
+	bool useFallbackTransmittance = false;
+	float fallbackRelDiff = 1e6;
+	[branch] if (weightSum <= 1e-5) {
+		uint2 bestCoord = farProbes[0];
+		bool foundMatched = false;
+		bool foundAny = false;
+		uint2 fallbackCoord = farProbes[0];
+		float bestScore = 0.0;
+		float fallbackDistSq = 1e6;
+
+		if (bestValidIdx >= 0) {
+			if (bestRelDiff < 0.50) {
+				bestCoord = farProbes[bestValidIdx];
+				foundMatched = true;
+			} else {
+				fallbackCoord = farProbes[bestValidIdx];
+				fallbackRelDiff = bestRelDiff;
+				float2 d = float2(offsets[bestValidIdx]) - fracFar;
+				fallbackDistSq = dot(d, d);
+				foundAny = true;
 			}
+		}
+
+		if (!foundMatched) {
+			[unroll] for (int oy = -1; oy <= 2; ++oy)
+			{
+				[unroll] for (int ox = -1; ox <= 2; ++ox)
+				{
+					if (ox >= 0 && ox <= 1 && oy >= 0 && oy <= 1)
+						continue;
+
+					int2 nc = clamp(baseFar + int2(ox, oy), int2(0, 0), maxFarProbe);
+					float nStdZ = FarProbeDepth.Load(int3(nc, 0)).x;
+					if (nStdZ >= 1.0 - RadianceCascades::kSkyDepthEpsilon)
+						continue;
+
+					float nLinZ = RadianceCascades::StandardDepthToLinear(nStdZ);
+					float relDiff = abs(nearLinZ - nLinZ) / max(nearLinZ, 1.0);
+					float2 d = float2(ox, oy) - fracFar;
+					float distSq = dot(d, d);
+					if (relDiff < 0.50) {
+						float score = exp(-relDiff * 6.0) * rcp(1.0 + 0.5 * distSq);
+						if (score > bestScore) {
+							bestScore = score;
+							bestCoord = uint2(nc);
+							foundMatched = true;
+						}
+					} else if (!foundAny || distSq < fallbackDistSq) {
+						fallbackDistSq = distSq;
+						fallbackCoord = uint2(nc);
+						fallbackRelDiff = relDiff;
+						foundAny = true;
+					}
+				}
+			}
+		}
+
+		if (foundMatched || foundAny) {
+			farProbes[0] = foundMatched ? bestCoord : fallbackCoord;
+			spatialWeights[0] = 1.0;
+			spatialWeights[1] = 0.0;
+			spatialWeights[2] = 0.0;
+			spatialWeights[3] = 0.0;
 			weightSum = 1.0;
+			useFallbackTransmittance = !foundMatched;
 		} else {
+			const float3 skyFallback = EvaluateExteriorSkyFallback(dirCoord);
 			OutMergedCascade[dtid] = float4(
-				RadianceCascades::SanitizeFloat3(max(nearSample.rgb, 0.0)),
+				RadianceCascades::SanitizeFloat3(max(nearSample.rgb + nearTrans * skyFallback, 0.0)),
 				saturate(RadianceCascades::SanitizeFloat(nearTrans)));
 			return;
 		}
@@ -155,8 +250,13 @@ RWTexture2D<float> OutProbeDepth : register(u1);
 	}
 
 #endif
+	// When inheriting far radiance across a silhouette depth jump, relax transmittance
+	// toward 1 so distant occluded background probes never stamp dark AO halos onto trees.
+	const float farTrans = useFallbackTransmittance ?
+	                           lerp(1.0, saturate(farMerged.a), exp(-fallbackRelDiff * 1.5)) :
+	                           saturate(farMerged.a);
 	const float3 mergedRadiance = nearSample.rgb + nearTrans * farMerged.rgb;
-	const float mergedTrans = nearTrans * saturate(farMerged.a);
+	const float mergedTrans = nearTrans * farTrans;
 
 	OutMergedCascade[dtid] = float4(
 		RadianceCascades::SanitizeFloat3(max(mergedRadiance, 0.0)),

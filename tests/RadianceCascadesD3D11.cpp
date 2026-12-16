@@ -1977,12 +1977,245 @@ RWTexture2D<float4> output : register(u0);
 			}
 			std::puts("Tile comparison passed in diffuse and glossy modes, 59x35 and 1x1 viewports");
 		}
+
+		void TreeSilhouettePan(bool enforce)
+		{
+			// Reproduce thin foreground trees against sky, thin objects against distant
+			// hills, and a small HDR lantern flame panning across 4/8/16/32px probe grids.
+			constexpr unsigned w = 256, h = 128, mw = w / 2, mh = h / 2;
+			const auto prepare = Compile(L"PrepareRadiance");
+			const auto trace = Compile(L"TraceCascade");
+			const auto reduce = Compile(L"ReduceCascade");
+			const auto merge = Compile(L"MergeCascade", { "RCGI_REDUCED_INPUT" });
+			const auto resolve = Compile(L"ResolveGI", { "RCGI_DIFFUSE_ONLY" });
+			const auto filter = Compile(L"BilateralFilter", { "RCGI_DIFFUSE_ONLY" });
+			const auto decode = Decode();
+
+			std::array<Vec4, 256> shared{};
+			shared[33] = { 10000, 10, 9990, 100000 };
+			shared[35][3] = 0;  // Exterior
+			shared[25] = { 0, 0, 1, 0 };
+			shared[26] = { 1, 1, 1, 0 };
+			shared[42] = { 1, 1, 1, 1 };
+			shared[38][0] = shared[39][0] = shared[40][0] = 3.5449077f;
+			Constants(5, shared);
+			std::array<Vec4, 512> features;
+			features.fill(Vec4{ 1, 1, 1, 1 });
+			Constants(6, features);
+
+			const auto normals = Solid(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, 0xff008080u);
+			Image history[2], ao[3], sh[3], co[3];
+			for (unsigned i = 0; i < 3; ++i) {
+				ao[i] = Texture(w, h, DXGI_FORMAT_R8_UNORM);
+				sh[i] = Texture(w, h, rgba);
+				co[i] = Texture(w, h, DXGI_FORMAT_R16G16_FLOAT);
+				if (i < 2)
+					history[i] = Texture(w, h, DXGI_FORMAT_R32_UINT);
+			}
+			const auto decoded = Texture(w, h, DXGI_FORMAT_R32G32B32A32_FLOAT);
+
+			// 5-mip radiance pyramid built by PrepareRadiance just like runtime.
+			D3D11_TEXTURE2D_DESC pyrDesc{};
+			pyrDesc.Width = mw;
+			pyrDesc.Height = mh;
+			pyrDesc.MipLevels = 5;
+			pyrDesc.ArraySize = 1;
+			pyrDesc.Format = DXGI_FORMAT_R11G11B10_FLOAT;
+			pyrDesc.SampleDesc.Count = 1;
+			pyrDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+			Image pyramid;
+			Require(device->CreateTexture2D(&pyrDesc, nullptr, &pyramid.texture));
+			Require(device->CreateShaderResourceView(pyramid.texture.Get(), nullptr, &pyramid.srv));
+			std::array<Image, 5> pyrMips;
+			for (unsigned m = 0; m < 5; ++m) {
+				D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
+				uavDesc.Format = pyrDesc.Format;
+				uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+				uavDesc.Texture2D.MipSlice = m;
+				Require(device->CreateUnorderedAccessView(pyramid.texture.Get(), &uavDesc, &pyrMips[m].uav));
+			}
+
+			cb = {};
+			cb.spacing = 4;
+			cb.count = 4;
+			cb.nearCount = 2;
+			cb.steps = 10;
+			cb.blend = 0.9f;
+			cb.maxFrames = 10.f;
+			cb.sigma = 12.f;
+			cb.normalPower = 16.f;
+			cb.sky = 0.15f;
+			cb.strength = 1.0f;
+			cb.ao = 1.0f;
+			cb.saturation = 0.92f;
+			unsigned aw = 0, ah = 0;
+			for (unsigned c = 0; c < cb.count; ++c) {
+				cb.level = c;
+				cb.Size(w, h);
+				aw = std::max(aw, cb.w * cb.angular);
+				ah = std::max(ah, cb.h * cb.angular);
+			}
+			cb.atlas[0] = float(aw);
+			cb.atlas[1] = float(ah);
+			cb.atlas[2] = 1.f / aw;
+			cb.atlas[3] = 1.f / ah;
+			cb.level = 0;
+			cb.Size(w, h);
+			const auto interval = Texture(aw, ah, rgba);
+			const auto merged = Texture(aw, ah, rgba);
+			const auto reduced = Texture(aw / 2, ah / 2, rgba);
+			const Image probes[2] = { Texture(cb.w, cb.h, DXGI_FORMAT_R32_FLOAT), Texture(cb.w, cb.h, DXGI_FORMAT_R32_FLOAT) };
+
+			constexpr float a = 10000.f / 9990.f, b = -100000.f / 9990.f;
+			constexpr float fx = 2.f, fy = fx * w / h;
+
+			int previousShift = 0;
+			std::vector<Vec2> priorTrunk, priorPost;
+			double trunkMaxDY = 0, trunkSumDY = 0, trunkMinY = 1e9, trunkMaxY = 0;
+			double postMaxDY = 0, postSumDY = 0, postMaxDA = 0;
+			unsigned trunkSamples = 0, postSamples = 0;
+
+			for (unsigned i = 0; i < 36; ++i) {
+				const int shift = 3 * (std::abs(int(i % 16) - 8) - 4);
+				std::array<Vec4, 45> frame{};
+				for (unsigned k = 0; k < 4; ++k) frame[k][k] = frame[28 + k][k] = 1;
+				auto projection = [&](int row, int offset) {
+					frame[row] = { fx, 0, 2.f * offset / w, 0 };
+					frame[row + 1][1] = fy;
+					frame[row + 2] = { 0, 0, a, b };
+					frame[row + 3][2] = 1;
+				};
+				projection(4, shift);
+				projection(8, shift);
+				projection(12, shift);
+				projection(16, previousShift);
+				frame[32] = { 1 / fx, 0, 0, -2.f * shift / (w * fx) };
+				frame[33][1] = 1 / fy;
+				frame[34][3] = 1;
+				frame[35] = { 0, 0, 1 / b, -a / b };
+				// Exterior view looking along -Y with +Z up
+				frame[1] = { 0, 0, 1, 0 };
+				frame[2] = { 0, -1, 0, 0 };
+				frame[29] = { 0, 0, -1, 0 };
+				frame[30] = { 0, 1, 0, 0 };
+				for (unsigned k = 12; k < 20; ++k) {
+					const float yv = frame[k][1];
+					frame[k][1] = -frame[k][2];
+					frame[k][2] = yv;
+				}
+				std::swap(frame[33], frame[34]);
+				for (float& v : frame[33]) v = -v;
+				Constants(12, frame);
+
+				auto motion = Solid(w, h, DXGI_FORMAT_R32G32_FLOAT, Vec2{ float(previousShift - shift) / w, 0 });
+				previousShift = shift;
+
+				std::vector<float> z(w * h);
+				std::vector<Half4> sceneColor(w * h, Half(0.18f, 0.16f, 0.12f, 1));
+				for (unsigned y = 0; y < h; ++y) {
+					for (unsigned xPix = 0; xPix < w; ++xPix) {
+						const int x = int(xPix) - int(w / 2) - shift;
+						const unsigned idx = y * w + xPix;
+						// Thin 12px tree trunk in sky (top half) + 14px lantern post in front of distant hills (bottom half)
+						if (x >= -46 && x < -34) {
+							z[idx] = a + b / 220.f;
+						} else if (y >= 52 && x >= 10 && x < 24) {
+							z[idx] = a + b / 240.f;
+						} else if (y >= 62 && y < 68 && x >= 28 && x < 34) {
+							z[idx] = a + b / 235.f;
+							sceneColor[idx] = Half(18.f, 7.f, 0.6f, 1.f);  // Tiny HDR lantern flame
+						} else if (y < 52) {
+							z[idx] = 1.0f;  // Open sky
+						} else {
+							z[idx] = a + b / 2400.f;  // Distant forest/hills (10x depth jump!)
+						}
+					}
+				}
+				auto depth = Input(w, h, DXGI_FORMAT_R32_FLOAT, z);
+				auto colorTex = Input(w, h, rgba, sceneColor);
+				cb.hiz[3] = i;
+				cb.reset = i == 0;
+				cb.level = 0;
+				cb.Size(w, h);
+				Run(prepare, mw, mh, { &colorTex, &depth }, { &pyrMips[0], &pyrMips[1], &pyrMips[2], &pyrMips[3], &pyrMips[4] }, 16);
+
+				for (int c = 3; c >= 0; --c) {
+					cb.level = c;
+					cb.Size(w, h);
+					const auto width = cb.w * cb.angular, height = cb.h * cb.angular;
+					const auto* current = &probes[c & 1];
+					const auto* farProbes = &probes[1 - (c & 1)];
+					Run(trace, width, height, { &depth, &normals, nullptr, &pyramid }, { c == 3 ? &merged : &interval, current });
+					if (c == 3)
+						continue;
+					Run(reduce, cb.farW * cb.angular, cb.farH * cb.angular, { &merged }, { &reduced });
+					Run(merge, width, height, { &interval, &reduced, current, farProbes }, { &merged });
+				}
+				Run(resolve, w, h, { &merged, &probes[0], &depth, &normals }, { &ao[2], &sh[2], &co[2] });
+				unsigned curr = i & 1, prev = curr ^ 1;
+				Run(filter, w, h, { &depth, &normals, &ao[2], &sh[2], &co[2], nullptr, &motion, &ao[prev], &sh[prev], &co[prev], nullptr, &history[prev] },
+					{ &ao[curr], &sh[curr], &co[curr], nullptr, &history[curr] });
+				if (i < 10)
+					continue;
+				Run(decode, w, h, { &sh[curr], &co[curr], &normals }, { &decoded });
+				auto light = Read<Vec4>(decoded);
+				auto shadow = Read<unsigned char>(ao[curr]);
+
+				std::vector<Vec2> curTrunk, curPost;
+				for (unsigned y = 12; y < 44; y += 2) {
+					for (int x = -44; x < -36; ++x) {
+						const unsigned p = y * w + unsigned(int(w / 2) + x + shift);
+						const Vec2 s = { shadow[p] / 255.f, light[p][3] };
+						trunkMinY = std::min(trunkMinY, double(s[1]));
+						trunkMaxY = std::max(trunkMaxY, double(s[1]));
+						if (!priorTrunk.empty()) {
+							const double dy = std::abs(priorTrunk[curTrunk.size()][1] - s[1]);
+							trunkMaxDY = std::max(trunkMaxDY, dy);
+							trunkSumDY += dy;
+							++trunkSamples;
+						}
+						curTrunk.push_back(s);
+					}
+				}
+				for (unsigned y = 56; y < 88; y += 2) {
+					for (int x = 12; x < 22; ++x) {
+						const unsigned p = y * w + unsigned(int(w / 2) + x + shift);
+						const Vec2 s = { shadow[p] / 255.f, light[p][3] };
+						if (!priorPost.empty()) {
+							const double dy = std::abs(priorPost[curPost.size()][1] - s[1]);
+							const double da = std::abs(priorPost[curPost.size()][0] - s[0]);
+							postMaxDY = std::max(postMaxDY, dy);
+							postMaxDA = std::max(postMaxDA, da);
+							postSumDY += dy;
+							++postSamples;
+						}
+						curPost.push_back(s);
+					}
+				}
+				priorTrunk = std::move(curTrunk);
+				priorPost = std::move(curPost);
+			}
+			std::printf("Tree-in-sky pan: Y [%.5f..%.5f], mean dY %.6f, max dY %.6f\n",
+				trunkMinY, trunkMaxY, trunkSumDY / trunkSamples, trunkMaxDY);
+			std::printf("Post+lantern pan: mean dY %.6f, max dY %.6f, max dAO %.6f\n",
+				postSumDY / postSamples, postMaxDY, postMaxDA);
+			if (enforce) {
+				Check(trunkMinY > 0.08, "thin tree trunk lost sky radiance");
+				Check(trunkMaxDY < 0.015 && (trunkSumDY / trunkSamples) < 0.004, "thin tree trunk flashed against sky");
+				Check(postMaxDY < 0.035 && (postSumDY / postSamples) < 0.006 && postMaxDA < 0.06, "post near lantern/hills flickered");
+			}
+		}
 	};
 }
 
 int main(int argc, char** argv)
 {
 	Test test;
+	if (argc == 2 && std::strcmp(argv[1], "--tree") == 0) {
+		test.SetReferenceFrame();
+		test.TreeSilhouettePan(false);
+		return 0;
+	}
 	if (argc == 2 && std::strcmp(argv[1], "--benchmark") == 0) {
 		test.Benchmark();
 		return 0;
@@ -2013,5 +2246,6 @@ int main(int argc, char** argv)
 	test.DoorPan(false);
 	test.DoorPan(false, true);
 	test.DoorPan(true);
+	test.TreeSilhouettePan(true);
 	return 0;
 }

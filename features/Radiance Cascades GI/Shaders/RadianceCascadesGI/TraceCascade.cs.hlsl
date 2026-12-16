@@ -218,7 +218,12 @@ void TraceNearFieldInterval(
 			rc_half hitWeight = saturate(thickConfidence * edgeFade);
 
 			if (hitWeight > rc_half(1e-3)) {
-				rc_half3 hitRad = RcToHalf3(RadiancePyramidTexture.SampleLevel(SamplerLinearClamp, sampleScreen.xy * frameScale, radianceMip));
+				const float hitDist = max(lerp(tStart, tEnd, t), 1.0);
+				const float coneRadiusPx = (hitDist / max(rayLinZ, 1.0)) * (FrameDim.y * 0.5 / float(max(AngularRes, 1u)));
+				const float coneBoost = RadianceCascades::GlossyEnabled() ? 0.25 : 0.5;
+				const float minMip = RadianceCascades::GlossyEnabled() ? radianceMip : max(radianceMip, 1.0);
+				const float sampleMip = clamp(max(minMip, log2(max(coneRadiusPx * coneBoost, 1.0))), 0.0, 4.0);
+				rc_half3 hitRad = RcToHalf3(RadiancePyramidTexture.SampleLevel(SamplerLinearClamp, sampleScreen.xy * frameScale, sampleMip));
 				rc_half3 weightedHit = hitRad * (frontFacing * RcToHalf(GIStrength));
 				outRadiance = RcToHalf3(RadianceCascades::CompressRadiance(float3(weightedHit))) * hitWeight;
 				outTransmittance = rc_half(1.0) - hitWeight;
