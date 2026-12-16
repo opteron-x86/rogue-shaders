@@ -4,6 +4,7 @@
 #include "I18n/I18n.h"
 #include "Menu.h"
 #include "Plugin.h"
+#include "Utils/FeatureSettingsMigration.h"
 #include "Utils/Format.h"
 
 #include <cctype>
@@ -105,7 +106,8 @@ namespace PresetCompatibility
 		for (const auto& shortName : requiredFeatures) {
 			if (shortName.empty())
 				continue;
-			if (!Feature::FindFeatureByShortName(shortName))
+			const auto* merge = Util::Settings::FindFeatureMerge(shortName);
+			if (!Feature::FindFeatureByShortName(merge ? merge->parentName : shortName))
 				missing.push_back(shortName);
 		}
 		return missing;

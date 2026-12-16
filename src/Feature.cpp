@@ -19,7 +19,6 @@
 #include "Features/GrassLighting.h"
 #include "Features/GrassOptimizations.h"
 #include "Features/HDRDisplay.h"
-#include "Features/HairBacklighting.h"
 #include "Features/HairSpecular.h"
 #include "Features/HorizonFix.h"
 #include "Features/IBL.h"
@@ -62,7 +61,6 @@
 #include "Features/TreeWind.h"
 #include "Features/UnifiedWater.h"
 #include "Features/Upscaling.h"
-#include "Features/VanillaFresnel.h"
 #include "Features/ViewAtmosphere.h"
 #include "Features/VolumetricLighting.h"
 #include "Features/VolumetricShadows.h"
@@ -312,12 +310,10 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::postProcessing,
 		&globals::features::proceduralAurora,
 		&globals::features::streamLOD,
-		&globals::features::hairBacklighting,
 		&globals::features::capsuleShadows,
 		&globals::features::detailMaps,
 		&globals::features::softBody,  // before Fur Shells, whose geometry hooks must wrap Soft Body's
 		&globals::features::furShells,
-		&globals::features::vanillaFresnel,
 		&globals::features::landscapeSeams,
 		&globals::features::snowCover,
 		&globals::features::snowDeformation,

@@ -388,11 +388,11 @@ inline bool TerrainHasAnyDisplacement()
 #elif defined(TRUE_PBR)
 	return (PBRFlags & TERRAIN_DISPLACEMENT_MASK) != 0;
 #elif defined(LANDSCAPE_SEAMS)
-	return SharedData::extendedMaterialSettings.EnableTerrainParallax ||
+	return SharedData::extendedMaterialsSettings.EnableTerrain ||
 	       (Permutation::ExtraFeatureDescriptor & Permutation::ExtraFeatureFlags::THLandHasDisplacement) != 0 ||
 	       LandscapeSeams::HasAnyFlag(LandscapeSeams::AnyParallaxMask);
 #else
-	return SharedData::extendedMaterialSettings.EnableTerrainParallax ||
+	return SharedData::extendedMaterialsSettings.EnableTerrain ||
 	       (Permutation::ExtraFeatureDescriptor & Permutation::ExtraFeatureFlags::THLandHasDisplacement) != 0;
 #endif
 }

@@ -50,6 +50,20 @@ namespace FeatureIssues
 
 	// Known obsolete features data
 	static const std::map<std::string, FeatureIssueInfo> s_obsoleteFeatureData = {
+		{ "HairBacklighting", { .shortName = "HairBacklighting",
+								  .displayName = "Hair Backlighting",
+								  .rejectionReason = "Integrated into Hair Specular",
+								  .replacementFeature = "HairSpecular",
+								  .userMessage = "Update Hair Specular and remove the standalone Hair Backlighting files in your mod manager.",
+								  .removedInVersion = { 2, 0, 3 },
+								  .issueType = FeatureIssueInfo::IssueType::OBSOLETE } },
+		{ "VanillaFresnel", { .shortName = "VanillaFresnel",
+								.displayName = "Vanilla Fresnel",
+								.rejectionReason = "Integrated into Extended Materials",
+								.replacementFeature = "ExtendedMaterials",
+								.userMessage = "Extended Materials includes these reflections. Remove the obsolete VanillaFresnel.ini in your mod manager.",
+								.removedInVersion = { 2, 0, 3 },
+								.issueType = FeatureIssueInfo::IssueType::OBSOLETE } },
 		{ "ComplexParallaxMaterials", { .shortName = "ComplexParallaxMaterials",
 										  .displayName = "Complex Parallax Materials",
 										  .rejectionReason = "Integrated into ExtendedMaterials feature",

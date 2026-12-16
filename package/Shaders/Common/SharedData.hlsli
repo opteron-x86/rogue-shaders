@@ -70,15 +70,25 @@ namespace SharedData
 		float ClumpShading;
 	};
 
-	struct CPMSettings
+	struct ExtendedMaterialsSettings
 	{
-		bool EnableComplexMaterial;
-		bool EnableParallax;
-		bool EnableTerrainParallax;
-		bool EnableHeightBlending;
-		bool EnableShadows;
-		bool EnableParallaxWarpingFix;
-		uint2 pad0;
+		uint EnableComplexMaterial;
+		uint EnableParallax;
+		uint EnableTerrain;
+		uint EnableHeightBlending;
+		uint EnableShadows;
+		uint EnableParallaxWarpingFix;
+
+		uint EnableVanillaFresnel;
+		uint EnableGGX;
+		uint EnableDynamicCubemapsConversion;
+		uint EnableEyeSpecialHandling;
+		float RoughnessMultiplier;
+		float SpecularRoughnessBlend;
+		float BaseF0Multiplier;
+		float MinF0;
+		float CubemapToF0Multiplier;
+		float ComplexMaterialF0Multiplier;
 	};
 
 	struct CubemapCreatorSettings
@@ -223,7 +233,17 @@ namespace SharedData
 		float SelfShadowExponent;
 		float SelfShadowScale;
 		uint HairMode;  // 0: Kajiya-Kay, 1: Marschner
-		uint3 pad;
+
+		uint EnableBacklighting;
+		float Strength;
+		float ScatterWidth;
+		float EdgeFalloff;
+		float InteriorGlow;
+		float Absorption;
+		float DarkBoost;
+		float DarkThreshold;
+		float HeadOcclusion;
+		uint2 pad;
 	};
 
 	/** @brief Terrain Variation feature settings. */
@@ -658,35 +678,6 @@ namespace SharedData
 		float3 BodyDisplayColor;  // main curtain color in display space
 	};
 
-	struct HairBacklightingSettings
-	{
-		uint Enable;
-		float Strength;
-		float ScatterWidth;
-		float EdgeFalloff;
-		float InteriorGlow;
-		float Absorption;
-		float DarkBoost;
-		float DarkThreshold;
-		float HeadOcclusion;
-		uint3 pad;
-	};
-
-	struct VanillaFresnelSettings
-	{
-		uint Enable;
-		uint EnableGGX;
-		uint EnableDynamicCubemapsConversion;
-		uint EnableEyeSpecialHandling;
-		float RoughnessMultiplier;
-		float SpecularRoughnessBlend;
-		float BaseF0Multiplier;
-		float MinF0;
-		float CubemapToF0Multiplier;
-		float ComplexMaterialF0Multiplier;
-		float2 pad;
-	};
-
 	struct SnowCoverSettings
 	{
 		float Month;
@@ -759,7 +750,7 @@ namespace SharedData
 	cbuffer FeatureData : register(b6)
 	{
 		GrassLightingSettings grassLightingSettings;
-		CPMSettings extendedMaterialSettings;
+		ExtendedMaterialsSettings extendedMaterialsSettings;
 		CubemapCreatorSettings cubemapCreatorSettings;
 		TerraOccSettings terraOccSettings;
 		LightLimitFixSettings lightLimitFixSettings;
@@ -783,8 +774,6 @@ namespace SharedData
 		ViewAtmosphereSettings viewAtmosphereSettings;
 		ProceduralSunSettings proceduralSunSettings;
 		ProceduralAuroraSettings proceduralAuroraSettings;
-		HairBacklightingSettings hairBacklightingSettings;
-		VanillaFresnelSettings vanillaFresnelSettings;
 		SnowCoverSettings snowCoverSettings;
 		SSRSettings ssrSettings;
 		SoftBodySettings softBodySettings;

@@ -11,8 +11,8 @@
 #elif defined(GRASS_LIGHTING)
 #	include "Common/PBRMath.hlsli"
 #endif
-#if defined(HAIR) && defined(HAIR_BACKLIGHTING)
-#	include "HairBacklighting/HairBacklighting.hlsli"
+#if defined(HAIR) && defined(CS_HAIR)
+#	include "Hair/HairBacklighting.hlsli"
 #endif
 #if defined(WETNESS_EFFECTS)
 #	include "WetnessEffects/WetnessEffects.hlsli"
@@ -158,16 +158,14 @@ void EvaluateLighting(DirectContext context, MaterialProperties material,
 	lightingOutput = (DirectLightingOutput)0;
 #if defined(TRUE_PBR)
 	PBR::GetDirectLightInput(lightingOutput, context, material, tbnTr, uv);
-#	if defined(HAIR) && defined(HAIR_BACKLIGHTING)
-	HairBacklighting::AddDirectLight(lightingOutput, context, tbnTr[2], material.BaseColor);
+#	if defined(HAIR) && defined(CS_HAIR)
+	HairTransmission::AddDirectLight(lightingOutput, context, material.hairTransmission);
 #	endif
 #elif defined(LIGHTING)
 #	if defined(CS_HAIR_SHADING)
 	if (SharedData::hairSpecularSettings.Enabled) {
 		Hair::GetHairDirectLight(lightingOutput, context, material, tbnTr, uv);
-#		if defined(HAIR_BACKLIGHTING)
-		HairBacklighting::AddDirectLight(lightingOutput, context, tbnTr[2], material.BaseColor);
-#		endif
+		HairTransmission::AddDirectLight(lightingOutput, context, material.hairTransmission);
 		return;
 	}
 #	endif
@@ -185,11 +183,12 @@ void EvaluateLighting(DirectContext context, MaterialProperties material,
 	const float NdotL = dot(context.worldNormal, context.lightDir);
 	float3 diffuseLightColor = context.lightColor * context.detailedShadow;
 	lightingOutput.diffuse = (LightDisk::DiffuseCosine(NdotL, context.lightDisk) * diffuseLightColor + EvaluateSoftLighting(context, material, NdotL)) * Color::BRDFScale;
-#	if defined(HAIR) && defined(HAIR_BACKLIGHTING)
-	HairBacklighting::AddDirectLight(lightingOutput, context, tbnTr[2], material.BaseColor);
+#	if defined(HAIR) && defined(CS_HAIR)
+	HairTransmission::AddDirectLight(lightingOutput, context, material.hairTransmission);
 #	endif
-#	if defined(VANILLA_FRESNEL)
-	if (SharedData::vanillaFresnelSettings.Enable && SharedData::vanillaFresnelSettings.EnableGGX) {
+#	if defined(EXTENDED_MATERIALS)
+	[branch] if (SharedData::extendedMaterialsSettings.EnableVanillaFresnel && SharedData::extendedMaterialsSettings.EnableGGX)
+	{
 		lightingOutput.specular = diffuseLightColor * MicrofacetSpecular(context, material.F0, material.Roughness) * Color::PBRLightingCompensation * Color::PBRLightingScale;
 
 		float2 specularBRDF = BRDF::EnvBRDF(material.Roughness, saturate(dot(context.worldNormal, context.viewDir)));
