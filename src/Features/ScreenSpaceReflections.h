@@ -11,6 +11,7 @@
  */
 struct ScreenSpaceReflections : Feature
 {
+	FeatureOverride::Slot GetOverrideSlot() const override { return FeatureOverride::Slot::SSR; }
 	virtual inline std::string GetName() override { return "Screen Space Reflections"; }
 	virtual std::string GetDisplayName() override { return T("feature.screen_space_reflections.name", "Screen Space Reflections"); }
 	virtual inline std::string GetShortName() override { return "ScreenSpaceReflections"; }
@@ -79,21 +80,19 @@ struct ScreenSpaceReflections : Feature
 	Settings userSettings;
 
 	/** @brief The values an active Effects 11 preset drives: [EFFECT] EnableReflection and [REFLECTION]. */
-	struct E11Overlay
+	struct ReflectionOverlay
 	{
 		bool active = false;
 		bool enabled = false;
 		float specularMult = 1.0f;
-		bool operator==(const E11Overlay&) const = default;
+		bool operator==(const ReflectionOverlay&) const = default;
 	};
-	E11Overlay appliedE11Overlay;
+	ReflectionOverlay appliedOverlay;
 
-	/** @brief Whether an active Effects 11 preset drives SSR, which it does until the preset hands SSR back. */
-	bool IsManagedByE11() const;
 	/** @brief The overlay the active preset asks for now; inactive when Effects 11 does not drive SSR. */
-	E11Overlay GetE11Overlay() const;
+	ReflectionOverlay GetExternalOverlay() const;
 	/** @brief Reapplies the user's settings when the preset's overlay has changed since the last load. */
-	void RefreshE11Overlay();
+	void RefreshExternalOverlay();
 
 	struct alignas(16) SSRCB
 	{

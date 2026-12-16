@@ -119,7 +119,7 @@ namespace
 	bool __stdcall IsSSREditable()
 	{
 		auto& ssr = globals::features::screenSpaceReflections;
-		return !ssr.appliedE11Overlay.active && NativeMenu::IsFeatureEditable(ssr.GetShortName());
+		return !ssr.appliedOverlay.active && NativeMenu::IsFeatureEditable(ssr.GetShortName());
 	}
 }
 

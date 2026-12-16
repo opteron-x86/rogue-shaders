@@ -1,5 +1,6 @@
 #include "PostProcessingMode.h"
 
+#include "FeatureOverridePolicy.h"
 #include "Features/Effects11.h"
 #include "Features/Effects11/Editor/Effects11Editor.h"
 #include "Features/Effects11/EffectManager.h"
@@ -64,7 +65,7 @@ namespace PostProcessingMode
 
 	Mode Get()
 	{
-		if (globals::features::effects11.IsPresetEnabled())
+		if (FeatureOverride::IsOwned(FeatureOverride::Slot::PostProcessingPipeline))
 			return Mode::Effects11;
 		const auto& postProcessing = globals::features::postProcessing;
 		return postProcessing.loaded && !postProcessing.bypass ? Mode::PostProcessing : Mode::Vanilla;
@@ -153,12 +154,8 @@ namespace PostProcessingMode
 
 	bool HasPostProcessingHandoff()
 	{
-		if (Get() != Mode::Effects11 || !globals::features::postProcessing.loaded)
-			return false;
-		const auto& effects11 = globals::features::effects11;
-		return effects11.IsHandedOff(E11Handoff::Feature::PostDoF) ||
-		       effects11.IsHandedOff(E11Handoff::Feature::PostBloom) ||
-		       effects11.IsHandedOff(E11Handoff::Feature::PostAdaptation);
+		return Get() == Mode::Effects11 && globals::features::postProcessing.loaded &&
+		       FeatureOverride::GetSnapshot().postProcessingHandoff;
 	}
 
 	void DrawEffects11Picker()

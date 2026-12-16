@@ -1,6 +1,6 @@
 #include "HearthRenderer.h"
 
-#include "Features/Effects11.h"
+#include "FeatureOverridePolicy.h"
 #include "Globals.h"
 #include "Profiler.h"
 #include "State.h"
@@ -239,10 +239,10 @@ void HearthRenderer::Draw(const SparseFluidGrid::RenderFrameInputs& a_frame, con
 	// Replacement draws bypass Effect.hlsl. Follow the preset's blended
 	// FIRE controls here, once per frame for both world and attached fire.
 	float4 fireProfile{};
-	if (auto& effects = globals::features::effects11; effects.IsActive()) {
-		const auto data = effects.GetCommonBufferData();
-		if (data.Enable && std::isfinite(data.FireIntensity) && std::isfinite(data.FireCurve))
-			fireProfile = { std::max(0.f, data.FireIntensity), std::clamp(data.FireCurve, .1f, 8.f), 0.f, 0.f };
+	if (FeatureOverride::IsOwned(FeatureOverride::Slot::HearthFlames)) {
+		const auto fire = FeatureOverride::GetSnapshot().fire;
+		if (std::isfinite(fire.intensity) && std::isfinite(fire.curve))
+			fireProfile = { std::max(0.f, fire.intensity), std::clamp(fire.curve, .1f, 8.f), 0.f, 0.f };
 	}
 	{
 		std::scoped_lock lock(mutex);

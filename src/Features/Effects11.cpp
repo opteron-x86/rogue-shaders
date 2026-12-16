@@ -1,6 +1,5 @@
 #include "Effects11.h"
 
-#include "Effects11/D3D11StateBackup.h"
 #include "Effects11/ENBExtender.h"
 #include "Effects11/ENBHelper.h"
 #include "Effects11/Editor/Effects11Editor.h"
@@ -8,9 +7,11 @@
 #include "Effects11/PresetManager.h"
 #include "Effects11/SettingManager.h"
 #include "Effects11/WeatherManager.h"
+#include "Utils/D3D11StateBackup.h"
 
 #include "CloudShadows.h"
 #include "Deferred.h"
+#include "FeatureOverridePolicy.h"
 #include "Globals.h"
 #include "HDRDisplay.h"
 #include "I18n/I18n.h"
@@ -381,10 +382,11 @@ Effects11::PerFrame Effects11::GetCommonBufferData()
 	data.EnableCloudsScattering = enableEffect && settingManager.GetValue<bool>("EnableCloudsScattering", "EFFECT");
 	UpdateSkyScattering(data);
 
-	data.FireIntensity = settingManager.GetInterpolatedTimeOfDayValue("Intensity", "FIRE");
-	data.FireCurve = settingManager.GetInterpolatedTimeOfDayValue("Curve", "FIRE");
+	const auto fire = FeatureOverride::GetSnapshot().fire;
+	data.FireIntensity = fire.intensity;
+	data.FireCurve = fire.curve;
 
-	data.EnableProceduralSun = enableEffect && settingManager.GetValue<bool>("EnableProceduralSun", "EFFECT");
+	data.EnableProceduralSun = FeatureOverride::IsOwned(FeatureOverride::Slot::ProceduralSun);
 
 	data.EnableWater = enableEffect && settingManager.GetValue<bool>("EnableWater", "EFFECT");
 	data.WaterWavesAmplitude = settingManager.GetInterpolatedTimeOfDayValue("WavesAmplitude", "WATER");
@@ -535,11 +537,13 @@ void Effects11::SetUseEffect(bool enabled)
 {
 	auto& settingManager = SettingManager::GetSingleton();
 	settingManager.SetValue<bool>(settingManager.GetSettingID("UseEffect", "GLOBAL"), enabled);
+	UpdateOverridePolicy();
 }
 
 void Effects11::Load()
 {
 	ENBExtender::SuppressHelperPrompt();
+	UpdateOverridePolicy();
 }
 
 void Effects11::SetupResources()
@@ -559,6 +563,7 @@ void Effects11::SetupResources()
 		       std::filesystem::is_regular_file(series / PresetManager::kRequiredEffectFile, ec);
 	}
 	EffectManager::GetSingleton().Initialize(load);
+	UpdateOverridePolicy();
 }
 
 void Effects11::PostSetupResources()
@@ -570,6 +575,8 @@ void Effects11::PostSetupResources()
 
 void Effects11::Reset()
 {
+	if (FeatureOverride::IsOwned(FeatureOverride::Slot::HDRDisplay))
+		FeatureOverride::SetAutoHDR(false);
 	if (resourcesReady)
 		SyncPresetActive(true);
 }
@@ -584,14 +591,21 @@ void Effects11::SyncPresetActive(bool a_reloadShaders)
 		// UseEffect can also turn on from an ini reload or preset switch; Post Processing must still yield.
 		if (enabled)
 			PostProcessingMode::Set(PostProcessingMode::Mode::Effects11);
-		if (a_reloadShaders)
-			globals::shaderCache->Reload([this, enabled] { presetActive = enabled; });
-		else
+		const auto activate = [this, enabled] {
 			presetActive = enabled;
+			if (!enabled)
+				enableEffect = false;
+			// Shader workers must see the new linear lighting gate before Reload restarts them.
+			UpdateOverridePolicy();
+		};
+		if (a_reloadShaders)
+			globals::shaderCache->Reload(activate);
+		else
+			activate();
+	} else if (!presetActive) {
+		// Inactive presets skip CheckCommonData, but can still supply a hybrid post-pass.
+		UpdateOverridePolicy();
 	}
-	// CheckCommonData only clears this when a hook calls it, which may not happen outside the world.
-	if (!presetActive)
-		enableEffect = false;
 }
 
 void Effects11::ClearShaderCache()
@@ -1041,10 +1055,8 @@ void Effects11::OverrideWeather(RE::Sky* a_sky)
 
 void Effects11::CheckCommonData()
 {
-	if (!IsActive()) {
-		enableEffect = false;
+	if (!IsActive())
 		return;
-	}
 
 	static Util::FrameChecker checker;
 	if (checker.IsNewFrame()) {
@@ -1061,14 +1073,70 @@ void Effects11::CheckCommonData()
 		settingManager.SetTimeOfDayData(commonData.timeOfDay1, commonData.timeOfDay2);
 		settingManager.SetWeatherBlendFactors(effectManager.currentWeatherID, effectManager.previousWeatherID, commonData.weather[2]);
 
-		pointLighting.curve = settingManager.GetInterpolatedTimeOfDayValue("PointLightingCurve", "ENVIRONMENT");
-		pointLighting.desaturation = settingManager.GetInterpolatedTimeOfDayValue("PointLightingDesaturation", "ENVIRONMENT");
-		pointLighting.intensity = settingManager.GetInterpolatedTimeOfDayValue("PointLightingIntensity", "ENVIRONMENT");
+		UpdateOverridePolicy();
 	}
 }
 
-void Effects11::OverridePointLightColor(float3& a_color)
+void Effects11::SetHandedOff(E11Handoff::Feature feature, bool value)
 {
+	const auto bit = E11Handoff::SlotBit(feature);
+	SetHandoffMask(value ? handedOff | bit : handedOff & ~bit);
+}
+
+void Effects11::SetHandoffMask(uint64_t mask)
+{
+	handedOff = mask & FeatureOverride::HandoffSlots;
+	UpdateOverridePolicy();
+}
+
+void Effects11::UpdateOverridePolicy()
+{
+	using namespace FeatureOverride;
+	ExternalOverlaySnapshot overlay{};
+	overlay.loaded = loaded;
+	overlay.float16Output = IsFloat16OutputEnabled();
+	overlay.postProcessingHandoff = (handedOff & PostStages) != 0;
+
+	auto& settings = SettingManager::GetSingleton();
+	const bool enabled = loaded && enableEffect;
+	const bool sun = enabled && settings.GetValue<bool>("EnableProceduralSun", "EFFECT");
+	const bool active = loaded && IsActive();
+	auto mask = ResolveMask(IsPresetEnabled(), active, enabled, sun, handedOff);
+	// An edit after the tonemap cannot change the format already written this frame.
+	mask |= IsOwned(Slot::HDRDisplay) ? Bit(Slot::HDRDisplay) : 0;
+	if (active) {
+		overlay.fire.intensity = settings.GetInterpolatedTimeOfDayValue("Intensity", "FIRE");
+		overlay.fire.curve = settings.GetInterpolatedTimeOfDayValue("Curve", "FIRE");
+	}
+	if (enabled) {
+		if ((mask & Bit(Slot::CloudShadows)) && settings.GetValue<bool>("EnableCloudShadows", "EFFECT"))
+			overlay.cloudOpacity = settings.GetInterpolatedTimeOfDayValue("Amount", "CLOUDSHADOWS");
+		if (mask & Bit(Slot::IBL)) {
+			overlay.ibl.enabled = settings.GetValue<bool>("EnableImageBasedLighting", "EFFECT");
+			overlay.ibl.skyScale = settings.GetInterpolatedTimeOfDayValue("MultiplicativeAmount", "IMAGEBASEDLIGHTING");
+		}
+		if (mask & Bit(Slot::SSR)) {
+			const bool interior = Util::IsInterior();
+			overlay.ssr.active = true;
+			overlay.ssr.enabled = settings.GetValue<bool>("EnableReflection", "EFFECT") &&
+			                      (!interior || settings.GetValue<bool>("EnableInterior", "REFLECTION"));
+			overlay.ssr.specularMult = settings.GetValue<float>(interior ? "AmountInterior" : "Amount", "REFLECTION");
+		}
+		overlay.rain.enabled = settings.GetValue<bool>(EffectManager::GetSingleton().ids.enableRain);
+		overlay.rain.motionStretch = settings.GetInterpolatedTimeOfDayValue("MotionStretch", "RAIN");
+		overlay.rain.motionTransparency = settings.GetInterpolatedTimeOfDayValue("MotionTransparency", "RAIN");
+		overlay.pointLighting.curve = settings.GetInterpolatedTimeOfDayValue("PointLightingCurve", "ENVIRONMENT");
+		overlay.pointLighting.desaturation = settings.GetInterpolatedTimeOfDayValue("PointLightingDesaturation", "ENVIRONMENT");
+		overlay.pointLighting.intensity = settings.GetInterpolatedTimeOfDayValue("PointLightingIntensity", "ENVIRONMENT");
+	}
+	Publish(mask, overlay);
+}
+
+void Util::ApplyPointLightOverride(float3& a_color)
+{
+	if (!FeatureOverride::IsOwned(FeatureOverride::Slot::LightLimitFix))
+		return;
+	const auto pointLighting = FeatureOverride::GetSnapshot().pointLighting;
 	a_color = Curve(a_color, pointLighting.curve);
 	a_color = Desaturation(a_color, pointLighting.desaturation);
 	a_color = Intensity(a_color, pointLighting.intensity);
@@ -1176,17 +1244,10 @@ bool Effects11::RenderTonemap(RE::RENDER_TARGET a_input, RE::RENDER_TARGET a_out
 	auto& renderTargets = globals::game::renderer->GetRuntimeData().renderTargets;
 	// Only report replacement after the effect chain actually wrote the output.
 	if (effectManager.ExecuteEffects(renderTargets[a_input], renderTargets[a_output])) {
-		tonemapReplacedFrame = globals::state->frameCount;
-		if (float16Output)
-			tonemapFloat16Frame = globals::state->frameCount;
+		FeatureOverride::SetAutoHDR(!float16Output);
 		return true;
 	}
 	return false;
-}
-
-bool Effects11::ReplacedTonemapperThisFrame() const
-{
-	return tonemapReplacedFrame == globals::state->frameCount;
 }
 
 bool Effects11::IsFloat16OutputEnabled() const
@@ -1198,13 +1259,10 @@ void Effects11::SetFloat16OutputEnabled(bool a_enabled)
 {
 	auto& settingManager = SettingManager::GetSingleton();
 	const uint32_t id = settingManager.GetSettingID("EnableFloat16Output", "GLOBAL");
-	if (id != 0xFFFFFFFF)
+	if (id != 0xFFFFFFFF) {
 		settingManager.SetValue<bool>(id, a_enabled);
-}
-
-bool Effects11::ReplacedTonemapperWithFloat16ThisFrame() const
-{
-	return tonemapReplacedFrame == globals::state->frameCount && tonemapFloat16Frame == globals::state->frameCount;
+		UpdateOverridePolicy();
+	}
 }
 
 void Effects11::ModifySky(RE::BSRenderPass* Pass)
@@ -1313,7 +1371,7 @@ void Effects11::DrawVolumetricRays()
 	if (!vlBlurCB)
 		vlBlurCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc(16), "Effects11::VLBlurCB");
 
-	Effects11Util::D3D11ScopedPostFxBackup stateBackup;
+	Util::D3D11State::D3D11ScopedPostFxBackup stateBackup;
 	stateBackup.Save(context);
 
 	ID3D11SamplerState* sampler = Deferred::GetSingleton()->linearSampler;
@@ -1553,7 +1611,7 @@ void Effects11::DrawSunRays()
 	data.maskExponent = light.maskExponent;
 	data.invScreenWidth = 1.0f / std::max(resolution.x, 1.0f);
 
-	Effects11Util::D3D11ScopedPostFxBackup stateBackup;
+	Util::D3D11State::D3D11ScopedPostFxBackup stateBackup;
 	stateBackup.Save(context);
 
 	ID3D11SamplerState* sampler = Deferred::GetSingleton()->linearSampler;

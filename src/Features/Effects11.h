@@ -2,6 +2,7 @@
 
 #include "Buffer.h"
 #include "Effects11/SceneHandoff.h"
+#include "Utils/Lighting.h"
 
 #include <array>
 #include <memory>
@@ -192,14 +193,14 @@ public:
 	static_assert(offsetof(PerFrame, StarsCurve) % 16 == 0);
 	static_assert(offsetof(PerFrame, AuroraCurve) % 16 == 0);
 
-	bool enableEffect = false;
-
-	/** @brief Whether the active preset hands this feature back to CS through its manifest sceneControl. */
-	bool IsHandedOff(E11Handoff::Feature feature) const { return handedOff[static_cast<size_t>(feature)]; }
-	/** @brief Sets the runtime handoff flag; UnifiedPresetCatalog owns persisting it to the manifest. */
-	void SetHandedOff(E11Handoff::Feature feature, bool value) { handedOff[static_cast<size_t>(feature)] = value; }
-	/** @brief Whether Effects 11 drives a feature it can hand to CS. */
-	bool OwnsFeature(E11Handoff::Feature feature) const { return loaded && enableEffect && !IsHandedOff(feature); }
+	/** @brief Whether the active preset hands this feature back through sceneControl. */
+	bool IsHandedOff(E11Handoff::Feature feature) const { return (handedOff & E11Handoff::SlotBit(feature)) != 0; }
+	/** @brief Change one flag. UnifiedPresetCatalog owns manifest persistence. */
+	void SetHandedOff(E11Handoff::Feature feature, bool value);
+	/** @brief Apply all manifest entries in a single publication. */
+	void SetHandoffMask(uint64_t mask);
+	/** @brief Publish the current frame's ownership and blended overlay after a preset or settings change. */
+	void UpdateOverridePolicy();
 
 	ID3D11PixelShader* raymarchVolumetricRaysPS = nullptr;
 	ID3D11PixelShader* applyVolumetricRaysPS = nullptr;
@@ -257,12 +258,7 @@ public:
 	void OnSkyUpdateColors(RE::Sky* a_sky);
 	void OverrideWeather(RE::Sky* a_sky);
 	void CheckCommonData();
-	void OverridePointLightColor(float3& a_color);
-
-	struct DirectionalAmbientColors
-	{
-		RE::NiColor directionalAmbientColors[3][2];
-	};
+	using DirectionalAmbientColors = Util::DirectionalAmbientColors;
 	void OverrideAmbientLighting(DirectionalAmbientColors& DirectionalAmbientColors);
 	/**
 	 * @brief During a transition between weathers with different presets, rescales the graded ambient cube towards
@@ -290,15 +286,10 @@ public:
 	 */
 	bool RenderTonemap(RE::RENDER_TARGET a_input, RE::RENDER_TARGET a_output);
 
-	/** @brief True when the effect chain replaced ISHDR for the frame being presented, leaving an SDR scene for HDR Display to expand. */
-	bool ReplacedTonemapperThisFrame() const;
-
 	/** @brief True when opt-in Float16 TextureSDRTemp intermediate output is enabled. */
 	bool IsFloat16OutputEnabled() const;
 	/** @brief Updates the opt-in Float16 TextureSDRTemp setting in SettingManager. */
 	void SetFloat16OutputEnabled(bool a_enabled);
-	/** @brief True when the effect chain replaced ISHDR this frame using Float16 HDR output (skips AutoHDR expansion). */
-	bool ReplacedTonemapperWithFloat16ThisFrame() const;
 
 private:
 	/**
@@ -317,17 +308,8 @@ private:
 	/** @brief Compiles the sun ray shaders and (re)creates their half-res targets; false if anything failed. */
 	bool EnsureSunRaysResources(uint32_t a_width, uint32_t a_height);
 
-	uint tonemapReplacedFrame = UINT32_MAX;  ///< frameCount when the effect chain last wrote the tonemap output
-	uint tonemapFloat16Frame = UINT32_MAX;   ///< frameCount when the effect chain last wrote Float16 HDR output
-	std::array<bool, static_cast<size_t>(E11Handoff::Feature::Count)> handedOff{};
-
-	/** @brief Point light settings, resolved once per frame in CheckCommonData since OverridePointLightColor runs per light. */
-	struct PointLightingParams
-	{
-		float curve = 1.0f;
-		float desaturation = 0.0f;
-		float intensity = 1.0f;
-	} pointLighting;
+	bool enableEffect = false;
+	uint64_t handedOff = 0;
 
 	// The feature buffer is rebuilt several times per frame, so GetCommonBufferData's lookups are replayed from here
 	PerFrame perFrameCache{};

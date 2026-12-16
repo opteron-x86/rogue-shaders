@@ -5,8 +5,7 @@
 #include "Shadercache.h"
 #include "State.h"
 
-#include "Effects11.h"
-#include "Effects11/SettingManager.h"
+#include "FeatureOverridePolicy.h"
 #include "Globals.h"
 
 #include "../I18n/I18n.h"
@@ -34,10 +33,9 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 
 void IBL::DrawSettings()
 {
-	const bool managedByENB = IsManagedByENB();
-	const Util::LockedSection enbLock(managedByENB,
-		T("common.settings_managed_by_enb", "This setting is managed by Effects 11."));
-	const Util::DefaultsWhileActive<Settings> shownDefaults(settings, managedByENB);
+	const bool managed = IsExternallyManaged() && FeatureOverride::GetSnapshot().ibl.enabled;
+	const Util::ExternalOverrideLock ownerLock(managed);
+	const Util::DefaultsWhileActive<Settings> shownDefaults(settings, managed);
 
 	ImGui::Checkbox(T(TKEY("enable_ibl"), "Enable IBL"), (bool*)&settings.EnableIBL);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -135,8 +133,10 @@ void IBL::RestoreDefaultSettings()
 IBL::PerFrame IBL::GetCommonBufferData() const
 {
 	const bool sceneDisabled = IsDisabledForCurrentScene();
-	const bool managedByENB = IsManagedByENB();
-	const Settings source = managedByENB ? Settings{} : settings;
+	const bool skyFalloff = IsExternallyManaged();
+	const auto ibl = FeatureOverride::GetSnapshot().ibl;
+	const bool managed = skyFalloff && ibl.enabled;
+	const Settings source = managed ? Settings{} : settings;
 	PerFrame data = {
 		.EnableIBL = sceneDisabled ? 0u : source.EnableIBL,
 		.PreserveFogLuminance = source.PreserveFogLuminance,
@@ -150,14 +150,13 @@ IBL::PerFrame IBL::GetCommonBufferData() const
 		.DALCMode = source.DALCMode,
 		.EnableReflectionFallback = source.EnableReflectionFallback,
 		.ReflectionFallbackDistance = source.ReflectionFallbackDistance,
-		.ENBSkyFalloff = globals::features::effects11.OwnsFeature(E11Handoff::Feature::IBL)
+		.ENBSkyFalloff = skyFalloff
 	};
 
-	if (!sceneDisabled && managedByENB) {
-		auto& settingManager = SettingManager::GetSingleton();
+	if (!sceneDisabled && managed) {
 		data.EnableIBL = Util::IsInterior() ? 0u : 1u;
 		data.EnvIBLScale = 0.0f;
-		data.SkyIBLScale = settingManager.GetInterpolatedTimeOfDayValue("MultiplicativeAmount", "IMAGEBASEDLIGHTING");
+		data.SkyIBLScale = ibl.skyScale;
 		data.DALCAmount = 1.0f;
 		data.EnvIBLSaturation = 1.0f;
 		data.SkyIBLSaturation = 1.0f;
@@ -166,11 +165,6 @@ IBL::PerFrame IBL::GetCommonBufferData() const
 	}
 
 	return data;
-}
-
-bool IBL::IsManagedByENB() const
-{
-	return globals::features::effects11.OwnsFeature(E11Handoff::Feature::IBL) && SettingManager::GetSingleton().GetValue<bool>("EnableImageBasedLighting", "EFFECT");
 }
 
 bool IBL::IsDisabledForCurrentScene() const

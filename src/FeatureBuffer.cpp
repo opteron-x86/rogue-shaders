@@ -55,9 +55,12 @@ std::pair<unsigned char*, size_t> _GetFeatureBufferData(Ts... feat_datas)
 
 std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 {
+	// Resolve weather and the overlay before any consumer, independent of argument evaluation order.
+	const auto effectsData = globals::features::effects11.GetCommonBufferData();
+
 	// Apply the preset before uploading the SSR toggle consumed by the composite.
 	if (a_inWorld && globals::features::screenSpaceReflections.loaded)
-		globals::features::screenSpaceReflections.RefreshE11Overlay();
+		globals::features::screenSpaceReflections.RefreshExternalOverlay();
 
 	auto lodBlendingData = globals::features::lodBlending.settings;
 	lodBlendingData.SuppressActiveCellLodBlend =
@@ -78,7 +81,7 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::ibl.GetCommonBufferData(),
 		globals::features::extendedTranslucency.GetCommonBufferData(),
 		globals::features::linearLighting.GetCommonBufferData(),
-		globals::features::effects11.GetCommonBufferData(),
+		effectsData,
 		globals::features::terrainBlending.settings,
 		globals::features::exponentialHeightFog.GetCommonBufferData(a_inWorld),
 		globals::features::truePBR.settings,

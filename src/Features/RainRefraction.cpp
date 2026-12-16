@@ -2,10 +2,7 @@
 
 #include <DirectXTex.h>
 
-#include "Effects11.h"
-#include "Effects11/EffectManager.h"
-#include "Effects11/SettingManager.h"
-
+#include "FeatureOverridePolicy.h"
 #include "I18n/I18n.h"
 #include "Menu.h"
 #include "ShaderCache.h"
@@ -93,8 +90,7 @@ namespace
 
 void RainRefraction::DrawSettings()
 {
-	const Util::LockedSection enbLock(IsManagedByENB(),
-		T("common.settings_managed_by_enb", "This setting is managed by Effects 11."));
+	const Util::ExternalOverrideLock ownerLock(IsExternallyManaged());
 
 	if (!defaultRaindrops.status.empty())
 		Util::Text::WrappedWarning("%s", defaultRaindrops.status.c_str());
@@ -157,26 +153,15 @@ void RainRefraction::LoadPresetRaindrops(const std::filesystem::path& a_presetPa
 	presetRaindrops = LoadRaindropTexture(a_presetPath / "enbraindrops.png", "RainRefraction::PresetRaindrops");
 }
 
-bool RainRefraction::IsManagedByENB() const
-{
-	const auto& effects11 = globals::features::effects11;
-	return effects11.loaded && effects11.enableEffect;
-}
-
 ID3D11ShaderResourceView* RainRefraction::GetRaindropSRV() const
 {
-	if (IsManagedByENB() && presetRaindrops.srv)
+	if (IsExternallyManaged() && presetRaindrops.srv)
 		return presetRaindrops.srv.get();
 	return defaultRaindrops.srv.get();
 }
 
 RainRefraction::PerFrame RainRefraction::GetCommonBufferData()
 {
-	// Effects 11 resolves its active state and time of day on first use each frame
-	auto& effects11 = globals::features::effects11;
-	if (effects11.loaded)
-		effects11.CheckCommonData();
-
 	if (!perFrameCacheChecker.IsNewFrame())
 		return perFrameCache;
 
@@ -186,14 +171,14 @@ RainRefraction::PerFrame RainRefraction::GetCommonBufferData()
 		.MotionTransparency = settings.MotionTransparency
 	};
 
-	if (IsManagedByENB()) {
-		auto& settingManager = SettingManager::GetSingleton();
-		data.Enable = settingManager.GetValue<bool>(EffectManager::GetSingleton().ids.enableRain);
-		data.MotionStretch = settingManager.GetInterpolatedTimeOfDayValue("MotionStretch", "RAIN");
-		data.MotionTransparency = settingManager.GetInterpolatedTimeOfDayValue("MotionTransparency", "RAIN");
+	if (IsExternallyManaged()) {
+		const auto rain = FeatureOverride::GetSnapshot().rain;
+		data.Enable = rain.enabled;
+		data.MotionStretch = rain.motionStretch;
+		data.MotionTransparency = rain.motionTransparency;
 	}
 	data.Enable = data.Enable && GetRaindropSRV() && alphaBlendState;
-	const auto& footprint = IsManagedByENB() && presetRaindrops.srv ? presetRaindrops.footprint : defaultRaindrops.footprint;
+	const auto& footprint = IsExternallyManaged() && presetRaindrops.srv ? presetRaindrops.footprint : defaultRaindrops.footprint;
 	data.TextureBounds = float4{ footprint.uvBounds[0], footprint.uvBounds[1], footprint.uvBounds[2], footprint.uvBounds[3] };
 	data.TextureRadiusScale = float2{ footprint.radiusScale[0], footprint.radiusScale[1] };
 

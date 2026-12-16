@@ -3,6 +3,7 @@
 #include "../EffectManager.h"
 #include "../SettingManager.h"
 #include "../TextureManager.h"
+#include "FeatureOverridePolicy.h"
 #include "Features/Effects11.h"
 #include "Features/SkySync.h"
 #include "Globals.h"
@@ -116,9 +117,8 @@ bool ENBAdaptation::EnsureSunMaskResources()
 
 ID3D11ShaderResourceView* ENBAdaptation::MaskProceduralSun(ID3D11ShaderResourceView* a_source)
 {
-	auto& settingManager = SettingManager::GetSingleton();
 	const auto& effects11 = globals::features::effects11;
-	if (!effects11.enableEffect || !settingManager.GetValue<bool>("EnableProceduralSun", "EFFECT"))
+	if (!FeatureOverride::IsOwned(FeatureOverride::Slot::ProceduralSun))
 		return a_source;
 
 	// Adaptation runs after the world pass, so gate on an exterior sky rather than State::inWorld

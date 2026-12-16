@@ -3,12 +3,12 @@
 #include "NativeOverrideFile.h"
 
 #include "CSEditor/SceneManager/SceneSettingsManager.h"
-#include "Features/Effects11.h"
 #include "Features/LinearLighting.h"
 #include "State.h"
 #include "Utils/ColorSpace.h"
 #include "Utils/FileSystem.h"
 #include "Utils/Form.h"
+#include "Utils/Lighting.h"
 #include "Utils/WeatherContext.h"
 
 #include <RE/B/BSMultiBoundAABB.h>
@@ -1008,8 +1008,7 @@ void LightLimitFix::UpdateNativeAreaLights(bool a_interior, float a_scanDistance
 		if (globals::features::linearLighting.IsACEScgActive())
 			Util::ColorSpace::SRGBGamutToAP1(rgb);
 		light.color = { rgb[0], rgb[1], rgb[2] };
-		if (globals::features::effects11.enableEffect)
-			globals::features::effects11.OverridePointLightColor(light.color);
+		Util::ApplyPointLightOverride(light.color);
 		const float flicker = RoomLighting::Flicker(timer, light.flickerPhase, light.flicker);
 		const float intensity = c.intensity * flicker * c.fade;
 		light.intensity = intensity * a_globalIntensity;

@@ -17,6 +17,7 @@ struct PhysicalSky final : public Feature
 	////////////////////////////////////////////////// Boilerplate
 
 	// Metadata
+	FeatureOverride::Slot GetOverrideSlot() const override { return FeatureOverride::Slot::PhysicalSky; }
 	inline std::string GetName() override { return "Physical Sky"; }
 	std::string GetDisplayName() override { return T("feature.physical_sky.name", "Physical Sky"); }
 	inline std::string GetShortName() override { return "PhysicalSky"; }
