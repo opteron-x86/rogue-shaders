@@ -17,6 +17,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	ForceDoubleSidedRendering,
 	InteriorShadowDistance,
 	WindowGlowMultiplier,
+	EnableColoredWindowShadows,
+	ColoredShadowSaturation,
 	DetectOpenings,
 	TraceOpeningRims,
 	MinimumOpeningWidth,
@@ -47,6 +49,9 @@ void InteriorSun::DrawSettings()
 	ImGui::SliderFloat(T(TKEY("window_glow_multiplier"), "Window Glow Multiplier"), &settings.WindowGlowMultiplier, kWindowGlowMin, kWindowGlowMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextWrapped("%s", T(TKEY("window_glow_tooltip"), "Scales Emissive Multiple on interior shapes with External Emittance, Own Emit, and a matching window texture. A value of 1 preserves the mesh's glow."));
+	ImGui::Checkbox(T(TKEY("colored_shadows"), "Colored Window Shadows"), &settings.EnableColoredWindowShadows);
+	if (settings.EnableColoredWindowShadows)
+		ImGui::SliderFloat(T(TKEY("colored_saturation"), "Colored Shadow Saturation"), &settings.ColoredShadowSaturation, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::Checkbox(T(TKEY("detect_openings"), "Detect Physical Openings"), &settings.DetectOpenings);
 	{
 		Util::DisableGuard disabled(!settings.DetectOpenings);

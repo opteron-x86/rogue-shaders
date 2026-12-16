@@ -29,6 +29,7 @@
 #include "Features/RainRefraction.h"
 #include "Features/RemoteControl/NvPerf.h"
 #include "Features/Skin.h"
+#include "Features/ShadowOptimizations.h"
 #include "Features/SkySync.h"
 #include "Features/Skylighting.h"
 #include "Features/SnowDeformation.h"
@@ -1743,6 +1744,11 @@ void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] b
 
 		data.InInterior = Util::IsInterior();
 		data.HasDirectionalShadows = HasDirectionalShadows();
+		data.HasColoredShadows = globals::features::interiorSun.GetTransmittance() != nullptr;
+		const auto& shadows = globals::features::shadowOptimizations;
+		if (shadows.UseDirectionalPCSS())
+			for (uint32_t i = 0; i < shadows.kMaxCascades; ++i)
+				data.ShadowUVPerDepth[i] = shadows.ShadowUVPerDepth(i);
 
 		if (globals::game::sky)
 			data.HideSky = globals::game::sky->flags.any(RE::Sky::Flags::kHideSky);

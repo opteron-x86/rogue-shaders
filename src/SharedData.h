@@ -35,6 +35,8 @@ struct alignas(16) SharedDataCB
 	float RcpPreExposure = 1.0f;
 	float PreviousPreExposure = 1.0f;
 	float PreExposureHistoryRatio = 1.0f;
+	uint HasColoredShadows = 0;
+	float ShadowUVPerDepth[3]{};
 };
 STATIC_ASSERT_ALIGNAS_16(SharedDataCB);
 

@@ -36,6 +36,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	EnableLightsVisualisation,
 	LightsVisualisationMode,
 	EnableLocalShadows,
+	EnableLocalShadowPCSS,
+	LocalShadowPCSSQuality,
 	LocalShadowSlots,
 	LocalShadowResolution,
 	LocalShadowSamples,
@@ -106,6 +108,13 @@ void LightLimitFix::DrawLocalShadowSettings()
 			ImGui::Text("%s", T(TKEY("local_shadow_resolution_tooltip"), "Resolution of each cached shadow map. Match Game uses the shadow map resolution from the game INI, the same detail as the game's own shadow-casting lights. Lower values save video memory but soften shadows."));
 		}
 
+		ImGui::Checkbox(T(TKEY("enable_local_pcss"), "Contact-Hardening Local Shadows"), &settings.EnableLocalShadowPCSS);
+		if (settings.EnableLocalShadowPCSS) {
+			const char* quality[] = { T(TKEY("pcss_off"), "Off (Fixed PCF)"), T(TKEY("pcss_fast"), "Fast (8 + 8 taps)"), T(TKEY("pcss_quality"), "Quality (12 + 16 taps)") };
+			ImGui::Combo(T(TKEY("local_pcss_quality"), "Local PCSS Quality"), &settings.LocalShadowPCSSQuality, quality, IM_ARRAYSIZE(quality));
+		}
+
+		auto fixedFilter = Util::DisableGuard(settings.EnableLocalShadowPCSS && settings.LocalShadowPCSSQuality > 0);
 		static const char* sampleOptions[] = { "1", "4", "8" };
 		int sampleIndex = FindOptionIndex(LOCAL_SHADOW_SAMPLE_OPTIONS, settings.LocalShadowSamples);
 		if (ImGui::Combo(T(TKEY("local_shadow_samples"), "Shadow Filter Samples"), &sampleIndex, sampleOptions, static_cast<int>(std::size(sampleOptions))))
@@ -340,6 +349,7 @@ LightLimitFix::PerFrame LightLimitFix::GetCommonBufferData()
 	if (!IsLocalShadowsEnabled())
 		return perFrame;
 	perFrame.EnableLocalShadows = true;
+	perFrame.LocalShadowPCSSQuality = settings.EnableLocalShadowPCSS ? std::clamp(settings.LocalShadowPCSSQuality, 0, 2) : 0;
 
 	const float texelSize = 1.0f / static_cast<float>(std::max(localShadowCacheResolution, 1u));
 	if (!poissonRadiusScaleLookedUp && globals::game::iniSettingCollection) {
@@ -483,6 +493,7 @@ void LightLimitFix::SaveSettings(json& o_json)
 void LightLimitFix::LoadSettings(json& o_json)
 {
 	settings = o_json;
+	settings.LocalShadowPCSSQuality = std::clamp(settings.LocalShadowPCSSQuality, 0, 2);
 }
 
 void LightLimitFix::RestoreDefaultSettings()

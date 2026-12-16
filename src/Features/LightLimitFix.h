@@ -417,13 +417,15 @@ public:
 		// Mirrors SharedData::lightLimitFixSettings.pad0.xy (keeps 48-byte cbuffer layout unchanged).
 		float LTCPointLightRadiusScale;
 		float LTCPointLightStrength;
-		uint ClusterSize[4];
+		uint ClusterSize[3];
+		uint LocalShadowPCSSQuality;
 		uint EnableLocalShadows;
 		uint LocalShadowSamples;
 		float LocalShadowFilterRadius;
 		float LocalShadowTexelSize;
 	};
 	STATIC_ASSERT_ALIGNAS_16(PerFrame);
+	static_assert(sizeof(PerFrame) == 48);
 
 	/** @brief Populates and returns the per-frame constant buffer data for light visualization settings. */
 	PerFrame GetCommonBufferData();
@@ -780,6 +782,8 @@ public:
 		bool EnableLightsVisualisation = false;
 		uint LightsVisualisationMode = 0;
 		bool EnableLocalShadows = false;
+		bool EnableLocalShadowPCSS = true;
+		int LocalShadowPCSSQuality = 1;
 		uint LocalShadowSlots = 16;
 		uint LocalShadowResolution = 0;
 		uint LocalShadowSamples = 8;

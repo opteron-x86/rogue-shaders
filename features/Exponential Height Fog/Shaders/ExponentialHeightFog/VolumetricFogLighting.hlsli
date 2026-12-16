@@ -123,7 +123,7 @@ float SampleLocalLightShadow(LightLimitFix::Light light, float3 positionWS, floa
 	float visibility = 0.0;
 	if (light.lightFlags & LightLimitFix::LightFlags::LocalShadow) {
 		if (VolumetricFogHasLocalShadowCache)
-			visibility = LightLimitFix::GetLocalShadow(LinearSampler, light.localShadowIndex, positionWS, FrameBuffer::CameraPosAdjust.xyz, towardLight, false, noise);
+			visibility = LightLimitFix::GetLocalShadow(LinearSampler, light, positionWS, FrameBuffer::CameraPosAdjust.xyz, towardLight, false, noise);
 	} else if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
 		if (VolumetricFogHasEngineLocalShadows && light.shadowLightIndex < 4u) {
 			const LightLimitFix::LocalShadowData data = EngineLocalShadows[light.shadowLightIndex];
@@ -221,7 +221,7 @@ float3 AccumulateLocalLightScattering(
 }
 #endif
 
-float4 ComputeLightScattering(uint3 coord, float3 cellOffset, float3 positionWS, float directionalShadow, float extinction)
+float4 ComputeLightScattering(uint3 coord, float3 cellOffset, float3 positionWS, float3 directionalShadow, float extinction)
 {
 	const SharedData::ExponentialHeightFogSettings fog = SharedData::exponentialHeightFogSettings;
 	const float3 scattering = extinction * saturate(fog.volumetricFogAlbedo.rgb) * fog.volumetricFogAlbedo.a;

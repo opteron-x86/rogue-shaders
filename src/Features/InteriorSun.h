@@ -38,6 +38,10 @@ public:
 	void PreShadowMaps();
 	/** @brief Merge physical openings and publish the completed cascade entries. */
 	void PostShadowMaps();
+	/** @brief Draw translucent casters with the final (possibly cached) sun projection. */
+	void DrawTransmittance(UINT cascade, const DirectX::XMFLOAT4X4& projection, ID3D11DeviceContext* context);
+	/** @brief Current frame's two-slice transmittance map, or null when no caster contributed. */
+	ID3D11ShaderResourceView* GetTransmittance() const;
 	/** @brief Clip casters after the engine has selected its shaders. */
 	void OnDraw();
 	/** @brief Exclude mapped panes from the native opaque caster pass. */

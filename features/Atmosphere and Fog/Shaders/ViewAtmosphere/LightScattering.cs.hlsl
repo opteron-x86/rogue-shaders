@@ -39,17 +39,8 @@ bool BehindScene(ViewAtmosphere::Grid grid, uint3 coord)
 	return ViewAtmosphere::Distance(grid, max(0.0, float(coord.z) - 0.5)) > SharedData::GetScreenDepth(farthest) * 1.01;
 }
 
-struct DirectionalShadowLightData
-{
-	column_major float4x4 ShadowProj[2];
-	column_major float4x4 InvShadowProj[2];
-	float2 EndSplitDistances;
-	float2 StartSplitDistances;
-	float DistantEndSplit;
-	float3 _pad0;
-	column_major float4x4 DistantShadowProj;
-};
-StructuredBuffer<DirectionalShadowLightData> DirectionalShadowLights : register(t98);
+#include "Common/DirectionalShadowData.hlsli"
+#include "Common/WindowShadow.hlsli"
 
 #if defined(TERRAIN_SHADOWS)
 #	include "TerrainShadows/TerrainShadows.hlsli"
@@ -94,7 +85,7 @@ uint4 Rand4DPCG32(int4 p)
 }
 #	include "ExponentialHeightFog/VolumetricFogLighting.hlsli"
 
-float4 AnalyticalFogSource(float3 position, float3 materialPosition, float visibility)
+float4 AnalyticalFogSource(float3 position, float3 materialPosition, float3 visibility)
 {
 	const SharedData::ExponentialHeightFogSettings fog = SharedData::exponentialHeightFogSettings;
 	if (length(materialPosition) < fog.startDistance)
@@ -167,7 +158,7 @@ float MediumVisibility(float3 position, out float atmosphereVisibility, out floa
 }
 
 #ifdef PHYSICAL_SKY
-float3 AtmosphereLight(uint lightIndex, float3 position, float3 direction, float3 lightDir, float3 color, float3 rayleigh, float3 mie, float directVisibility, float3 diffuseVisibility)
+float3 AtmosphereLight(uint lightIndex, float3 position, float3 direction, float3 lightDir, float3 color, float3 rayleigh, float3 mie, float3 directVisibility, float3 diffuseVisibility)
 {
 	if (!any(color > 0.0) || dot(lightDir, lightDir) < 0.5 || !any(rayleigh + mie > 0.0))
 		return 0.0;
@@ -186,7 +177,8 @@ float3 AtmosphereLight(uint lightIndex, float3 position, float3 direction, float
 
 #endif
 
-[numthreads(8, 8, 2)] void main(uint3 coord : SV_DispatchThreadID) {
+// One depth slice per group keeps the full sky + local shadow path within the SM5 register budget.
+[numthreads(8, 8, 1)] void main(uint3 coord : SV_DispatchThreadID) {
 	const ViewAtmosphere::Parameters info = ViewAtmosphere::Data[0];
 	const ViewAtmosphere::Grid grid = info.grids[MediumLevel];
 	if (any(coord >= grid.size.xyz))
@@ -236,6 +228,12 @@ float3 AtmosphereLight(uint lightIndex, float3 position, float3 direction, float
 		float atmosphereVisibility;
 		float3 diffuseVisibility;
 		const float visibility = MediumVisibility(position, atmosphereVisibility, diffuseVisibility);
+		float3 transmittance = 1.0;
+		// Both the current sun projection and its transmittance map must be bound.
+		const uint coloredSun = 1u | 2048u;
+		[branch] if (SharedData::HasColoredShadows && (info.flags.z & coloredSun) == coloredSun)
+			transmittance = WindowShadow::SceneTransmittance(position);
+		const float3 directVisibility = visibility * transmittance;
 		float3 light = 0.0;
 #ifdef PHYSICAL_SKY
 		[branch] if (info.flags.x == 3u)
@@ -243,7 +241,7 @@ float3 AtmosphereLight(uint lightIndex, float3 position, float3 direction, float
 			const SharedData::PhysSkyData sky = SharedData::physSkyData;
 			float3 rayleigh, mie, extinction;
 			PhysSky::GetMediumCoefficients(position, rayleigh, mie, extinction);
-			light = AtmosphereLight(0u, position, direction, sky.sunDir, sky.sunlightColor, rayleigh, mie, atmosphereVisibility, diffuseVisibility);
+			light = AtmosphereLight(0u, position, direction, sky.sunDir, sky.sunlightColor, rayleigh, mie, atmosphereVisibility * transmittance, diffuseVisibility);
 			light += AtmosphereLight(1u, position, direction, sky.masserDir, sky.masserColor, rayleigh, mie, atmosphereVisibility, diffuseVisibility);
 			light += AtmosphereLight(2u, position, direction, sky.secundaDir, sky.secundaColor, rayleigh, mie, atmosphereVisibility, diffuseVisibility);
 			light *= sky.apLumMix;
@@ -254,9 +252,9 @@ float3 AtmosphereLight(uint lightIndex, float3 position, float3 direction, float
 		if (info.flags.y != 0u) {
 			float4 fog;
 			if (SharedData::exponentialHeightFogSettings.volumetricFogEnabled) {
-				fog = ComputeLightScattering(coord, offset, position, visibility, density);
+				fog = ComputeLightScattering(coord, offset, position, directVisibility, density);
 			} else {
-				fog = AnalyticalFogSource(position, center, visibility);
+				fog = AnalyticalFogSource(position, center, directVisibility);
 			}
 			fog *= 1000.0 / GAME_UNIT_TO_M;
 			light += fog.rgb;

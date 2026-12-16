@@ -1481,7 +1481,7 @@ PS_OUTPUT main(PS_INPUT input)
 			// Water lights only with its narrow specular lobe, which a lamp's reflection fills on a few pixels: the local
 			// shadow (a filtered cube map lookup) is only read where the lobe adds something.
 			[branch] if (localShadow && max(lightColor.x, max(lightColor.y, lightColor.z)) > 1e-4)
-				lightColor *= LightLimitFix::GetLocalShadowWithLightFade(DepthSampler, light.localShadowIndex, input.WPosition.xyz, FrameBuffer::CameraPosAdjust.xyz, normalizedLightDirection, false, Random::InterleavedGradientNoise(input.HPosition.xy, SharedData::FrameCount));
+				lightColor *= LightLimitFix::GetLocalShadowWithLightFade(DepthSampler, light, input.WPosition.xyz, FrameBuffer::CameraPosAdjust.xyz, normalizedLightDirection, false, Random::InterleavedGradientNoise(input.HPosition.xy, SharedData::FrameCount));
 
 			specularLighting += lightColor;
 		}
