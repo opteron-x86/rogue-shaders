@@ -1,7 +1,6 @@
 #include "DistantTextureCache.h"
 
 #include "DistantMips.h"
-#include "StreamLodNtcHook.h"
 #include "streamlod/BsaArchive.h"
 
 #include <vector>
@@ -10,21 +9,6 @@ namespace streamlod::adapter
 {
 	namespace
 	{
-		ntc::MapSemantic MapSemantic(DistantTextureSemantic semantic)
-		{
-			switch (semantic) {
-			case DistantTextureSemantic::Albedo:
-				return ntc::MapSemantic::Albedo;
-			case DistantTextureSemantic::Normal:
-				return ntc::MapSemantic::Normal;
-			case DistantTextureSemantic::Rmaos:
-				return ntc::MapSemantic::RMAOS;
-			case DistantTextureSemantic::Glow:
-				return ntc::MapSemantic::Emissive;
-			}
-			return ntc::MapSemantic::Unused;
-		}
-
 		using View = DistantTextureCache::View;
 
 		// VFX clamps even narrow strips and arrays beyond ClampMipChain's four-texel floor.
@@ -143,41 +127,34 @@ namespace streamlod::adapter
 	}
 
 	DistantTextureCache::View DistantTextureCache::Acquire(
-		ID3D11Device* device, const std::string& path, const Pending& texture, std::uint32_t maxDim,
-		std::optional<DistantTextureSemantic> semantic)
+		ID3D11Device* device, const std::string& path, const Pending& texture, std::uint32_t maxDim, bool forVfx)
 	{
 		if (path.empty() || !device)
 			return {};
 
 		const CacheKey key(path, maxDim);
 		auto& views = resident[key];
-		if (semantic) {
-			if (views.materialResolved)
-				return views.material;
-			if (auto neural = TryAcquireStreamLodNeuralTexture(path, MapSemantic(*semantic)))
-				views.material = std::move(neural);
-		} else if (views.vfx) {
-			return views.vfx;
-		}
+		if (forVfx ? views.vfx != nullptr : views.materialResolved)
+			return forVfx ? views.vfx : views.material;
 
-		if (!(semantic ? views.material : views.vfx) && texture && texture->image.GetImageCount()) {
+		if (texture && texture->image.GetImageCount()) {
 			View linear, vfx;
 			UploadDds(device, texture->image, key.effectiveMaxDim, linear, vfx);
 			if (!views.materialResolved)
 				views.material = std::move(linear);
 			views.vfx = std::move(vfx);
 		}
-		if (semantic)
+		if (!forVfx || views.material)
 			views.materialResolved = true;
 		{
 			std::scoped_lock lock(mutex);
 			auto& entry = pending[key];
-			entry.materialReady = views.materialResolved || views.material;
+			entry.materialReady = views.materialResolved;
 			entry.vfxReady = views.vfx != nullptr;
 			if (entry.materialReady && entry.vfxReady)
 				entry.pixels.reset();
 		}
-		return semantic ? views.material : views.vfx;
+		return forVfx ? views.vfx : views.material;
 	}
 
 	void DistantTextureCache::Clear()

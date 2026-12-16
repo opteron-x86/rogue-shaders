@@ -6,7 +6,6 @@
 #include "CSEditor/SceneManager/SceneManager.h"
 #include "CSEditor/SceneManager/SceneSettingsManager.h"
 #include "Deferred.h"
-#include "Features/AdaptiveVRS.h"
 #include "Features/CSEditor.h"
 #include "Features/CapsuleShadows.h"
 #include "Features/CloudShadows.h"
@@ -32,7 +31,6 @@
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
 #include "Features/NeuralRadianceCache.h"
-#include "Features/NeuralTextureCompression.h"
 #include "Features/PerformanceOverlay.h"
 #include "Features/PhysicalSky.h"
 #include "Features/PostProcessing.h"
@@ -102,7 +100,6 @@ namespace globals
 		LightLimitFix lightLimitFix{};
 		LinearLighting linearLighting{};
 		LODBlending lodBlending{};
-		NeuralTextureCompression neuralTextureCompression{};
 		HairBacklighting hairBacklighting{};
 		HairSpecular hairSpecular{};
 		HorizonFix horizonFix{};
@@ -157,7 +154,6 @@ namespace globals
 		NeuralRadianceCache neuralRadianceCache{};
 		RayTracedGI rayTracedGI{};
 		SparseVolumetrics sparseVolumetrics{};
-		AdaptiveVRS adaptiveVRS{};
 		ShadowOptimizations shadowOptimizations{};
 		TextureStreaming textureStreaming{};
 

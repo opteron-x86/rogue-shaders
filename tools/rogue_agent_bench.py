@@ -1090,7 +1090,7 @@ def format_pass_report_markdown(report: dict[str, Any]) -> str:
 
 def _run_profile_passes_dry_run(args: argparse.Namespace) -> dict[str, Any]:
     """Run an end-to-end --profile-passes verification against an in-process mock LoopbackServer."""
-    state_box: dict[str, Any] = {"frame": 1000, "vrs_enabled": False}
+    state_box: dict[str, Any] = {"frame": 1000, "enabled": False}
 
     class MockProfilerHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *a: Any) -> None:  # noqa: A002
@@ -1117,23 +1117,23 @@ def _run_profile_passes_dry_run(args: argparse.Namespace) -> dict[str, Any]:
             if self.path == "/tools/communityshaders.feature":
                 action = body.get("action")
                 if action == "get":
-                    self._send_json(200, {"Enabled": state_box["vrs_enabled"], "EnableFP16FastPath": state_box["vrs_enabled"]})
+                    self._send_json(200, {"Enabled": state_box["enabled"]})
                 elif action == "set":
                     settings = body.get("settings") or {}
-                    state_box["vrs_enabled"] = bool(settings.get("Enabled", state_box["vrs_enabled"]))
+                    state_box["enabled"] = bool(settings.get("Enabled", state_box["enabled"]))
                     self._send_json(200, {"action": "set", "applied": True})
                 elif action == "toggle":
-                    state_box["vrs_enabled"] = bool(body.get("enabled", not state_box["vrs_enabled"]))
+                    state_box["enabled"] = bool(body.get("enabled", not state_box["enabled"]))
                     self._send_json(200, {"action": "toggle", "queued": True})
                 else:
-                    self._send_json(200, [{"shortName": "AdaptiveVRS", "loaded": True}])
+                    self._send_json(200, [{"shortName": "MockFeature", "loaded": True}])
                 return
 
             if self.path == "/tools/communityshaders.inspect":
                 kind = body.get("kind")
                 state_box["frame"] += 1
                 f = state_box["frame"]
-                vrs = bool(state_box["vrs_enabled"])
+                enabled = bool(state_box["enabled"])
                 # Deterministic micro-jitter across frames for realistic p50 vs p95 spread.
                 jitter = ((f % 7) - 3) * 0.015
                 spike = 0.22 if (f % 19 == 0) else 0.0
@@ -1144,7 +1144,7 @@ def _run_profile_passes_dry_run(args: argparse.Namespace) -> dict[str, Any]:
                         {
                             "plugin": "CommunityShaders",
                             "frame_count": f,
-                            "vram": {"usageMB": 4824.0 if vrs else 4820.0, "budgetMB": 12288.0},
+                            "vram": {"usageMB": 4824.0 if enabled else 4820.0, "budgetMB": 12288.0},
                             "drawCalls": 2410,
                         },
                     )
@@ -1155,12 +1155,12 @@ def _run_profile_passes_dry_run(args: argparse.Namespace) -> dict[str, Any]:
                     passes = [
                         {
                             "name": "DeferredComposite",
-                            "gpuMs": round((1.58 if vrs else 2.42) + jitter + spike, 4),
+                            "gpuMs": round((1.58 if enabled else 2.42) + jitter + spike, 4),
                             "cpuMs": round(0.11 + abs(jitter) * 0.1, 4),
                         },
                         {
                             "name": "RadianceCascadesGI::Trace",
-                            "gpuMs": round((1.42 if vrs else 1.76) + jitter * 0.8 + spike * 0.6, 4),
+                            "gpuMs": round((1.42 if enabled else 1.76) + jitter * 0.8 + spike * 0.6, 4),
                             "cpuMs": round(0.14 + abs(jitter) * 0.1, 4),
                         },
                         {
@@ -1179,10 +1179,10 @@ def _run_profile_passes_dry_run(args: argparse.Namespace) -> dict[str, Any]:
                             "cpuMs": round(0.07, 4),
                         },
                     ]
-                    if vrs:
+                    if enabled:
                         passes.append(
                             {
-                                "name": "AdaptiveVRS::Classify",
+                                "name": "MockFeature::Setup",
                                 "gpuMs": round(0.11 + abs(jitter) * 0.15, 4),
                                 "cpuMs": 0.03,
                             }
@@ -1198,7 +1198,7 @@ def _run_profile_passes_dry_run(args: argparse.Namespace) -> dict[str, Any]:
                             "totalGpuMs": total_gpu,
                             "totalCpuMs": total_cpu,
                             "frame_count": f,
-                            "vram": {"usageMB": 4824.0 if vrs else 4820.0, "budgetMB": 12288.0},
+                            "vram": {"usageMB": 4824.0 if enabled else 4820.0, "budgetMB": 12288.0},
                             "drawCalls": 2410,
                             "passes": passes,
                         },
@@ -1216,13 +1216,13 @@ def _run_profile_passes_dry_run(args: argparse.Namespace) -> dict[str, Any]:
         assert client.health()["status"] == "ok"
 
         num_frames = max(5, int(args.frames))
-        state_box["vrs_enabled"] = False
+        state_box["enabled"] = False
         before = collect_pass_timings_over_frames(client, num_frames=num_frames, pass_filter=args.filter, poll_interval=0.0)
 
-        state_box["vrs_enabled"] = True
+        state_box["enabled"] = True
         after = collect_pass_timings_over_frames(client, num_frames=num_frames, pass_filter=args.filter, poll_interval=0.0)
 
-        comparison = build_pass_comparison(before, after, label_before="Baseline (OFF)", label_after="AdaptiveVRS+FP16 (ON)")
+        comparison = build_pass_comparison(before, after, label_before="Baseline (OFF)", label_after="Mock feature (ON)")
 
         # Self-verify computed percentiles and deltas.
         assert before["framesSampled"] == num_frames and after["framesSampled"] == num_frames
@@ -1917,7 +1917,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dry-run", action="store_true", help="Run --profile-passes against an in-process mock LoopbackServer")
     parser.add_argument("--frames", type=int, default=60, help="Number of frames to sample in --profile-passes mode (default: 60)")
     parser.add_argument("--filter", default="", help="Optional substring filter for pass names in --profile-passes mode")
-    parser.add_argument("--compare-feature", default=None, help="Toggle/compare a feature (e.g. AdaptiveVRS) OFF vs ON in --profile-passes mode")
+    parser.add_argument("--compare-feature", default=None, help="Toggle/compare a feature (e.g. RadianceCascadesGI) OFF vs ON in --profile-passes mode")
     parser.add_argument("--baseline-report", type=Path, default=None, help="Prior --profile-passes JSON report for before/after comparison")
     parser.add_argument("--settle-frames", type=int, default=12, help="Frames to settle between OFF/ON legs in --profile-passes mode")
     parser.add_argument("--out-json", type=Path, default=None, help="Write --profile-passes JSON report to file")

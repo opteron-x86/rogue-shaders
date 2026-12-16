@@ -129,7 +129,6 @@ public:
 		ID3D11ShaderResourceView* normalRoughnessSRV = nullptr;
 		ID3D11ShaderResourceView* hiZSRV = nullptr;
 		ID3D11ShaderResourceView* radiancePyramidSRV = nullptr;
-		ID3D11ShaderResourceView* vrsMaskSRV = nullptr;
 		ID3D11Texture2D* outCascadeAtlasTex = nullptr;
 		ID3D11Texture2D* outProbeDepthTex = nullptr;
 	};
@@ -271,10 +270,6 @@ public:
 	static_assert(sizeof(RadianceCascadesCB) == 336);
 
 	Util::AsyncShaderSet pendingShaders;
-	// Whether the DX11 and DX12 trace shaders were compiled with ADAPTIVE_VRS (dev flag rcgi.vrsTrace)
-	// and with Adaptive VRS's FP16 fast path enabled, so toggling either triggers a recompile.
-	bool vrsTraceCompiled = false;
-	bool vrsTraceFp16Compiled = true;
 	std::atomic<bool> queuedResetHistory{ true };
 
 	eastl::unique_ptr<ConstantBuffer> cascadeCB;

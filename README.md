@@ -54,8 +54,6 @@ Light Limit Fix, TruePBR, Linear Lighting, Physical Sky (`Beta`), Sky Sync, Unif
 
 - **Sparse Volumetrics**
 - **Ray Traced GI**
-- **Adaptive VRS**
-- **Neural Texture Compression**
 
 Experimental `Alpha` features are excluded from default shipping packages and disabled by default (`Enabled = false`); developers can include them locally with `--include-alpha` or individual CMake targets.
 
@@ -211,7 +209,7 @@ docker run -it --rm --isolation=process -v .:C:/rogue-shaders rogue-shaders:late
 | --- | --- | --- |
 | **Build & SDK Helpers** | `build_rogue_local.py`, `fetch_fsr_sdk.py`, `fetch_dxc.py`, `new-worktree.ps1`, `install-worktree-alias.ps1`, `update-cmake-version.ps1` | Linux cross-compilation & MO2 deployment, signed FidelityFX SDK 2.x & DXC fetch/verification, git worktree helpers |
 | **CI, i18n & Shader Validation** | `extract-i18n.py`, `sort-i18n.py`, `check-hardcoded-ui-strings.py`, `check-debug-sections.py`, `feature_version_audit.py`, `verify-shader-refactor.ps1`, `verify-shader-refactor.sh`, `taa-renderdoc-ab.py` | Translation extraction/sorting, UI string & Debug section lints, feature INI version audits, DXBC & RenderDoc shader verification |
-| **Dev & Experimental Utilities** | `rogue_agent_bench.py`, `rntc_encode.py`, `train_neural_cloud_mlp.py`, `analyze-cloud-lighting.py`, `generate-aerosol-data.py`, `test-local-ndf-composition.py`, `validate-local-ndf.py` | Optional loopback/devbench automation client, offline neural texture & cloud training/analysis scripts |
+| **Dev & Experimental Utilities** | `rogue_agent_bench.py`, `train_neural_cloud_mlp.py`, `analyze-cloud-lighting.py`, `generate-aerosol-data.py`, `test-local-ndf-composition.py`, `validate-local-ndf.py` | Optional loopback/devbench automation client, offline cloud training and analysis scripts |
 
 ## Debugging
 

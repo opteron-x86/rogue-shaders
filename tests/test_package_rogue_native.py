@@ -45,8 +45,7 @@ class NativePackageTests(unittest.TestCase):
         self.assertFalse(any(n.startswith(("Data/", "AreaLights/", "Renderdoc/")) for n in files))
         for word in ("lumina ", "effects11", "settingsuser.json", "meta.ini", ".pdb"):
             self.assertFalse(any(word in n.casefold() for n in files), word)
-        for feature in ("AdaptiveVRS", "RayTracedGI", "NeuralTextureCompression"):
-            self.assertNotIn(f"Shaders/Features/{feature}.ini", files)
+        self.assertNotIn("Shaders/Features/RayTracedGI.ini", files)
         sparse = release.ROOT / "features/Sparse Volumetrics"
         self.assertIn("Shaders/Features/SparseVolumetrics.ini", files)
         self.assertEqual(files[f"{release.PLUGIN}/VolumetricEmitters/defaults.json"], sparse / "Emitters/defaults.json")
@@ -165,7 +164,7 @@ class NativePackageTests(unittest.TestCase):
 
     def test_shader_includes_resolve_with_exact_case(self):
         files = release.inventory(self.plugin, None)
-        optional = {"AdaptiveVRS/AdaptiveVRS.hlsli": "ADAPTIVE_VRS", "Effects11/ProceduralSun.hlsli": "EFFECTS11",
+        optional = {"Effects11/ProceduralSun.hlsli": "EFFECTS11",
                     "Effects11/SkyScattering.hlsli": "EFFECTS11"}
         includes = re.compile(r'^\s*#\s*include\s+"([^"]+)"')
         for name, path in files.items():

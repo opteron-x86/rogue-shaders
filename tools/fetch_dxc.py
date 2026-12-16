@@ -3,8 +3,8 @@
 
 Fetches official Windows x64 `dxcompiler.dll` + `dxil.dll` from Microsoft's
 `DirectXShaderCompiler` GitHub Releases into a Skyrim mod or SKSE plugin folder so
-DX12Bridge / DX12ShaderCache can compile SM 6.6-6.8 HLSL (e.g. RadianceCascadesGI SM 6.6
-and NeuralTextureCompression SM 6.6) at runtime on AMD RX 7900 XTX / NVIDIA RTX GPUs.
+DX12Bridge / DX12ShaderCache can compile SM 6.6-6.8 HLSL at runtime, including the
+Radiance Cascades GI trace shader.
 
 License: MIT (compatible with Microsoft DirectXShaderCompiler NCSA/LLVM license).
 """
