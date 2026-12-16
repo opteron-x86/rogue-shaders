@@ -29,7 +29,8 @@ void ReduceCloudReflection(VolumetricCloudResult value, uint lane)
 	ReflectionAmbient[lane] = float4(value.transportLum, value.rawTransmission.y);
 	ReflectionWeights[lane] = value.integralWeights;
 	ReflectionMotion[lane] = value.stormMotion;
-	ReflectionLightning[lane] = value.lightning;
+	[branch] if (Lightning::HasAnySource())
+		ReflectionLightning[lane] = value.lightning;
 	GroupMemoryBarrierWithGroupSync();
 
 	[unroll] for (uint stride = 1u; stride < CloudReflectionSegments; stride *= 2u)
@@ -41,7 +42,8 @@ void ReduceCloudReflection(VolumetricCloudResult value, uint lane)
 			ReflectionAmbient[lane] = float4(frontAmbient.rgb + frontAmbient.a * backAmbient.rgb, frontAmbient.a * backAmbient.a);
 			ReflectionWeights[lane] += front.a * ReflectionWeights[lane + stride];
 			ReflectionMotion[lane] += front.a * ReflectionMotion[lane + stride];
-			ReflectionLightning[lane] += front.a * ReflectionLightning[lane + stride];
+			[branch] if (Lightning::HasAnySource())
+				ReflectionLightning[lane] += front.a * ReflectionLightning[lane + stride];
 		}
 		GroupMemoryBarrierWithGroupSync();
 	}
@@ -56,7 +58,8 @@ VolumetricCloudResult ResolveCloudReflection()
 	const float opacity = 1.0 - transmission;
 	result.transmittance = transmission;
 	result.lum = (ReflectionDirect[0].rgb + ReflectionAmbient[0].rgb) / (1.0 - min(rawTransmission, 0.1));
-	result.lightning = ReflectionLightning[0] / (1.0 - min(rawTransmission, 0.1));
+	[branch] if (Lightning::HasAnySource())
+		result.lightning = ReflectionLightning[0] / (1.0 - min(rawTransmission, 0.1));
 	result.cloud_depth = weights.y > 0.0 ? weights.x / weights.y : VolumetricCloudBuffer[0].rayMarchRange;
 	result.motionMetadata = weights.y > 0.0 ? saturate(weights.zw / weights.y) : 0.0;
 	result.stormMotion = weights.y > 0.0 ? ReflectionMotion[0] * (opacity / weights.y) : 0.0;
@@ -174,7 +177,8 @@ CloudReflectionRay MakeCloudReflectionRay(uint3 pixel, uint3 dimensions, uint la
 		CompositeUpperCloud(upper, layer.transmission, layer.color, layer.metadata, layer.motion, layer.lightning);
 	RWTexCubeTr[pixel] = layer.transmission;
 	RWTexCubeLum[pixel] = layer.color;
-	RWLightningCubeMask[pixel] = min(layer.lightning, 65504.0);
+	[branch] if (Lightning::HasAnySource())
+		RWLightningCubeMask[pixel] = min(layer.lightning, 65504.0);
 	RWCubeStormMotion[pixel] = layer.motion;
 	RWTexCubeAux[pixel] = layer.metadata;
 }

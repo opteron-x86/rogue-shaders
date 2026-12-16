@@ -546,6 +546,23 @@ namespace SharedData
 		float3 pad;
 	};
 
+	struct VanillaSunData
+	{
+		uint enabled;
+		float sunDiskCos;
+		float diskIntensity;
+		float edgeSoftness;
+
+		uint haloEnabled;
+		float sunHaloCos;
+		float haloIntensity;
+		float haloFalloff;
+
+		float cloudOcclusionStrength;
+		float sunQuadModelRadius;
+		float2 pad0;
+	};
+
 	struct PhysSkyData
 	{
 		// DYNAMIC
@@ -629,6 +646,7 @@ namespace SharedData
 		float4 dirLightDisc;
 		float4 diskBillboardScale;
 		float4 moonDiscRadiance[2];  // Masser, Secunda; w = 0: rgb is radiance per texture colour, 1: rgb is mean * solid angle / light Y for the glare tint, -1: vanilla
+		VanillaSunData vanillaSun;
 	};
 
 	struct RainRefractionSettings
@@ -640,23 +658,6 @@ namespace SharedData
 		float4 TextureBounds;
 		float2 TextureRadiusScale;
 		float2 pad1;
-	};
-
-	struct ProceduralSunSettings
-	{
-		uint enabled;
-		float sunDiskCos;
-		float diskIntensity;
-		float edgeSoftness;
-
-		uint haloEnabled;
-		float sunHaloCos;
-		float haloIntensity;
-		float haloFalloff;
-
-		float cloudOcclusionStrength;
-		float sunQuadModelRadius;
-		float2 pad0;
 	};
 
 	struct ProceduralAuroraSettings
@@ -772,7 +773,6 @@ namespace SharedData
 		PhysSkyData physSkyData;
 		RainRefractionSettings rainRefractionSettings;
 		ViewAtmosphereSettings viewAtmosphereSettings;
-		ProceduralSunSettings proceduralSunSettings;
 		ProceduralAuroraSettings proceduralAuroraSettings;
 		SnowCoverSettings snowCoverSettings;
 		SSRSettings ssrSettings;

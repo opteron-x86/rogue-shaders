@@ -361,9 +361,13 @@ static bool LoadEntryFromJson(const nlohmann::json& item, SceneSettingsManager::
 	}
 	entry.settingKey = item["setting"].get<std::string>();
 	if (const auto* merge = Util::Settings::FindFeatureMerge(entry.featureShortName)) {
+		const auto target = merge->TargetKey(entry.settingKey);
+		if (target.empty() || !entry.settingPath.empty())
+			return false;
 		entry.featureShortName = merge->parentName;
-		if (entry.settingKey == "Enable")
-			entry.settingKey = merge->toggle;
+		entry.settingKey = target;
+		if (merge->group)
+			entry.settingPath.emplace_back(merge->group);
 	}
 	entry.value = item["value"];
 	entry.originalValue = item.value("originalValue", entry.value);

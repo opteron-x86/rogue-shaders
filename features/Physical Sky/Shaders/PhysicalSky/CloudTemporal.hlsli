@@ -167,7 +167,9 @@ CloudTemporalSample ReconstructCloud(Texture2D<float> transmittance, Texture2D<f
 		result.transmittance = transmittance.SampleLevel(TransmittanceSampler, uv, 0);
 		result.color = color.SampleLevel(TransmittanceSampler, uv, 0);
 		result.metadata = depth.SampleLevel(TransmittanceSampler, uv, 0);
-		result.lightning = mask.SampleLevel(TransmittanceSampler, uv, 0);
+		result.lightning = 0.0;
+		[branch] if (Lightning::HasAnySource())
+			result.lightning = mask.SampleLevel(TransmittanceSampler, uv, 0);
 		return result;
 	}
 	const int2 base = int2(floor(position));
@@ -181,7 +183,9 @@ CloudTemporalSample ReconstructCloud(Texture2D<float> transmittance, Texture2D<f
 		transmittances[i] = transmittance[pixel];
 		colors[i] = color[pixel];
 		metadata[i] = depth[pixel];
-		masks[i] = mask[pixel];
+		masks[i] = 0.0;
+		[branch] if (Lightning::HasAnySource())
+			masks[i] = mask[pixel];
 	}
 	return ReconstructCloudSamples(transmittances, colors, metadata, masks, saturate(position - floor(position)), reweightEmpty);
 }
@@ -223,7 +227,9 @@ void AccumulateCloudSurface(inout CloudSurfaceAccumulator accumulator, int2 pixe
 		return;
 	const float4 color = TexVolLowLum[pixel];
 	const float transmittance = TexVolLowTr[pixel];
-	const float2 lightning = TexLightningTrace[pixel];
+	float2 lightning = 0.0;
+	[branch] if (Lightning::HasAnySource())
+		lightning = TexLightningTrace[pixel];
 	const float4 stormMotion = TexVolLowStormMotion[pixel];
 	accumulator.depthRange = float2(min(accumulator.depthRange.x, metadata.x), max(accumulator.depthRange.y, metadata.x));
 	accumulator.sampleMinimum = min(accumulator.sampleMinimum, float4(color.rgb, transmittance));
@@ -389,20 +395,24 @@ cbuffer CloudDispatch : register(b3) { uint4 StormScreenRect; };
 	RWTexLum[tid] = float4(min(result.lum, 65504.0), 1.0 - result.transmittance.x);
 	RWStormMotion[tid] = result.stormMotion;
 	RWTexAux[tid] = float4(EncodeCloudDepth(result.cloud_depth), EncodeCloudDepth(linearDepth), result.motionMetadata * (1.0 - result.transmittance.x));
-	RWLightningMask[tid] = min(result.lightning, 65504.0);
+	[branch] if (Lightning::HasAnySource())
+		RWLightningMask[tid] = min(result.lightning, 65504.0);
 }
 
 void StoreUpperCloudPixel(VolumetricCloudResult upper, uint2 tid)
 {
 	float transmission = TexVolLowTr[tid];
 	float4 color = TexVolLowLum[tid], metadata = TexVolLowAux[tid], motion = TexVolLowStormMotion[tid];
-	float2 lightning = TexLightningTrace[tid];
+	float2 lightning = 0.0;
+	[branch] if (Lightning::HasAnySource())
+		lightning = TexLightningTrace[tid];
 	CompositeUpperCloud(upper, transmission, color, metadata, motion, lightning);
 	RWTexTr[tid] = transmission;
 	RWTexLum[tid] = color;
 	RWTexAux[tid] = metadata;
 	RWStormMotion[tid] = motion;
-	RWLightningMask[tid] = lightning;
+	[branch] if (Lightning::HasAnySource())
+		RWLightningMask[tid] = lightning;
 }
 
 void RenderUpperViewPixel(uint2 tid)
@@ -451,7 +461,9 @@ void RenderUpperViewPixel(uint2 tid)
 	spatial.transmittance = TexVolLowTr.SampleLevel(TransmittanceSampler, traceUv, 0);
 	spatial.color = TexVolLowLum.SampleLevel(TransmittanceSampler, traceUv, 0);
 	spatial.metadata = TexVolLowAux.SampleLevel(TransmittanceSampler, traceUv, 0);
-	spatial.lightning = TexLightningTrace.SampleLevel(TransmittanceSampler, traceUv, 0);
+	spatial.lightning = 0.0;
+	[branch] if (Lightning::HasAnySource())
+		spatial.lightning = TexLightningTrace.SampleLevel(TransmittanceSampler, traceUv, 0);
 	const float4 spatialStormMotion = TexVolLowStormMotion.SampleLevel(TransmittanceSampler, traceUv, 0);
 	const float4 background = TexVolLowAux.GatherGreen(TransmittanceSampler, traceUv);
 	bool currentValid = all(abs(background - sceneDepth) <= 0.064);
@@ -536,7 +548,8 @@ void RenderUpperViewPixel(uint2 tid)
 			result.transmittance = BlendCloudTransmittance(result.transmittance, TexVolLowTr[tracePixel], weight);
 			result.color = lerp(result.color, TexVolLowLum[tracePixel], weight);
 			result.metadata = lerp(result.metadata, TexVolLowAux[tracePixel], weight);
-			result.lightning = lerp(result.lightning, TexLightningTrace[tracePixel], weight);
+			[branch] if (Lightning::HasAnySource())
+				result.lightning = lerp(result.lightning, TexLightningTrace[tracePixel], weight);
 		}
 		if (useHistory && currentValid && evolutionBlend > 0.0 && !traced) {
 			result.transmittance = BlendCloudTransmittance(result.transmittance, current.transmittance, evolutionBlend);
@@ -576,7 +589,8 @@ void RenderUpperViewPixel(uint2 tid)
 	RWTexLum[pixel] = float4(clamp(result.color.rgb, 0.0, 65504.0), saturate(result.color.a));
 	RWTexAux[pixel] = result.metadata;
 	// A new source invalidates only its mask, not the cloud's color history.
-	RWLightningMask[pixel] = Lightning::ResolveMasks(result.lightning, currentValid ? current.lightning : float2(0, 0));
+	[branch] if (Lightning::HasAnySource())
+		RWLightningMask[pixel] = Lightning::ResolveMasks(result.lightning, currentValid ? current.lightning : float2(0, 0));
 }
 
 float3 CloudCubeDirection(float2 pixel, uint face, uint size)
@@ -615,7 +629,9 @@ CloudTemporalSample ReconstructCloudCube(TextureCube<float> transmittance, Textu
 		result.transmittance = transmittance.SampleLevel(TransmittanceSampler, direction, 0);
 		result.color = color.SampleLevel(TransmittanceSampler, direction, 0);
 		result.metadata = depth.SampleLevel(TransmittanceSampler, direction, 0);
-		result.lightning = mask.SampleLevel(TransmittanceSampler, direction, 0);
+		result.lightning = 0.0;
+		[branch] if (Lightning::HasAnySource())
+			result.lightning = mask.SampleLevel(TransmittanceSampler, direction, 0);
 		return result;
 	}
 	const float2 base = floor(position);
@@ -630,7 +646,9 @@ CloudTemporalSample ReconstructCloudCube(TextureCube<float> transmittance, Textu
 		transmittances[i] = transmittance.SampleLevel(TransmittanceSampler, direction, 0);
 		colors[i] = color.SampleLevel(TransmittanceSampler, direction, 0);
 		metadata[i] = depth.SampleLevel(TransmittanceSampler, direction, 0);
-		masks[i] = mask.SampleLevel(TransmittanceSampler, direction, 0);
+		masks[i] = 0.0;
+		[branch] if (Lightning::HasAnySource())
+			masks[i] = mask.SampleLevel(TransmittanceSampler, direction, 0);
 	}
 	return ReconstructCloudSamples(transmittances, colors, metadata, masks, saturate(position - base), reweightEmpty);
 }
@@ -704,7 +722,7 @@ float2 CloudCubePosition(float3 direction, uint face)
 	const uint face = absoluteDirection.x >= max(absoluteDirection.y, absoluteDirection.z) ? (previousDirection.x > 0 ? 0u : 1u) :
 	                                                                                         (absoluteDirection.y >= absoluteDirection.z ? (previousDirection.y > 0 ? 2u : 3u) : (previousDirection.z > 0 ? 4u : 5u));
 	const float2 historyUv = CloudCubePosition(previousDirection, face);
-	CloudTemporalSample result;
+	CloudTemporalSample result = (CloudTemporalSample)0;
 	bool useHistory = info.historyValid != 0u && all(isfinite(previousDirection));
 	if (useHistory) {
 		result = ReconstructCloudCube(TexCubeHistoryTr, TexCubeHistoryLum, TexCubeHistoryAux, TexLightningCubeHistory,
@@ -719,7 +737,8 @@ float2 CloudCubePosition(float3 direction, uint face)
 			result.transmittance = BlendCloudTransmittance(result.transmittance, TexCubeTraceTr.SampleLevel(TransmittanceSampler, traceDirection, 0), weight);
 			result.color = lerp(result.color, color, weight);
 			result.metadata = lerp(result.metadata, TexCubeTraceAux.SampleLevel(TransmittanceSampler, traceDirection, 0), weight);
-			result.lightning = lerp(result.lightning, TexLightningCubeTrace.SampleLevel(TransmittanceSampler, traceDirection, 0), weight);
+			[branch] if (Lightning::HasAnySource())
+				result.lightning = lerp(result.lightning, TexLightningCubeTrace.SampleLevel(TransmittanceSampler, traceDirection, 0), weight);
 		}
 		if (!traced && evolutionBlend > 0.0) {
 			const CloudTemporalSample current = ReconstructCloudCube(TexCubeTraceTr, TexCubeTraceLum, TexCubeTraceAux, TexLightningCubeTrace,
@@ -740,7 +759,8 @@ float2 CloudCubePosition(float3 direction, uint face)
 	RWTexCubeTr[tid] = saturate(result.transmittance);
 	RWTexCubeLum[tid] = float4(clamp(result.color.rgb, 0.0, 65504.0), saturate(result.color.a));
 	RWTexCubeAux[tid] = result.metadata;
-	RWLightningCubeMask[tid] = Lightning::ResolveMasks(result.lightning, TexLightningCubeTrace.SampleLevel(TransmittanceSampler, depthDirection, 0));
+	[branch] if (Lightning::HasAnySource())
+		RWLightningCubeMask[tid] = Lightning::ResolveMasks(result.lightning, TexLightningCubeTrace.SampleLevel(TransmittanceSampler, depthDirection, 0));
 }
 
 #endif

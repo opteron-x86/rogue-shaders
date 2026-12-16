@@ -1,7 +1,6 @@
 #pragma once
 
-#include "Buffer.h"
-#include "Utils/AsyncShaderSet.h"
+#include "Feature.h"
 
 struct ExponentialHeightFog : Feature
 {
@@ -29,17 +28,6 @@ public:
 
 	/** @brief Draws the ImGui settings UI for fog parameters and volumetric fog options. */
 	virtual void DrawSettings() override;
-	/** @brief Creates samplers and the volumetric fog constant buffer. */
-	virtual void SetupResources() override;
-	virtual void PostSetupResources() override;
-	/** @brief Releases all cached volumetric fog compute shaders so they can be recompiled. */
-	virtual void ClearShaderCache() override;
-	/**
-	 * @brief Runs the volumetric fog pipeline: material setup, conservative depth,
-	 * light scattering, and front-to-back integration.
-	 */
-	virtual void Prepass() override;
-
 	virtual void RestoreDefaultSettings() override;
 	virtual void LoadSettings(json& o_json) override;
 	virtual void SaveSettings(json& o_json) override;
@@ -85,65 +73,17 @@ public:
 	STATIC_ASSERT_ALIGNAS_16(Settings);
 	static_assert(sizeof(Settings) == 208);
 
-	Settings GetCommonBufferData(bool inWorld) const;
+	Settings GetCommonBufferData() const;
 	/** @brief Reports whether height fog contributes in the current scene. */
 	bool IsActive() const { return loaded && settings.enabled && !IsSuppressed(); }
 
-private:
-	struct VolumetricFogCB
+	/** @brief Whether local froxels are needed even without a physical atmosphere. */
+	bool NeedsVolume() const
 	{
-		DirectX::XMUINT4 gridSizeAndFlags = {};
-		float4 invGridSizeAndNearFade = {};
-		float4 gridZParams = {};
-		float4x4 clipToWorld = {};
-		float4 frameJitterOffsets[16] = {};
-		float4 historyParameters = {};  // x = near weight, y = miss sample count, z = far weight, w = unused
-		float4 jitterParameters = {};   // x = LightScatteringSampleJitterMultiplier, y = StateFrameIndexMod8, zw = unused
-		// The far grid continues from the near grid to the shared local range.
-		DirectX::XMUINT4 farGridSizeAndFlags = {};
-		float4 farInvGridSizeAndNearFade = {};
-		float4 farGridZParams = {};
-		float4 farRange = {};  // x = far start depth, y = far end depth, zw = unused
-	};
-	STATIC_ASSERT_ALIGNAS_16(VolumetricFogCB);
+		return IsActive() && settings.volumetricFogEnabled && settings.volumetricFogExtinctionScale > 0.0f;
+	}
 
+private:
 	/** @brief Shaders see height fog as disabled: an ENB preset replaces it without handing it back to CS, or the flat world map is open. */
 	bool IsSuppressed() const;
-	void EnsureVolumetricResources();
-	void ReleaseVolumetricResources();
-	void BindIntegratedLightScattering();
-
-	struct VolumeShaders
-	{
-		winrt::com_ptr<ID3D11ComputeShader> material, scattering, integration;
-		winrt::com_ptr<ID3D11ComputeShader> depth[2];
-		bool requested = false;
-		bool depthRequested[2]{};
-	};
-	VolumeShaders nearShaders, farShaders;
-	Util::AsyncShaderSet pendingShaders;
-	bool PrepareVolumeShaders(VolumeShaders& grid, bool farGrid, bool groupReduce);
-
-	std::unique_ptr<Texture3D> vBufferA;
-	std::unique_ptr<Texture3D> vBufferAFar;
-	std::unique_ptr<Texture2D> conservativeDepth;
-	std::unique_ptr<Texture2D> conservativeDepthHistory;
-	std::unique_ptr<Texture2D> conservativeDepthFar;
-	std::unique_ptr<Texture2D> conservativeDepthFarHistory;
-	std::unique_ptr<Texture3D> lightScattering;
-	std::unique_ptr<Texture3D> lightScatteringHistory;
-	std::unique_ptr<Texture3D> lightScatteringFar;
-	std::unique_ptr<Texture3D> lightScatteringFarHistory;
-	std::unique_ptr<Texture3D> integratedLightScattering;
-	std::unique_ptr<Texture3D> integratedLightScatteringFar;
-	std::unique_ptr<ConstantBuffer> volumetricFogCB;
-	winrt::com_ptr<ID3D11SamplerState> linearSampler;
-	winrt::com_ptr<ID3D11SamplerState> shadowSampler;
-	DirectX::XMUINT4 currentGridSize = {};
-	DirectX::XMUINT4 currentFarGridSize = {};
-	bool hasLightScatteringHistory = false;
-	bool hasConservativeDepthHistory = false;
-	bool hasLightScatteringFarHistory = false;
-	bool hasConservativeDepthFarHistory = false;
-	uint32_t lastPrepassFrame = UINT32_MAX;
 };

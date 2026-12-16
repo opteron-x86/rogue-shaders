@@ -19,14 +19,20 @@ namespace ViewMedium
 {
 	ViewAtmosphere::Medium SampleHeightMedium(float3 position, float2 screenUV, SamplerState samplerState)
 	{
-		if (ViewAtmosphere::Enabled()) {
+		ViewAtmosphere::Medium result = ViewAtmosphere::Identity();
+#ifdef PHYSICAL_SKY
+		const bool atmosphere = ViewAtmosphere::Enabled();
+#else
+		const bool atmosphere = false;
+#endif
+		[branch] if (atmosphere)
+		{
 			const float4 clip = mul(FrameBuffer::CameraViewProjUnjittered, float4(position, 1));
 			const float2 volumeUv = clip.xy / max(clip.w, 1e-6) * float2(0.5, -0.5) + 0.5;
-			return ViewAtmosphere::Sample(volumeUv, length(position), samplerState);
+			result = ViewAtmosphere::Sample(volumeUv, length(position), samplerState);
 		}
-		ViewAtmosphere::Medium result = ViewAtmosphere::Identity();
 #ifdef EXP_HEIGHT_FOG
-		if (SharedData::exponentialHeightFogSettings.enabled && dot(position, position) > 1e-8) {
+		else if (SharedData::exponentialHeightFogSettings.enabled && dot(position, position) > 1e-8) {
 			const float4 fog = ExponentialHeightFog::GetExponentialHeightFog(position, FrameBuffer::CameraPosAdjust.xyz, 0.0.xxx);
 			result.luminance = ColorManagement::SceneToLinear(fog.rgb) * fog.a;
 			result.transmittance = 1.0 - fog.a;
@@ -75,7 +81,8 @@ namespace ViewMedium
 		const ViewAtmosphere::Medium medium = SampleViewMedium(position, screenUV, samplerState, fullCloudRay);
 		float3 luminance = medium.luminance;
 #if defined(PHYSICAL_SKY) && defined(MEDIUM_COMPOSITE)
-		if (SharedData::physSkyData.lightningColorIntensity.w > 0.0) {
+		[branch] if (SharedData::physSkyData.lightningColorIntensity.w > 0.0)
+		{
 			const float4 channel = PhysSky::TexLightningChannels.SampleLevel(samplerState, FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(screenUV), 0);
 			const float distance = channel.a * 1000.0 / GAME_UNIT_TO_M;
 			if (distance > 0.0 && (fullCloudRay || distance < length(position)))

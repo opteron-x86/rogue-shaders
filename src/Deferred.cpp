@@ -514,11 +514,11 @@ void Deferred::DeferredPasses()
 			giOutputs.valid ? giOutputs.specular : nullptr,                                       // t13 SsgiSpecularTexture (unified GI Specular)
 			ibl.loaded ? ibl.envIBLTexture->srv.get() : nullptr,                                  // t14 EnvIBLTexture
 			ibl.loaded ? ibl.skyIBLTexture->srv.get() : nullptr,                                  // t15 SkyIBLTexture
-			physSky.loaded ? physSky.texApLut->srv.get() : nullptr,
-			physSky.loaded ? physSky.texApShadow->srv.get() : nullptr,
-			physSky.loaded && physSky.texVolTr ? physSky.texVolTr->srv.get() : nullptr,
-			physSky.loaded && physSky.texVolLum ? physSky.texVolLum->srv.get() : nullptr,
-			physSky.loaded && physSky.texShadowVolume ? physSky.texShadowVolume->srv.get() : nullptr,
+			physSky.IsRendering() ? physSky.texApLut->srv.get() : nullptr,
+			physSky.IsRendering() ? physSky.texApShadow->srv.get() : nullptr,
+			physSky.IsRendering() && physSky.texVolTr ? physSky.texVolTr->srv.get() : nullptr,
+			physSky.IsRendering() && physSky.texVolLum ? physSky.texVolLum->srv.get() : nullptr,
+			physSky.IsRendering() && physSky.texShadowVolume ? physSky.texShadowVolume->srv.get() : nullptr,
 		};
 		ID3D11ShaderResourceView* skylightingCoverageSrvs[2]{
 			skylightingReady ? skylighting.texProbeCoverage->srv.get() : nullptr,    // t21 SkylightingProbeCoverage
@@ -537,7 +537,7 @@ void Deferred::DeferredPasses()
 
 		ID3D11SamplerState* samplers[]{
 			(dynamicCubemaps.loaded || ltcAreaLightsReady || waterEffectsReady) ? linearSampler : nullptr,
-			physSky.loaded ? physSky.sampSv.get() : nullptr,
+			physSky.IsRendering() ? physSky.sampSv.get() : nullptr,
 		};
 		context->CSSetSamplers(0, ARRAYSIZE(samplers), samplers);
 

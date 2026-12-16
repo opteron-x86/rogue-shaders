@@ -531,6 +531,13 @@ void UnifiedPresetCatalog::DiscoverUnifiedPacks()
 				if (it.value().is_boolean())
 					pack.disableAtBoot[it.key()] = it.value().get<bool>();
 			}
+			// Legacy vanilla-sun packs need the parent shader even with atmosphere disabled.
+			if (auto sun = pack.disableAtBoot.find("ProceduralSun"); sun != pack.disableAtBoot.end()) {
+				const bool enabled = !sun->second;
+				pack.disableAtBoot.erase(sun);
+				if (enabled)
+					pack.disableAtBoot.try_emplace("PhysicalSky", false);
+			}
 		}
 
 		pack.logoPath = ResolveRelative(packRoot, pack.logo);

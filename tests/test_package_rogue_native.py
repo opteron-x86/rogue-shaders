@@ -88,6 +88,31 @@ class NativePackageTests(unittest.TestCase):
             self.assertFalse((release.ROOT / "package" / prefix / removed).exists())
             self.assertFalse(release.release_asset(f"{prefix}{removed}/{removed}.json", False))
 
+    def test_shared_atmosphere_assets_and_vanilla_sun_presets(self):
+        files = release.inventory(self.plugin, None)
+        self.assertIn("Shaders/Features/PhysicalSky.ini", files)
+        self.assertIn("Shaders/PhysicalSky/VanillaSun.hlsli", files)
+        self.assertIn("Shaders/ProceduralLightning/BoltPS.hlsl", files)
+        self.assertNotIn("Shaders/Features/ProceduralSun.ini", files)
+        self.assertFalse(any(path.startswith("Shaders/ProceduralSun/") or
+                             path.endswith("/Baseline/ProceduralSun.json") for path in files))
+        for stage in ("LightScattering", "Integrate", "Composite", "Reflection"):
+            self.assertIn(f"Shaders/ViewAtmosphere/{stage}.cs.hlsl", files)
+        self.assertFalse(any(path.startswith("Shaders/ExponentialHeightFog/VolumetricFog")
+                             and path.endswith("CS.hlsl") for path in files))
+        for pack, title in release.PACKS.items():
+            sky = release.read_object(files[f"{pack}/Baseline/PhysicalSky.json"])
+            self.assertFalse(sky["vanillaSun"]["enableVanillaSkySunDisc"])
+            manifest = release.read_object(files[f"{pack}/{title}.json"])
+            self.assertNotIn("ProceduralSun", manifest["disableAtBoot"])
+        post = f"{release.PLUGIN}/Presets/Default Post Processing"
+        sky = release.read_object(files[f"{post}/Baseline/PhysicalSky.json"])
+        self.assertFalse(sky["enabled"])
+        self.assertTrue(sky["vanillaSun"]["enableVanillaSkySunDisc"])
+        self.assertEqual(sky["vanillaSun"]["diskIntensity"], 2000.0)
+        manifest = release.read_object(files[f"{post}/Default Post Processing.json"])
+        self.assertFalse(manifest["disableAtBoot"]["PhysicalSky"])
+
     def test_default_hearths_and_legacy_flag(self):
         files = release.inventory(self.plugin, None)
         self.assertEqual(files, release.inventory(self.plugin, None, include_hearths=True))

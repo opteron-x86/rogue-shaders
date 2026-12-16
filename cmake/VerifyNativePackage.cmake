@@ -28,7 +28,7 @@ foreach(title IN ITEMS "Rogue Native" "Rogue Native - Darker Interiors" "Rogue L
     list(APPEND required_files "${preset}/${title}.json" "${preset}/cover.png"
         "${preset}/Weather/Families.json" "${preset}/Locations/Rooms.json")
     foreach(feature IN ITEMS CloudShadows ExponentialHeightFog ImageBasedLighting LightLimitFix LinearLighting
-        PhysicalSky PostProcessing ProceduralSun RadianceCascadesGI ScreenSpaceGI SkySync Skylighting
+        PhysicalSky PostProcessing RadianceCascadesGI ScreenSpaceGI SkySync Skylighting
         Upscaling VolumetricLighting WetnessEffects)
         list(APPEND required_files "${preset}/Baseline/${feature}.json")
     endforeach()

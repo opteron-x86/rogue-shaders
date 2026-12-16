@@ -35,7 +35,6 @@
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralAurora.h"
 #include "Features/ProceduralLightning.h"
-#include "Features/ProceduralSun.h"
 #include "Features/RadianceCascadesGI.h"
 #include "Features/RainRefraction.h"
 #include "Features/RayTracedGI.h"
@@ -102,7 +101,6 @@ namespace globals
 		HorizonFix horizonFix{};
 		InteriorSun interiorSun{};
 		PhysicalSky physicalSky{};
-		ProceduralSun proceduralSun{};
 		RadianceCascadesGI radianceCascadesGI{};
 		RainRefraction rainRefraction{};
 		ReverseZ reverseZ{};

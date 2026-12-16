@@ -225,6 +225,10 @@ def validate_files(files: Files) -> None:
     required += [f"{PLUGIN}/AreaLights/{n}.json" for n in ("defaults", "native", "rogue-rooms")]
     required += ["Shaders/Water.hlsl", "Shaders/Effect.hlsl", "Shaders/Features/WaterEffects.ini",
                  "Shaders/WaterEffects/WaterOptics.hlsli", "Shaders/WaterEffects/WaterCaustics.hlsli"]
+    required += [f"Shaders/ViewAtmosphere/{stage}.cs.hlsl"
+                 for stage in ("LightScattering", "Integrate", "Composite", "Reflection")]
+    if "Shaders/Features/PhysicalSky.ini" in files:
+        required.append("Shaders/PhysicalSky/VanillaSun.hlsli")
     if "Shaders/PhysicalSky/NdfNoise.cs.hlsl" in files:
         required.append("Shaders/PhysicalSky/WeatherMip.cs.hlsl")
     required += ["Shaders/Features/Skin.ini", "Shaders/Features/SubsurfaceScattering.ini",
@@ -232,7 +236,7 @@ def validate_files(files: Files) -> None:
     required += [f"Shaders/SubsurfaceScattering/{n}" for n in (
         "DiffuseExtractionCS.hlsl", "SeparableSSSCS.hlsl", "SSSCommon.hlsli", "MillimeterDiffusion.hlsli")]
     baselines = (*NATIVE_FEATURES, "WaterEffects", "Skin", "SubsurfaceScattering", "ScreenSpaceGI",
-                 "Upscaling", "ExponentialHeightFog", "ImageBasedLighting", "PhysicalSky", "ProceduralSun")
+                 "Upscaling", "ExponentialHeightFog", "ImageBasedLighting", "PhysicalSky")
     for pack, title in PACKS.items():
         required += [f"{pack}/{n}" for n in (f"{title}.json", "Locations/Rooms.json", "Weather/Families.json", "cover.png")]
         required += [f"{pack}/Baseline/{n}.json" for n in baselines if n != "SceneManager"]

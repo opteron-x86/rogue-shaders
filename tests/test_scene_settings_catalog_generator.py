@@ -94,6 +94,19 @@ class SceneSettingsCatalogGeneratorTests(unittest.TestCase):
         for expression in ("value.layers[index]", "value.layers[1 + 1]", "value.amount * 2"):
             self.assertIsNone(GENERATOR.find_parameter_origin(expression, parameters))
 
+    def test_sun_and_storm_scene_addresses(self):
+        self.assertFalse(any(feature == "ProceduralSun" for feature, _, _ in self.entries_by_id))
+        for key in ("enableVanillaSkySunDisc", "sunDiskAngularRadius", "diskIntensity",
+                    "edgeSoftness", "haloEnabled", "haloAngularWidth", "haloIntensity",
+                    "haloFalloff", "cloudOcclusionStrength"):
+            entry = self.entries_by_id[("PhysicalSky", "vanillaSun", key)]
+            self.assertEqual((entry["serializedPath"], entry["serializedKey"]), ("vanillaSun", key))
+            self.assertIn("SceneControllable", entry["flags"])
+        # Weather packs still control the cloud discharge and the shared branch shape.
+        for address in (("PhysicalSky", "", "lightningIntensity"), ("PhysicalSky", "lightning", "rate"),
+                        ("ProceduralLightning", "", "MaxDepth"), ("ProceduralLightning", "", "Gamma")):
+            self.assertIn("SceneControllable", self.entries_by_id[address]["flags"])
+
     def test_physical_sky_distribution_ranges_bind_both_intervals(self):
         roots = [
             (f"cloudMap/procedural/parameters/{layer}/range", -16.0, 16.0, -16.0, 16.0)
