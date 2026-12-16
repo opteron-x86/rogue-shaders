@@ -17,7 +17,8 @@ struct ExtendedMaterials : Feature
 				T("feature.extended_materials.key_feature_2", "Complex material blending"),
 				T("feature.extended_materials.key_feature_3", "Terrain heightmap support"),
 				T("feature.extended_materials.key_feature_4", "Parallax shadows"),
-				T("feature.extended_materials.key_feature_5", "Height-based texture blending") } };
+				T("feature.extended_materials.key_feature_5", "Height-based texture blending"),
+				T("feature.extended_materials.key_feature_6", "Fresnel reflections and optional GGX highlights on vanilla surfaces") } };
 	};
 
 	/** @brief Returns true for Lighting and Grass shader types. */
@@ -34,16 +35,31 @@ struct ExtendedMaterials : Feature
 		uint EnableShadows = 1;
 		uint EnableParallaxWarpingFix = 1;
 
-		uint pad[2]{};
+		uint EnableVanillaFresnel = true;
+		uint EnableGGX = false;
+		uint EnableDynamicCubemapsConversion = false;
+		uint EnableEyeSpecialHandling = true;
+		float RoughnessMultiplier = 1.0f;
+		float SpecularRoughnessBlend = 1.0f;
+		float BaseF0Multiplier = 0.32f;
+		float MinF0 = 0.02f;
+		float CubemapToF0Multiplier = 1.0f;
+		float ComplexMaterialF0Multiplier = 1.0f;
 	};
 	STATIC_ASSERT_ALIGNAS_16(Settings);
+	static_assert(sizeof(Settings) == 64);
+	static_assert(offsetof(Settings, EnableVanillaFresnel) == 24);
+	static_assert(offsetof(Settings, ComplexMaterialF0Multiplier) == 60);
 
 	Settings settings;
+
+	/** @brief Tracks eye materials for vanilla reflections. */
+	virtual void PostPostLoad() override;
 
 	/** @brief Enables bLandSpecular INI setting when terrain parallax is active. */
 	virtual void DataLoaded() override;
 
-	/** @brief Draws the ImGui settings UI for complex material, parallax, and shadow options. */
+	/** @brief Draws the ImGui settings UI for complex material, parallax, shadows, and vanilla reflections. */
 	virtual void DrawSettings() override;
 
 	virtual void LoadSettings(json& o_json) override;

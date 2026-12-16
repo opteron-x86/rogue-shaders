@@ -5,6 +5,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 
 namespace FeatureOverride
 {
@@ -110,6 +111,7 @@ namespace FeatureOverride
 		inline std::atomic<uint64_t> ownedMask{};
 		inline std::atomic<uint64_t> sequence{};
 		inline std::array<std::atomic<uint32_t>, Words{}.size()> overlay{};
+		inline std::mutex publishMutex{};
 	}
 
 	/** @brief Hot path. Ownership alone never requires reading the overlay. */
@@ -118,10 +120,11 @@ namespace FeatureOverride
 		return (detail::ownedMask.load(std::memory_order_relaxed) & Bit(slot)) != 0;
 	}
 
-	/** @brief Publish from the frame/preset owner. The single writer marks the sequence odd
-	 * during the copy. Atomic words keep even a reader overlapping multiple updates race-free. */
+	/** @brief Publish from the frame/preset owner. Serializes concurrent writers (UI + render thread)
+	 * while keeping readers lock-free via the seqlock generation counter. */
 	inline void Publish(uint64_t mask, const ExternalOverlaySnapshot& snapshot) noexcept
 	{
+		std::scoped_lock lock(detail::publishMutex);
 		const auto words = std::bit_cast<detail::Words>(snapshot);
 		const auto version = detail::sequence.load(std::memory_order_relaxed);
 		detail::sequence.store(version + 1, std::memory_order_relaxed);

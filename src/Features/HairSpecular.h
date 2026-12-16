@@ -7,17 +7,18 @@ private:
 
 public:
 	virtual inline std::string GetName() override { return "Hair Specular"; }
-	virtual std::string GetDisplayName() override { return T("feature.hair_specular.name", "Hair Specular"); }
+	virtual std::string GetDisplayName() override { return T("feature.hair_specular.name", "Hair"); }
 	virtual inline std::string GetShortName() override { return "HairSpecular"; }
 	virtual inline std::string_view GetShaderDefineName() override { return "CS_HAIR"; }
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kCharacters; }
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
 	{
-		return { T("feature.hair_specular.description", "Provides better hair shading with realistic specular highlights and tangent-based light interaction for more lifelike hair appearance."),
+		return { T("feature.hair_specular.description", "Controls the highlights on hair and the glow of light passing through the strands."),
 			{ T("feature.hair_specular.key_feature_1", "Realistic hair specular highlights"),
 				T("feature.hair_specular.key_feature_2", "Enhanced hair glossiness and saturation controls"),
 				T("feature.hair_specular.key_feature_3", "Separate specular and diffuse lighting multipliers"),
-				T("feature.hair_specular.key_feature_4", "Tangent shift texture support for varied hair highlights") } };
+				T("feature.hair_specular.key_feature_4", "Tangent shift texture support for varied hair highlights"),
+				T("feature.hair_specular.key_feature_5", "Backlighting tinted by hair color and adjusted for ambient light") } };
 	};
 
 	/** @brief Returns true only for Lighting shader type. */
@@ -50,12 +51,28 @@ public:
 		float SelfShadowExponent = 0.1f;
 		float SelfShadowScale = 2.5f;
 		uint HairMode = 1;  // 0: Kajiya-Kay, 1: Marschner
-		uint pad[3];
-	} settings;
+
+		uint EnableBacklighting = 1;
+		float Strength = 2.0f;
+		float ScatterWidth = 0.5f;
+		float EdgeFalloff = 3.2f;
+		float InteriorGlow = 0.0f;
+		float Absorption = 0.9f;
+		float DarkBoost = 4.0f;
+		float DarkThreshold = 0.4f;
+		float HeadOcclusion = 1.0f;
+		uint pad[2]{};
+	};
+	STATIC_ASSERT_ALIGNAS_16(Settings);
+	static_assert(sizeof(Settings) == 112);
+	static_assert(offsetof(Settings, EnableBacklighting) == 68);
+	static_assert(offsetof(Settings, HeadOcclusion) == 100);
+
+	Settings settings;
 
 	eastl::unique_ptr<Texture2D> texTangentShift = nullptr;
 
-	/** @brief Draws the ImGui settings UI for hair shading model, specular, and self-shadow options. */
+	/** @brief Draws the ImGui settings UI for hair shading model, specular, self-shadow, and backlighting options. */
 	virtual void DrawSettings() override;
 
 	virtual void LoadSettings(json& o_json) override;

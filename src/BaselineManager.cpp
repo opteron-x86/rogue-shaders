@@ -4,6 +4,7 @@
 #include "FeatureIssues.h"
 #include "Presets/UnifiedPresetCatalog.h"
 #include "Util.h"
+#include "Utils/FeatureSettingsMigration.h"
 #include "Utils/FileSystem.h"
 #include "Utils/SettingsCatalog.h"
 
@@ -86,7 +87,7 @@ size_t BaselineManager::DiscoverFiles()
 	return files.size();
 }
 
-std::string BaselineManager::ParseBaselineFeatureName(const std::filesystem::path& filePath)
+static std::string BaselineFileStem(const std::filesystem::path& filePath)
 {
 	const auto filename = Util::PathHelpers::ToUtf8(filePath.filename());
 	if (filePath.extension() != ".json" || filename.empty() || filename[0] == '.' || filename[0] == '~') {
@@ -97,6 +98,14 @@ std::string BaselineManager::ParseBaselineFeatureName(const std::filesystem::pat
 	if (const auto underscore = name.find_last_of('_'); underscore != std::string::npos) {
 		name.erase(0, underscore + 1);
 	}
+	return name;
+}
+
+std::string BaselineManager::ParseBaselineFeatureName(const std::filesystem::path& filePath)
+{
+	auto name = BaselineFileStem(filePath);
+	if (const auto* merge = Util::Settings::FindFeatureMerge(name))
+		return merge->parentName;
 	return name;
 }
 
@@ -125,6 +134,11 @@ size_t BaselineManager::DiscoverDirectory(const std::filesystem::path& directory
 			entries.push_back(entry);
 		}
 		std::ranges::sort(entries, {}, [](const auto& entry) { return entry.path().filename(); });
+
+		// Within a pack, explicit parent settings take precedence over retired feature files.
+		std::ranges::stable_partition(entries, [](const auto& entry) {
+			return Util::Settings::FindFeatureMerge(BaselineFileStem(entry.path())) != nullptr;
+		});
 
 		for (const auto& entry : entries) {
 			filesProcessed++;
@@ -268,6 +282,11 @@ std::unique_ptr<BaselineManager::BaselineFile> BaselineManager::LoadFile(const s
 
 	baselineFile->values = SanitizeJsonData(*fileJson);
 	Util::Settings::EraseMetadataKeys(baselineFile->values);
+	if (const auto* merge = Util::Settings::FindFeatureMerge(BaselineFileStem(filePath))) {
+		json migrated = json::object();
+		merge->Import(baselineFile->values, migrated);
+		baselineFile->values = std::move(migrated);
+	}
 	return baselineFile;
 }
 

@@ -1,6 +1,7 @@
 #include "SceneSettingsOverwrites.h"
 
 #include "Feature.h"
+#include "Utils/FeatureSettingsMigration.h"
 #include "Utils/FileSystem.h"
 
 #include <algorithm>
@@ -207,6 +208,9 @@ namespace SceneSettingsOverwrites
 				featureShortName = stem.substr(lastUnderscore + 1);
 		}
 
+		const auto* merge = Util::Settings::FindFeatureMerge(featureShortName);
+		if (merge)
+			featureShortName = merge->parentName;
 		if (!Feature::FindFeatureByShortName(featureShortName)) {
 			logger::warn("[SceneSettings] Overwrite '{}' targets feature '{}', which is not loaded - skipping",
 				Util::PathHelpers::ToUtf8(filePath), featureShortName);
@@ -219,7 +223,8 @@ namespace SceneSettingsOverwrites
 		}
 
 		bool foundAny = false;
-		CollectOverwriteEntries(data, {}, [&](const auto& settingPath, const auto& key, const auto& value) {
+		CollectOverwriteEntries(data, {}, [&](const auto& settingPath, const auto& sourceKey, const auto& value) {
+			const std::string key = merge && sourceKey == "Enable" ? merge->toggle : sourceKey;
 			json parsedValue = value;
 			WidenParsedIntegerToFloat(featureShortName, settingPath, key, parsedValue);
 			if (!ValidateSceneSettingEntry("Overwrite", allowedType, featureShortName, settingPath, key, parsedValue,
@@ -228,13 +233,13 @@ namespace SceneSettingsOverwrites
 
 			SSM::SettingEntry entry;
 			if (const auto* deletionNode = entryDeletions ? GetObjectAtPath(*entryDeletions, settingPath) : nullptr)
-				if (auto deletedIt = deletionNode->find(key); deletedIt != deletionNode->end()) {
+				if (auto deletedIt = deletionNode->find(sourceKey); deletedIt != deletionNode->end()) {
 					if (!deletedIt->is_boolean())
 						return;
 					entry.deleted = deletedIt->template get<bool>();
 				}
 			if (const auto* transitionNode = entryTransitions ? GetObjectAtPath(*entryTransitions, settingPath) : nullptr)
-				if (auto transitionIt = transitionNode->find(key); transitionIt != transitionNode->end()) {
+				if (auto transitionIt = transitionNode->find(sourceKey); transitionIt != transitionNode->end()) {
 					const auto seconds = transitionIt->is_number() ? std::optional{ transitionIt->template get<float>() } : std::nullopt;
 					if (seconds && std::isfinite(*seconds) && *seconds >= 0.0f && *seconds <= SSM::kMaxLocationTransitionSeconds)
 						entry.transitionSeconds = seconds;

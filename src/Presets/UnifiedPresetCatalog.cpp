@@ -18,6 +18,7 @@
 #include "Presets/PresetCompatibility.h"
 #include "State.h"
 #include "Utils/D3D.h"
+#include "Utils/FeatureSettingsMigration.h"
 #include "Utils/FileSystem.h"
 #include "Utils/Format.h"
 #include "Utils/UI.h"
@@ -85,8 +86,10 @@ namespace
 	}
 
 	/** @brief Match the installed version check in Feature::Load without loading or enabling the feature. */
-	bool HasSupportedFeature(const std::string& name)
+	bool HasSupportedFeature(const std::string& requestedName)
 	{
+		const auto* merge = Util::Settings::FindFeatureMerge(requestedName);
+		const std::string name = merge ? merge->parentName : requestedName;
 		REL::Version minimum;
 		if (!Feature::IsFeatureKnown(name, &minimum) || !RegisteredFeature(name))
 			return false;

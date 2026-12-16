@@ -21,7 +21,6 @@
 #include "Features/GrassLighting.h"
 #include "Features/GrassOptimizations.h"
 #include "Features/HDRDisplay.h"
-#include "Features/HairBacklighting.h"
 #include "Features/HairSpecular.h"
 #include "Features/HorizonFix.h"
 #include "Features/IBL.h"
@@ -65,7 +64,6 @@
 #include "Features/TreeWind.h"
 #include "Features/UnifiedWater.h"
 #include "Features/Upscaling.h"
-#include "Features/VanillaFresnel.h"
 #include "Features/ViewAtmosphere.h"
 #include "Features/VolumetricLighting.h"
 #include "Features/VolumetricShadows.h"
@@ -100,7 +98,6 @@ namespace globals
 		LightLimitFix lightLimitFix{};
 		LinearLighting linearLighting{};
 		LODBlending lodBlending{};
-		HairBacklighting hairBacklighting{};
 		HairSpecular hairSpecular{};
 		HorizonFix horizonFix{};
 		InteriorSun interiorSun{};
@@ -145,7 +142,6 @@ namespace globals
 		CapsuleShadows capsuleShadows{};
 		DetailMaps detailMaps{};
 		FurShells furShells{};
-		VanillaFresnel vanillaFresnel{};
 		LandscapeSeams landscapeSeams{};
 		SnowCover snowCover{};
 		SnowDeformation snowDeformation{};
