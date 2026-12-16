@@ -881,6 +881,7 @@ namespace nrc
 
 	void OnlineNRC::ResetWeights()
 	{
+		outputReady.store(false, std::memory_order_release);
 		queuedResetD3D11.store(true, std::memory_order_release);
 		queuedResetDX12.store(true, std::memory_order_release);
 
@@ -1491,6 +1492,8 @@ namespace nrc
 			return;
 		}
 		lastExecutedFrame = frame;
+		// A failed dispatch must not recycle an older viewport's prediction.
+		outputReady.store(false, std::memory_order_release);
 
 		if (!initialized.load(std::memory_order_acquire)) {
 			return;
@@ -1526,9 +1529,6 @@ namespace nrc
 		if (!EnsureOutputTextures(targetOutW, targetOutH)) {
 			return;
 		}
-
-		if (globals::state->ShouldResetHistory())
-			ResetWeights();
 
 		const uint32_t requestedSamples = std::clamp(a_config.trainingSamplesPerFrame, kMinTrainingSamples, kMaxTrainingSamples);
 		const float aspect = dynRes.x / std::max(dynRes.y, 1.0f);

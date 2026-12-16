@@ -7,7 +7,9 @@
 
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
 #include "DX12/DX12Bridge.h"
+#include "Features/RadianceCascadesGI.h"
 #include "Features/RayTracedGI.h"
+#include "GIBackendSelection.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
 #include "Menu.h"
@@ -15,6 +17,7 @@
 #include "State.h"
 #include "Utils/DebugSection.h"
 #include "Utils/UI.h"
+#include "Utils/WeatherContext.h"
 
 #define I18N_KEY_PREFIX "feature.neural_radiance_cache."
 
@@ -86,6 +89,11 @@ void NeuralRadianceCache::ClampSettings()
 	ClampFloat(settings.MultiBounceStrength, 0.0f, nrc::kMaxMultiBounceStrength, nrc::kDefaultMultiBounceStrength);
 }
 
+bool NeuralRadianceCache::IsInMenu() const
+{
+	return !globals::features::radianceCascadesGI.loaded;
+}
+
 void NeuralRadianceCache::RestoreDefaultSettings()
 {
 	settings = {};
@@ -111,7 +119,10 @@ void NeuralRadianceCache::SetupResources()
 
 void NeuralRadianceCache::Reset()
 {
-	nrc::OnlineNRC::GetSingleton()->RefreshCapabilities();
+	if (lastTrainingFrame_ && globals::state->IsMainOrLoadingMenuOpen()) {
+		lastTrainingFrame_.reset();
+		GameReset();
+	}
 }
 
 void NeuralRadianceCache::GameReset()
@@ -126,14 +137,42 @@ void NeuralRadianceCache::ClearShaderCache()
 
 bool NeuralRadianceCache::HasActiveConsumer() const
 {
-	// The menu can draw after the deferred pass. Allow two frames for the preview to refresh.
-	return globals::features::rayTracedGI.IsGIActive() ||
-	       (debugSectionFrame_ && globals::state->frameCount - *debugSectionFrame_ <= 2u);
+	// The menu can draw after the deferred pass.
+	const bool preview = debugSectionFrame_ && globals::state->frameCount - *debugSectionFrame_ <= 1u;
+	return GI::HasNRCConsumer(globals::features::rayTracedGI, globals::features::radianceCascadesGI, preview);
+}
+
+NeuralRadianceCache::TrainingFrame NeuralRadianceCache::CurrentFrame()
+{
+	const auto& scene = WeatherContext::Get();
+	const auto& shared = globals::state->GetSharedData();
+	return { globals::state->frameCount, scene.interiorCell ? scene.cell : scene.worldspace,
+		scene.interiorCell, shared.InInterior != 0, shared.HideSky != 0 };
+}
+
+bool NeuralRadianceCache::CanReuse(const TrainingFrame& current) const
+{
+	return lastTrainingFrame_ && current.frame == lastTrainingFrame_->frame + 1u &&
+	       current.space == lastTrainingFrame_->space && current.interiorCell == lastTrainingFrame_->interiorCell &&
+	       current.interior == lastTrainingFrame_->interior && current.hideSky == lastTrainingFrame_->hideSky &&
+	       !globals::state->ShouldResetHistory();
 }
 
 void NeuralRadianceCache::UpdateAndInfer()
 {
+	if (!IsActive() || !HasActiveConsumer() || !globals::state->inWorld || globals::state->IsMainLoadingOrFlatMapOpen())
+		return;
+
+	const auto current = CurrentFrame();
+	if (lastTrainingFrame_ && current.frame == lastTrainingFrame_->frame)
+		return;
+
 	auto* engine = nrc::OnlineNRC::GetSingleton();
+	if (lastTrainingFrame_ && !CanReuse(current))
+		engine->ResetWeights();
+	lastTrainingFrame_ = current;
+	// ExecuteFrame initializes lazily, including when the first consumer is
+	// enabled after SetupResources or while async shaders are still pending.
 	nrc::Config cfg{};
 	cfg.enabled = settings.Enabled;
 	cfg.preferDX12 = settings.PreferDX12Compute;
@@ -149,9 +188,10 @@ void NeuralRadianceCache::UpdateAndInfer()
 
 ID3D11ShaderResourceView* NeuralRadianceCache::GetPredictedRadianceSRV() const
 {
-	if (!IsActive()) {
+	// GI runs before training. Reject the old SRV here, before the weight
+	// reset in UpdateAndInfer can happen on the first frame of a new room.
+	if (!IsActive() || !CanReuse(CurrentFrame()) || globals::state->IsMainLoadingOrFlatMapOpen())
 		return nullptr;
-	}
 	return nrc::OnlineNRC::GetSingleton()->GetPredictedRadianceSRV();
 }
 
@@ -172,13 +212,13 @@ void NeuralRadianceCache::DrawSettings()
 
 	ImGui::Checkbox(T(TKEY("enabled"), "Enable Online Neural Radiance Cache"), &settings.Enabled);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::TextWrapped("%s", T(TKEY("enabled_tooltip"),
-									 "Trains a neural cache on your GPU to predict multi-bounce indirect lighting for Ray Traced GI."));
+		ImGui::TextWrapped("%s", T(TKEY("enabled_gi_tooltip"),
+									 "Allow GPU training and inference for Radiance Cascades, Ray Traced GI and the live preview."));
 	}
 
 	const bool running = IsActive() && HasActiveConsumer();
 	if (IsActive() && !running)
-		ImGui::TextWrapped("%s", T(TKEY("standby"), "NRC is on standby. Enable Ray Traced GI or open the NRC Debug preview to start training."));
+		ImGui::TextWrapped("%s", T(TKEY("standby_gi"), "Cache on standby. Enable the Radiance Cascades fallback, use Ray Traced GI or open the cache preview to start training."));
 
 	{
 		auto disableGuard = Util::DisableGuard(!settings.Enabled);
@@ -219,10 +259,12 @@ void NeuralRadianceCache::DrawSettings()
 										 "Global scale multiplier on the 4-level spatial hash voxel sizes (base 32 / 96 / 288 / 864 Skyrim units). Smaller values preserve finer interior detail; larger values span wider exteriors."));
 		}
 
-		ImGui::SliderFloat(T(TKEY("multi_bounce_strength"), "Multi-Bounce Blend Strength"), &settings.MultiBounceStrength, 0.0f, nrc::kMaxMultiBounceStrength, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::TextWrapped("%s", T(TKEY("multi_bounce_strength_tooltip"),
-										 "Strength of the neural multi-bounce indirect radiance blended into Ray Traced GI."));
+		if (IsInMenu() || SceneWidgetInterceptor::IsArmed() || GI::GetSelection().Preferred() == GI::Backend::RayTraced) {
+			ImGui::SliderFloat(T(TKEY("multi_bounce_strength"), "Multi-Bounce Blend Strength"), &settings.MultiBounceStrength, 0.0f, nrc::kMaxMultiBounceStrength, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::TextWrapped("%s", T(TKEY("multi_bounce_strength_tooltip"),
+											 "Strength of the neural multi-bounce indirect radiance blended into Ray Traced GI."));
+			}
 		}
 
 		if (Util::Button(T(TKEY("reset_weights"), "Reset Neural Weights"))) {
@@ -338,7 +380,7 @@ void NeuralRadianceCache::DrawDebugSection()
 		return;
 	}
 
-	Util::DebugSection section;
+	Util::DebugSection section(IsInMenu() ? nullptr : T(TKEY("preview"), "Online Multi-Bounce Cache Preview"));
 	if (!section) {
 		return;
 	}

@@ -43,7 +43,7 @@ namespace Util
 	{
 	public:
 		/** @brief Draws the clickable "Debug" heading unless debug sections are hidden; the body shows only while it is open. */
-		DebugSection();
+		explicit DebugSection(const char* title = nullptr);
 		~DebugSection() = default;
 
 		DebugSection(const DebugSection&) = delete;

@@ -231,7 +231,7 @@ namespace
 	/// Features the required list offers: loaded, user-facing, and not core.
 	bool IsRequirableFeature(const Feature* feature)
 	{
-		return feature && feature->loaded && feature->IsInMenu() && !feature->IsCore();
+		return feature && feature->loaded && feature->IsInSceneManager() && !feature->IsCore();
 	}
 
 	/// Whether the export would carry settings for a feature, from the user or any mod layer.

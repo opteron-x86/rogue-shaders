@@ -184,6 +184,10 @@ namespace
 		assert(tick() && !tick());
 		key.interiorCubemap = true;
 		assert(tick() && !tick());
+		key.nrcFallback = true;
+		assert(tick() && !tick());
+		key.nrcFallback = false;
+		assert(tick() && !tick());
 		assert(!RCGI::InteriorCameraCut(0, 0, 0));
 		assert(!RCGI::InteriorCameraCut(192, 0, 0));
 		assert(RCGI::InteriorCameraCut(0, -193, 0));

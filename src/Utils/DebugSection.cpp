@@ -30,7 +30,7 @@ namespace Util
 		return !debugSectionsHidden;
 	}
 
-	DebugSection::DebugSection() :
+	DebugSection::DebugSection(const char* title) :
 		visible(false)
 	{
 		if (!ShowDebugSections())
@@ -44,7 +44,7 @@ namespace Util
 		ImGuiStorage* storage = ImGui::GetStateStorage();
 		bool expanded = storage->GetBool(id, false);
 
-		const char* label = T("menu.features.debug", "Debug");
+		const char* label = title ? title : T("menu.features.debug", "Debug");
 		const float scale = Util::GetUIScale();
 		const float availableWidth = ImGui::GetContentRegionAvail().x;
 		const ImVec2 textSize = ImGui::CalcTextSize(label);

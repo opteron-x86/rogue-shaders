@@ -231,7 +231,9 @@ namespace
 		auto target = FeatureUndo::MakeTarget(feature);
 		target.restore = [restore = std::move(target.restore), feature](const UndoHistory::Snapshot& snapshot) {
 			restore(snapshot);
-			globals::sceneSettingsManager->CaptureExternalFeatureChanges(feature, true);
+			feature->ForEachPageFeature([](Feature* member) {
+				globals::sceneSettingsManager->CaptureExternalFeatureChanges(member, true);
+			});
 		};
 		return target;
 	}

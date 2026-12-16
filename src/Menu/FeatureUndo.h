@@ -8,7 +8,7 @@ struct Feature;
 namespace FeatureUndo
 {
 	/**
-	 * @brief An undo target for a feature's own settings, read and written with the scene layer suspended.
+	 * @brief An undo target for a page's settings, including embedded features, independent of the scene layer.
 	 * @param feature The feature; it must outlive the history, as every registered feature does.
 	 * @return A target keyed "feature:<short name>" and labelled with the feature's name. It captures
 	 * nothing while the feature is not loaded, and a restore marks the settings changed.
