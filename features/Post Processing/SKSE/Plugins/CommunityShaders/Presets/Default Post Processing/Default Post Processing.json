@@ -8,7 +8,7 @@
         "ImageBasedLighting": false,
         "LinearLighting": false,
         "PostProcessing": false,
-        "ProceduralSun": false,
+        "PhysicalSky": false,
         "RainRefraction": false,
         "SkySync": false,
         "Skylighting": false,

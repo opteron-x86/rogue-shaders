@@ -1,13 +1,16 @@
 #include "ScreenSpaceReflections.h"
 
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
+#include "DX12/DX12Bridge.h"
+#include "DX12/DX12RayTracing.h"
+#include "DX12/UniversalDenoiser.h"
 #include "Deferred.h"
 #include "DynamicCubemaps.h"
-#include "Effects11.h"
-#include "Effects11/SettingManager.h"
+#include "FeatureOverridePolicy.h"
 #include "HiZPyramid.h"
 #include "I18n/I18n.h"
 #include "IBL.h"
+#include "ReverseZ.h"
 #include "Skylighting.h"
 #include "State.h"
 #include "Util.h"
@@ -28,6 +31,10 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	OcclusionStrength,
 	UseDynamicCubemapsAsFallback,
 	SpecCubemapMult,
+	EnableHybridRTFallback,
+	HybridRTMaxRoughness,
+	HybridRTMaxDistance,
+	UseUniversalDenoiser,
 	TemporalBlend,
 	SpatialBlurRadius,
 	E11AmountScale)
@@ -38,10 +45,10 @@ void ScreenSpaceReflections::RestoreDefaultSettings()
 {
 	settings = {};
 	userSettings = settings;
-	appliedE11Overlay = GetE11Overlay();
-	if (appliedE11Overlay.active) {
-		settings.Enabled = appliedE11Overlay.enabled;
-		settings.SpecularMult = appliedE11Overlay.specularMult;
+	appliedOverlay = GetExternalOverlay();
+	if (appliedOverlay.active) {
+		settings.Enabled = appliedOverlay.enabled;
+		settings.SpecularMult = appliedOverlay.specularMult;
 	}
 	resetHistory = true;
 	outputReady = false;
@@ -52,17 +59,17 @@ void ScreenSpaceReflections::DrawSettings()
 	static bool showAdvanced;
 	const auto syncUserSettings = SKSE::stl::scope_exit([this]() noexcept {
 		Settings edited = settings;
-		if (appliedE11Overlay.active) {
+		if (appliedOverlay.active) {
 			edited.Enabled = userSettings.Enabled;
 			edited.SpecularMult = userSettings.SpecularMult;
 		}
 		userSettings = edited;
 	});
-	const bool e11Managed = appliedE11Overlay.active;
+	const bool managed = appliedOverlay.active;
 
 	if (globals::features::dynamicCubemaps.loaded && !pendingShaders.Pending() && !ShadersOK())
 		Util::Text::Error("%s", T(TKEY("compute_shaders_failed_to_compile"), "Compute shaders failed to compile!"));
-	if (e11Managed)
+	if (managed)
 		Util::Text::WrappedInfo("%s", T(TKEY("e11_managed"), "The active Effects 11 preset drives Enabled and Specular Multiplier from its [EFFECT] EnableReflection and [REFLECTION] Amount. Hand SSR back on its scene page to use your own values."));
 	if (!globals::features::dynamicCubemaps.loaded)
 		Util::Text::WrappedWarning("%s", T(TKEY("requires_dynamic_cubemaps"), "Requires Dynamic Cubemaps. Reflections are composited into the cubemap specular, so without it nothing is traced."));
@@ -72,7 +79,7 @@ void ScreenSpaceReflections::DrawSettings()
 	ImGui::Checkbox(T(TKEY("show_advanced_options"), "Show Advanced Options"), &showAdvanced);
 
 	{
-		auto managedGuard = Util::DisableGuard(e11Managed);
+		auto managedGuard = Util::DisableGuard(managed);
 		if (ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &settings.Enabled))
 			resetHistory = true;
 	}
@@ -94,7 +101,7 @@ void ScreenSpaceReflections::DrawSettings()
 	{
 		auto visualGuard = Util::DisableGuard(!settings.Enabled);
 		{
-			auto managedGuard = Util::DisableGuard(e11Managed);
+			auto managedGuard = Util::DisableGuard(managed);
 			ImGui::SliderFloat(T(TKEY("specular_multiplier"), "Specular Multiplier"), &settings.SpecularMult, 0.0f, 5.0f, "%.2f");
 		}
 		if (ImGui::SliderFloat(T(TKEY("max_trace_roughness"), "Max Trace Roughness"), &settings.MaxTraceRoughness, 0.0f, 1.0f, "%.2f"))
@@ -127,6 +134,22 @@ void ScreenSpaceReflections::DrawSettings()
 		}
 	}
 
+	ImGui::SeparatorText(T(TKEY("hybrid"), "Hybrid Reflections"));
+	{
+		auto enabledGuard = Util::DisableGuard(!settings.Enabled);
+		if (ImGui::Checkbox(T(TKEY("hybrid_rt"), "Hybrid DXR 1.1 Fallback"), &settings.EnableHybridRTFallback))
+			resetHistory = true;
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::Text("%s", T(TKEY("hybrid_rt_tooltip"), "Trace one hardware ray for low-confidence screen reflections. Requires DXR 1.1, Shader Model 6.6 and DXC. Building the scene adds GPU cost when ray-traced GI is off."));
+		auto hybridGuard = Util::DisableGuard(!settings.EnableHybridRTFallback);
+		ImGui::SliderFloat(T(TKEY("hybrid_roughness"), "Maximum Ray-Traced Roughness"), &settings.HybridRTMaxRoughness, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::SliderFloat(T(TKEY("hybrid_distance"), "Maximum Ray Distance"), &settings.HybridRTMaxDistance, 1.f, 16384.f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+		if (ImGui::Checkbox(T(TKEY("universal_denoiser"), "Use Universal Denoiser"), &settings.UseUniversalDenoiser))
+			resetHistory = true;
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::Text("%s", T(TKEY("universal_tooltip"), "Use the full-resolution specular denoiser after bilateral reconstruction. Increases GPU time and memory use."));
+	}
+
 	ImGui::SeparatorText(T(TKEY("denoiser"), "Denoiser"));
 
 	{
@@ -141,7 +164,7 @@ void ScreenSpaceReflections::DrawSettings()
 		}
 	}
 
-	if (globals::features::effects11.loaded) {
+	if (FeatureOverride::GetSnapshot().loaded) {
 		ImGui::SeparatorText(T(TKEY("e11_calibration"), "Effects 11 Presets"));
 		ImGui::SliderFloat(T(TKEY("e11_amount_scale"), "Preset Reflection Scale"), &settings.E11AmountScale, 0.0f, 4.0f, "%.2f");
 		if (auto _tt = Util::HoverTooltipWrapper())
@@ -157,6 +180,44 @@ void ScreenSpaceReflections::DrawDebugSection()
 	Util::DebugSection section;
 	if (!section)
 		return;
+
+	const auto& caps = DX12Bridge::GetSingleton()->GetCapabilities();
+	ImGui::Text("%s", caps.dxr11 && caps.sm66 ? T(TKEY("dxr_ready"), "DXR 1.1 and SM 6.6 available") : T(TKEY("dxr_missing"), "DXR 1.1 or SM 6.6 unavailable"));
+	const char* status = nullptr;
+	switch (hybridStatus) {
+	case HybridStatus::Active:
+		status = T(TKEY("hybrid_active"), "Hybrid RT active");
+		break;
+	case HybridStatus::Disabled:
+		status = T(TKEY("hybrid_disabled"), "Hybrid RT disabled");
+		break;
+	case HybridStatus::Unsupported:
+		status = T(TKEY("hybrid_unsupported"), "Fallback due to unsupported hardware, runtime or VR");
+		break;
+	case HybridStatus::NoDXC:
+		status = T(TKEY("hybrid_no_dxc"), "Fallback because DXC is unavailable");
+		break;
+	case HybridStatus::Compiling:
+		status = T(TKEY("hybrid_compiling"), "Compiling hybrid shaders");
+		break;
+	case HybridStatus::ShaderFailure:
+		status = T(TKEY("hybrid_shader_failure"), "Hybrid shader or pipeline creation failed");
+		break;
+	case HybridStatus::InteropFailure:
+		status = T(TKEY("hybrid_interop_failure"), "DX11 and DX12 texture sharing failed");
+		break;
+	case HybridStatus::NoTLAS:
+		status = T(TKEY("hybrid_no_scene"), "Ray tracing scene unavailable");
+		break;
+	case HybridStatus::SubmissionFailure:
+		status = T(TKEY("hybrid_submit_failure"), "DX12 command submission failed");
+		break;
+	default:
+		status = T(TKEY("hybrid_inactive"), "Screen trace inactive");
+	}
+	ImGui::TextUnformatted(status);
+	if (universalFailed)
+		ImGui::TextUnformatted(T(TKEY("universal_failed"), "Universal Denoiser unavailable. Using the built-in filter."));
 
 	static float debugRescale = .3f;
 	ImGui::SliderFloat(T(TKEY("view_resize"), "View Resize"), &debugRescale, 0.f, 1.f);
@@ -194,17 +255,21 @@ void ScreenSpaceReflections::LoadSettings(json& o_json)
 	ClampSetting(settings.NormalBias, 0.0f, 1.0f, defaults.NormalBias);
 	ClampSetting(settings.BRDFBias, 0.0f, 1.0f, defaults.BRDFBias);
 	ClampSetting(settings.OcclusionStrength, 0.0f, 1.0f, defaults.OcclusionStrength);
+	ClampSetting(settings.HybridRTMaxRoughness, 0.f, 1.f, defaults.HybridRTMaxRoughness);
+	ClampSetting(settings.HybridRTMaxDistance, 1.f, 16384.f, defaults.HybridRTMaxDistance);
 	ClampSetting(settings.TemporalBlend, 0.0f, 0.95f, defaults.TemporalBlend);
 	ClampSetting(settings.SpatialBlurRadius, 0.25f, 2.5f, defaults.SpatialBlurRadius);
 	ClampSetting(settings.E11AmountScale, 0.0f, 4.0f, defaults.E11AmountScale);
 	userSettings = settings;
-	appliedE11Overlay = GetE11Overlay();
-	if (appliedE11Overlay.active) {
-		settings.Enabled = appliedE11Overlay.enabled;
-		settings.SpecularMult = appliedE11Overlay.specularMult;
+	appliedOverlay = GetExternalOverlay();
+	if (appliedOverlay.active) {
+		settings.Enabled = appliedOverlay.enabled;
+		settings.SpecularMult = appliedOverlay.specularMult;
 	}
 	if (settings.HalfRes != previous.HalfRes ||
 		settings.Enabled != previous.Enabled ||
+		settings.EnableHybridRTFallback != previous.EnableHybridRTFallback ||
+		settings.UseUniversalDenoiser != previous.UseUniversalDenoiser ||
 		settings.SpecMaxSteps != previous.SpecMaxSteps ||
 		settings.UseDynamicCubemapsAsFallback != previous.UseDynamicCubemapsAsFallback)
 		resetHistory = true;
@@ -216,31 +281,22 @@ void ScreenSpaceReflections::SaveSettings(json& o_json)
 	o_json = userSettings;
 }
 
-bool ScreenSpaceReflections::IsManagedByE11() const
+ScreenSpaceReflections::ReflectionOverlay ScreenSpaceReflections::GetExternalOverlay() const
 {
-	const auto& effects11 = globals::features::effects11;
-	return effects11.IsActive() && effects11.OwnsFeature(E11Handoff::Feature::SSR);
-}
-
-ScreenSpaceReflections::E11Overlay ScreenSpaceReflections::GetE11Overlay() const
-{
-	E11Overlay overlay;
-	if (!IsManagedByE11())
+	ReflectionOverlay overlay;
+	if (!IsExternallyManaged())
 		return overlay;
-	auto& settingManager = SettingManager::GetSingleton();
-	const bool interior = Util::IsInterior();
-	overlay.active = true;
-	overlay.enabled = settingManager.GetValue<bool>("EnableReflection", "EFFECT") &&
-	                  (!interior || settingManager.GetValue<bool>("EnableInterior", "REFLECTION"));
-	const float amount = settingManager.GetValue<float>(interior ? "AmountInterior" : "Amount", "REFLECTION");
-	const float specularMult = amount * userSettings.E11AmountScale;
+	const auto preset = FeatureOverride::GetSnapshot().ssr;
+	overlay.active = preset.active;
+	overlay.enabled = preset.enabled;
+	const float specularMult = preset.specularMult * userSettings.E11AmountScale;
 	overlay.specularMult = std::isfinite(specularMult) ? std::clamp(specularMult, 0.0f, 5.0f) : 1.0f;
 	return overlay;
 }
 
-void ScreenSpaceReflections::RefreshE11Overlay()
+void ScreenSpaceReflections::RefreshExternalOverlay()
 {
-	if (GetE11Overlay() == appliedE11Overlay)
+	if (GetExternalOverlay() == appliedOverlay)
 		return;
 	json document = userSettings;
 	LoadSettings(document);
@@ -248,6 +304,7 @@ void ScreenSpaceReflections::RefreshE11Overlay()
 
 void ScreenSpaceReflections::SetupTraceTexture(uint32_t a_fullW, uint32_t a_fullH, bool a_halfRes)
 {
+	ReleaseHybrid();
 	const uint32_t traceW = a_halfRes ? std::max(1u, (a_fullW + 1u) / 2u) : a_fullW;
 	const uint32_t traceH = a_halfRes ? std::max(1u, (a_fullH + 1u) / 2u) : a_fullH;
 
@@ -380,6 +437,7 @@ void ScreenSpaceReflections::SetupWorkingTextures(uint32_t a_fullW, uint32_t a_f
 
 void ScreenSpaceReflections::ReleaseWorkingTextures()
 {
+	ReleaseHybrid();
 	texColorPyramid = nullptr;
 	for (auto& uav : colorPyramidUAVs)
 		uav = nullptr;
@@ -442,6 +500,9 @@ void ScreenSpaceReflections::SetupResources()
 
 void ScreenSpaceReflections::ClearShaderCache()
 {
+	if (hybridShadersRequested)
+		DX12RayTracing::GetSingleton()->ClearShaderCache();
+	ReleaseHybrid();
 	resetHistory = true;
 	outputReady = false;
 	CompileComputeShaders();
@@ -450,6 +511,7 @@ void ScreenSpaceReflections::ClearShaderCache()
 void ScreenSpaceReflections::CompileComputeShaders()
 {
 	pendingShaders.Cancel();
+	hybridShadersRequested = false;
 	prefilterColorCompute = nullptr;
 	traceShaders = {};
 	if (!globals::features::dynamicCubemaps.loaded)
@@ -479,7 +541,7 @@ bool ScreenSpaceReflections::ShadersOK() const
 	return prefilterColorCompute && shaders.trace && shaders.denoise;
 }
 
-void ScreenSpaceReflections::UpdateSB()
+void ScreenSpaceReflections::UpdateSB(bool a_spatialOnly)
 {
 	const float2 res{ (float)fullWidth, (float)fullHeight };
 	float2 dynres = Util::ConvertToDynamic(res);
@@ -515,7 +577,7 @@ void ScreenSpaceReflections::UpdateSB()
 	data.SpecCubemapMult = settings.SpecCubemapMult;
 
 	data.MaxTraceRoughness = settings.MaxTraceRoughness;
-	data.TemporalBlend = settings.TemporalBlend;
+	data.TemporalBlend = a_spatialOnly ? 0.f : settings.TemporalBlend;
 	data.SpatialBlurRadius = settings.SpatialBlurRadius;
 	data.HalfRes = settings.HalfRes ? 1u : 0u;
 
@@ -524,6 +586,7 @@ void ScreenSpaceReflections::UpdateSB()
 
 void ScreenSpaceReflections::DrawSSR()
 {
+	hybridStatus = HybridStatus::Inactive;
 	outputReady = false;
 
 	pendingShaders.Publish();
@@ -578,7 +641,9 @@ void ScreenSpaceReflections::DrawSSR()
 	if (globals::state->frameAnnotations)
 		globals::state->BeginPerfEvent("SSR");
 
-	UpdateSB();
+	std::array<ID3D11UnorderedAccessView*, 4> specUAVs{};
+	const bool useHybrid = PrepareHybrid(specUAVs);
+	UpdateSB(universalWasActive);
 
 	auto rts = renderer->GetRuntimeData().renderTargets;
 	auto main = rts[globals::deferred->forwardRenderTargets[0]];
@@ -647,12 +712,13 @@ void ScreenSpaceReflections::DrawSSR()
 		specSRVs[7] = texColorPyramid->srv.get();
 		ID3D11ShaderResourceView* envIBLSrv = ibl.loaded && ibl.envIBLTexture ? ibl.envIBLTexture->srv.get() : nullptr;
 
-		ID3D11UnorderedAccessView* specUAV = texRawTrace->uav.get();
+		specUAVs[0] = texRawTrace->uav.get();
+		auto& shaders = traceShaders[settings.HalfRes];
 
 		context->CSSetShaderResources(0, (uint)specSRVs.size(), specSRVs.data());
 		context->CSSetShaderResources(76, 1, &envIBLSrv);
-		context->CSSetUnorderedAccessViews(0, 1, &specUAV, nullptr);
-		context->CSSetShader(traceShaders[settings.HalfRes].trace.get(), nullptr, 0);
+		context->CSSetUnorderedAccessViews(0, useHybrid ? 4u : 1u, specUAVs.data(), nullptr);
+		context->CSSetShader(useHybrid ? shaders.hybridTrace.get() : shaders.trace.get(), nullptr, 0);
 
 		const uint specDispatchW = settings.HalfRes ? (activeW + 1u) / 2u : activeW;
 		const uint specDispatchH = settings.HalfRes ? (activeH + 1u) / 2u : activeH;
@@ -664,9 +730,23 @@ void ScreenSpaceReflections::DrawSSR()
 		context->CSSetShaderResources(76, 1, &envIBLSrv);
 		resetViews();
 
+		if (useHybrid) {
+			globals::profiler->BeginPass("ScreenSpaceReflections::HybridRT");
+			DispatchHybrid(activeW, activeH);
+			globals::profiler->EndPass();
+		}
+
 		if (globals::state->frameAnnotations)
 			globals::state->EndPerfEvent();
 	}
+
+	const bool hybridActive = hybridStatus == HybridStatus::Active;
+	const bool useUniversal = hybridActive && settings.UseUniversalDenoiser && !universalFailed;
+	if (hybridWasActive != hybridActive || universalWasActive != useUniversal) {
+		resetHistory = true;
+		UpdateSB(useUniversal);
+	}
+	hybridWasActive = hybridActive;
 
 	// Pass 3: lightweight bilateral upsample/filter + variance-clamped temporal denoiser
 	{
@@ -701,6 +781,28 @@ void ScreenSpaceReflections::DrawSSR()
 
 		resetViews();
 		historyIdx = currIdx;
+		universalWasActive = false;
+		if (useUniversal) {
+			// The bilateral pass reconstructs the Bayer samples at full resolution
+			// with temporal blending disabled. The previous SSR slot is now free.
+			DenoiserInputDesc input{};
+			input.noisySpecular = texHistory[currIdx]->srv.get();
+			input.outSpecularUAV = texHistory[prevIdx]->uav.get();
+			input.depthSRV = depth.depthSRV;
+			input.normalRoughnessSRV = normal.SRV;
+			input.motionVectorSRV = motionVectors.SRV;
+			input.width = activeW;
+			input.height = activeH;
+			input.frameIndex = frame;
+			input.reverseZ = globals::features::reverseZ.loaded;
+			input.resetHistory = resetHistory;
+			input.temporalAlpha = 1.f - settings.TemporalBlend;
+			universalWasActive = UniversalDenoiser::GetReflections()->Denoise(input);
+			if (universalWasActive)
+				historyIdx = prevIdx;
+			else
+				universalFailed = true;
+		}
 		resetHistory = false;
 
 		if (globals::state->frameAnnotations)

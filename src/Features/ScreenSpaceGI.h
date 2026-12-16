@@ -14,6 +14,8 @@ public:
 	virtual std::string GetDisplayName() override { return T("feature.screen_space_gi.name", "Screen Space GI"); }
 	virtual inline std::string GetShortName() override { return "ScreenSpaceGI"; }
 	virtual inline std::string GetFeatureModLink() override { return MakeNexusModURL(MOD_ID); }
+	bool IsInMenu() const override;
+	bool IsInSceneManager() const override { return true; }
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kLighting; }
 
 	/** @brief Returns a localized description and list of key features for the UI summary panel. */
@@ -57,7 +59,9 @@ public:
 
 	// IGIBackend
 	/** @brief Returns true when ScreenSpaceGI is loaded, enabled, and its compute shaders are ready. */
-	bool IsGIActive() const override { return loaded && settings.Enabled && ShadersOK(); }
+	bool IsGIActive() const override { return IsRequested() && ShadersOK(); }
+	/** @brief Includes VR fallback for mono cascades without rewriting pack settings. */
+	bool IsRequested() const;
 	/** @brief Runs the SSGI compute pipeline when this backend is active. */
 	void RenderGI() override { DrawSSGI(); }
 	/** @brief Returns t10-t13 SRVs matching DeferredCompositeCS.hlsl's GI contract. */
@@ -178,7 +182,7 @@ public:
 	/** @brief Returns the current output SRVs for AO, indirect lighting Y/CoCg, and specular GI (or nullptrs if disabled). */
 	inline auto GetOutputTextures()
 	{
-		return (loaded && settings.Enabled) ?
+		return IsRequested() ?
 		           std::make_tuple(
 					   texAoOutput->srv.get(),
 					   texIlY[outputIlIdx]->srv.get(),

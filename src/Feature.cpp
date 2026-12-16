@@ -3,7 +3,6 @@
 #include "CSEditor/SceneManager/SceneManager.h"
 #include "FeatureIssues.h"
 #include "FeatureVersions.h"
-#include "Features/AdaptiveVRS.h"
 #include "Features/CSEditor.h"
 #include "Features/CapsuleShadows.h"
 #include "Features/CloudShadows.h"
@@ -19,7 +18,6 @@
 #include "Features/GrassLighting.h"
 #include "Features/GrassOptimizations.h"
 #include "Features/HDRDisplay.h"
-#include "Features/HairBacklighting.h"
 #include "Features/HairSpecular.h"
 #include "Features/HorizonFix.h"
 #include "Features/IBL.h"
@@ -29,13 +27,11 @@
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
 #include "Features/NeuralRadianceCache.h"
-#include "Features/NeuralTextureCompression.h"
 #include "Features/PerformanceOverlay.h"
 #include "Features/PhysicalSky.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralAurora.h"
 #include "Features/ProceduralLightning.h"
-#include "Features/ProceduralSun.h"
 #include "Features/RadianceCascadesGI.h"
 #include "Features/RainRefraction.h"
 #include "Features/RayTracedGI.h"
@@ -62,7 +58,6 @@
 #include "Features/TreeWind.h"
 #include "Features/UnifiedWater.h"
 #include "Features/Upscaling.h"
-#include "Features/VanillaFresnel.h"
 #include "Features/ViewAtmosphere.h"
 #include "Features/VolumetricLighting.h"
 #include "Features/VolumetricShadows.h"
@@ -290,7 +285,6 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::lodBlending,
 		&globals::features::hairSpecular,
 		&globals::features::interiorSun,
-		&globals::features::proceduralSun,
 		&globals::features::terrainVariation,
 		&globals::features::ibl,
 		&globals::features::extendedTranslucency,
@@ -312,23 +306,19 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::postProcessing,
 		&globals::features::proceduralAurora,
 		&globals::features::streamLOD,
-		&globals::features::hairBacklighting,
 		&globals::features::capsuleShadows,
 		&globals::features::detailMaps,
 		&globals::features::softBody,  // before Fur Shells, whose geometry hooks must wrap Soft Body's
 		&globals::features::furShells,
-		&globals::features::vanillaFresnel,
 		&globals::features::landscapeSeams,
 		&globals::features::snowCover,
 		&globals::features::snowDeformation,
 		&globals::features::proceduralLightning,
 		&globals::features::reverseZ,
 		&globals::features::screenSpaceReflections,
-		&globals::features::neuralTextureCompression,
 		&globals::features::rayTracedGI,
 		&globals::features::neuralRadianceCache,
 		&globals::features::sparseVolumetrics,
-		&globals::features::adaptiveVRS,
 		&globals::features::shadowOptimizations,
 		&globals::features::textureStreaming
 	};
@@ -354,7 +344,7 @@ std::vector<std::string> Feature::GetLoadedFeatureNames()
 {
 	std::vector<std::string> names;
 	for (auto* feature : GetFeatureList()) {
-		if (feature->loaded && feature->IsInMenu())
+		if (feature->loaded && feature->IsInSceneManager())
 			names.push_back(feature->GetShortName());
 	}
 	std::sort(names.begin(), names.end());

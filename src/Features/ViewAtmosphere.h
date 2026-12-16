@@ -49,14 +49,12 @@ public:
 	STATIC_ASSERT_ALIGNAS_16(Settings);
 	static_assert(sizeof(Settings) == 64);
 
-	/** @brief Prepares the shared volume before standalone fog selects its path. */
+	/** @brief Selects and allocates the active grids before the sky prepass. */
 	bool Prepare();
 	/** @brief Reports whether post-water composition is available for the active media. */
 	bool CompositeEnabled();
 	/** @brief Composes the finished medium once after water and before transparency. */
 	void CompositeAfterWater();
-	/** @brief Prepares engine local-light shadow bindings for either volume renderer. */
-	std::pair<ID3D11ShaderResourceView*, ID3D11Buffer*> PrepareLocalShadows(bool enabled);
 	/** @brief Injects and integrates the prepared volume after feature prepasses. */
 	void Render();
 	/** @brief Builds and binds a small omnidirectional medium before the six reflection faces. */
@@ -68,15 +66,21 @@ public:
 	/** @brief Invalidates shared medium shaders and history. */
 	void ClearShaderCache() override;
 	void PostSetupResources() override;
-	bool IsPrepared() const { return prepared; }
-	bool IsReady() const { return ready; }
+	bool HasAerialPerspective() const { return prepared && data.flags.x == 3u; }
 	ID3D11ShaderResourceView* Luminance() const { return integratedLum ? integratedLum->srv.get() : nullptr; }
 	ID3D11ShaderResourceView* Transmittance() const { return integratedTr ? integratedTr->srv.get() : nullptr; }
 	ID3D11ShaderResourceView* Source() const { return ready && history ? history->srv.get() : nullptr; }
 	/** @brief Cloud/clear diffuse transport from the last completed reflection sky update. */
-	ID3D11ShaderResourceView* CloudDiffuseTransport() const { return ready && settings.enabled && reflectionSkySH ? reflectionSkySH->srv.get() : nullptr; }
+	ID3D11ShaderResourceView* CloudDiffuseTransport() const { return HasAerialPerspective() && reflectionSkySH ? reflectionSkySH->srv.get() : nullptr; }
 
 private:
+	struct alignas(16) Dispatch
+	{
+		uint32_t level;
+		uint32_t depthMipPlusOne = 0;
+		float2 texelsPerCell{};
+	};
+	static_assert(sizeof(Dispatch) == 16);
 	struct Grid
 	{
 		DirectX::XMUINT4 size;
@@ -87,7 +91,7 @@ private:
 	{
 		Grid grids[3];
 		DirectX::XMUINT4 atlas;
-		DirectX::XMUINT4 flags;
+		DirectX::XMUINT4 flags;  // grid count, height fog, lighting resources, reflection
 		float4 history;
 		float4x4 clipToWorld;
 	};
@@ -112,6 +116,8 @@ private:
 	winrt::com_ptr<ID3D11ComputeShader> reflectionCS, reflectionSkyCS;
 	winrt::com_ptr<ID3D11SamplerState> reflectionSampler;
 	Util::AsyncShaderSet pendingShaders;
+	std::pair<ID3D11ShaderResourceView*, ID3D11Buffer*> PrepareLocalShadows(bool enabled);
+	void PublishShaders();
 	void RequestMediumShaders();
 	void RequestVolumeShaders();
 	uint32_t publishFrame = UINT32_MAX;

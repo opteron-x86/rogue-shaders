@@ -1,15 +1,8 @@
 #pragma once
 
-#include <memory>
-
 #include "Feature.h"
 
 class BSLightingShaderMaterialPBR;
-
-namespace ntc
-{
-	struct DecodedMaterialSet;
-}
 
 /** @brief The engine's default land texture, used where a land quad names none. */
 RE::TESLandTexture* GetDefaultLandTexture();
@@ -105,10 +98,13 @@ public:
 		float MultiScatterStrength = 1.0f;
 		uint EnableThinFilmIridescence = 1;
 		float ThinFilmStrength = 1.0f;
-		uint pad = 0;
+		uint EnableSpecularAA = 1;
+		float SpecularAAVariance = 0.15f;
+		float SpecularAAThreshold = 0.18f;
+		uint pad[2]{};
 	};
 	STATIC_ASSERT_ALIGNAS_16(Settings);
-	static_assert(sizeof(Settings) == 32);
+	static_assert(sizeof(Settings) == 48);
 	static_assert(offsetof(Settings, VertexAOStrength) == 0);
 	static_assert(offsetof(Settings, EnableMicroShadows) == 4);
 	static_assert(offsetof(Settings, MicroShadowStrength) == 8);
@@ -116,7 +112,9 @@ public:
 	static_assert(offsetof(Settings, MultiScatterStrength) == 16);
 	static_assert(offsetof(Settings, EnableThinFilmIridescence) == 20);
 	static_assert(offsetof(Settings, ThinFilmStrength) == 24);
-	static_assert(offsetof(Settings, pad) == 28);
+	static_assert(offsetof(Settings, EnableSpecularAA) == 28);
+	static_assert(offsetof(Settings, SpecularAAVariance) == 32);
+	static_assert(offsetof(Settings, SpecularAAThreshold) == 36);
 
 	Settings settings;
 
@@ -169,16 +167,6 @@ public:
 
 	/** @brief Set the renderer's textures and samplers for a PBR grass material. */
 	static void SetGrassPBRTextures(const BSLightingShaderMaterialPBR* material);
-
-	/**
-	 * @brief Checks for a sibling .rntc/.ntc neural material archive when NeuralTextureCompression is active.
-	 *
-	 * Uses NTCCodec's O(1) LRU + negative lookup cache so materials without neural archives incur zero
-	 * disk I/O after first probe and seamlessly fall back to standard .dds textures.
-	 */
-	static std::shared_ptr<const ntc::DecodedMaterialSet> TryResolveNeuralMaterial(
-		const RE::NiSourceTexture* diffuseTexture,
-		RE::BSTextureSet* textureSet = nullptr);
 
 	/** @brief Return a PBR grass material's PerMaterial constants. */
 	static GrassPBRConstants GetGrassPBRConstants(const BSLightingShaderMaterialPBR* material);

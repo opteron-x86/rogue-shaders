@@ -7,6 +7,7 @@ struct IBL : Feature
 public:
 	virtual bool IsCore() const override { return true; };
 
+	FeatureOverride::Slot GetOverrideSlot() const override { return FeatureOverride::Slot::IBL; }
 	virtual inline std::string GetName() override { return "Image Based Lighting"; }
 	virtual std::string GetDisplayName() override { return T("feature.ibl.name", "Image Based Lighting"); }
 	virtual inline std::string GetShortName() override { return "ImageBasedLighting"; }
@@ -91,8 +92,6 @@ public:
 	PerFrame GetCommonBufferData() const;
 	/** @brief Returns true when IBL should be suppressed in the current scene per the DisableIn* toggles (loading screens, world map). */
 	bool IsDisabledForCurrentScene() const;
-	/** @brief Returns true when Effects 11 owns IBL (not handed off to CS) with its own image based lighting enabled, overriding these settings. */
-	bool IsManagedByENB() const;
 	/** @brief Returns the diffuse IBL spherical harmonics compute shader, compiling it on first use. */
 	ID3D11ComputeShader* GetDiffuseIBLCS();
 };

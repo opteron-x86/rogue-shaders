@@ -1,7 +1,6 @@
 #include "EffectManager.h"
 #include "Utils/ShaderTrace.h"
 
-#include "D3D11StateBackup.h"
 #include "ENBHelper.h"
 #include "Editor/Effects11Editor.h"
 #include "Features/Effects11.h"
@@ -13,6 +12,7 @@
 #include "Menu.h"
 #include "Overlays/PresetOverlays.h"
 #include "State.h"
+#include "Utils/D3D11StateBackup.h"
 #include "Utils/Game.h"
 #include "Utils/WeatherContext.h"
 
@@ -29,7 +29,7 @@
 
 namespace
 {
-	using namespace Effects11Util;
+	using Util::D3D11State::D3D11FullStateBackup;
 
 	constexpr float kNeutralLuminance[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
 

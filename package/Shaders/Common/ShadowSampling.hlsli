@@ -20,21 +20,13 @@
 #	include "Common/Spherical Harmonics/SphericalHarmonics.hlsli"
 #endif
 
-// Populated once per frame by Deferred::CopyShadowLightData from BSShadowDirectionalLight.
-// Column-major float4x4 projections so HLSL `mul(proj, float4(pos, 1))` matches the
-// XMMATRIX layout written by XMStoreFloat4x4 on the C++ side.
-struct DirectionalShadowLightData
-{
-	column_major float4x4 ShadowProj[2];
-	column_major float4x4 InvShadowProj[2];
-	float2 EndSplitDistances;
-	float2 StartSplitDistances;
-	float DistantEndSplit;
-	float3 _pad0;
-	column_major float4x4 DistantShadowProj;
-};
+#include "Common/DirectionalShadowData.hlsli"
 
-StructuredBuffer<DirectionalShadowLightData> DirectionalShadowLights : register(t98);
+#if defined(LIGHTING) && defined(PSHADER)
+#	include "Common/LightDisk.hlsli"
+#	include "Common/PCSS.hlsli"
+Texture2DArray<float> SunShadowMap : register(t19);
+#endif
 
 #if defined(VOLUMETRIC_SHADOWS)
 #	include "VolumetricShadows/VolumetricShadows.hlsli"
@@ -49,6 +41,69 @@ namespace ShadowSampling
 	{
 		return SharedData::HasDirectionalShadows;
 	}
+
+#if defined(LIGHTING) && defined(PSHADER)
+	// Choose one cascade stochastically, so the expected visibility is the
+	// smooth crossfade without doubling the two-pass filter in the overlap.
+	float SampleDirectionalPCSS(float3 position, float noise, float fallback, float3 surfaceNormal = float3(0.0, 0.0, 0.0))
+	{
+		float visibility = fallback;
+		uint width, height, layers;
+		SunShadowMap.GetDimensions(width, height, layers);
+		[branch] if (HasDirectionalShadows() && !SharedData::InMapMenu && SharedData::ShadowUVPerDepth.x > 0.0 && width && width == height && layers >= 2) {
+			const DirectionalShadowLightData sun = DirectionalShadowLights[0];
+			const float depth = SharedData::GetScreenDepth(FrameBuffer::GetShadowDepth(position));
+			const float limit = max(sun.EndSplitDistances.y, sun.DistantEndSplit);
+			[branch] if ((sun.ShadowFlags & 1u) && depth < limit && sun.EndSplitDistances.x > 0.0) {
+				uint cascade = depth >= sun.EndSplitDistances.y ? 2u : uint(depth >= sun.EndSplitDistances.x);
+				if (sun.ShadowFlags & 2u) {
+					float start = cascade == 0 ? sun.StartSplitDistances.y : sun.DistantStartSplit;
+					float end = cascade == 0 ? sun.EndSplitDistances.x : sun.EndSplitDistances.y;
+					if (cascade < 2 && start > 0.0 && depth > start && end > start && (cascade == 0 || sun.DistantEndSplit > end))
+						cascade += uint(noise < smoothstep(start, end, depth));
+				}
+
+				const uint slice = (sun.ShadowFlags >> (8u * (cascade + 1u))) & 255u;
+				const float scale = SharedData::ShadowUVPerDepth[cascade];
+				[branch] if (slice < layers && scale > 0.0) {
+					const float4x4 proj = cascade == 2 ? sun.DistantShadowProj : sun.ShadowProj[min(cascade, 1u)];
+					const float texel = rcp(float(width));
+					float3 worldPos = position + FrameBuffer::CameraPosAdjust.xyz;
+					float2 receiverPlaneDZ = 0.0;
+					const float normalLenSq = dot(surfaceNormal, surfaceNormal);
+					if (normalLenSq > 1e-6) {
+						const float3 gU = proj[0].xyz;
+						const float3 gV = proj[1].xyz;
+						const float3 gZ = proj[2].xyz;
+						const float invDu = rsqrt(max(dot(gU, gU), 1e-12));
+						const float invDv = rsqrt(max(dot(gV, gV), 1e-12));
+						const float dz = sqrt(max(dot(gZ, gZ), 1e-12));
+						const float3 N = surfaceNormal * rsqrt(max(normalLenSq, 1e-12));
+						const float nDotL = saturate(dot(N, -gZ / dz));
+						const float sinTheta = sqrt(saturate(1.0 - nDotL * nDotL));
+						const float worldTexel = texel * max(invDu, invDv);
+						worldPos += N * (worldTexel * (0.75 + 1.75 * sinTheta));
+						const float nU = dot(N, gU * invDu);
+						const float nV = dot(N, gV * invDv);
+						receiverPlaneDZ = float2(nU * invDu, nV * invDv) * (dz / max(nDotL, 0.35));
+					}
+					const float3 ls = mul(proj, float4(worldPos, 1.0)).xyz;
+					[branch] if (all(ls >= 0.0) && all(ls <= 1.0)) {
+						// LightDisk returns sin/cos of half the angular diameter. Use the
+						// solar half-angle (0.266 degrees) when Physical Sky is unavailable.
+						float2 disk = LightDisk::DirectionalSource();
+						float tangent = disk.x > 0.0 ? disk.x / max(disk.y, 0.01) : 0.00465;
+						float receiver = ls.z - max(1.0 * texel / scale, 4.0 / 65535.0);
+						float shadow = PCSS::Filter(SunShadowMap, LinearSampler, slice, ls.xy, receiver, frac(noise + 0.37),
+							texel, 1.0 - texel, texel, tangent * sun.WeatherScale * scale, 1.0, 1u, true, 0.0, receiverPlaneDZ, 1.5 * texel);
+						visibility = lerp(shadow, fallback, smoothstep(0.94 * limit, limit, depth));
+					}
+				}
+			}
+		}
+		return visibility;
+	}
+#endif
 
 	float GetWorldShadow(float3 positionWS, float3 offset)
 	{

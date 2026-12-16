@@ -1445,7 +1445,7 @@ VolumetricCloudResult RenderVolumetricCloudRay(float3 direction, float3 eye, flo
 			const float viewDepth = extinction * info.viewExtinction * step * GAME_UNIT_TO_M;
 			const float stepTransmittance = exp(-viewDepth);
 			const float opacity = viewDepth < 0.001 ? CloudOpacity(viewDepth) : 1.0 - stepTransmittance;
-			if (Lightning::HasAnySource())
+			[branch] if (Lightning::HasAnySource())
 				result.lightning += transmittance * opacity * stepTransmittance *
 				                    Lightning::CloudMask(pos + float3(0, 0, info.bottomZ), densityContext.ndf.height_fraction, densityContext.ndf.dimension_profile);
 			if (transmittance > stopTransmission) {

@@ -71,9 +71,25 @@ namespace Glints
 #	endif
 #endif
 
+#if defined(HAIR) && defined(CS_HAIR)
+struct HairTransmissionData
+{
+	float3 normal;
+	float3 viewDir;
+	float3 tint;
+	float thinness;
+	float darkGain;
+	float alpha4;
+	float alpha2MinusOne;
+};
+#endif
+
 struct MaterialProperties
 {
 	float3 BaseColor;
+#if defined(HAIR) && defined(CS_HAIR)
+	HairTransmissionData hairTransmission;
+#endif
 #if defined(TRUE_PBR) || defined(CS_SKIN_SHADING)
 	float3 DirectSpecularEnergyCompensation;
 #endif

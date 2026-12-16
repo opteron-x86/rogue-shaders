@@ -271,7 +271,6 @@ void DX12RayTracing::Shutdown(bool a_waitForGpu)
 	cachedCoarseProxies.clear();
 	d3d11StagingBuf = nullptr;
 	d3d11StagingCapacity = 0u;
-	loggedCoarseReadbackWarning = false;
 
 	tlasBuffer = nullptr;
 	tlasBytes = 0u;
@@ -309,7 +308,7 @@ void DX12RayTracing::Shutdown(bool a_waitForGpu)
 
 	available = false;
 	initAttempted = false;
-	tlasValid = false;
+	tlasFrame.Invalidate();
 	activeInstanceCount = 0u;
 	activeWorldspaceId = 0u;
 	lastProxyRevision = 0u;
@@ -330,7 +329,7 @@ void DX12RayTracing::ResetScene(bool a_waitForGpu)
 	cachedCoarseProxies.clear();
 	terrainBlasBuilt = false;
 	nearFieldBlasBuilt = false;
-	tlasValid = false;
+	tlasFrame.Invalidate();
 	activeWorldspaceId = 0u;
 	lastProxyRevision = 0u;
 	lastTerrainRevision = 0u;
@@ -361,7 +360,20 @@ bool DX12RayTracing::IsAvailable() const
 bool DX12RayTracing::IsTLASValid() const
 {
 	std::scoped_lock lock(stateMutex);
-	return available && tlasValid && tlasBuffer != nullptr;
+	return available && tlasFrame.Valid() && tlasBuffer != nullptr;
+}
+
+bool DX12RayTracing::HasTLASForFrame(uint32_t a_frame) const
+{
+	std::scoped_lock lock(stateMutex);
+	return available && tlasFrame.Current(a_frame);
+}
+
+void DX12RayTracing::InvalidateTLAS(uint32_t a_frame)
+{
+	std::scoped_lock lock(stateMutex);
+	if (tlasFrame.Current(a_frame))
+		tlasFrame.Invalidate();
 }
 
 void DX12RayTracing::SetMemoryBudgetMB(uint32_t a_budgetMB)
@@ -375,25 +387,25 @@ void DX12RayTracing::SetMemoryBudgetMB(uint32_t a_budgetMB)
 D3D12_GPU_VIRTUAL_ADDRESS DX12RayTracing::GetTLASGPUAddress() const
 {
 	std::scoped_lock lock(stateMutex);
-	return (available && tlasValid && tlasBuffer) ? tlasBuffer->GetGPUVirtualAddress() : 0ull;
+	return (available && tlasFrame.Valid() && tlasBuffer) ? tlasBuffer->GetGPUVirtualAddress() : 0ull;
 }
 
 ID3D12Resource* DX12RayTracing::GetTLASResource() const
 {
 	std::scoped_lock lock(stateMutex);
-	return (available && tlasValid) ? tlasBuffer.get() : nullptr;
+	return (available && tlasFrame.Valid()) ? tlasBuffer.get() : nullptr;
 }
 
 ID3D12Resource* DX12RayTracing::GetInstanceInfoResource() const
 {
 	std::scoped_lock lock(stateMutex);
-	return (available && tlasValid) ? instanceInfoUploadRing[lastSubmittedRingIndex].get() : nullptr;
+	return (available && tlasFrame.Valid()) ? instanceInfoUploadRing[lastSubmittedRingIndex].get() : nullptr;
 }
 
 uint32_t DX12RayTracing::GetInstanceInfoCount() const
 {
 	std::scoped_lock lock(stateMutex);
-	return (available && tlasValid) ? activeInstanceCount : 0u;
+	return (available && tlasFrame.Valid()) ? activeInstanceCount : 0u;
 }
 
 DX12RayTracing::Stats DX12RayTracing::GetStats() const
@@ -518,7 +530,7 @@ bool DX12RayTracing::EnsureProxyComputePipeline(ID3D12Device5* a_device)
 		return false;
 	}
 	const DX12ShaderBlob dxilBlob = shaderCache->CompileFromFile(
-		L"Data\\Shaders\\RayTracedGI\\BuildProxyGeometry_SM66.cs.hlsl",
+		L"Data\\Shaders\\Common\\DX12\\BuildProxyGeometry_SM66.cs.hlsl",
 		"main",
 		"cs_6_6",
 		{});
@@ -768,55 +780,21 @@ bool DX12RayTracing::EnsureStagingBuffer11(ID3D11Device* a_device11, uint32_t a_
 	return true;
 }
 
-void DX12RayTracing::StageCoarsePrimitivesFromD3D11(const FrameSceneInput& a_input)
+void DX12RayTracing::StageCoarsePrimitives(const FrameSceneInput& a_input)
 {
 	const auto& wp = a_input.worldProxy;
-	if (!wp.valid || !wp.proxyBoundsSRV || wp.proxyPrimitiveCount == 0u) {
+	if (!wp.valid || wp.proxyPrimitives.empty()) {
 		cachedCoarseProxies.clear();
 		return;
 	}
 	if (wp.proxyRevision == lastProxyRevision && !cachedCoarseProxies.empty())
 		return;
 
-	winrt::com_ptr<ID3D11Resource> res;
-	wp.proxyBoundsSRV->GetResource(res.put());
-	if (!res)
-		return;
-
-	winrt::com_ptr<ID3D11Buffer> srcBuf;
-	if (FAILED(res->QueryInterface(IID_PPV_ARGS(srcBuf.put()))) || !srcBuf)
-		return;
-
-	D3D11_BUFFER_DESC srcDesc{};
-	srcBuf->GetDesc(&srcDesc);
-	const uint32_t count = std::min<uint32_t>(wp.proxyPrimitiveCount, srcDesc.ByteWidth / static_cast<uint32_t>(sizeof(streamlod::WorldProxyPrimitive)));
-	if (count == 0u)
-		return;
-
-	const uint32_t copyBytes = count * static_cast<uint32_t>(sizeof(streamlod::WorldProxyPrimitive));
-	auto* dev11 = globals::d3d::device;
-	if (!dev11 || !EnsureStagingBuffer11(dev11, copyBytes))
-		return;
-
-	D3D11_BOX box{ 0u, 0u, 0u, copyBytes, 1u, 1u };
-	a_input.d3d11Context->CopySubresourceRegion(d3d11StagingBuf.get(), 0u, 0u, 0u, 0u, srcBuf.get(), 0u, &box);
-
-	D3D11_MAPPED_SUBRESOURCE mapped{};
-	const HRESULT mapHr = a_input.d3d11Context->Map(d3d11StagingBuf.get(), 0u, D3D11_MAP_READ, 0u, &mapped);
-	if (FAILED(mapHr) || !mapped.pData) {
-		if (!loggedCoarseReadbackWarning) {
-			loggedCoarseReadbackWarning = true;
-			logger::warn("[DX12RayTracing] Staging readback of Dynamic LOD coarse proxies failed (count={}, HRESULT=0x{:08X})",
-				count, static_cast<uint32_t>(mapHr));
-		}
-		return;
-	}
-
-	const auto* srcPrims = static_cast<const streamlod::WorldProxyPrimitive*>(mapped.pData);
+	// Copy the render-thread snapshot while it is valid. Reading back the
+	// identical GPU buffer here would serialize the SSR trace and TLAS build.
 	cachedCoarseProxies.clear();
-	cachedCoarseProxies.reserve(count);
-	for (uint32_t i = 0u; i < count; ++i) {
-		const auto& p = srcPrims[i];
+	cachedCoarseProxies.reserve(wp.proxyPrimitives.size());
+	for (const auto& p : wp.proxyPrimitives) {
 		if (!std::isfinite(p.centerRadius.x) || !std::isfinite(p.centerRadius.y) ||
 			!std::isfinite(p.centerRadius.z) || !std::isfinite(p.centerRadius.w) ||
 			p.centerRadius.w <= 1.0f)
@@ -832,7 +810,6 @@ void DX12RayTracing::StageCoarsePrimitivesFromD3D11(const FrameSceneInput& a_inp
 		cp.emissive = std::max(0.0f, p.albedoEmissive.w);
 		cachedCoarseProxies.push_back(cp);
 	}
-	a_input.d3d11Context->Unmap(d3d11StagingBuf.get(), 0u);
 	lastProxyRevision = wp.proxyRevision;
 }
 
@@ -995,7 +972,7 @@ void DX12RayTracing::StageStaticMeshesFromD3D11(const FrameSceneInput& a_input)
 void DX12RayTracing::PrepareStageFromD3D11(const FrameSceneInput& a_input)
 {
 	std::scoped_lock lock(stateMutex);
-	if (!available || !a_input.d3d11Context)
+	if (!available || !a_input.d3d11Context || tlasFrame.Current(a_input.frameIndex))
 		return;
 
 	const uint32_t clampedBudget = std::clamp(a_input.memoryBudgetMB, kMinBudgetMB, kMaxBudgetMB);
@@ -1027,7 +1004,7 @@ void DX12RayTracing::PrepareStageFromD3D11(const FrameSceneInput& a_input)
 		activeWorldspaceId = a_input.worldProxy.worldspaceId;
 	}
 
-	StageCoarsePrimitivesFromD3D11(a_input);
+	StageCoarsePrimitives(a_input);
 	StageStaticMeshesFromD3D11(a_input);
 }
 
@@ -1082,7 +1059,7 @@ void DX12RayTracing::RecomputeMemoryStatsLocked()
 	}
 
 	stats.dxrAvailable = available;
-	stats.tlasValid = tlasValid;
+	stats.tlasValid = tlasFrame.Valid();
 	stats.hasNearFieldBlas = nearFieldBlasBuilt;
 	stats.hasTerrainBlas = terrainBlasBuilt;
 	stats.staticBlasCount = builtStatics;
@@ -1101,8 +1078,12 @@ void DX12RayTracing::RecomputeMemoryStatsLocked()
 bool DX12RayTracing::RecordBuildAccelerationStructures(ID3D12GraphicsCommandList4* a_cmdList, const FrameSceneInput& a_input)
 {
 	std::scoped_lock lock(stateMutex);
+	// All consumers use the bridge's direct queue. Retain the matching
+	// instance buffer ring index and the UAV barrier from the first build.
+	if (available && a_cmdList && tlasFrame.Current(a_input.frameIndex))
+		return true;
 	if (!available || !a_cmdList) {
-		tlasValid = false;
+		tlasFrame.Invalidate();
 		if (lastError.empty())
 			lastError = !available ? "DX12RayTracing unavailable" : "Null DX12 command list";
 		return false;
@@ -1111,13 +1092,13 @@ bool DX12RayTracing::RecordBuildAccelerationStructures(ID3D12GraphicsCommandList
 	auto* bridge = DX12Bridge::GetSingleton();
 	ID3D12Device5* device5 = bridge ? bridge->GetDevice5() : nullptr;
 	if (!device5) {
-		tlasValid = false;
+		tlasFrame.Invalidate();
 		lastError = "ID3D12Device5 unavailable";
 		return false;
 	}
 
 	if (!proxyPipelineReady && !EnsureProxyComputePipeline(device5)) {
-		tlasValid = false;
+		tlasFrame.Invalidate();
 		if (lastError.empty())
 			lastError = "Proxy compute pipeline unavailable";
 		return false;
@@ -1631,7 +1612,7 @@ bool DX12RayTracing::RecordBuildAccelerationStructures(ID3D12GraphicsCommandList
 	}
 
 	if (instCount == 0u) {
-		tlasValid = false;
+		tlasFrame.Invalidate();
 		activeInstanceCount = 0u;
 		stats.instanceCount = 0u;
 		stats.nearFieldInstances = 0u;
@@ -1660,7 +1641,7 @@ bool DX12RayTracing::RecordBuildAccelerationStructures(ID3D12GraphicsCommandList
 
 	lastSubmittedRingIndex = ring;
 	activeInstanceCount = instCount;
-	tlasValid = true;
+	tlasFrame.Publish(a_input.frameIndex);
 	lastError.clear();
 	stats.instanceCount = instCount;
 	stats.nearFieldInstances = nearFieldInstCount;

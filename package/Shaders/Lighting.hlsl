@@ -45,10 +45,6 @@
 #	include "DetailMaps/DetailMaps.hlsli"
 #endif
 
-#if defined(TRUE_PBR)
-#	undef VANILLA_FRESNEL
-#endif
-
 #if defined(SKINNED) || defined(SKIN) || defined(EYE) || defined(HAIR)
 #	undef SNOW_COVER
 #endif
@@ -965,7 +961,6 @@ float GetSnowParameterY(float texProjTmp, float alpha)
 }
 
 #	if defined(LOD)
-#		undef EXTENDED_MATERIALS
 #		undef WATER_BLENDING
 #		undef LIGHT_LIMIT_FIX
 #		undef WETNESS_EFFECTS
@@ -1004,9 +999,7 @@ float GetSnowParameterY(float texProjTmp, float alpha)
 #		include "DynamicCubemaps/DynamicCubemaps.hlsli"
 #	endif
 
-#	if defined(TRUE_PBR)
-#		include "Common/PBR.hlsli"
-#	endif
+#	include "Common/PBR.hlsli"
 
 #	if defined(LANDSCAPE) && defined(LANDSCAPE_SEAMS)
 #		include "LandscapeSeams/LandscapeSeams.hlsli"
@@ -1226,6 +1219,17 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	else
 	const bool inWorld = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld);
 #	endif
+
+#	if defined(EXTENDED_MATERIALS) && !defined(TRUE_PBR)
+	const bool enableFresnel = SharedData::extendedMaterialsSettings.EnableVanillaFresnel;
+	const bool convertCubemaps = enableFresnel && SharedData::extendedMaterialsSettings.EnableDynamicCubemapsConversion;
+	const bool useGGX = enableFresnel && SharedData::extendedMaterialsSettings.EnableGGX;
+#	else
+	const bool enableFresnel = false;
+	const bool convertCubemaps = false;
+	const bool useGGX = false;
+#	endif
+
 	const bool inReflection = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection;
 
 	float nearFactor = smoothstep(4096.0 * 2.5, 0.0, viewPosition.z);
@@ -1371,15 +1375,15 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		define EVAL_TERRAIN_DIR_SHADOW(BASE_SH0, DIR_TS) ExtendedMaterials::EvaluateTerrainDirectionalParallaxShadowMultiplier(input, uv, terrainShadowMipLevels, DIR_TS, terrainDirectionalShadowQuality, screenNoise, displacementParams, sharedOffset, BASE_SH0)
 #		if defined(LANDSCAPE)
 #			if defined(TRUE_PBR)
-#				define LANDSCAPE_PARALLAX_ENABLED (SharedData::extendedMaterialSettings.EnableParallax)
+#				define LANDSCAPE_PARALLAX_ENABLED (SharedData::extendedMaterialsSettings.EnableParallax)
 #			elif defined(LANDSCAPE_SEAMS)
 #				define LANDSCAPE_PARALLAX_ENABLED                                 \
-					(SharedData::extendedMaterialSettings.EnableTerrainParallax || \
-						(SharedData::extendedMaterialSettings.EnableParallax && (((Permutation::ExtraFeatureDescriptor & Permutation::ExtraFeatureFlags::THLandHasDisplacement) != 0) || LandscapeSeams::HasAnyFlag(LandscapeSeams::AnyParallaxMask))))
+					(SharedData::extendedMaterialsSettings.EnableTerrain ||          \
+						(SharedData::extendedMaterialsSettings.EnableParallax && (((Permutation::ExtraFeatureDescriptor & Permutation::ExtraFeatureFlags::THLandHasDisplacement) != 0) || LandscapeSeams::HasAnyFlag(LandscapeSeams::AnyParallaxMask))))
 #			else
 #				define LANDSCAPE_PARALLAX_ENABLED                                 \
-					(SharedData::extendedMaterialSettings.EnableTerrainParallax || \
-						(SharedData::extendedMaterialSettings.EnableParallax && ((Permutation::ExtraFeatureDescriptor & Permutation::ExtraFeatureFlags::THLandHasDisplacement) != 0)))
+					(SharedData::extendedMaterialsSettings.EnableTerrain ||          \
+						(SharedData::extendedMaterialsSettings.EnableParallax && ((Permutation::ExtraFeatureDescriptor & Permutation::ExtraFeatureFlags::THLandHasDisplacement) != 0)))
 #			endif
 #		endif
 #	endif
@@ -1430,7 +1434,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float3 vertexNormal = tbnTr[2];
 #		if defined(EMAT)
 
-	if (SharedData::extendedMaterialSettings.EnableParallaxWarpingFix
+	if (SharedData::extendedMaterialsSettings.EnableParallaxWarpingFix
 #			if defined(LANDSCAPE)
 	    && LANDSCAPE_PARALLAX_ENABLED
 #			endif
@@ -1472,10 +1476,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 #	if defined(EMAT)
 #		if defined(PARALLAX) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
-	if (SharedData::extendedMaterialSettings.EnableParallax) {
+	if (SharedData::extendedMaterialsSettings.EnableParallax) {
 		mipLevel = ExtendedMaterials::GetMipLevel(uv, TexParallaxSampler);
 		uv = ExtendedMaterials::GetParallaxCoords(viewPosition.z, uv, mipLevel, viewDirection, tbnTr, screenNoise, TexParallaxSampler, SampParallaxSampler, 0, displacementParams, applyMeshTV, meshOffset, parallaxSurfaceHeight);
-		if (SharedData::extendedMaterialSettings.EnableShadows && parallaxShadowQuality > 0.0) {
+		if (SharedData::extendedMaterialsSettings.EnableShadows && parallaxShadowQuality > 0.0) {
 			MESH_TV_HEIGHT(sh0, TexParallaxSampler, SampParallaxSampler, uv, mipLevel, 0);
 		}
 	}
@@ -1489,7 +1493,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float4 envMaskSample;
 	MESH_TV_SAMPLE(envMaskSample, TexEnvMaskSampler, SampEnvMaskSampler, uv);
 	float envMaskBase = envMaskSample.x;
-	if (SharedData::extendedMaterialSettings.EnableComplexMaterial) {
+	if (SharedData::extendedMaterialsSettings.EnableComplexMaterial) {
 		const float kMaskEpsilon = (4.0 / 255.0);
 
 		const float4 mipSample = TexEnvMaskSampler.SampleLevel(SampEnvMaskSampler, uv, 15);
@@ -1510,7 +1514,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				complexMaterialParallax = true;
 				mipLevel = ExtendedMaterials::GetMipLevel(uv, TexEnvMaskSampler);
 				uv = ExtendedMaterials::GetParallaxCoords(viewPosition.z, uv, mipLevel, viewDirection, tbnTr, screenNoise, TexEnvMaskSampler, SampTerrainParallaxSampler, 3, displacementParams, applyMeshTV, meshOffset, parallaxSurfaceHeight);
-				if (SharedData::extendedMaterialSettings.EnableShadows && parallaxShadowQuality > 0.0) {
+				if (SharedData::extendedMaterialsSettings.EnableShadows && parallaxShadowQuality > 0.0) {
 					MESH_TV_HEIGHT(sh0, TexEnvMaskSampler, SampEnvMaskSampler, uv, mipLevel, 3);
 				}
 				MESH_TV_SAMPLE(complexMaterialColor, TexEnvMaskSampler, SampEnvMaskSampler, uv);
@@ -1532,7 +1536,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		sampledCoatColor.a *= sampledCoatProperties.a;
 	}
 #			if !defined(FACEGEN)
-	[branch] if (SharedData::extendedMaterialSettings.EnableParallax && (PBRFlags & PBR::Flags::HasDisplacement) != 0)
+	[branch] if (SharedData::extendedMaterialsSettings.EnableParallax && (PBRFlags & PBR::Flags::HasDisplacement) != 0)
 	{
 		PBRParallax = true;
 		[branch] if ((PBRFlags & PBR::Flags::InterlayerParallax) != 0)
@@ -1559,7 +1563,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		}
 		mipLevel = ExtendedMaterials::GetMipLevel(uv, TexParallaxSampler);
 		uv = ExtendedMaterials::GetParallaxCoords(viewPosition.z, uv, mipLevel, refractedViewDirection, tbnTr, screenNoise, TexParallaxSampler, SampParallaxSampler, 0, displacementParams, applyMeshTV, meshOffset, parallaxSurfaceHeight);
-		if (SharedData::extendedMaterialSettings.EnableShadows && parallaxShadowQuality > 0.0) {
+		if (SharedData::extendedMaterialsSettings.EnableShadows && parallaxShadowQuality > 0.0) {
 			MESH_TV_HEIGHT(sh0, TexParallaxSampler, SampParallaxSampler, uv, mipLevel, 0);
 		}
 	}
@@ -1655,13 +1659,13 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		{
 			uv = ExtendedMaterials::GetParallaxCoords(input, viewPosition.z, uv, mipLevels, terrainMaxTexDim, viewDirection, tbnTr, screenNoise, displacementParams, sharedOffset, parallaxSurfaceHeight, weights);
 		}
-		else if (SharedData::extendedMaterialSettings.EnableHeightBlending)
+		else if (SharedData::extendedMaterialsSettings.EnableHeightBlending)
 		{
 			float unusedHeight;
 			unusedHeight = ExtendedMaterials::GetTerrainHeight(screenNoise, input, uv, mipLevels, displacementParams, 1.0, input.LandBlendWeights1, input.LandBlendWeights2.xy, sharedOffset, weights);
 		}
 
-		if (SharedData::extendedMaterialSettings.EnableHeightBlending) {
+		if (SharedData::extendedMaterialsSettings.EnableHeightBlending) {
 			input.LandBlendWeights1.x = weights[0];
 			input.LandBlendWeights1.y = weights[1];
 			input.LandBlendWeights1.z = weights[2];
@@ -1677,7 +1681,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			ExtendedMaterials::TerrainHasAnyDisplacement() &&
 			ExtendedMaterials::TerrainMaxWeightedHeightScale(input, displacementParams) > 0.01;
 		// sh0 feeds point-light terrain shadows (hasTerrainParallaxShadow), not only POM.
-		if ((doTerrainPom || hasTerrainParallaxShadow) && SharedData::extendedMaterialSettings.EnableShadows && terrainDirectionalShadowQuality > 0.0) {
+		if ((doTerrainPom || hasTerrainParallaxShadow) && SharedData::extendedMaterialsSettings.EnableShadows && terrainDirectionalShadowQuality > 0.0) {
 			hasCachedTerrainShadowBaseHeight = COMPUTE_TERRAIN_SHADOW_BASE(sh0);
 			if (doTerrainPom && hasCachedTerrainShadowBaseHeight) {
 				float3 dirLightDirectionTS = mul(DirLightDirection, tbn).xyz;
@@ -1907,8 +1911,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	shininess = lerp(shininess, shininess * complexMaterialColor.y, complexMaterial);
 	if (complexMaterial) {
 		complexSpecular = lerp(1.0, baseColor.xyz, complexMaterialColor.z);
-#		if defined(VANILLA_FRESNEL)
-		complexSpecular = saturate(complexSpecular * (SharedData::vanillaFresnelSettings.Enable ? SharedData::vanillaFresnelSettings.ComplexMaterialF0Multiplier : 1.0));
+#		if !defined(TRUE_PBR)
+		[branch] if (enableFresnel)
+			complexSpecular *= SharedData::extendedMaterialsSettings.ComplexMaterialF0Multiplier;
+		complexSpecular = saturate(complexSpecular);
 #		endif
 		baseColor.xyz = lerp(baseColor.xyz, 0.0, complexMaterialColor.z);
 	}
@@ -2497,30 +2503,34 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	material.rimSoftLightColor = ColorManagement::TextureToWorking(rimSoftLightColor.xyz);
 	material.backLightColor = ColorManagement::TextureToWorking(backLightColor.xyz);
 
-#		if defined(VANILLA_FRESNEL)
-	const bool enableVanillaFresnel = SharedData::vanillaFresnelSettings.Enable;
-	const bool isEyeMaterial = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsEye) != 0;
-	bool useEyeFresnel = isEyeMaterial && SharedData::vanillaFresnelSettings.EnableEyeSpecialHandling;
+#		if defined(EXTENDED_MATERIALS)
+	bool isEyeMaterial = false;
+	bool useEyeFresnel = false;
+	[branch] if (enableFresnel)
+	{
+		isEyeMaterial = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsEye) != 0;
+		useEyeFresnel = isEyeMaterial && SharedData::extendedMaterialsSettings.EnableEyeSpecialHandling;
 #			if defined(CS_SKIN) && defined(ENVMAP)
-	// The draw descriptor covers both the eye and the lashes. Preserve
-	// the artist's reflection mask when enabling Fresnel on a mapped eye.
-	if (any(skinData.eyeFacePolishParams.xyz > 0.0f))
-		useEyeFresnel = useEyeFresnel && (EnvmapData.y ? envMaskBase : glossiness) > 0.05f;
+		// The draw descriptor covers both the eye and the lashes. Preserve
+		// the artist's reflection mask when enabling Fresnel on a mapped eye.
+		if (any(skinData.eyeFacePolishParams.xyz > 0.0f))
+			useEyeFresnel = useEyeFresnel && (EnvmapData.y ? envMaskBase : glossiness) > 0.05f;
 #			endif
-	material.F0 = enableVanillaFresnel ? SharedData::vanillaFresnelSettings.MinF0 : 0.0;
-	if (hasSpecular && enableVanillaFresnel && !isEyeMaterial) {
-		material.F0 = saturate(glossiness * SpecularColor.xyz / Math::PI);
-		float roughnessFromSpecular = (1.0 - glossiness) * (1.0 - glossiness);
-		float roughnessFromShininess = ShininessToRoughness(material.Shininess);
-		material.Roughness = lerp(roughnessFromShininess, roughnessFromSpecular, SharedData::vanillaFresnelSettings.SpecularRoughnessBlend * (1.0 - glossiness));
+		material.F0 = SharedData::extendedMaterialsSettings.MinF0;
+		if (hasSpecular && !isEyeMaterial) {
+			material.F0 = saturate(glossiness * SpecularColor.xyz / Math::PI);
+			float roughnessFromSpecular = (1.0 - glossiness) * (1.0 - glossiness);
+			float roughnessFromShininess = ShininessToRoughness(material.Shininess);
+			material.Roughness = lerp(roughnessFromShininess, roughnessFromSpecular, SharedData::extendedMaterialsSettings.SpecularRoughnessBlend * (1.0 - glossiness));
+		}
+		if (useEyeFresnel) {
+			material.F0 = 0.027;
+			material.Roughness = 0.1;
+		}
+		material.F0 = max(SharedData::extendedMaterialsSettings.MinF0, material.F0 * SharedData::extendedMaterialsSettings.BaseF0Multiplier);
 	}
-	if (enableVanillaFresnel && useEyeFresnel) {
-		material.F0 = 0.027;
-		material.Roughness = 0.1;
-	}
-	material.F0 = max((enableVanillaFresnel ? SharedData::vanillaFresnelSettings.MinF0 : 0.0), material.F0 * SharedData::vanillaFresnelSettings.BaseF0Multiplier);
 	const float3 baseF0 = material.F0;
-#		endif  // VANILLA_FRESNEL
+#		endif
 #	endif  // TRUE_PBR
 
 #	if defined(CS_SKIN_SHADING)
@@ -2594,18 +2604,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		uint2 envSize;
 		TexEnvSampler.GetDimensions(envSize.x, envSize.y);
 
-#			if defined(EMAT) && !defined(VANILLA_FRESNEL)
-		if (envSize.x == 1 && envSize.y == 1 || complexMaterial) {
-#			elif defined(VANILLA_FRESNEL)
-		bool vfStartDynamicCubemapTest = (enableVanillaFresnel && SharedData::vanillaFresnelSettings.EnableDynamicCubemapsConversion);
-#				if defined(EMAT)
-		vfStartDynamicCubemapTest = complexMaterial || vfStartDynamicCubemapTest;
-#				endif
-		if (vfStartDynamicCubemapTest || (envSize.x == 1 && envSize.y == 1)) {
-#			else
-		if (envSize.x == 1 && envSize.y == 1) {
+		bool testDynamicCubemap = convertCubemaps || (envSize.x == 1 && envSize.y == 1);
+#			if defined(EMAT)
+		testDynamicCubemap = testDynamicCubemap || complexMaterial;
 #			endif
-
+		if (testDynamicCubemap) {
 			dynamicCubemap = true;
 
 #			if defined(EMAT)
@@ -2623,10 +2626,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			}
 #			endif
 
-#			if defined(VANILLA_FRESNEL)
-			dynamicCubemap = dynamicCubemap || (SharedData::vanillaFresnelSettings.EnableDynamicCubemapsConversion && enableVanillaFresnel);
+			dynamicCubemap = dynamicCubemap || convertCubemaps;
 			const float originRoughness = material.Roughness;
-#			endif
 
 			if (dynamicCubemap) {
 				float4 envColorBase = TexEnvSampler.SampleLevel(SampEnvSampler, float3(1.0, 0.0, 0.0), 15);
@@ -2636,9 +2637,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 					material.F0 = TransferFunctions::GameGammaToLinear(envColorBase.rgb);
 					material.Roughness = envColorBase.a;
 				} else {
-#			if defined(VANILLA_FRESNEL)
-					material.F0 = saturate(TransferFunctions::GameGammaToLinear(envColorBase.rgb) * Math::PI * SharedData::vanillaFresnelSettings.CubemapToF0Multiplier);
-					material.Roughness = material.Roughness;
+#			if defined(EXTENDED_MATERIALS) && !defined(TRUE_PBR)
+					// The opaque cubemap marker encodes F0 even when the Fresnel lobe is off.
+					material.F0 = saturate(TransferFunctions::GameGammaToLinear(envColorBase.rgb) * Math::PI * SharedData::extendedMaterialsSettings.CubemapToF0Multiplier);
 #			else
 					material.F0 = 1.0;
 					material.Roughness = 1.0 / 8.0;
@@ -2659,9 +2660,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			endif
 
 				envMask = saturate(envMask);
-#			if defined(VANILLA_FRESNEL)
-				if (enableVanillaFresnel) {
-					material.F0 = max(lerp(HasSpecular() ? baseF0 : 0, material.F0, envMask), SharedData::vanillaFresnelSettings.MinF0);
+#			if defined(EXTENDED_MATERIALS) && !defined(TRUE_PBR)
+				[branch] if (enableFresnel)
+				{
+					material.F0 = max(lerp(HasSpecular() ? baseF0 : 0, material.F0, envMask), SharedData::extendedMaterialsSettings.MinF0);
 #				if defined(EMAT)
 					if (!complexMaterial) {
 #				endif
@@ -2679,13 +2681,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		}
 #		endif
 
-#		if defined(VANILLA_FRESNEL) && !defined(TRUE_PBR)
-		if (enableVanillaFresnel) {
+#		if defined(EXTENDED_MATERIALS) && !defined(TRUE_PBR)
+		[branch] if (enableFresnel)
+		{
 			if (useEyeFresnel) {
 				material.F0 = 0.027;
 				material.Roughness = 0.1;
 			}
-			material.Roughness = clamp(material.Roughness * SharedData::vanillaFresnelSettings.RoughnessMultiplier, 0.04, 1.0);
+			material.Roughness = clamp(material.Roughness * SharedData::extendedMaterialsSettings.RoughnessMultiplier, 0.04, 1.0);
 		}
 #		endif
 
@@ -3042,6 +3045,40 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	waterRoughnessSpecular = wetnessState.roughness;
 #	endif
 
+#	if defined(PSHADER)
+	// Filter the final perturbed normals once per lobe, before direct lights,
+	// indirect BRDF weights and the deferred glossiness write. Leaf cards
+	// and skin already have dedicated variance filters.
+#		if defined(TRUE_PBR) || defined(EXTENDED_MATERIALS) || defined(DETAIL_MAPS)
+#			if defined(TRUE_PBR)
+	if (!foliageNormals)
+#			elif defined(CS_SKIN_SHADING)
+	if (!skinEnabled)
+#			endif
+	{
+		material.Roughness = PBR::ApplyGeometricSpecularAA(worldNormal, material.Roughness,
+			SharedData::truePBRSettings.SpecularAAVariance, SharedData::truePBRSettings.SpecularAAThreshold);
+#			if defined(DETAIL_MAPS) && !defined(TRUE_PBR) && !defined(MODELSPACENORMALS) && !defined(LANDSCAPE)
+		// VanillaSpecular consumes a Blinn exponent even with detail normals.
+		// Convert the filtered lobe back only on that legacy shading path.
+		[branch] if (!useGGX && hasSpecular && SharedData::truePBRSettings.EnableSpecularAA)
+		{
+			float roughness = PBR::ApplyGeometricSpecularAA(worldNormal, ShininessToRoughness(material.Shininess),
+				SharedData::truePBRSettings.SpecularAAVariance, SharedData::truePBRSettings.SpecularAAThreshold);
+			float alpha = roughness * roughness;
+			material.Shininess = max(2.0 / max(alpha * alpha, 1e-8) - 2.0, 0.0);
+			if (!enableFresnel && material.Roughness == 1.0)
+				material.Roughness = roughness;
+		}
+#			endif
+	}
+#		endif
+#		if defined(WETNESS_EFFECTS)
+	waterRoughnessSpecular = PBR::ApplyGeometricSpecularAA(wetnessNormal, waterRoughnessSpecular,
+		SharedData::truePBRSettings.SpecularAAVariance, SharedData::truePBRSettings.SpecularAAThreshold);
+#		endif
+#	endif
+
 	float3 dirLightColor = Color::DirectionalLight(DirLightColor.xyz) * Permutation::InteriorDirectionalIntensity;
 
 #	if defined(EXP_HEIGHT_FOG)
@@ -3078,6 +3115,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 
 	const float windowVisibility = GetWindowVisibility(input.WorldPosition.xyz);
+	[branch] if (SharedData::HasColoredShadows && inWorld && !inReflection && windowVisibility > 0.0)
+		dirLightColor *= WindowShadow::SceneTransmittance(input.WorldPosition.xyz);
 	float dirSoftShadow = 1.0;
 	float dirVSMDetailedShadow = 1.0;
 
@@ -3100,16 +3139,18 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	const bool masked = (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow) && (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir);
 	if (masked) {
 		dirDetailedShadow = shadowColor.x;
-
-#	if !defined(VOLUMETRIC_SHADOWS)
-		if (!UseSkylightingShadowVisibility())
-			dirSoftShadow = dirDetailedShadow;
-#	endif
 	}
 #	if !defined(DEFERRED)
 	else {
 		dirDetailedShadow = dirVSMDetailedShadow;
 	}
+#	endif
+	// Sunlit interiors may have cascades but no native mask draw.
+	[branch] if ((masked || SharedData::InInterior) && inWorld && !inReflection && windowVisibility > 0.0 && SharedData::ShadowUVPerDepth.x > 0.0)
+		dirDetailedShadow = ShadowSampling::SampleDirectionalPCSS(input.WorldPosition.xyz, screenNoise, dirDetailedShadow, vertexNormal);
+#	if !defined(VOLUMETRIC_SHADOWS)
+	if ((masked || SharedData::InInterior) && !UseSkylightingShadowVisibility())
+		dirSoftShadow = dirDetailedShadow;
 #	endif
 #	if defined(SKYLIGHTING_SHADOW_VIS)
 	const float dirMapShadow = masked ? dirDetailedShadow : dirDetailedShadow * windowVisibility;
@@ -3135,7 +3176,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 
 #	if defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
-	[branch] if (inWorld && SharedData::extendedMaterialSettings.EnableShadows && windowVisibility > 0)
+	[branch] if (inWorld && SharedData::extendedMaterialsSettings.EnableShadows && windowVisibility > 0)
 	{
 		float3 dirLightDirectionTS = mul(refractedDirLightDirection, tbn).xyz;
 #		if defined(LANDSCAPE)
@@ -3150,7 +3191,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			}
 		}
 #		elif defined(PARALLAX)
-		[branch] if (SharedData::extendedMaterialSettings.EnableParallax)
+		[branch] if (SharedData::extendedMaterialsSettings.EnableParallax)
 			dirDetailedShadow *= ExtendedMaterials::GetParallaxSoftShadowMultiplier(uv, mipLevel, dirLightDirectionTS, sh0, TexParallaxSampler, SampParallaxSampler, 0, parallaxShadowQuality, screenNoise, displacementParams, applyMeshTV, meshOffset);
 #		elif defined(EMAT_ENVMAP)
 		[branch] if (complexMaterialParallax)
@@ -3238,6 +3279,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		endif
 #	endif
 	dirLightContext.lightDisk = LightDisk::DirectionalSource();
+
+#	if defined(HAIR) && defined(CS_HAIR)
+	// Gate shared transmission work here so FXC cannot hoist it out of a per-light branch.
+	[branch] if (SharedData::hairSpecularSettings.EnableBacklighting)
+		material.hairTransmission = HairTransmission::Prepare(tbnTr[2], dirLightContext.viewDir, material.BaseColor);
+#	endif
 
 	EvaluateLighting(dirLightContext, material,
 		tbnTr, uvOriginal, uvOriginal_ddx, uvOriginal_ddy, dirLightOutput);
@@ -3351,7 +3398,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	const float ltcSpecBlend = LightLimitFix::GetLTCPointLightStrength();
 	const bool ltcPointEnabled = ltcRadiusScale > 0.0 && ltcSpecBlend > 0.0 && totalLightCount > 0;
 
-#			if defined(TRUE_PBR) || defined(VANILLA_FRESNEL)
+#			if defined(TRUE_PBR) || defined(EXTENDED_MATERIALS)
 	bool ltcBaseEligible = false;
 	float3x3 ltcBaseInvM = (float3x3)0;
 	float3 ltcBaseTint = 0.0;
@@ -3375,9 +3422,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		float2 ltcBaseAmp = LTC::SampleAmplitude(LightLimitFix::LTC_Amp, LinearSampler, ltcBaseUv);
 		ltcBaseTint = LTC::ComputeSpecularTint(material.F0, ltcBaseAmp) * PBR::GetDirectMultiScatterCompensation(material.F0, material.Roughness, ltcBaseNdotV) * material.Fuzz.specularThroughput;
 	}
-#				elif defined(VANILLA_FRESNEL)
-	ltcBaseEligible = ltcPointEnabled && ltcSpecBlend > 0.0 &&
-	                  SharedData::vanillaFresnelSettings.Enable && SharedData::vanillaFresnelSettings.EnableGGX;
+#				elif defined(EXTENDED_MATERIALS)
+	ltcBaseEligible = ltcPointEnabled && useGGX;
 #					if defined(CS_HAIR_SHADING)
 	ltcBaseEligible = ltcBaseEligible && !SharedData::hairSpecularSettings.Enabled;
 #					endif
@@ -3446,7 +3492,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		[branch] if (light.lightFlags & LightLimitFix::LightFlags::LocalShadow)
 		{
 			const float3 localShadowEye = LightLimitFix::FirstPerson ? LightLimitFix::WorldEyePosition.xyz : FrameBuffer::CameraPosAdjust.xyz;
-			shadowComponent = LightLimitFix::GetLocalShadow(LinearSampler, light.localShadowIndex, localShadowPosition, localShadowEye, normalizedLightDirection, localShadowSkinned, screenNoise);
+			shadowComponent = LightLimitFix::GetLocalShadow(LinearSampler, light, localShadowPosition, localShadowEye, normalizedLightDirection, localShadowSkinned, screenNoise, vertexNormal);
 			lightShadow *= shadowComponent;
 		}
 		else if (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow)
@@ -3472,14 +3518,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 #			if defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
 		[branch] if (
-			SharedData::extendedMaterialSettings.EnableShadows &&
+			SharedData::extendedMaterialsSettings.EnableShadows &&
 			!(light.lightFlags & LightLimitFix::LightFlags::Simple) &&
 			lightAngle > 0.0 &&
 			shadowComponent != 0.0)
 		{
 			float3 lightDirectionTS = normalize(mul(refractedLightDirection, tbn).xyz);
 #				if defined(PARALLAX)
-			[branch] if (SharedData::extendedMaterialSettings.EnableParallax)
+			[branch] if (SharedData::extendedMaterialsSettings.EnableParallax)
 				parallaxShadow = ExtendedMaterials::GetParallaxSoftShadowMultiplier(uv, mipLevel, lightDirectionTS, sh0, TexParallaxSampler, SampParallaxSampler, 0, parallaxShadowQuality, screenNoise, displacementParams, applyMeshTV, meshOffset);
 #				elif defined(LANDSCAPE)
 			[branch] if (hasTerrainParallaxShadow)
@@ -3524,7 +3570,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		EvaluateLighting(pointLightContext, material,
 			tbnTr, uvOriginal, uvOriginal_ddx, uvOriginal_ddy, pointLightOutput);
 
-#			if defined(TRUE_PBR) || defined(VANILLA_FRESNEL)
+#			if defined(TRUE_PBR) || defined(EXTENDED_MATERIALS)
 		[branch] if (ltcBaseEligible && ltcAngularWeight > 0.0)
 		{
 			float3 ltcSpec = LTC::EvaluateSphereSpecular(ltcBaseInvM, ltcBaseTint, lightDirection, ltcEmitterRadius) * (lightColor * pointLightShadow);
@@ -3775,9 +3821,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		endif
 #	endif
 #	if defined(ENVMAP) || defined(MULTI_LAYER_PARALLAX) || defined(EYE)
-#		if defined(VANILLA_FRESNEL)
-	if (!enableVanillaFresnel)
-#		endif
+	if (!enableFresnel)
 		indirectLobeWeights.specular *= envMask;
 #	endif
 #	if defined(CS_SKIN) && (defined(EYE) || defined(ENVMAP))
@@ -3853,17 +3897,13 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		if defined(DYNAMIC_CUBEMAPS)
 	if (!dynamicCubemap)
 #		endif
-#		if defined(VANILLA_FRESNEL)
-		if (!(enableVanillaFresnel && SharedData::vanillaFresnelSettings.EnableDynamicCubemapsConversion))
-#		endif
+		if (!convertCubemaps)
 			specularColor += envColor * ColorManagement::SceneToLinear(diffuseColor);
 	indirectLobeWeights.diffuse += envColor;
 #	endif
 
 #	if defined(EMAT_ENVMAP)
-#		if defined(VANILLA_FRESNEL)
-	if (!(enableVanillaFresnel && SharedData::vanillaFresnelSettings.EnableGGX))
-#		endif
+	if (!useGGX)
 		specularColor *= complexSpecular;
 #	endif  // defined (EMAT) && defined(ENVMAP)
 

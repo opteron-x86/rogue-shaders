@@ -50,6 +50,8 @@ namespace SharedData
 		float RcpPreExposure;
 		float PreviousPreExposure;
 		float PreExposureHistoryRatio;
+		uint HasColoredShadows;
+		float3 ShadowUVPerDepth;
 	};
 
 	struct GrassLightingSettings
@@ -70,24 +72,36 @@ namespace SharedData
 		float ClumpShading;
 	};
 
-	struct CPMSettings
+	struct ExtendedMaterialsSettings
 	{
-		bool EnableComplexMaterial;
-		bool EnableParallax;
-		bool EnableTerrainParallax;
-		bool EnableHeightBlending;
-		bool EnableShadows;
-		bool EnableParallaxWarpingFix;
-		uint2 pad0;
+		uint EnableComplexMaterial;
+		uint EnableParallax;
+		uint EnableTerrain;
+		uint EnableHeightBlending;
+		uint EnableShadows;
+		uint EnableParallaxWarpingFix;
+
+		uint EnableVanillaFresnel;
+		uint EnableGGX;
+		uint EnableDynamicCubemapsConversion;
+		uint EnableEyeSpecialHandling;
+		float RoughnessMultiplier;
+		float SpecularRoughnessBlend;
+		float BaseF0Multiplier;
+		float MinF0;
+		float CubemapToF0Multiplier;
+		float ComplexMaterialF0Multiplier;
 	};
 
 	struct CubemapCreatorSettings
 	{
 		uint Enabled;
 		uint EnabledSSR;
-		uint2 pad0;
-
+		uint RoomProbeCount;
+		float ParallaxCorrectionStrength;
 		float4 CubemapColor;
+		float3 ProbeOriginWS;
+		uint pad;
 	};
 
 	struct TerraOccSettings
@@ -105,7 +119,8 @@ namespace SharedData
 		uint EnableLightsVisualisation;
 		uint LightsVisualisationMode;
 		float2 pad0;
-		uint4 ClusterSize;
+		uint3 ClusterSize;
+		uint LocalShadowPCSSQuality;
 		uint EnableLocalShadows;
 		uint LocalShadowSamples;
 		float LocalShadowFilterRadius;
@@ -223,7 +238,17 @@ namespace SharedData
 		float SelfShadowExponent;
 		float SelfShadowScale;
 		uint HairMode;  // 0: Kajiya-Kay, 1: Marschner
-		uint3 pad;
+
+		uint EnableBacklighting;
+		float Strength;
+		float ScatterWidth;
+		float EdgeFalloff;
+		float InteriorGlow;
+		float Absorption;
+		float DarkBoost;
+		float DarkThreshold;
+		float HeadOcclusion;
+		uint2 pad;
 	};
 
 	/** @brief Terrain Variation feature settings. */
@@ -505,7 +530,10 @@ namespace SharedData
 		float MultiScatterStrength;
 		uint EnableThinFilmIridescence;
 		float ThinFilmStrength;
-		uint pad;
+		uint EnableSpecularAA;
+		float SpecularAAVariance;
+		float SpecularAAThreshold;
+		uint2 pad;
 	};
 
 	struct SkinData
@@ -524,6 +552,23 @@ namespace SharedData
 	{
 		float farWaterDistance;
 		float3 pad;
+	};
+
+	struct VanillaSunData
+	{
+		uint enabled;
+		float sunDiskCos;
+		float diskIntensity;
+		float edgeSoftness;
+
+		uint haloEnabled;
+		float sunHaloCos;
+		float haloIntensity;
+		float haloFalloff;
+
+		float cloudOcclusionStrength;
+		float sunQuadModelRadius;
+		float2 pad0;
 	};
 
 	struct PhysSkyData
@@ -609,6 +654,7 @@ namespace SharedData
 		float4 dirLightDisc;
 		float4 diskBillboardScale;
 		float4 moonDiscRadiance[2];  // Masser, Secunda; w = 0: rgb is radiance per texture colour, 1: rgb is mean * solid angle / light Y for the glare tint, -1: vanilla
+		VanillaSunData vanillaSun;
 	};
 
 	struct RainRefractionSettings
@@ -620,23 +666,6 @@ namespace SharedData
 		float4 TextureBounds;
 		float2 TextureRadiusScale;
 		float2 pad1;
-	};
-
-	struct ProceduralSunSettings
-	{
-		uint enabled;
-		float sunDiskCos;
-		float diskIntensity;
-		float edgeSoftness;
-
-		uint haloEnabled;
-		float sunHaloCos;
-		float haloIntensity;
-		float haloFalloff;
-
-		float cloudOcclusionStrength;
-		float sunQuadModelRadius;
-		float2 pad0;
 	};
 
 	struct ProceduralAuroraSettings
@@ -656,35 +685,6 @@ namespace SharedData
 		float CurtainSize;        // curtain width and height relative to the default
 		float CurtainCount;       // curtains drawn, 1 .. 7; a fraction fades the last one in or out
 		float3 BodyDisplayColor;  // main curtain color in display space
-	};
-
-	struct HairBacklightingSettings
-	{
-		uint Enable;
-		float Strength;
-		float ScatterWidth;
-		float EdgeFalloff;
-		float InteriorGlow;
-		float Absorption;
-		float DarkBoost;
-		float DarkThreshold;
-		float HeadOcclusion;
-		uint3 pad;
-	};
-
-	struct VanillaFresnelSettings
-	{
-		uint Enable;
-		uint EnableGGX;
-		uint EnableDynamicCubemapsConversion;
-		uint EnableEyeSpecialHandling;
-		float RoughnessMultiplier;
-		float SpecularRoughnessBlend;
-		float BaseF0Multiplier;
-		float MinF0;
-		float CubemapToF0Multiplier;
-		float ComplexMaterialF0Multiplier;
-		float2 pad;
 	};
 
 	struct SnowCoverSettings
@@ -759,7 +759,7 @@ namespace SharedData
 	cbuffer FeatureData : register(b6)
 	{
 		GrassLightingSettings grassLightingSettings;
-		CPMSettings extendedMaterialSettings;
+		ExtendedMaterialsSettings extendedMaterialsSettings;
 		CubemapCreatorSettings cubemapCreatorSettings;
 		TerraOccSettings terraOccSettings;
 		LightLimitFixSettings lightLimitFixSettings;
@@ -781,10 +781,7 @@ namespace SharedData
 		PhysSkyData physSkyData;
 		RainRefractionSettings rainRefractionSettings;
 		ViewAtmosphereSettings viewAtmosphereSettings;
-		ProceduralSunSettings proceduralSunSettings;
 		ProceduralAuroraSettings proceduralAuroraSettings;
-		HairBacklightingSettings hairBacklightingSettings;
-		VanillaFresnelSettings vanillaFresnelSettings;
 		SnowCoverSettings snowCoverSettings;
 		SSRSettings ssrSettings;
 		SoftBodySettings softBodySettings;

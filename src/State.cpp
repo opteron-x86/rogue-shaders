@@ -29,6 +29,7 @@
 #include "Features/RainRefraction.h"
 #include "Features/RemoteControl/NvPerf.h"
 #include "Features/Skin.h"
+#include "Features/ShadowOptimizations.h"
 #include "Features/SkySync.h"
 #include "Features/Skylighting.h"
 #include "Features/SnowDeformation.h"
@@ -47,6 +48,7 @@
 #include "Presets/UnifiedPresetCatalog.h"
 #include "ShaderCache.h"
 #include "TruePBR.h"
+#include "Utils/FeatureSettingsMigration.h"
 #include "Utils/FileSystem.h"
 #include "Utils/SettingsCatalog.h"
 #include "Utils/SphericalHarmonics.h"
@@ -663,6 +665,7 @@ void State::Load(bool a_allowReload)
 	json userSettings = json::object();
 	if (auto loaded = Util::FileHelpers::ReadJsonObject(userConfigFilePath, "user config")) {
 		userSettings = std::move(*loaded);
+		Util::Settings::MigrateFeatureSettings(userSettings);
 		logger::info("Applied user settings from: {}", userConfigFilePath.string());
 	} else {
 		logger::info("No usable user config at: {}", userConfigFilePath.string());
@@ -958,6 +961,9 @@ void State::LoadFromJson(nlohmann::json& settings)
 	SceneSettingsManager::SceneLayerGuard sceneLayerGuard;
 	std::lock_guard<std::mutex> lock(m_mutex);
 	const auto shaderCache = globals::shaderCache;
+
+	// A/B snapshots can also be loaded directly, bypassing the file loader.
+	Util::Settings::MigrateFeatureSettings(settings);
 
 	// Load Menu settings
 	if (settings.contains("Menu") && settings["Menu"].is_object()) {
@@ -1738,6 +1744,11 @@ void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] b
 
 		data.InInterior = Util::IsInterior();
 		data.HasDirectionalShadows = HasDirectionalShadows();
+		data.HasColoredShadows = globals::features::interiorSun.GetTransmittance() != nullptr;
+		const auto& shadows = globals::features::shadowOptimizations;
+		if (shadows.UseDirectionalPCSS())
+			for (uint32_t i = 0; i < shadows.kMaxCascades; ++i)
+				data.ShadowUVPerDepth[i] = shadows.ShadowUVPerDepth(i);
 
 		if (globals::game::sky)
 			data.HideSky = globals::game::sky->flags.any(RE::Sky::Flags::kHideSky);

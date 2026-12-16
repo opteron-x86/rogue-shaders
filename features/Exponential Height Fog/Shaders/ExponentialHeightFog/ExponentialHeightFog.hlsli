@@ -5,6 +5,7 @@
 #include "Common/ColorManagement.hlsli"
 #include "Common/Random.hlsli"
 #include "Common/SharedData.hlsli"
+#include "Common/ViewAtmosphere.hlsli"
 #include "ExponentialHeightFog/VolumetricFogCommon.hlsli"
 
 #if defined(DYNAMIC_CUBEMAPS)
@@ -19,9 +20,6 @@
 #	include "PhysicalSky/Common.hlsli"
 #endif
 
-Texture3D<float4> ExponentialHeightFogIntegratedLightScattering : register(t19);
-Texture3D<float4> ExponentialHeightFogIntegratedLightScatteringFar : register(t22);
-
 namespace ExponentialHeightFog
 {
 	float GetVanillaFogFade(float vanillaFogFade)
@@ -32,164 +30,6 @@ namespace ExponentialHeightFog
 	bool ShouldDisableVanillaFog()
 	{
 		return SharedData::exponentialHeightFogSettings.enabled && SharedData::exponentialHeightFogSettings.disableVanillaFog != 0;
-	}
-
-	bool ShouldApplyVolumetricFog()
-	{
-		return SharedData::exponentialHeightFogSettings.enabled != 0 &&
-		       SharedData::exponentialHeightFogSettings.volumetricFogEnabled != 0 &&
-		       SharedData::viewAtmosphereSettings.localRange > SharedData::exponentialHeightFogSettings.volumetricFogStartDistance + 1.0f;
-	}
-
-	float GetSceneDepthFromClip(float4 clipPosition)
-	{
-		return max(clipPosition.w, SharedData::CameraData.y);
-	}
-
-	float GetSceneDepthForFog(float3 positionWS, out float2 volumeUV, out float projectedDepth)
-	{
-		float4 clipPosition = mul(FrameBuffer::CameraViewProj, float4(positionWS, 1.0f));
-		// Keep a single exit so FXC tracks both outputs through the forward fog pass.
-		[branch] if (clipPosition.w <= 0.0f)
-		{
-			volumeUV = 0.0f.xx;
-			projectedDepth = 0.0f;
-		}
-		else
-		{
-			projectedDepth = GetSceneDepthFromClip(clipPosition);
-			volumeUV = saturate(clipPosition.xy / clipPosition.w * float2(0.5f, -0.5f) + 0.5f);
-		}
-		return projectedDepth;
-	}
-
-	float4 SampleVolumetricFogPair(float2 volumeUV, float sceneDepth)
-	{
-		float4 nearFog = float4(0.0f, 0.0f, 0.0f, 1.0f);
-		float4 farFog = float4(0.0f, 0.0f, 0.0f, 1.0f);
-		bool valid = false;
-
-		{
-			uint volumeWidth;
-			uint volumeHeight;
-			uint volumeDepth;
-			ExponentialHeightFogIntegratedLightScattering.GetDimensions(volumeWidth, volumeHeight, volumeDepth);
-			if (volumeWidth != 0 && volumeHeight != 0 && volumeDepth != 0) {
-				const float nearVolumeZ = saturate(ComputeVolumetricNormalizedSlice(sceneDepth, float(volumeDepth)));
-				const float3 volumeTexelCenter = 0.5f / float3(volumeWidth, volumeHeight, volumeDepth);
-				const float2 volumeUVMin = volumeTexelCenter.xy;
-				const float2 volumeUVMax = 1.0f.xx - volumeTexelCenter.xy;
-				const float3 volumeUVW = float3(clamp(volumeUV, volumeUVMin, volumeUVMax), clamp(nearVolumeZ, volumeTexelCenter.z, 1.0f - volumeTexelCenter.z));
-				nearFog = ExponentialHeightFogIntegratedLightScattering.SampleLevel(SampColorSampler, volumeUVW, 0);
-				valid = true;
-			}
-		}
-
-		[branch] if (GetVolumetricNearGridEndDistance() + 1.0f < GetVolumetricTotalFarPlane() &&
-					 sceneDepth > GetVolumetricNearGridEndDistance())
-		{
-			uint volumeWidth;
-			uint volumeHeight;
-			uint volumeDepth;
-			ExponentialHeightFogIntegratedLightScatteringFar.GetDimensions(volumeWidth, volumeHeight, volumeDepth);
-			if (volumeWidth != 0 && volumeHeight != 0 && volumeDepth != 0) {
-				const float farVolumeZ = saturate(ComputeVolumetricFarNormalizedSlice(sceneDepth, float(volumeDepth)));
-				const float3 volumeTexelCenter = 0.5f / float3(volumeWidth, volumeHeight, volumeDepth);
-				const float2 volumeUVMin = volumeTexelCenter.xy;
-				const float2 volumeUVMax = 1.0f.xx - volumeTexelCenter.xy;
-				const float3 volumeUVW = float3(clamp(volumeUV, volumeUVMin, volumeUVMax), clamp(farVolumeZ, volumeTexelCenter.z, 1.0f - volumeTexelCenter.z));
-				farFog = ExponentialHeightFogIntegratedLightScatteringFar.SampleLevel(SampColorSampler, volumeUVW, 0);
-			}
-		}
-
-		if (!valid)
-			return float4(0.0f, 0.0f, 0.0f, 1.0f);
-
-		// Serial composition: the far volume's in-scatter is attenuated by the near transmittance.
-		float4 combined;
-		combined.rgb = nearFog.rgb + nearFog.a * farFog.rgb;
-		combined.a = nearFog.a * farFog.a;
-		return combined;
-	}
-
-	float4 SampleVolumetricFog(float3 positionWS)
-	{
-		if (!ShouldApplyVolumetricFog())
-			return float4(0.0f, 0.0f, 0.0f, 1.0f);
-
-		float2 volumeUV;
-		float projectedDepth;
-		float sceneDepth = GetSceneDepthForFog(positionWS, volumeUV, projectedDepth);
-		if (projectedDepth <= 0.0f)
-			return float4(0.0f, 0.0f, 0.0f, 1.0f);
-
-		float4 volumetricFog = SampleVolumetricFogPair(volumeUV, sceneDepth);
-		return lerp(float4(0.0f, 0.0f, 0.0f, 1.0f), volumetricFog, saturate((sceneDepth - GetVolumetricStartDistance()) * 100000000.0f));
-	}
-
-	float4 SampleVolumetricFog(float4 screenPosition)
-	{
-		if (!ShouldApplyVolumetricFog())
-			return float4(0.0f, 0.0f, 0.0f, 1.0f);
-
-		float sceneDepth = SharedData::GetScreenDepth(screenPosition.z);
-
-		float2 volumeSize = 1.0f.xx;
-		{
-			uint volumeWidth;
-			uint volumeHeight;
-			uint volumeDepth;
-			ExponentialHeightFogIntegratedLightScattering.GetDimensions(volumeWidth, volumeHeight, volumeDepth);
-			if (volumeWidth != 0 && volumeHeight != 0 && volumeDepth != 0)
-				volumeSize = float2(volumeWidth, volumeHeight);
-			else if (GetVolumetricNearGridEndDistance() + 1.0f < GetVolumetricTotalFarPlane()) {
-				ExponentialHeightFogIntegratedLightScatteringFar.GetDimensions(volumeWidth, volumeHeight, volumeDepth);
-				if (volumeWidth != 0 && volumeHeight != 0 && volumeDepth != 0)
-					volumeSize = float2(volumeWidth, volumeHeight);
-				else
-					return float4(0.0f, 0.0f, 0.0f, 1.0f);
-			} else {
-				return float4(0.0f, 0.0f, 0.0f, 1.0f);
-			}
-		}
-
-		// Callers provide full-resolution pixel coordinates by undoing dynamic-resolution
-		// scaling. Normalize by the full buffer so this matches the UV space used to build
-		// the froxel volume and its conservative depth.
-		float2 volumeUV = screenPosition.xy * SharedData::BufferDim.zw;
-		[branch] if (SharedData::viewAtmosphereSettings.lookupJitter > 0.0f)
-		{
-			float2 noise = float2(
-				Random::InterleavedGradientNoise(screenPosition.xy, SharedData::FrameCount),
-				Random::InterleavedGradientNoise(screenPosition.yx + 19.19f, SharedData::FrameCount));
-			volumeUV += (noise * 2.0f - 1.0f) *
-			            SharedData::viewAtmosphereSettings.lookupJitter / volumeSize;
-		}
-
-		float4 volumetricFog = SampleVolumetricFogPair(volumeUV, sceneDepth);
-		return lerp(float4(0.0f, 0.0f, 0.0f, 1.0f), volumetricFog, saturate((sceneDepth - GetVolumetricStartDistance()) * 100000000.0f));
-	}
-
-	float4 CombineVolumetricFog(float4 analyticalFog, float3 positionWS)
-	{
-		float4 volumetricFog = SampleVolumetricFog(positionWS);
-		float analyticalTransmittance = 1.0f - analyticalFog.w;
-		float combinedTransmittance = volumetricFog.a * analyticalTransmittance;
-		float combinedOpacity = saturate(1.0f - combinedTransmittance);
-		float3 analyticalPremultiplied = analyticalFog.rgb * analyticalFog.w;
-		float3 combinedPremultiplied = volumetricFog.rgb + volumetricFog.a * analyticalPremultiplied;
-		return float4(combinedOpacity > 1e-4f ? combinedPremultiplied / combinedOpacity : float3(0.0f, 0.0f, 0.0f), combinedOpacity);
-	}
-
-	float4 CombineVolumetricFog(float4 analyticalFog, float4 screenPosition)
-	{
-		float4 volumetricFog = SampleVolumetricFog(screenPosition);
-		float analyticalTransmittance = 1.0f - analyticalFog.w;
-		float combinedTransmittance = volumetricFog.a * analyticalTransmittance;
-		float combinedOpacity = saturate(1.0f - combinedTransmittance);
-		float3 analyticalPremultiplied = analyticalFog.rgb * analyticalFog.w;
-		float3 combinedPremultiplied = volumetricFog.rgb + volumetricFog.a * analyticalPremultiplied;
-		return float4(combinedOpacity > 1e-4f ? combinedPremultiplied / combinedOpacity : float3(0.0f, 0.0f, 0.0f), combinedOpacity);
 	}
 
 	float4 GetExponentialHeightFogInternal(float3 positionWS, float3 cameraWS, float3 fogColor, bool useScreenPosition, float4 screenPosition, bool applyVolumetricFog)
@@ -207,14 +47,6 @@ namespace ExponentialHeightFog
 			return 0.0f;
 		}
 		float3 viewToPos = positionWS;
-		float2 volumeUV;
-		float projectedDepth;
-		float sceneDepth = GetSceneDepthForFog(positionWS, volumeUV, projectedDepth);
-		[branch] if (projectedDepth > 1e-4f && sceneDepth > projectedDepth)
-		{
-			viewToPos *= sceneDepth / projectedDepth;
-		}
-
 		float viewToPosLength = length(viewToPos);
 		float viewToPosLengthInv = rcp(max(viewToPosLength, 1e-4f));
 
@@ -222,10 +54,25 @@ namespace ExponentialHeightFog
 		float rayLength = viewToPosLength;
 
 		float excludeDistance = SharedData::exponentialHeightFogSettings.startDistance;
-		if (applyVolumetricFog && ShouldApplyVolumetricFog()) {
-			float cosAngle = sceneDepth * viewToPosLengthInv;
-			float invCosAngle = cosAngle > 0.001f ? rcp(cosAngle) : 0.0f;
-			excludeDistance = max(excludeDistance, GetVolumetricEndDistance() * invCosAngle);
+		float4 local = float4(0, 0, 0, 1);
+		// The main view ends at the local range without aerial perspective. Continue analytically
+		// from that plane. Reflections and frames awaiting shaders integrate the entire ray here.
+		[branch] if (applyVolumetricFog && ViewAtmosphere::LocalFogEnabled())
+		{
+			const float4 clip = mul(FrameBuffer::CameraViewProjUnjittered, float4(positionWS, 1));
+			if (clip.w > 0.0) {
+				float2 uv = clip.xy / clip.w * float2(0.5, -0.5) + 0.5;
+				if (useScreenPosition && SharedData::viewAtmosphereSettings.lookupJitter > 0.0) {
+					const float2 noise = float2(Random::InterleavedGradientNoise(screenPosition.xy, SharedData::FrameCount),
+						Random::InterleavedGradientNoise(screenPosition.yx + 19.19, SharedData::FrameCount));
+					uv += (noise * 2.0 - 1.0) * SharedData::viewAtmosphereSettings.lookupJitter / ViewAtmosphere::Data[0].grids[0].size.xy;
+				}
+				local = ViewAtmosphere::SampleLocalFog(uv, clip.w, SampColorSampler);
+				const float endDepth = ViewAtmosphere::Data[0].grids[1].depth.y;
+				if (clip.w <= endDepth)
+					return float4(local.rgb / max(1.0 - local.a, 1e-4), saturate(1.0 - local.a));
+				excludeDistance = max(excludeDistance, endDepth * viewToPosLength / clip.w);
+			}
 		}
 
 		if (excludeDistance > 0) {
@@ -295,11 +142,10 @@ namespace ExponentialHeightFog
 
 		fogColor += directionalInscattering;
 		const float opacity = 1.0f - expFogFactor;
-		float4 analyticalFog = float4(fogColor, opacity);
-		if (!applyVolumetricFog) {
-			return analyticalFog;
-		}
-		return useScreenPosition ? CombineVolumetricFog(analyticalFog, screenPosition) : CombineVolumetricFog(analyticalFog, positionWS);
+		if (local.a == 1.0 && !any(local.rgb))
+			return float4(fogColor, opacity);
+		const float combinedOpacity = saturate(1.0 - local.a * expFogFactor);
+		return float4((local.rgb + local.a * fogColor * opacity) / max(combinedOpacity, 1e-4), combinedOpacity);
 	}
 
 	float4 GetExponentialHeightFog(float3 positionWS, float3 cameraWS, float3 fogColor)

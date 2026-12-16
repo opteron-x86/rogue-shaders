@@ -1,9 +1,9 @@
 #include "HostBridge.h"
 
 #include "Deferred.h"
+#include "FeatureOverridePolicy.h"
 #include "Features/CloudShadows.h"
 #include "Features/DynamicCubemaps.h"
-#include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/GrassLighting.h"
 #include "Features/GrassOptimizations.h"
@@ -390,7 +390,7 @@ namespace streamlod::host
 		if (IsHostLinearLightingActive()) {
 			defines.emplace_back("ENABLE_LL", "");
 		}
-		if (globals::features::effects11.loaded) {
+		if (FeatureOverride::GetSnapshot().loaded) {
 			defines.emplace_back("EFFECTS11", "1");
 		}
 		if (globals::features::truePBR.loaded) {

@@ -4215,13 +4215,13 @@ namespace streamlod::adapter
 
 			if (i < job.textures.size()) {
 				rs.diffuseSRV = textureCache_->Acquire(
-					device, job.textures[i].diffusePath, job.textures[i].diffuseDds, config_.maxTextureDim, DistantTextureSemantic::Albedo);
+					device, job.textures[i].diffusePath, job.textures[i].diffuseDds, config_.maxTextureDim);
 				rs.normalSRV = textureCache_->Acquire(
-					device, job.textures[i].normalPath, job.textures[i].normalDds, config_.maxTextureDim, DistantTextureSemantic::Normal);
+					device, job.textures[i].normalPath, job.textures[i].normalDds, config_.maxTextureDim);
 				rs.rmaosSRV = textureCache_->Acquire(
-					device, job.textures[i].rmaosPath, job.textures[i].rmaosDds, config_.maxTextureDim, DistantTextureSemantic::Rmaos);
+					device, job.textures[i].rmaosPath, job.textures[i].rmaosDds, config_.maxTextureDim);
 				rs.glowSRV = textureCache_->Acquire(
-					device, job.textures[i].glowPath, job.textures[i].glowDds, config_.maxTextureDim, DistantTextureSemantic::Glow);
+					device, job.textures[i].glowPath, job.textures[i].glowDds, config_.maxTextureDim);
 			}
 			textureUsage_.Add({ rs.diffuseSRV.get(), rs.normalSRV.get(), rs.rmaosSRV.get(), rs.glowSRV.get() });
 			if (!rs.diffuseSRV) {

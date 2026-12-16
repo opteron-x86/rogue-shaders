@@ -15,7 +15,7 @@ namespace RCGI
 		std::uint32_t steps = 0;
 		float interval = 0, thickness = 0, bias = 0, bounce = 0;
 
-		bool interiorCache = false, interiorCubemap = false;
+		bool interiorCache = false, interiorCubemap = false, nrcFallback = false;
 
 		bool operator==(const HistoryKey&) const = default;
 	};

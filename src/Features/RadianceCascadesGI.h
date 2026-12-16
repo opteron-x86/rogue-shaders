@@ -31,15 +31,16 @@ public:
 	static constexpr uint32_t kRadiancePyramidMips = 5u;
 
 	virtual inline std::string GetName() override { return "Radiance Cascades GI"; }
-	virtual std::string GetDisplayName() override { return T("feature.radiance_cascades_gi.name", "Radiance Cascades GI"); }
+	virtual std::string GetDisplayName() override { return T("feature.global_illumination.name", "Global Illumination"); }
 	virtual inline std::string GetShortName() override { return "RadianceCascadesGI"; }
 	virtual inline std::string_view GetShaderDefineName() override { return "RADIANCE_CASCADES_GI"; }
+	std::span<Feature* const> GetEmbeddedFeatures() const override;
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kLighting; }
 
 	/** @brief Returns a localized description and list of key features for the UI summary panel. */
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
 	{
-		return { T("feature.radiance_cascades_gi.description", "Direction-first 3D Hybrid Radiance Cascades provide noise-free, stable indirect lighting and multi-scale ambient occlusion by seamlessly merging near-field screen-space Hi-Z traces with world-space Skylighting, Dynamic LOD proxies, and sky radiance."),
+		return { T("feature.global_illumination.description", "Choose how the scene receives indirect light and ambient occlusion. Switch between available GI backends and tune the optional online multi-bounce cache."),
 			{ T("feature.radiance_cascades_gi.key_feature_1", "Direction-first cascade probe atlases with interval-preserving far-to-near merging"),
 				T("feature.radiance_cascades_gi.key_feature_2", "Near-field Hi-Z ray marching with Reverse-Z and disocclusion handling"),
 				T("feature.radiance_cascades_gi.key_feature_3", "Seamless world-space handoff to Skylighting, Dynamic LOD proxies, and Physical Sky"),
@@ -49,10 +50,10 @@ public:
 
 	/** @brief Resets all settings to default values and flags shaders for recompilation if needed. */
 	virtual void RestoreDefaultSettings() override;
-	/** @brief Draws the ImGui settings UI including quality presets, cascade parameters, and backend status. */
+	/** @brief Hosts the backend selector, selected GI controls and optional online cache. */
 	virtual void DrawSettings() override;
 	virtual bool HasDebugSection() const override { return true; }
-	/** @brief Draws the Debug section with cascade telemetry and BUFFER_VIEWER_NODE texture previews. */
+	/** @brief Draws the active backend's debug views and the separate online cache preview. */
 	virtual void DrawDebugSection() override;
 
 	virtual void LoadSettings(json& o_json) override;
@@ -129,7 +130,6 @@ public:
 		ID3D11ShaderResourceView* normalRoughnessSRV = nullptr;
 		ID3D11ShaderResourceView* hiZSRV = nullptr;
 		ID3D11ShaderResourceView* radiancePyramidSRV = nullptr;
-		ID3D11ShaderResourceView* vrsMaskSRV = nullptr;
 		ID3D11Texture2D* outCascadeAtlasTex = nullptr;
 		ID3D11Texture2D* outProbeDepthTex = nullptr;
 	};
@@ -175,6 +175,8 @@ public:
 		float InteriorFallbackWeight = 0.35f;
 		bool EnableInteriorCache = false;
 		float InteriorCacheWeight = 0.65f;
+		bool EnableNRCFallback = false;
+		float NRCFallbackStrength = 0.35f;
 
 		// Visual mix
 		float GIStrength = 1.0f;
@@ -265,16 +267,12 @@ public:
 		float InteriorCacheWeight;  // 16B (row 20)
 		uint InteriorTimeMS;
 		uint TraceProbeTiles;
-		uint Padding;
+		float NRCStrength;
 	};
 	STATIC_ASSERT_ALIGNAS_16(RadianceCascadesCB);
 	static_assert(sizeof(RadianceCascadesCB) == 336);
 
 	Util::AsyncShaderSet pendingShaders;
-	// Whether the DX11 and DX12 trace shaders were compiled with ADAPTIVE_VRS (dev flag rcgi.vrsTrace)
-	// and with Adaptive VRS's FP16 fast path enabled, so toggling either triggers a recompile.
-	bool vrsTraceCompiled = false;
-	bool vrsTraceFp16Compiled = true;
 	std::atomic<bool> queuedResetHistory{ true };
 
 	eastl::unique_ptr<ConstantBuffer> cascadeCB;

@@ -10,6 +10,7 @@
 #include "EngineFixes/ShadowmapCascadeCullingFix.h"
 #include "EngineFixes/ShadowmapCascadeRasterizerFix.h"
 #include "Feature.h"
+#include "ShadowOptimizations/ShadowSDSM.h"
 
 /**
  * @brief Optimizes directional sun shadowmap rendering via far-cascade caching, texel snapping, and micro-culling.
@@ -52,6 +53,10 @@ public:
 	struct Settings
 	{
 		bool Enabled = true;
+		bool EnableGPUSDSM = true;
+		float SDSMLambda = 0.75f;
+		bool EnableDirectionalPCSS = true;
+		bool EnableCascadeBlending = true;
 		bool EnableCascadeCaching = true;
 		bool EnableTexelSnapping = true;
 		bool EnableCasterMicroCulling = true;
@@ -86,7 +91,7 @@ public:
 		StaggerIntervalExpired
 	};
 
-	/** @brief Read-only per-cascade state snapshot exposed to diagnostics and future shadow extensions (PCSS, translucent shadows, GPU SDSM). */
+	/** @brief Final per-cascade projection and cache state for shadow consumers and diagnostics. */
 	struct CascadeSnapshot
 	{
 		uint32_t cascadeIndex = 0;
@@ -140,6 +145,12 @@ public:
 
 	/** @brief Releases stale GPU cache slices when render targets are recreated. */
 	virtual void SetupResources() override;
+	void ClearShaderCache() override { resetSDSM_.store(true); }
+
+	/** @brief Return normalized shadow UV span per unit of light-space depth. */
+	float ShadowUVPerDepth(uint32_t cascade) const { return uvPerDepth_[cascade]; }
+	/** @brief Whether directional filtering is enabled for the main view. */
+	bool UseDirectionalPCSS() const { return loaded && settings.Enabled && settings.EnableDirectionalPCSS && !REL::Module::IsVR(); }
 
 	/** @brief Snapshots per-frame telemetry counters once per Present. */
 	virtual void Reset() override;
@@ -267,6 +278,8 @@ private:
 
 	struct TelemetrySnapshot
 	{
+		ShadowSplits::Range measured{};
+		std::array<float, kMaxCascades> splits{};
 		uint32_t activeCascades = 0;
 		uint32_t lastFrameMicroCulledDraws = 0;
 		uint32_t lastFrameCachedSkippedDraws = 0;
@@ -408,5 +421,10 @@ private:
 	mutable std::mutex telemetryMutex_;
 	TelemetrySnapshot publishedTelemetry_{};
 
+	ShadowSDSM sdsm_;
+	std::atomic<bool> resetSDSM_{ false };
+	const RE::NiCamera* splitView_ = nullptr;
+	std::array<float, kMaxCascades> uvPerDepth_{};
+	std::array<float, kMaxCascades> splitEnds_{};
 	ExtensionHooks extensionHooks_{};
 };

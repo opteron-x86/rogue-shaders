@@ -25,11 +25,14 @@ foreach(title IN ITEMS "Rogue Native" "Rogue Native - Darker Interiors" "Rogue L
     list(APPEND native_paths "${preset}/")
     file(GLOB_RECURSE pack_files RELATIVE "${root}/package" "${root}/package/${preset}/*")
     list(APPEND expected ${pack_files})
+    if(EXISTS "${root}/features/Sparse Volumetrics/Presets/Hearths.json")
+        list(APPEND expected "${preset}/Baseline/SparseVolumetrics.json")
+    endif()
     list(APPEND required_files "${preset}/${title}.json" "${preset}/cover.png"
         "${preset}/Weather/Families.json" "${preset}/Locations/Rooms.json")
     foreach(feature IN ITEMS CloudShadows ExponentialHeightFog ImageBasedLighting LightLimitFix LinearLighting
-        PhysicalSky PostProcessing ProceduralSun RadianceCascadesGI ScreenSpaceGI SkySync Skylighting
-        Upscaling VolumetricLighting WetnessEffects)
+        PhysicalSky PostProcessing RadianceCascadesGI ScreenSpaceGI SkySync Skylighting
+        SparseVolumetrics Upscaling VolumetricLighting WetnessEffects)
         list(APPEND required_files "${preset}/Baseline/${feature}.json")
     endforeach()
     foreach(feature IN ITEMS LinearLighting PostProcessing RadianceCascadesGI)

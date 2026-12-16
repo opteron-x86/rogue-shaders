@@ -48,57 +48,96 @@ namespace FeatureIssues
 
 	static FeatureLookupCache s_featureLookupCache;
 
-	// Known obsolete features data
-	static const std::map<std::string, FeatureIssueInfo> s_obsoleteFeatureData = {
-		{ "ComplexParallaxMaterials", { .shortName = "ComplexParallaxMaterials",
-										  .displayName = "Complex Parallax Materials",
-										  .rejectionReason = "Integrated into ExtendedMaterials feature",
-										  .replacementFeature = "ExtendedMaterials",
-										  .userMessage = "This functionality is now built into Community Shaders. Remove the old feature as it's no longer needed.",
-										  .removedInVersion = { 1, 0, 0 },
-										  .modifiedShaderDirectory = false,
-										  .issueType = FeatureIssueInfo::IssueType::OBSOLETE } },
-		{ "TreeLODLighting", { .shortName = "TreeLODLighting",
-								 .displayName = "Tree LOD Lighting",
-								 .rejectionReason = "Functionality integrated into base CS lighting system",
-								 .replacementFeature = "",
-								 .userMessage = "This functionality is now built into Community Shaders. Remove the old feature as it's no longer needed.",
-								 .removedInVersion = { 1, 0, 0 },
-								 .modifiedShaderDirectory = true,
+	// Resolve localized removal guidance after the translation system has initialized.
+	static const std::map<std::string, FeatureIssueInfo>& GetObsoleteFeatureData()
+	{
+		static const std::map<std::string, FeatureIssueInfo> s_obsoleteFeatureData = {
+			{ "AdaptiveVRS", { .shortName = "AdaptiveVRS",
+								 .displayName = T("menu.issues.removed_shading_rate_name", "Adaptive VRS"),
+								 .rejectionReason = T("menu.issues.removed_shading_rate_reason", "Adaptive VRS has been removed from Rogue Shaders."),
+								 .userMessage = T("menu.issues.removed_shading_rate_guidance", "Disable the old Adaptive VRS mod in your mod manager. For a merged install, remove its feature INI and shader folder."),
+								 .removedInVersion = { 2, 0, 3 },
+								 .modifiedShaderDirectory = false,
 								 .issueType = FeatureIssueInfo::IssueType::OBSOLETE } },
-		{ "WaterBlending", { .shortName = "WaterBlending",
-							   .displayName = "Water Blending",
-							   .rejectionReason = "Replaced by unified WaterEffects feature",
-							   .replacementFeature = "WaterEffects",
-							   .userMessage = "Water blending functionality is now part of WaterEffects. Install WaterEffects instead for comprehensive water improvements.",
-							   .removedInVersion = { 1, 0, 0 },
-							   .modifiedShaderDirectory = true,
-							   .issueType = FeatureIssueInfo::IssueType::OBSOLETE } },
-		{ "WaterCaustics", { .shortName = "WaterCaustics",
-							   .displayName = "Water Caustics",
-							   .rejectionReason = "Replaced by unified WaterEffects feature",
-							   .replacementFeature = "WaterEffects",
-							   .userMessage = "Water caustics functionality is now part of WaterEffects. Install WaterEffects instead for comprehensive water improvements.",
-							   .removedInVersion = { 1, 0, 0 },
-							   .modifiedShaderDirectory = true,
-							   .issueType = FeatureIssueInfo::IssueType::OBSOLETE } },
-		{ "WaterParallax", { .shortName = "WaterParallax",
-							   .displayName = "Water Parallax",
-							   .rejectionReason = "Replaced by unified WaterEffects feature",
-							   .replacementFeature = "WaterEffects",
-							   .userMessage = "Water parallax functionality is now part of WaterEffects. Install WaterEffects instead for comprehensive water improvements.",
-							   .removedInVersion = { 1, 0, 0 },
-							   .modifiedShaderDirectory = true,
-							   .issueType = FeatureIssueInfo::IssueType::OBSOLETE } },
-		{ "DistantTreeLighting", { .shortName = "DistantTreeLighting",
-									 .displayName = "Distant Tree Lighting",
-									 .rejectionReason = "Replaced by TreeLODLighting, which was later integrated into CS core",
+			{ "NeuralTextureCompression", { .shortName = "NeuralTextureCompression",
+											  .displayName = T("menu.issues.removed_neural_texture_compression_name", "Neural Texture Compression"),
+											  .rejectionReason = T("menu.issues.removed_neural_texture_compression_reason", "Neural Texture Compression has been removed from Rogue Shaders."),
+											  .userMessage = T("menu.issues.removed_neural_texture_compression_guidance", "Disable the old Neural Texture Compression mod in your mod manager. For a merged install, remove its feature INI and shader folder. Use standard DDS textures."),
+											  .removedInVersion = { 2, 0, 3 },
+											  .modifiedShaderDirectory = false,
+											  .issueType = FeatureIssueInfo::IssueType::OBSOLETE } },
+			{ "ProceduralSun", { .shortName = "ProceduralSun",
+								   .displayName = T("feature.procedural_sun.name", "Procedural Sun"),
+								   .rejectionReason = T("menu.issues.procedural_sun_reason", "Integrated into Physical Sky"),
+								   .replacementFeature = "PhysicalSky",
+								   .userMessage = T("menu.issues.procedural_sun_guidance", "Update Physical Sky and remove the standalone Procedural Sun files in your mod manager."),
+								   .removedInVersion = { 2, 0, 3 },
+								   .issueType = FeatureIssueInfo::IssueType::OBSOLETE } },
+			{ "HairBacklighting", { .shortName = "HairBacklighting",
+									  .displayName = "Hair Backlighting",
+									  .rejectionReason = "Integrated into Hair Specular",
+									  .replacementFeature = "HairSpecular",
+									  .userMessage = "Update Hair Specular and remove the standalone Hair Backlighting files in your mod manager.",
+									  .removedInVersion = { 2, 0, 3 },
+									  .issueType = FeatureIssueInfo::IssueType::OBSOLETE } },
+			{ "VanillaFresnel", { .shortName = "VanillaFresnel",
+									.displayName = "Vanilla Fresnel",
+									.rejectionReason = "Integrated into Extended Materials",
+									.replacementFeature = "ExtendedMaterials",
+									.userMessage = "Extended Materials includes these reflections. Remove the obsolete VanillaFresnel.ini in your mod manager.",
+									.removedInVersion = { 2, 0, 3 },
+									.issueType = FeatureIssueInfo::IssueType::OBSOLETE } },
+			{ "ComplexParallaxMaterials", { .shortName = "ComplexParallaxMaterials",
+											  .displayName = "Complex Parallax Materials",
+											  .rejectionReason = "Integrated into ExtendedMaterials feature",
+											  .replacementFeature = "ExtendedMaterials",
+											  .userMessage = "This functionality is now built into Community Shaders. Remove the old feature as it's no longer needed.",
+											  .removedInVersion = { 1, 0, 0 },
+											  .modifiedShaderDirectory = false,
+											  .issueType = FeatureIssueInfo::IssueType::OBSOLETE } },
+			{ "TreeLODLighting", { .shortName = "TreeLODLighting",
+									 .displayName = "Tree LOD Lighting",
+									 .rejectionReason = "Functionality integrated into base CS lighting system",
 									 .replacementFeature = "",
 									 .userMessage = "This functionality is now built into Community Shaders. Remove the old feature as it's no longer needed.",
-									 .removedInVersion = { 0, 8, 0 },
+									 .removedInVersion = { 1, 0, 0 },
 									 .modifiedShaderDirectory = true,
-									 .issueType = FeatureIssueInfo::IssueType::OBSOLETE } }
-	};
+									 .issueType = FeatureIssueInfo::IssueType::OBSOLETE } },
+			{ "WaterBlending", { .shortName = "WaterBlending",
+								   .displayName = "Water Blending",
+								   .rejectionReason = "Replaced by unified WaterEffects feature",
+								   .replacementFeature = "WaterEffects",
+								   .userMessage = "Water blending functionality is now part of WaterEffects. Install WaterEffects instead for comprehensive water improvements.",
+								   .removedInVersion = { 1, 0, 0 },
+								   .modifiedShaderDirectory = true,
+								   .issueType = FeatureIssueInfo::IssueType::OBSOLETE } },
+			{ "WaterCaustics", { .shortName = "WaterCaustics",
+								   .displayName = "Water Caustics",
+								   .rejectionReason = "Replaced by unified WaterEffects feature",
+								   .replacementFeature = "WaterEffects",
+								   .userMessage = "Water caustics functionality is now part of WaterEffects. Install WaterEffects instead for comprehensive water improvements.",
+								   .removedInVersion = { 1, 0, 0 },
+								   .modifiedShaderDirectory = true,
+								   .issueType = FeatureIssueInfo::IssueType::OBSOLETE } },
+			{ "WaterParallax", { .shortName = "WaterParallax",
+								   .displayName = "Water Parallax",
+								   .rejectionReason = "Replaced by unified WaterEffects feature",
+								   .replacementFeature = "WaterEffects",
+								   .userMessage = "Water parallax functionality is now part of WaterEffects. Install WaterEffects instead for comprehensive water improvements.",
+								   .removedInVersion = { 1, 0, 0 },
+								   .modifiedShaderDirectory = true,
+								   .issueType = FeatureIssueInfo::IssueType::OBSOLETE } },
+			{ "DistantTreeLighting", { .shortName = "DistantTreeLighting",
+										 .displayName = "Distant Tree Lighting",
+										 .rejectionReason = "Replaced by TreeLODLighting, which was later integrated into CS core",
+										 .replacementFeature = "",
+										 .userMessage = "This functionality is now built into Community Shaders. Remove the old feature as it's no longer needed.",
+										 .removedInVersion = { 0, 8, 0 },
+										 .modifiedShaderDirectory = true,
+										 .issueType = FeatureIssueInfo::IssueType::OBSOLETE } }
+		};
+		return s_obsoleteFeatureData;
+	}
 
 	const std::vector<FeatureIssueInfo>& GetFeatureIssues()
 	{
@@ -214,9 +253,10 @@ namespace FeatureIssues
 		issue.fileInfo = fileInfo;
 		issue.minimumVersionRequired = minimumVersionRequired;
 
+		const auto& obsoleteFeatures = GetObsoleteFeatureData();
 		// Check if this "unknown" feature is actually a known obsolete feature
 		if (issueType == FeatureIssueInfo::IssueType::UNKNOWN) {
-			if (auto it = s_obsoleteFeatureData.find(shortName); it != s_obsoleteFeatureData.end()) {
+			if (auto it = obsoleteFeatures.find(shortName); it != obsoleteFeatures.end()) {
 				// Convert to obsolete type and populate full info
 				issue.issueType = FeatureIssueInfo::IssueType::OBSOLETE;
 				issue.displayName = it->second.displayName;
@@ -238,7 +278,7 @@ namespace FeatureIssues
 
 		// For explicitly obsolete features, populate additional info from our data
 		if (issueType == FeatureIssueInfo::IssueType::OBSOLETE) {
-			if (auto it = s_obsoleteFeatureData.find(shortName); it != s_obsoleteFeatureData.end()) {
+			if (auto it = obsoleteFeatures.find(shortName); it != obsoleteFeatures.end()) {
 				issue.displayName = it->second.displayName;
 				issue.replacementFeature = it->second.replacementFeature;
 				issue.userMessage = it->second.userMessage;
@@ -842,7 +882,7 @@ namespace FeatureIssues
 	bool IsObsoleteFeature(const std::string& featureName)
 	{
 		// Check if the feature is in our obsolete features map
-		return s_obsoleteFeatureData.find(featureName) != s_obsoleteFeatureData.end();
+		return GetObsoleteFeatureData().contains(featureName);
 	}
 
 	void ScanForOrphanedFeatureINIs(bool checkLoadedFeatures)
@@ -874,6 +914,7 @@ namespace FeatureIssues
 			}
 		}
 
+		const auto& obsoleteFeatures = GetObsoleteFeatureData();
 		// Scan for INI files
 		try {
 			for (const auto& entry : std::filesystem::directory_iterator(featuresPath)) {
@@ -886,7 +927,7 @@ namespace FeatureIssues
 					}
 
 					// This is an orphaned INI file - check if it's a known obsolete feature
-					if (IsObsoleteFeature(featureName)) {
+					if (auto it = obsoleteFeatures.find(featureName); it != obsoleteFeatures.end()) {
 						// Read version from INI file
 						CSimpleIniA ini;
 						ini.SetUnicode();
@@ -898,8 +939,7 @@ namespace FeatureIssues
 						}
 
 						FeatureFileInfo fileInfo = GetFeatureFileInfo(featureName);
-						AddFeatureIssue(featureName, version,
-							std::format("{} is an obsolete feature that has been removed", featureName),
+						AddFeatureIssue(featureName, version, it->second.rejectionReason,
 							FeatureIssueInfo::IssueType::OBSOLETE, fileInfo);
 
 						logger::warn("Found orphaned obsolete feature INI: {} version {}", featureName, version);
@@ -1153,7 +1193,7 @@ namespace FeatureIssues
 
 			// Find the best obsolete feature for each test case
 			for (auto& testCase : requiredTestCases) {
-				for (const auto& [featureName, featureData] : s_obsoleteFeatureData) {
+				for (const auto& [featureName, featureData] : GetObsoleteFeatureData()) {
 					bool matches = (featureData.modifiedShaderDirectory == testCase.shaderBreaking) &&
 					               (!featureData.replacementFeature.empty() == testCase.hasReplacement);
 

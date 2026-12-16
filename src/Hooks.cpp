@@ -24,6 +24,7 @@
 #include "VanillaBinding.h"
 
 #include "CSEditor/SceneManager/WeatherTransition.h"
+#include "FeatureOverridePolicy.h"
 #include "Features/Effects11.h"
 #include "Features/GrassLighting.h"
 #include "Features/GrassOptimizations.h"
@@ -431,7 +432,7 @@ namespace WeatherExtensions
 			func(sky, a_delta);
 			const auto settings = globals::features::linearLighting.GetWeatherFog();
 			if (settings.interior && sky->mode.get() != RE::Sky::Mode::kFull && Util::IsInterior() &&
-				!globals::state->IsFullScreenMenuOpen() && !globals::features::effects11.IsActive()) {
+				!globals::state->IsFullScreenMenuOpen() && !FeatureOverride::IsOwned(FeatureOverride::Slot::LinearLighting)) {
 				auto* player = RE::PlayerCharacter::GetSingleton();
 				auto* cell = player ? player->GetParentCell() : nullptr;
 				if (cell && settings.MatchesRoom(cell->GetFormID())) {
@@ -444,7 +445,7 @@ namespace WeatherExtensions
 				const float falloff = settings.FalloffForWeather(weather);
 				const float tint = settings.SaturationForWeather(weather);
 				if ((scale != 1.0f || falloff != 1.0f || tint != 1.0f) && !globals::state->IsFullScreenMenuOpen() && !Util::IsInterior() &&
-					!globals::features::effects11.IsActive()) {
+					!FeatureOverride::IsOwned(FeatureOverride::Slot::LinearLighting)) {
 					nearTint.Apply(sky, nearColor, tint);
 					farTint.Apply(sky, farColor, tint);
 					fog.Apply(sky, sky->fogNear, sky->fogFar, scale);
@@ -474,14 +475,14 @@ namespace WeatherExtensions
 
 	struct Sky_SetDirectionalAmbientColors
 	{
-		static void thunk(Effects11::DirectionalAmbientColors& DirectionalAmbientColors, RE::NiColor* AmbientSpecularTint, float AmbientSpecularFresnel)
+		static void thunk(Util::DirectionalAmbientColors& DirectionalAmbientColors, RE::NiColor* AmbientSpecularTint, float AmbientSpecularFresnel)
 		{
 			if (globals::features::effects11.loaded) {
 				globals::features::effects11.CheckCommonData();
-				if (globals::features::effects11.enableEffect) {
+				if (FeatureOverride::IsOwned(FeatureOverride::Slot::SkySync)) {
 					// The engine passes Sky's own cube by reference, so overriding in place would
 					// compound on every call Sky has not recomputed colors for.
-					Effects11::DirectionalAmbientColors overridden = DirectionalAmbientColors;
+					Util::DirectionalAmbientColors overridden = DirectionalAmbientColors;
 					globals::features::effects11.OverrideAmbientLighting(overridden);
 					if (auto* sky = globals::game::sky; sky && &DirectionalAmbientColors.directionalAmbientColors[0][0] == &sky->directionalAmbientColors[0][0])
 						globals::features::effects11.BlendGradedAmbient(sky, overridden);

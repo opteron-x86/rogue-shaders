@@ -40,7 +40,8 @@ void StoreVoxelCloudSample(uint2 tid, float4 voxelColor, float voxelDepth)
 	float4 localMotion = TexVolLowStormMotion[tid] * ndfVisibility;
 	localMotion.w += voxelWeight;
 	RWStormMotion[tid] = localMotion;
-	RWLightningMask[tid] = TexLightningTrace[tid] * ndfVisibility;
+	[branch] if (Lightning::HasAnySource())
+		RWLightningMask[tid] = TexLightningTrace[tid] * ndfVisibility;
 }
 
 [numthreads(8, 8, 1)] void renderVoxelView(uint2 tid : SV_DispatchThreadID) {
@@ -120,7 +121,8 @@ void StoreVoxelCloudSample(uint2 tid, float4 voxelColor, float voxelDepth)
 #	else
 					float3 source = CloudLighting(position, direction, context.ndf, density, opticalDepth, opacity, metres, 0.0, phase);
 #	endif
-					source += opacity * Lightning::ActiveMask(Lightning::CloudMask(position + float3(0, 0, info.bottomZ), context.ndf.height_fraction, context.ndf.dimension_profile)) * Lightning::Color();
+					[branch] if (SharedData::physSkyData.lightningColorIntensity.w > 0.0)
+						source += opacity * Lightning::ActiveMask(Lightning::CloudMask(position + float3(0, 0, info.bottomZ), context.ndf.height_fraction, context.ndf.dimension_profile)) * Lightning::Color();
 					if (info.ambientStrength > 0.0) {
 						const float2 material = CloudMaterialAmbient(context.ndf);
 						source += opacity * material.y * info.ambientStrength * info.cloudLightingScale *

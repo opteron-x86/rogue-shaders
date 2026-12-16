@@ -15,6 +15,8 @@ struct InteriorSunSettings
 	bool ForceDoubleSidedRendering = true;
 	float InteriorShadowDistance = 5000;
 	float WindowGlowMultiplier = 1.0f;
+	bool EnableColoredWindowShadows = true;
+	float ColoredShadowSaturation = 1.0f;
 	bool DetectOpenings = false;
 	bool TraceOpeningRims = false;
 	float MinimumOpeningWidth = 16.0f;
@@ -33,6 +35,7 @@ struct InteriorSunSettings
 			return std::isfinite(value) ? std::clamp(value, low, high) : fallback;
 		};
 		InteriorShadowDistance = bounded(InteriorShadowDistance, 1000.0f, 8000.0f, 5000.0f);
+		ColoredShadowSaturation = bounded(ColoredShadowSaturation, 0.0f, 2.0f, 1.0f);
 		WindowGlowMultiplier = bounded(WindowGlowMultiplier, 0.0f, 5.0f, 1.0f);
 		MinimumOpeningWidth = bounded(MinimumOpeningWidth, 1.0f, 128.0f, 16.0f);
 		MaximumOpeningWidth = bounded(MaximumOpeningWidth, 0.0f, 128.0f, 0.0f);
@@ -78,6 +81,7 @@ namespace InteriorSunWindows
 		std::optional<std::vector<std::string>> whitelist;
 		std::vector<std::string> blacklist;
 		bool transmitOnly{};
+		std::optional<bool> colored;
 		std::string maskFile;
 
 		/** @brief A blacklist entry wins even when the mesh is explicitly allowed. */
@@ -114,6 +118,11 @@ namespace InteriorSunWindows
 					if (!it->is_boolean())
 						return std::nullopt;
 					rule.transmitOnly = it->get<bool>();
+				}
+				if (const auto it = value.find("colored"); it != value.end()) {
+					if (!it->is_boolean())
+						return std::nullopt;
+					rule.colored = it->get<bool>();
 				}
 				mask = value.contains("mask") ? &value.at("mask") : nullptr;
 			}

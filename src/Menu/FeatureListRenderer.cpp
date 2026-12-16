@@ -63,13 +63,24 @@ namespace
 	void RestoreFeatureDefaults(const FeatureListRenderer::Hooks& hooks, Feature* feat)
 	{
 		const auto restore = [feat] {
-			globals::state->RestoreFeatureLayers(feat);
-			globals::sceneSettingsManager->CaptureExternalFeatureChanges(feat, true);
+			feat->ForEachPageFeature([](Feature* member) {
+				globals::state->RestoreFeatureLayers(member);
+				globals::sceneSettingsManager->CaptureExternalFeatureChanges(member, true);
+			});
 		};
 		if (hooks.runFeatureCommand)
 			hooks.runFeatureCommand(feat, restore);
 		else
 			restore();
+	}
+
+	bool PageHasEdits(Feature* feat, bool underBaselines = false)
+	{
+		bool edited = false;
+		feat->ForEachPageFeature([&](Feature* member) {
+			edited |= underBaselines ? globals::state->HasEditsUnderBaselines(member) : globals::state->HasUserEdits(member);
+		});
+		return edited;
 	}
 
 	/// State of the auto-hide feature list (Menu::Settings::AutoHideFeatureList): whether it is meant to be shown,
@@ -937,7 +948,7 @@ std::uint32_t FeatureListRenderer::GetFilterBits(Feature* feat)
 	std::uint32_t bits = 0;
 	if (feat->loaded && globals::state->IsFeatureFavorite(shortName))
 		bits |= FeatureListFilter::kFavorites;
-	if (globals::state->HasUserEdits(feat))
+	if (PageHasEdits(feat))
 		bits |= FeatureListFilter::kModified;
 	if (sceneManager && sceneManager->HasAnySceneEntriesForFeature(shortName))
 		bits |= FeatureListFilter::kScene;
@@ -1792,7 +1803,7 @@ void FeatureListRenderer::ListMenuVisitor::RenderRowContextMenu(Feature* feat) c
 
 		// The same condition as the feature page's Restore Defaults, plus something to restore
 		const bool canRestore = isLoaded && !isDisabled && feat->UsesMainSettings();
-		if (ImGui::MenuItem(T("menu.features.restore_defaults", "Restore Defaults"), nullptr, false, canRestore && state->HasUserEdits(feat))) {
+		if (ImGui::MenuItem(T("menu.features.restore_defaults", "Restore Defaults"), nullptr, false, canRestore && PageHasEdits(feat))) {
 			RestoreFeatureDefaults(hooks, feat);
 		}
 		Util::AddTooltip(canRestore ? T("menu.features.restore_defaults_tooltip", "Restore defaults: clears your edits to this feature, back to what defaults and your Baseline presets set") :
@@ -1949,7 +1960,7 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureHeader(Feature* feat, bo
 	// Restore clears the user's edits in the user config, which a feature with its own store does not use.
 	const bool canRestore = !isDisabled && isLoaded && feat->UsesMainSettings();
 	// Offered while the user's edits hide values one of their Baseline packs sets.
-	const bool canUseBaselines = canRestore && globals::state->HasEditsUnderBaselines(feat);
+	const bool canUseBaselines = canRestore && PageHasEdits(feat, true);
 
 	// The boot toggle is labelled so it does not read as an on/off switch for the effect itself
 	const char* bootLabel = T("menu.features.load_at_boot", "Load at Boot");
@@ -1966,7 +1977,7 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureHeader(Feature* feat, bo
 	const auto description = feat->GetFeatureSummary().first;
 
 	// Quiet marker while the feature differs from its defaults; clicking restores them like the actions menu does
-	const bool showModified = canRestore && globals::state->HasUserEdits(feat);
+	const bool showModified = canRestore && PageHasEdits(feat);
 	const char* modifiedLabel = T("menu.features.modified_chip", "Modified");
 	const ImVec4 secondary = Util::Colors::GetSecondary();
 	float chipFullWidth = 0.0f;
@@ -2095,20 +2106,48 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureHeader(Feature* feat, bo
 	ImGui::SetCursorScreenPos(cursorPosAfterHeader);
 }
 
+void FeatureListRenderer::DrawFeatureControls(Feature* feat, bool showSettings, bool showDebug)
+{
+	const bool embedded = !feat->IsInMenu();
+	if (embedded)
+		ImGui::PushID(feat->GetShortName().c_str());
+	// Sketches live only while their feature is on screen; the next Update drops any other.
+	globals::sceneSettingsManager->RetainSketches(feat->GetShortName());
+	SceneWidgetInterceptor::Scope baselineScope({ .feature = feat, .baseline = true });
+	// ImGui raises this flag for any value edit; set only inside the call, it means this feature changed.
+	// Buttons that rewrite settings (a reset, a preset) raise no flag, so a finished click is checked instead.
+	const auto& context = *ImGui::GetCurrentContext();
+	const bool editedBefore = context.ActiveIdHasBeenEditedThisFrame;
+	if (showSettings)
+		feat->DrawSettings();
+	if (showDebug)
+		feat->DrawDebugSection();
+	if (feat->UsesMainSettings()) {
+		auto* state = globals::state;
+		const bool edited = !editedBefore && context.ActiveIdHasBeenEditedThisFrame;
+		const bool interactionEnded = Util::InteractionEndedThisFrame();
+		if (interactionEnded) {
+			// Those buttons also bypass the interceptor, so the scene layer's cached apply document must
+			// take their values before anything replays it.
+			globals::sceneSettingsManager->CaptureExternalFeatureChanges(feat, true);
+		}
+		// Diffed only once an edit settles (a release, or a middle-click reset that never activates), so an edit back to the saved value clears it.
+		if (interactionEnded || (edited && !context.ActiveId))
+			state->CheckFeatureSettingsChanged(feat);
+		else if (edited)
+			state->MarkSettingsChanged(feat);
+	}
+	if (embedded)
+		ImGui::PopID();
+}
+
 void FeatureListRenderer::DrawFeatureBody(Feature* feat)
 {
 	assert(feat && feat->loaded);
 
 	const ImVec2 cursorPosBefore = ImGui::GetCursorPos();
 	{
-		// Sketches live only while their feature is on screen; the next Update drops any other.
-		globals::sceneSettingsManager->RetainSketches(feat->GetShortName());
-		SceneWidgetInterceptor::Scope baselineScope({ .feature = feat, .baseline = true });
 		PropertyRows::Scope propertyRows(PropertyRows::EnabledForCurrentWindow());
-		// ImGui raises this flag for any value edit; set only inside the call, it means this feature changed.
-		// Buttons that rewrite settings (a reset, a preset) raise no flag, so a finished click is checked instead.
-		const auto& context = *ImGui::GetCurrentContext();
-		const bool editedBefore = context.ActiveIdHasBeenEditedThisFrame;
 		// The rail layout splits a main-menu page with a Debug section into Settings and Debug tabs, so diagnostics stay
 		// out of the settings' way; the CS Editor's feature windows, which hide Debug sections, keep one page.
 		// A pending Go to reveal shows Settings, where its control is drawn.
@@ -2130,26 +2169,8 @@ void FeatureListRenderer::DrawFeatureBody(Feature* feat)
 			showDebug = tab == 1;
 		}
 		SettingReveal::BeginFeatureBody(feat);
-		if (showSettings)
-			feat->DrawSettings();
-		if (showDebug)
-			feat->DrawDebugSection();
+		DrawFeatureControls(feat, showSettings, showDebug);
 		SettingReveal::EndFeatureBody();
-		if (feat->UsesMainSettings()) {
-			auto* state = globals::state;
-			const bool edited = !editedBefore && context.ActiveIdHasBeenEditedThisFrame;
-			const bool interactionEnded = Util::InteractionEndedThisFrame();
-			if (interactionEnded) {
-				// Those buttons also bypass the interceptor, so the scene layer's cached apply document must
-				// take their values before anything replays it.
-				globals::sceneSettingsManager->CaptureExternalFeatureChanges(feat, true);
-			}
-			// Diffed only once an edit settles (a release, or a middle-click reset that never activates), so an edit back to the saved value clears it.
-			if (interactionEnded || (edited && !context.ActiveId))
-				state->CheckFeatureSettingsChanged(feat);
-			else if (edited)
-				state->MarkSettingsChanged(feat);
-		}
 	}
 	const ImVec2 cursorPosAfter = ImGui::GetCursorPos();
 
@@ -2175,7 +2196,8 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureSettings(Feature* feat, 
 			if (FeatureIssues::IsObsoleteFeature(feat->GetShortName())) {
 				feat->DrawUnloadedUI();
 			} else if (feat->installed) {
-				ImGui::Text("%s", T("menu.features.available_after_restart", "This feature will be available after restart."));
+				if (!hasFailedMessage)
+					ImGui::Text("%s", T("menu.features.available_after_restart", "This feature will be available after restart."));
 			} else {
 				feat->DrawUnloadedUI();
 				if (!feat->GetFeatureModLink().empty()) {
@@ -2232,14 +2254,16 @@ void FeatureListRenderer::DrawMenuVisitor::RenderActionsMenu(Feature* feat, bool
 			Util::kTooltipWhenDisabled);
 
 		if (ImGui::MenuItem(T("menu.features.use_baselines", "Use Baseline Values"), nullptr, false, canUseBaselines))
-			RunFeatureCommand(feat, [feat] { globals::state->ClearFeatureEditsUnderBaselines(feat); });
+			RunFeatureCommand(feat, [feat] {
+				feat->ForEachPageFeature([](Feature* member) { globals::state->ClearFeatureEditsUnderBaselines(member); });
+			});
 		Util::AddTooltip(canUseBaselines ? T("menu.features.use_baselines_tooltip",
 											   "Use Baseline preset values: your changes override settings your Baseline presets set. "
 											   "Click to drop those changes and use the presets' values. Your other changes stay.") :
 										   T("menu.features.use_baselines_unavailable", "None of your changes here override a setting your Baseline presets set"),
 			Util::kTooltipWhenDisabled);
 
-		const bool hasEdits = canRestore && globals::state->HasUserEdits(feat);
+		const bool hasEdits = canRestore && PageHasEdits(feat);
 		if (ImGui::MenuItem(T("menu.features.restore_defaults", "Restore Defaults"), nullptr, false, hasEdits)) {
 			RestoreDefaults(feat);
 		}

@@ -12,6 +12,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from tools import fetch_fsr_sdk as fsr
+from tools import fetch_xess_sdk as xess_sdk
 from tools import package_rogue_native as release
 
 
@@ -45,8 +46,7 @@ class NativePackageTests(unittest.TestCase):
         self.assertFalse(any(n.startswith(("Data/", "AreaLights/", "Renderdoc/")) for n in files))
         for word in ("lumina ", "effects11", "settingsuser.json", "meta.ini", ".pdb"):
             self.assertFalse(any(word in n.casefold() for n in files), word)
-        for feature in ("AdaptiveVRS", "RayTracedGI", "NeuralTextureCompression"):
-            self.assertNotIn(f"Shaders/Features/{feature}.ini", files)
+        self.assertNotIn("Shaders/Features/RayTracedGI.ini", files)
         sparse = release.ROOT / "features/Sparse Volumetrics"
         self.assertIn("Shaders/Features/SparseVolumetrics.ini", files)
         self.assertEqual(files[f"{release.PLUGIN}/VolumetricEmitters/defaults.json"], sparse / "Emitters/defaults.json")
@@ -89,6 +89,31 @@ class NativePackageTests(unittest.TestCase):
             self.assertFalse((release.ROOT / "package" / prefix / removed).exists())
             self.assertFalse(release.release_asset(f"{prefix}{removed}/{removed}.json", False))
 
+    def test_shared_atmosphere_assets_and_vanilla_sun_presets(self):
+        files = release.inventory(self.plugin, None)
+        self.assertIn("Shaders/Features/PhysicalSky.ini", files)
+        self.assertIn("Shaders/PhysicalSky/VanillaSun.hlsli", files)
+        self.assertIn("Shaders/ProceduralLightning/BoltPS.hlsl", files)
+        self.assertNotIn("Shaders/Features/ProceduralSun.ini", files)
+        self.assertFalse(any(path.startswith("Shaders/ProceduralSun/") or
+                             path.endswith("/Baseline/ProceduralSun.json") for path in files))
+        for stage in ("LightScattering", "Integrate", "Composite", "Reflection"):
+            self.assertIn(f"Shaders/ViewAtmosphere/{stage}.cs.hlsl", files)
+        self.assertFalse(any(path.startswith("Shaders/ExponentialHeightFog/VolumetricFog")
+                             and path.endswith("CS.hlsl") for path in files))
+        for pack, title in release.PACKS.items():
+            sky = release.read_object(files[f"{pack}/Baseline/PhysicalSky.json"])
+            self.assertFalse(sky["vanillaSun"]["enableVanillaSkySunDisc"])
+            manifest = release.read_object(files[f"{pack}/{title}.json"])
+            self.assertNotIn("ProceduralSun", manifest["disableAtBoot"])
+        post = f"{release.PLUGIN}/Presets/Default Post Processing"
+        sky = release.read_object(files[f"{post}/Baseline/PhysicalSky.json"])
+        self.assertFalse(sky["enabled"])
+        self.assertTrue(sky["vanillaSun"]["enableVanillaSkySunDisc"])
+        self.assertEqual(sky["vanillaSun"]["diskIntensity"], 2000.0)
+        manifest = release.read_object(files[f"{post}/Default Post Processing.json"])
+        self.assertFalse(manifest["disableAtBoot"]["PhysicalSky"])
+
     def test_default_hearths_and_legacy_flag(self):
         files = release.inventory(self.plugin, None)
         self.assertEqual(files, release.inventory(self.plugin, None, include_hearths=True))
@@ -107,7 +132,9 @@ class NativePackageTests(unittest.TestCase):
             self.assertIs(config["HearthSmoke"], False)
             self.assertFalse(config["EnableDynamicSpells"])
             self.assertEqual(config["SpriteReplacementMode"], 0)
-        for asset in ("SmokeBoundsCS.hlsl", "AttachedFlame.hlsl", "HearthFlame.hlsli"):
+        for asset in ("SmokeBoundsCS.hlsl", "AttachedFlame.hlsl", "HearthFlame.hlsli", "FlameCommon.hlsli",
+                      "FluidCardCommon.hlsli", "FluidCardSim.hlsli", "FluidCardSimCS.hlsl", "FluidCardRender.hlsl",
+                      "FluidCardFlickerCS.hlsl", "HeatShimmerCS.hlsl"):
             path = f"Shaders/SparseVolumetrics/{asset}"
             with self.subTest(asset=asset), self.assertRaisesRegex(ValueError, asset):
                 release.validate_files({k: v for k, v in files.items() if k != path})
@@ -165,7 +192,7 @@ class NativePackageTests(unittest.TestCase):
 
     def test_shader_includes_resolve_with_exact_case(self):
         files = release.inventory(self.plugin, None)
-        optional = {"AdaptiveVRS/AdaptiveVRS.hlsli": "ADAPTIVE_VRS", "Effects11/ProceduralSun.hlsli": "EFFECTS11",
+        optional = {"Effects11/ProceduralSun.hlsli": "EFFECTS11",
                     "Effects11/SkyScattering.hlsli": "EFFECTS11"}
         includes = re.compile(r'^\s*#\s*include\s+"([^"]+)"')
         for name, path in files.items():
@@ -296,6 +323,42 @@ class NativePackageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "LFS"):
             release.package({"texture.dds": b"version https://git-lfs.github.com/spec/v1\n"}, first)
         self.assertEqual(first.read_bytes(), second.read_bytes())
+
+    def test_optional_xess_sdk_packaging_and_validation(self):
+        folder = self.root / "verified_xess"
+        dlls = (*xess_sdk.REQUIRED_DLLS, xess_sdk.OPTIONAL_DX11_DLL)
+        payloads = {n: xess_sdk._build_synthetic_x64_dll() + n.encode() for n in dlls}
+        with redirect_stdout(io.StringIO()):
+            xess_sdk.install_dll_payloads(
+                payloads,
+                folder,
+                "v3.0.2",
+                {n: "/home/user/private/" + n for n in payloads},
+                license_bytes=b"Intel Simplified Software License\n",
+            )
+        files = release.inventory(self.plugin, None, xess=folder)
+        manifest = files[f"{release.XESS}/{xess_sdk.MANIFEST_NAME}"]
+        self.assertNotIn(b"/home/user", manifest)
+        self.assertNotIn(b"installed_utc", manifest)
+        records = json.loads(manifest)["files"]
+        self.assertEqual(set(records), set(dlls))
+        self.assertIn(f"{release.XESS}/{xess_sdk.LICENSE_FILENAME}", files)
+        for name in dlls:
+            source = files[f"{release.XESS}/{name}"]
+            self.assertEqual(source, folder / name)
+            self.assertEqual(records[name]["sha256"], hashlib.sha256(source.read_bytes()).hexdigest())
+
+        # Tampered DLL fails closed before replacing existing ZIP
+        orig = (folder / xess_sdk.REQUIRED_DLLS[0]).read_bytes()
+        (folder / xess_sdk.REQUIRED_DLLS[0]).write_bytes(orig + b"tampered")
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            release.xess_manifest(folder)
+        (folder / xess_sdk.REQUIRED_DLLS[0]).write_bytes(orig)
+
+        # Missing LICENSE.txt fails closed
+        (folder / xess_sdk.LICENSE_FILENAME).unlink()
+        with self.assertRaisesRegex(ValueError, "Missing"):
+            release.xess_manifest(folder)
 
 
 if __name__ == "__main__":

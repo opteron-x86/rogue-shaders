@@ -13,13 +13,17 @@
 #include "../DX12/DX12ShaderCache.h"
 #include "../DX12/DX12SharedResource.h"
 #include "../I18n/I18n.h"
-#include "AdaptiveVRS.h"
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
 #include "Deferred.h"
 #include "DynamicCubemaps.h"
 #include "Features/RemoteControl/DevFlags.h"
+#include "GIBackendSelection.h"
 #include "HiZPyramid.h"
+#include "Menu.h"
+#include "Menu/FeatureListRenderer.h"
+#include "NeuralRadianceCache.h"
 #include "PhysicalSky.h"
+#include "RayTracedGI.h"
 #include "ScreenSpaceGI.h"
 #include "Skylighting.h"
 #include "State.h"
@@ -52,6 +56,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	InteriorFallbackWeight,
 	EnableInteriorCache,
 	InteriorCacheWeight,
+	EnableNRCFallback,
+	NRCFallbackStrength,
 	GIStrength,
 	GISaturation,
 	MultiBounce,
@@ -123,8 +129,10 @@ struct RadianceCascadesGI::DX12CascadeResources
 	static_assert(offsetof(globals::FrameBuffer, CameraViewProjInverse) == 32u * 16u);
 
 	static constexpr uint32_t kCbRingSlots = 12u;
-	static constexpr uint32_t kUavBaseSlot = 5u;      // t0..t3 + optional t4 (VRS mask) live in slots 0..4
-	static constexpr uint32_t kDescriptorCount = 7u;  // slots 0..4 SRVs + slots 5..6 UAVs (u0..u1)
+	static constexpr uint32_t kSrvCount = 4u;  // t0..t3
+	static constexpr uint32_t kUavCount = 2u;  // u0..u1
+	static constexpr uint32_t kUavBaseSlot = kSrvCount;
+	static constexpr uint32_t kDescriptorCount = kSrvCount + kUavCount;
 
 	winrt::com_ptr<ID3D12RootSignature> rootSignature;
 	winrt::com_ptr<ID3D12PipelineState> tracePSO;
@@ -143,31 +151,21 @@ struct RadianceCascadesGI::DX12CascadeResources
 	DX12SharedTexture normalRoughnessTex;
 	DX12SharedTexture hiZTex;
 	DX12SharedTexture radiancePyramidTex;
-	DX12SharedTexture vrsMaskTex;
 	DX12SharedTexture outAtlasTex;
 	DX12SharedTexture outProbeDepthTex;
-	// 1x1 zero-initialized R8_UINT texture kept permanently in NON_PIXEL_SHADER_RESOURCE
-	// so t4 safely reads 0 (kRate1x1) whenever Adaptive VRS has no valid mask for this frame.
-	winrt::com_ptr<ID3D12Resource> vrsFallbackTex;
 
 	TextureKey depthKey{};
 	TextureKey normalKey{};
 	TextureKey hiZKey{};
 	TextureKey radianceKey{};
-	TextureKey vrsMaskKey{};
 	TextureKey outAtlasKey{};
 	TextureKey outProbeDepthKey{};
 
 	uint32_t depthSyncedFrame = UINT32_MAX;
 	uint32_t lastInputsSyncedFrame = UINT32_MAX;
-	uint32_t lastVrsSyncedFrame = UINT32_MAX;
 	bool pipelineAttempted = false;
 	bool pipelineReady = false;
 	bool interopFailed = false;
-	bool vrsTraceEnabled = false;
-	bool vrsFp16Enabled = true;
-	bool vrsInteropFailed = false;
-	bool vrsMaskBoundInHeap = false;
 	bool descriptorsDirty = true;
 
 	~DX12CascadeResources()
@@ -197,16 +195,13 @@ struct RadianceCascadesGI::DX12CascadeResources
 		normalRoughnessTex.Reset();
 		hiZTex.Reset();
 		radiancePyramidTex.Reset();
-		vrsMaskTex.Reset();
 		outAtlasTex.Reset();
 		outProbeDepthTex.Reset();
-		vrsFallbackTex = nullptr;
 
 		depthKey = {};
 		normalKey = {};
 		hiZKey = {};
 		radianceKey = {};
-		vrsMaskKey = {};
 		outAtlasKey = {};
 		outProbeDepthKey = {};
 
@@ -216,36 +211,24 @@ struct RadianceCascadesGI::DX12CascadeResources
 		descriptorStride = 0u;
 		depthSyncedFrame = UINT32_MAX;
 		lastInputsSyncedFrame = UINT32_MAX;
-		lastVrsSyncedFrame = UINT32_MAX;
 		pipelineAttempted = false;
 		pipelineReady = false;
 		interopFailed = false;
-		vrsTraceEnabled = false;
-		vrsFp16Enabled = true;
-		vrsInteropFailed = false;
-		vrsMaskBoundInHeap = false;
 		descriptorsDirty = true;
 	}
 
-	bool EnsurePipeline(ID3D12Device* a_device, bool a_enableVrsTrace, bool a_enableFp16FastPath)
+	bool EnsurePipeline(ID3D12Device* a_device)
 	{
-		if (pipelineReady && vrsTraceEnabled == a_enableVrsTrace && vrsFp16Enabled == a_enableFp16FastPath)
-			return true;
-		if (pipelineReady || (pipelineAttempted && (vrsTraceEnabled != a_enableVrsTrace || vrsFp16Enabled != a_enableFp16FastPath)))
-			Reset(true);
 		if (pipelineAttempted)
-			return false;
+			return pipelineReady;
 		pipelineAttempted = true;
-		vrsTraceEnabled = a_enableVrsTrace;
-		vrsFp16Enabled = a_enableFp16FastPath;
 
 		if (!a_device)
 			return false;
 
-		// Build root signature matching RadianceCascadeTrace_SM66.cs.hlsl (b1/b5/b12, t0..t3 [+ t4 when ADAPTIVE_VRS], u0..u1, s0..s1).
-		const UINT srvCount = a_enableVrsTrace ? 5u : 4u;
-		CD3DX12_DESCRIPTOR_RANGE1 srvRangeNear(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, srvCount, 0u, 0u, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE);
-		CD3DX12_DESCRIPTOR_RANGE1 uavRangeOut(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 2u, 0u, 0u, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE);
+		// Build root signature matching RadianceCascadeTrace_SM66.cs.hlsl (b1/b5/b12, t0..t3, u0..u1, s0..s1).
+		CD3DX12_DESCRIPTOR_RANGE1 srvRangeNear(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kSrvCount, 0u, 0u, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE);
+		CD3DX12_DESCRIPTOR_RANGE1 uavRangeOut(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kUavCount, 0u, 0u, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE);
 
 		std::array<CD3DX12_ROOT_PARAMETER1, 5> params{};
 		params[0].InitAsConstantBufferView(1u, 0u, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, D3D12_SHADER_VISIBILITY_ALL);
@@ -292,15 +275,6 @@ struct RadianceCascadesGI::DX12CascadeResources
 				}
 			}
 		}
-		if (a_enableVrsTrace) {
-			if (std::ranges::none_of(defines, [](const DX12ShaderDefine& d) { return d.name == "ADAPTIVE_VRS"; })) {
-				defines.push_back({ "ADAPTIVE_VRS", "" });
-			}
-			if (!a_enableFp16FastPath &&
-				std::ranges::none_of(defines, [](const DX12ShaderDefine& d) { return d.name == "ADAPTIVE_VRS_DISABLE_FP16"; })) {
-				defines.push_back({ "ADAPTIVE_VRS_DISABLE_FP16", "" });
-			}
-		}
 
 		auto* shaderCache = DX12ShaderCache::GetSingleton();
 		const DX12ShaderBlob dxilBlob = shaderCache->CompileFromFile(
@@ -333,33 +307,10 @@ struct RadianceCascadesGI::DX12CascadeResources
 		descriptorHeap->SetName(L"RadianceCascadesGI::DX12DescriptorHeap");
 		descriptorStride = a_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 
-		if (a_enableVrsTrace) {
-			const CD3DX12_HEAP_PROPERTIES defaultHeap(D3D12_HEAP_TYPE_DEFAULT);
-			const CD3DX12_RESOURCE_DESC fallbackDesc = CD3DX12_RESOURCE_DESC::Tex2D(
-				DXGI_FORMAT_R8_UINT, 1u, 1u, 1u, 1u);
-			hr = a_device->CreateCommittedResource(
-				&defaultHeap,
-				D3D12_HEAP_FLAG_NONE,
-				&fallbackDesc,
-				D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-				nullptr,
-				IID_PPV_ARGS(vrsFallbackTex.put()));
-			if (SUCCEEDED(hr) && vrsFallbackTex) {
-				vrsFallbackTex->SetName(L"RadianceCascadesGI::DX12VrsFallback1x1");
-			} else {
-				vrsFallbackTex = nullptr;
-				logger::warn("[RadianceCascadesGI] Failed to create 1x1 DX12 VRS fallback texture (HRESULT: 0x{:08X}); using null SRV when VRS mask is inactive",
-					static_cast<uint32_t>(hr));
-			}
-		}
-
 		pipelineReady = true;
 		descriptorsDirty = true;
-		vrsMaskBoundInHeap = false;
-		logger::info("[RadianceCascadesGI] DX12 SM 6.6 wave-ops near-field trace pipeline ready (cache={}, vrs={}, fp16={})",
-			dxilBlob.fromDiskCache ? "disk" : "compiled",
-			a_enableVrsTrace ? "on" : "off",
-			a_enableFp16FastPath ? "on" : "off");
+		logger::info("[RadianceCascadesGI] DX12 SM 6.6 wave-ops near-field trace pipeline ready (cache={})",
+			dxilBlob.fromDiskCache ? "disk" : "compiled");
 		return true;
 	}
 
@@ -444,22 +395,11 @@ struct RadianceCascadesGI::DX12CascadeResources
 		a_cachedKey = wanted;
 		descriptorsDirty = true;
 		lastInputsSyncedFrame = UINT32_MAX;
-		lastVrsSyncedFrame = UINT32_MAX;
 		return true;
 	}
 
-	void PopulateDescriptors(ID3D12Device* a_device, bool a_bindLiveVrsMask)
+	void PopulateDescriptors(ID3D12Device* a_device)
 	{
-		const bool wantVrsLive = vrsTraceEnabled && a_bindLiveVrsMask && vrsMaskTex.IsValid();
-		if (vrsTraceEnabled && wantVrsLive != vrsMaskBoundInHeap) {
-			if (auto* bridge = DX12Bridge::GetSingleton(); bridge && bridge->IsReady()) {
-				const uint64_t val = bridge->SignalQueue();
-				if (val > 0u)
-					bridge->WaitForFenceOnCPU(val, 2000u);
-			}
-			descriptorsDirty = true;
-		}
-
 		if (!descriptorsDirty || !descriptorHeap)
 			return;
 
@@ -485,25 +425,6 @@ struct RadianceCascadesGI::DX12CascadeResources
 		createSrv2D(1u, normalRoughnessTex.GetResource12(), normalKey);
 		createSrv2D(2u, hiZTex.GetResource12(), hiZKey);
 		createSrv2D(3u, radiancePyramidTex.GetResource12(), radianceKey);
-
-		// Optional t4: Adaptive VRS R8_UINT shading-rate mask (or 1x1 zeroed fallback so inactive frames stay full 1x1 rate)
-		if (vrsTraceEnabled) {
-			if (wantVrsLive) {
-				createSrv2D(4u, vrsMaskTex.GetResource12(), vrsMaskKey);
-				vrsMaskBoundInHeap = true;
-			} else {
-				D3D12_SHADER_RESOURCE_VIEW_DESC fallbackSrv{};
-				fallbackSrv.Format = DXGI_FORMAT_R8_UINT;
-				fallbackSrv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-				fallbackSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-				fallbackSrv.Texture2D.MostDetailedMip = 0u;
-				fallbackSrv.Texture2D.MipLevels = 1u;
-				fallbackSrv.Texture2D.PlaneSlice = 0u;
-				fallbackSrv.Texture2D.ResourceMinLODClamp = 0.0f;
-				a_device->CreateShaderResourceView(vrsFallbackTex.get(), &fallbackSrv, slotHandle(4u));
-				vrsMaskBoundInHeap = false;
-			}
-		}
 
 		// u0..u1: cascade outputs
 		auto createUav2D = [&](uint32_t a_slot, ID3D12Resource* a_res, DXGI_FORMAT a_fmt) {
@@ -535,29 +456,137 @@ void RadianceCascadesGI::RestoreDefaultSettings()
 	outputReady = false;
 }
 
+std::span<Feature* const> RadianceCascadesGI::GetEmbeddedFeatures() const
+{
+	using namespace globals::features;
+	static constexpr std::array<Feature*, 3> children{ &screenSpaceGI, &rayTracedGI, &neuralRadianceCache };
+	return children;
+}
+
+namespace
+{
+	using GI::Backend;
+
+	const char* BackendLabel(Backend backend)
+	{
+		switch (backend) {
+		case Backend::ScreenSpace:
+			return T("feature.global_illumination.screen_space", "Screen-Space GI");
+		case Backend::RadianceCascades:
+			return T(TKEY("name"), "Radiance Cascades GI");
+		case Backend::RayTraced:
+			return T("feature.ray_traced_gi.name", "Ray Traced GI");
+		default:
+			return T("feature.global_illumination.off", "Off");
+		}
+	}
+
+	Backend DrawBackendSelector()
+	{
+		using namespace globals::features;
+		auto selected = GI::GetSelection().Preferred();
+		if (ImGui::BeginCombo(T("feature.global_illumination.backend", "GI Backend"), BackendLabel(selected))) {
+			for (const auto option : { Backend::Off, Backend::ScreenSpace, Backend::RadianceCascades, Backend::RayTraced }) {
+				if ((option == Backend::ScreenSpace && !screenSpaceGI.loaded) ||
+					(option == Backend::RayTraced && !rayTracedGI.loaded))
+					continue;
+				if (Util::Selectable(BackendLabel(option), option == selected)) {
+					GI::SelectBackend(option);
+					selected = option;
+				}
+			}
+			ImGui::EndCombo();
+		}
+
+		const auto* active = GetActiveGIBackend();
+		const auto& palette = globals::menu->GetTheme().StatusPalette;
+		if (active) {
+			const bool dx12 = active == &rayTracedGI ? rayTracedGI.IsDXRActive() :
+			                                           active == &radianceCascadesGI && radianceCascadesGI.IsDX12ComputeActive();
+			const auto backend = active == &rayTracedGI        ? Backend::RayTraced :
+			                     active == &radianceCascadesGI ? Backend::RadianceCascades :
+			                                                     Backend::ScreenSpace;
+			Util::Badge(BackendLabel(backend), palette.SuccessColor);
+			ImGui::SameLine();
+			ImGui::TextUnformatted(dx12 ? T("feature.global_illumination.dx12", "DX12") : T("feature.global_illumination.dx11", "DX11"));
+		} else {
+			Util::Badge(selected == Backend::Off ? BackendLabel(Backend::Off) : T("feature.global_illumination.inactive", "Inactive"), palette.Disable);
+		}
+
+		// Keep startup controls accessible even for a pack that disables a
+		// secondary feature at boot. Only loaded backends can be selected live.
+		if (ImGui::TreeNode(T("feature.global_illumination.startup", "Load at startup"))) {
+			ImGui::TextWrapped("%s", T("feature.global_illumination.restart", "Changes here take effect after restarting the game."));
+			for (Feature* feature : radianceCascadesGI.GetEmbeddedFeatures()) {
+				if (!feature->installed)
+					continue;
+				bool load = !globals::state->IsFeatureDisabled(feature->GetShortName());
+				if (ImGui::Checkbox(feature->GetDisplayName().c_str(), &load))
+					feature->ToggleAtBootSetting();
+			}
+			ImGui::TreePop();
+		}
+
+		const auto effective = GI::GetSelection().Resolve(REL::Module::IsVR(), screenSpaceGI.loaded);
+		if (effective != selected)
+			Util::Text::WrappedInfo("%s", T("feature.global_illumination.vr", "Radiance Cascades uses one camera. VR falls back to Screen-Space GI when available."));
+		return effective;
+	}
+}
+
 void RadianceCascadesGI::DrawSettings()
 {
 	static bool showAdvanced = false;
+	// Scene Manager replicates each backend independently, using its original
+	// serialized addresses. Only the live menu hosts the other features.
+	const bool replica = SceneWidgetInterceptor::IsArmed();
+	const auto selected = replica ? Backend::RadianceCascades : DrawBackendSelector();
+	if (selected == Backend::Off)
+		return;
+	if (selected == Backend::ScreenSpace) {
+		FeatureListRenderer::DrawFeatureControls(&globals::features::screenSpaceGI, true, false);
+		return;
+	}
+
+	auto& cache = globals::features::neuralRadianceCache;
+	if (replica || ImGui::CollapsingHeader(T("feature.global_illumination.cache", "Online Multi-Bounce Cache (NRC)"))) {
+		if (!replica)
+			ImGui::TextWrapped("%s", T("feature.global_illumination.cost", "Training and inference add GPU work every frame while in use. Start at half resolution. Higher sample counts and full resolution cost more."));
+		if (selected == Backend::RadianceCascades) {
+			ImGui::Checkbox(T(TKEY("enable_nrc_fallback"), "Use NRC for missing indirect light"), &settings.EnableNRCFallback);
+			Util::HoverTip(T(TKEY("nrc_fallback_tip"), "Fills gaps in the cascades with learned diffuse light, especially in enclosed rooms. Turn this off to stop training unless the cache preview is open."));
+			auto guard = Util::DisableGuard(!replica && (!settings.EnableNRCFallback || !cache.IsActive()));
+			ImGui::SliderFloat(T(TKEY("nrc_fallback_strength"), "NRC Fallback Strength"), &settings.NRCFallbackStrength, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		}
+		if (!replica) {
+			if (cache.loaded)
+				FeatureListRenderer::DrawFeatureControls(&cache, true, false);
+			else
+				Util::Text::WrappedWarning("%s", T("feature.global_illumination.cache_unavailable", "The cache is unavailable. Check its installation and Load at startup setting."));
+		}
+	}
+	if (selected == Backend::RayTraced) {
+		FeatureListRenderer::DrawFeatureControls(&globals::features::rayTracedGI, true, false);
+		return;
+	}
 
 	if (!pendingShaders.Pending() && !ShadersOK())
 		Util::Text::Error("%s", T(TKEY("shader_compile_error"), "Compute shaders failed to compile!"));
-
-	if (settings.Enabled && globals::features::screenSpaceGI.loaded && globals::features::screenSpaceGI.settings.Enabled) {
-		Util::Text::WrappedInfo("%s", T(TKEY("mutual_exclusion_notice"), "Radiance Cascades GI takes precedence over Screen Space GI while enabled. Toggle Enabled off to compare live against Screen Space GI without restarting."));
-	}
 
 	ImGui::SeparatorText(T(TKEY("toggles"), "Toggles"));
 
 	ImGui::Checkbox(T(TKEY("show_advanced"), "Show Advanced Options"), &showAdvanced);
 
-	if (ImGui::BeginTable("##RCGIToggles", 4)) {
-		ImGui::TableNextColumn();
-		if (ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &settings.Enabled)) {
-			queuedResetHistory = true;
-			outputReady = false;
-		}
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("enabled_tooltip"), "Enable 3D Hybrid Radiance Cascades GI. Automatically pauses Screen Space GI when active."));
+	if (ImGui::BeginTable("##RCGIToggles", replica ? 4 : 3)) {
+		if (replica) {
+			ImGui::TableNextColumn();
+			if (ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &settings.Enabled)) {
+				queuedResetHistory = true;
+				outputReady = false;
+			}
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("%s", T(TKEY("enabled_tooltip"), "Enable 3D Hybrid Radiance Cascades GI. Automatically pauses Screen Space GI when active."));
+			}
 		}
 
 		ImGui::TableNextColumn();
@@ -589,13 +618,6 @@ void RadianceCascadesGI::DrawSettings()
 		}
 
 		ImGui::EndTable();
-	}
-
-	if (settings.Enabled) {
-		const char* backendLabel = dx12ActiveThisFrame ?
-		                               T(TKEY("backend_dx12"), "DX12 SM 6.6 (Wave Ops)") :
-		                               T(TKEY("backend_dx11"), "DX11 SM 5.0 (Compute)");
-		ImGui::Text(T(TKEY("active_trace_backend"), "Active Trace Backend: %s"), backendLabel);
 	}
 
 	ImGui::SeparatorText(T(TKEY("quality_performance"), "Quality / Performance"));
@@ -822,6 +844,25 @@ void RadianceCascadesGI::DrawDebugSection()
 	if (SceneWidgetInterceptor::IsArmed())
 		return;
 
+	const auto* active = GetActiveGIBackend();
+	if (!active) {
+		Util::DebugSection section;
+		if (section)
+			section.Hint(T("feature.global_illumination.no_debug", "No GI backend is active."));
+		return;
+	}
+	auto& cache = globals::features::neuralRadianceCache;
+	if (active == &globals::features::screenSpaceGI) {
+		FeatureListRenderer::DrawFeatureControls(&globals::features::screenSpaceGI, false, true);
+		return;
+	}
+	if (cache.IsActive())
+		FeatureListRenderer::DrawFeatureControls(&cache, false, true);
+	if (active == &globals::features::rayTracedGI) {
+		FeatureListRenderer::DrawFeatureControls(&globals::features::rayTracedGI, false, true);
+		return;
+	}
+
 	Util::DebugSection section;
 	if (!section)
 		return;
@@ -906,6 +947,7 @@ void RadianceCascadesGI::LoadSettings(json& o_json)
 	ClampFloatSetting(settings.SkyRadianceWeight, 0.0f, 2.0f, defaults.SkyRadianceWeight);
 	ClampFloatSetting(settings.InteriorCacheWeight, 0.0f, 1.0f, defaults.InteriorCacheWeight);
 	ClampFloatSetting(settings.InteriorFallbackWeight, 0.0f, 1.5f, defaults.InteriorFallbackWeight);
+	ClampFloatSetting(settings.NRCFallbackStrength, 0.0f, 1.0f, defaults.NRCFallbackStrength);
 	ClampFloatSetting(settings.GIStrength, 0.0f, 4.0f, defaults.GIStrength);
 	ClampFloatSetting(settings.GISaturation, 0.0f, 2.0f, defaults.GISaturation);
 	ClampFloatSetting(settings.AOPower, 0.0f, 4.0f, defaults.AOPower);
@@ -1380,14 +1422,6 @@ void RadianceCascadesGI::CompileComputeShaders()
 		traceDefines.push_back({ "PHYSICAL_SKY", "" });
 	if (globals::features::dynamicCubemaps.loaded)
 		traceDefines.push_back({ "DYNAMIC_CUBEMAPS", "" });
-	// Candidate: let DX11 and DX12 traces read the Adaptive VRS mask. Mirrors the define rules in Deferred.cpp.
-	vrsTraceCompiled = globals::features::adaptiveVRS.loaded && DEV_FLAG("rcgi.vrsTrace");
-	vrsTraceFp16Compiled = !vrsTraceCompiled || globals::features::adaptiveVRS.settings.EnableFP16FastPath;
-	if (vrsTraceCompiled) {
-		traceDefines.push_back({ "ADAPTIVE_VRS", "" });
-		if (!vrsTraceFp16Compiled)
-			traceDefines.push_back({ "ADAPTIVE_VRS_DISABLE_FP16", "" });
-	}
 
 	pendingShaders.Cancel();
 	pendingShaders.Add(prepareRadianceCS, L"Data\\Shaders\\RadianceCascadesGI\\PrepareRadiance.cs.hlsl");
@@ -1398,10 +1432,21 @@ void RadianceCascadesGI::CompileComputeShaders()
 	pendingShaders.Add(prepareProbesCS, L"Data\\Shaders\\RadianceCascadesGI\\PrepareProbes.cs.hlsl");
 	traceDefines.push_back({ "RCGI_CACHED_ORIGIN", "1" });
 	pendingShaders.Add(traceCachedCS, L"Data\\Shaders\\RadianceCascadesGI\\TraceCascade.cs.hlsl", traceDefines);
-	pendingShaders.Add(mergeCascadeCS, L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl");
+	std::vector<std::pair<const char*, const char*>> mergeDefines;
+	if (globals::features::physicalSky.loaded)
+		mergeDefines.push_back({ "PHYSICAL_SKY", "" });
+	if (globals::features::dynamicCubemaps.loaded)
+		mergeDefines.push_back({ "DYNAMIC_CUBEMAPS", "" });
+
+	std::vector<std::pair<const char*, const char*>> mergeReducedDefines = mergeDefines;
+	mergeReducedDefines.push_back({ "RCGI_REDUCED_INPUT", "1" });
+	std::vector<std::pair<const char*, const char*>> mergeEmptyDefines = mergeReducedDefines;
+	mergeEmptyDefines.push_back({ "RCGI_EMPTY_INTERVAL", "1" });
+
+	pendingShaders.Add(mergeCascadeCS, L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl", mergeDefines);
 	pendingShaders.Add(reduceCascadeCS, L"Data\\Shaders\\RadianceCascadesGI\\ReduceCascade.cs.hlsl");
-	pendingShaders.Add(mergeReducedCS, L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl", { { "RCGI_REDUCED_INPUT", "1" } });
-	pendingShaders.Add(mergeEmptyCS, L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl", { { "RCGI_REDUCED_INPUT", "1" }, { "RCGI_EMPTY_INTERVAL", "1" } });
+	pendingShaders.Add(mergeReducedCS, L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl", mergeReducedDefines);
+	pendingShaders.Add(mergeEmptyCS, L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl", mergeEmptyDefines);
 	const auto baseAngularRes = std::to_string(kBaseAngularRes);
 	pendingShaders.Add(resolveDiffuseCS, L"Data\\Shaders\\RadianceCascadesGI\\ResolveGI.cs.hlsl", { { "RCGI_DIFFUSE_ONLY", "1" }, { "RCGI_BASE_ANGULAR_RES", baseAngularRes.c_str() } });
 	pendingShaders.Add(bilateralDiffuseCS, L"Data\\Shaders\\RadianceCascadesGI\\BilateralFilter.cs.hlsl", { { "RCGI_DIFFUSE_ONLY", "1" } });
@@ -1495,7 +1540,7 @@ bool RadianceCascadesGI::PrepareDX12DepthInterop(uint32_t a_width, uint32_t a_he
 	if (!dx12Resources)
 		dx12Resources = std::make_unique<DX12CascadeResources>();
 
-	if (dx12Resources->interopFailed || !dx12Resources->EnsurePipeline(dev12, vrsTraceCompiled, vrsTraceFp16Compiled))
+	if (dx12Resources->interopFailed || !dx12Resources->EnsurePipeline(dev12))
 		return false;
 
 	// Use a plain single-plane R32_FLOAT shared texture populated directly by PrepareRadiance
@@ -1551,7 +1596,7 @@ bool RadianceCascadesGI::TryExecuteDX12CascadeTrace(const DX12TraceDispatchDesc&
 		!a_desc.outCascadeAtlasTex || !a_desc.outProbeDepthTex)
 		return false;
 
-	if (!dx12Resources || dx12Resources->interopFailed || !dx12Resources->EnsurePipeline(dev12, vrsTraceCompiled, vrsTraceFp16Compiled))
+	if (!dx12Resources || dx12Resources->interopFailed || !dx12Resources->EnsurePipeline(dev12))
 		return false;
 
 	// Require this frame's R32_FLOAT depth copy written by PrepareRadiance.
@@ -1594,50 +1639,18 @@ bool RadianceCascadesGI::TryExecuteDX12CascadeTrace(const DX12TraceDispatchDesc&
 		return false;
 	}
 
-	// Optionally share/copy Adaptive VRS's R8_UINT shading-rate mask for coarse higher-cascade step scaling.
-	// If R8_UINT shared interop is unavailable on a driver, stay on DX12 at full 1x1 rate via vrsFallbackTex.
-	bool vrsMaskReady = false;
-	winrt::com_ptr<ID3D11Texture2D> srcVrsTex;
-	if (dx12Resources->vrsTraceEnabled && a_desc.vrsMaskSRV && !dx12Resources->vrsInteropFailed) {
-		D3D11_TEXTURE2D_DESC vrsDesc{};
-		DXGI_FORMAT vrsSrvFmt = DXGI_FORMAT_UNKNOWN;
-		if (ExtractTexture2DFromSRV(a_desc.vrsMaskSRV, srcVrsTex, vrsDesc, vrsSrvFmt)) {
-			if (dx12Resources->EnsureSharedTexture(
-					dx12Resources->vrsMaskTex,
-					dx12Resources->vrsMaskKey,
-					vrsDesc,
-					vrsSrvFmt,
-					D3D11_BIND_SHADER_RESOURCE,
-					"RadianceCascadesGI::DX12AdaptiveVRSMask")) {
-				vrsMaskReady = true;
-			} else {
-				logger::info("[RadianceCascadesGI] Shared D3D11/DX12 R8_UINT VRS mask unavailable; DX12 trace will run at full 1x1 rate");
-				dx12Resources->vrsInteropFailed = true;
-			}
-		}
-	}
-
-	dx12Resources->PopulateDescriptors(dev12, vrsMaskReady);
+	dx12Resources->PopulateDescriptors(dev12);
 
 	// Copy the remaining 3 D3D11 input textures into shared interop textures once per frame
 	// (depthTex was already written directly by PrepareRadiance).
-	const bool syncInputs = dx12Resources->lastInputsSyncedFrame != a_desc.cbData->FrameIndex;
-	const bool syncMask = vrsMaskReady && dx12Resources->lastVrsSyncedFrame != a_desc.cbData->FrameIndex;
-	if (syncInputs || syncMask)
+	if (dx12Resources->lastInputsSyncedFrame != a_desc.cbData->FrameIndex) {
 		globals::profiler->BeginPass("RadianceCascadesGI::DX11 to DX12 copies");
-	if (syncInputs) {
 		ctx11->CopyResource(dx12Resources->normalRoughnessTex.GetResource11(), srcNormalTex.get());
 		ctx11->CopyResource(dx12Resources->hiZTex.GetResource11(), srcHiZTex.get());
 		ctx11->CopyResource(dx12Resources->radiancePyramidTex.GetResource11(), srcRadTex.get());
 		dx12Resources->lastInputsSyncedFrame = a_desc.cbData->FrameIndex;
-	}
-	if (syncMask) {
-		ctx11->CopyResource(dx12Resources->vrsMaskTex.GetResource11(), srcVrsTex.get());
-		dx12Resources->lastVrsSyncedFrame = a_desc.cbData->FrameIndex;
-	}
-
-	if (syncInputs || syncMask)
 		globals::profiler->EndPass();
+	}
 
 	// Upload constant buffers (b1, b5, b12) into the next persistently-mapped ring slot.
 	const uint32_t ringSlot = dx12Resources->cbRingIndex;
@@ -1667,8 +1680,6 @@ bool RadianceCascadesGI::TryExecuteDX12CascadeTrace(const DX12TraceDispatchDesc&
 			dx12Resources->normalRoughnessTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			dx12Resources->hiZTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			dx12Resources->radiancePyramidTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-			if (vrsMaskReady)
-				dx12Resources->vrsMaskTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			dx12Resources->outAtlasTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			dx12Resources->outProbeDepthTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
@@ -1692,8 +1703,6 @@ bool RadianceCascadesGI::TryExecuteDX12CascadeTrace(const DX12TraceDispatchDesc&
 			dx12Resources->normalRoughnessTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_COMMON);
 			dx12Resources->hiZTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_COMMON);
 			dx12Resources->radiancePyramidTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_COMMON);
-			if (vrsMaskReady)
-				dx12Resources->vrsMaskTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_COMMON);
 			dx12Resources->outAtlasTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_COMMON);
 			dx12Resources->outProbeDepthTex.Transition(a_cmdList, D3D12_RESOURCE_STATE_COMMON);
 		},
@@ -1752,11 +1761,6 @@ void RadianceCascadesGI::DrawRadianceCascades()
 		if (auto* ssaoBlur = imageSpaceManager->GetRuntimeData().BSImagespaceShaderISSAOBlurH)
 			ssaoBlur->enableSAO = settings.EnableVanillaSSAO;
 	}
-
-	const bool wantVrsTrace = globals::features::adaptiveVRS.loaded && DEV_FLAG("rcgi.vrsTrace");
-	const bool wantVrsFp16 = !wantVrsTrace || globals::features::adaptiveVRS.settings.EnableFP16FastPath;
-	if (vrsTraceCompiled != wantVrsTrace || vrsTraceFp16Compiled != wantVrsFp16)
-		ClearShaderCache();
 
 	if (!IsGIActive() || globals::state->IsFlatWorldMapOpen()) {
 		queuedResetHistory = true;
@@ -1862,7 +1866,8 @@ void RadianceCascadesGI::DrawRadianceCascades()
 		.bias = settings.NormalBias,
 		.bounce = settings.MultiBounce,
 		.interiorCache = interiorCacheActiveThisFrame,
-		.interiorCubemap = interiorCacheActiveThisFrame && dynCubeReady
+		.interiorCubemap = interiorCacheActiveThisFrame && dynCubeReady,
+		.nrcFallback = settings.EnableNRCFallback && globals::features::neuralRadianceCache.IsActive()
 	};
 	const bool discontinuity = history.Advance(frame, key, lightning);
 	const bool resetHistory = queuedResetHistory.exchange(false) || discontinuity || cameraCut || globals::state->ShouldResetHistory();
@@ -1955,7 +1960,7 @@ void RadianceCascadesGI::DrawRadianceCascades()
 		context->CSSetShaderResources(0, 12, nullSRVs);
 		context->CSSetShaderResources(16, 3, nullSRVs);
 		context->CSSetShaderResources(21, 2, nullSRVs);
-		context->CSSetShaderResources(25, 4, nullSRVs);
+		context->CSSetShaderResources(25, 3, nullSRVs);
 		context->CSSetUnorderedAccessViews(0, 6, nullUAVs, nullptr);
 	};
 
@@ -2056,7 +2061,6 @@ void RadianceCascadesGI::DrawRadianceCascades()
 		const uint32_t spatialCount = interiorCacheActiveThisFrame ? nearCascades : cascadeCount;
 		const uint32_t inspectedCascade = static_cast<uint32_t>(std::clamp(debugCascadeIndex, 0, static_cast<int>(spatialCount) - 1));
 		UpdateDebugAtlas((frame - debugViewDrawnFrame.load(std::memory_order_relaxed)) <= 2u);
-		ID3D11ShaderResourceView* vrsMaskSRV = vrsTraceCompiled ? globals::features::adaptiveVRS.GetShadingRateSRV() : nullptr;
 		const bool useOrigins = texProbeOrigins && prepareProbesCS && traceCachedCS && !DEV_FLAG("rcgi.directOrigins");
 
 		for (int c = static_cast<int>(spatialCount) - 1; c >= 0; --c) {
@@ -2104,7 +2108,6 @@ void RadianceCascadesGI::DrawRadianceCascades()
 				.normalRoughnessSRV = normalRoughness.SRV,
 				.hiZSRV = hiZSRV,
 				.radiancePyramidSRV = texRadiancePyramid->srv.get(),
-				.vrsMaskSRV = vrsMaskSRV,
 				.outCascadeAtlasTex = traceOutputTex->resource.get(),
 				.outProbeDepthTex = texProbeDepth[depthWriteIdx]->resource.get()
 			};
@@ -2161,8 +2164,6 @@ void RadianceCascadesGI::DrawRadianceCascades()
 				context->CSSetShaderResources(16, static_cast<UINT>(skySRVs.size()), skySRVs.data());
 				context->CSSetShaderResources(21, static_cast<UINT>(skyCoverageSRVs.size()), skyCoverageSRVs.data());
 				context->CSSetShaderResources(25, static_cast<UINT>(proxySRVs.size()), proxySRVs.data());
-				// t28 ShadingRateMask: an unbound mask reads 0 (kRate1x1), so tracing stays full rate without it.
-				context->CSSetShaderResources(28, 1, &vrsMaskSRV);
 				context->CSSetUnorderedAccessViews(0, static_cast<UINT>(traceUAVs.size()), traceUAVs.data(), nullptr);
 				context->CSSetShader(useOrigins ? traceCachedCS.get() : traceCascadeCS.get(), nullptr, 0);
 
@@ -2211,16 +2212,22 @@ void RadianceCascadesGI::DrawRadianceCascades()
 					empty ? depthSRV : texProbeDepth[depthWriteIdx]->srv.get(),
 					texProbeDepth[depthReadIdx]->srv.get()
 				};
+				std::array<ID3D11ShaderResourceView*, 2> mergeSkySRVs = {
+					physSkyReady ? physSky.texSvLut->srv.get() : nullptr,                      // t16 PhysSkySvLut
+					dynCubeReady ? dynamicCubemaps.envReflectionsTexture->srv.get() : nullptr  // t17 EnvReflectionsTexture
+				};
 				ID3D11UnorderedAccessView* mergeUAVs[] = {
 					merged->uav.get(),
 					empty ? texProbeDepth[depthWriteIdx]->uav.get() : nullptr
 				};
 				auto* mergeShader = empty ? mergeEmptyCS.get() : (useReducedMerge ? mergeReducedCS.get() : mergeCascadeCS.get());
 				context->CSSetShaderResources(0, static_cast<UINT>(mergeSRVs.size()), mergeSRVs.data());
+				context->CSSetShaderResources(16, static_cast<UINT>(mergeSkySRVs.size()), mergeSkySRVs.data());
 				context->CSSetUnorderedAccessViews(0, 2, mergeUAVs, nullptr);
 				context->CSSetShader(mergeShader, nullptr, 0);
 				context->Dispatch((currDims.atlasW + 7u) / 8u, (currDims.atlasH + 7u) / 8u, 1u);
 				context->CSSetShaderResources(0, 4, nullSRVs);
+				context->CSSetShaderResources(16, 2, nullSRVs);
 				context->CSSetUnorderedAccessViews(0, 2, nullUAVs, nullptr);
 				globals::profiler->EndPass();
 			}
@@ -2242,14 +2249,26 @@ void RadianceCascadesGI::DrawRadianceCascades()
 		cbData.ProbeGridDim = DirectX::XMUINT2{ c0Dims.probeW, c0Dims.probeH };
 		cbData.AngularRes = c0Dims.angularRes;
 		cbData.ActiveBackendMode = dx12ActiveThisFrame ? 1u : 0u;
+
+		// Training follows composite. Only reproject predictions from a compatible
+		// previous frame, using the same surface history as the temporal filter.
+		ID3D11ShaderResourceView* prediction = nullptr;
+		if (key.nrcFallback && cbData.ResetHistory == 0u && settings.NRCFallbackStrength > 0.001f && settings.GIStrength > 0.0f) {
+			prediction = globals::features::neuralRadianceCache.GetPredictedRadianceSRV();
+			if (prediction)
+				cbData.NRCStrength = std::clamp(settings.NRCFallbackStrength, 0.0f, 1.0f);
+		}
 		cascadeCB->Update(cbData);
 
 		resetViews();
-		std::array<ID3D11ShaderResourceView*, 4> resolveSRVs = {
-			texCascadeMerged->srv.get(),  // t0 Cascade0Merged
-			texProbeDepth[0]->srv.get(),  // t1 Cascade0ProbeDepth (Standard-Z depth)
-			depthSRV,                     // t2 DepthTexture
-			normalRoughness.SRV           // t3 NormalRoughnessTexture
+		std::array<ID3D11ShaderResourceView*, 7> resolveSRVs = {
+			texCascadeMerged->srv.get(),                               // t0 Cascade0Merged
+			texProbeDepth[0]->srv.get(),                               // t1 Cascade0ProbeDepth (Standard-Z depth)
+			depthSRV,                                                  // t2 DepthTexture
+			normalRoughness.SRV,                                       // t3 NormalRoughnessTexture
+			prediction,                                                // t4 PredictedRadiance
+			motionVectors.SRV,                                         // t5 MotionVectorTexture
+			prediction ? texHistory[prevHistIdx]->srv.get() : nullptr  // t6 PrevHistoryTexture
 		};
 		std::array<ID3D11UnorderedAccessView*, 5> resolveUAVs = {
 			runPostPass ? texAoFiltered->uav.get() : texAo[currHistIdx]->uav.get(),
@@ -2259,7 +2278,7 @@ void RadianceCascadesGI::DrawRadianceCascades()
 			runPostPass ? nullptr : texHistory[currHistIdx]->uav.get()
 		};
 
-		context->CSSetShaderResources(0, static_cast<UINT>(resolveSRVs.size()), resolveSRVs.data());
+		context->CSSetShaderResources(0, prediction ? static_cast<UINT>(resolveSRVs.size()) : 4u, resolveSRVs.data());
 		context->CSSetUnorderedAccessViews(0, static_cast<UINT>(resolveUAVs.size()), resolveUAVs.data(), nullptr);
 		context->CSSetShader(settings.EnableSpecularGI ? resolveGICS.get() : resolveDiffuseCS.get(), nullptr, 0);
 

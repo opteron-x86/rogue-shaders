@@ -101,6 +101,23 @@ struct LightLimitFix : OverlayFeature
 		RE::NiPoint3 axes[3]{};  // World-space axes divided by half extent.
 	};
 
+	static constexpr uint32_t kMaxRoomProbes = 16;
+	using RoomProbes = std::array<NativeRoom, kMaxRoomProbes>;
+
+	/** @brief Copies the closest validated room boxes, nearest first. No engine objects cross threads. */
+	uint32_t GetActiveRoomProbes(RoomProbes& a_out) const;
+
+private:
+	void RefreshRoomProbes();
+	// The prepass owns the scan cache. Readers only see a complete bounded snapshot.
+	std::vector<NativeRoom> probeRooms;
+	RE::FormID probeCell = 0;
+	uint32_t probeScanFrame = 0;
+	mutable std::mutex probeMutex;
+	RoomProbes activeRoomProbes{};
+	uint32_t activeProbeCount = 0;
+
+public:
 	struct NativeEmitter
 	{
 		RE::FormID refID = 0;
@@ -417,13 +434,15 @@ public:
 		// Mirrors SharedData::lightLimitFixSettings.pad0.xy (keeps 48-byte cbuffer layout unchanged).
 		float LTCPointLightRadiusScale;
 		float LTCPointLightStrength;
-		uint ClusterSize[4];
+		uint ClusterSize[3];
+		uint LocalShadowPCSSQuality;
 		uint EnableLocalShadows;
 		uint LocalShadowSamples;
 		float LocalShadowFilterRadius;
 		float LocalShadowTexelSize;
 	};
 	STATIC_ASSERT_ALIGNAS_16(PerFrame);
+	static_assert(sizeof(PerFrame) == 48);
 
 	/** @brief Populates and returns the per-frame constant buffer data for light visualization settings. */
 	PerFrame GetCommonBufferData();
@@ -780,6 +799,8 @@ public:
 		bool EnableLightsVisualisation = false;
 		uint LightsVisualisationMode = 0;
 		bool EnableLocalShadows = false;
+		bool EnableLocalShadowPCSS = true;
+		int LocalShadowPCSSQuality = 1;
 		uint LocalShadowSlots = 16;
 		uint LocalShadowResolution = 0;
 		uint LocalShadowSamples = 8;

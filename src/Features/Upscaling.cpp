@@ -40,9 +40,12 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	frameGenerationAllowInMenus,
 	streamlineLogLevel,
 	fsrBackendMode,
+	xessBackendMode,
 	sharpnessFSR,
 	sharpnessEnabledDLSS,
 	sharpnessDLSS,
+	sharpnessEnabledXeSS,
+	sharpnessXeSS,
 	presetDLSS,
 	reflexLowLatencyMode,
 	reflexLowLatencyBoost,
@@ -201,44 +204,51 @@ HRESULT WINAPI hk_D3D11CreateDeviceAndSwapChainUpscaling(
 
 void Upscaling::DrawSettings()
 {
-	// Display upscaling options in the UI
+	// Display upscaling options in the UI; hide DLSS on non-RTX adapters while keeping enum indices stable.
+	const bool featureDLSS = streamline.featureDLSS;
+	uint32_t* currentUpscaleMode = featureDLSS ? &settings.upscaleMethod : &settings.upscaleMethodNoDLSS;
+	*currentUpscaleMode = XeSSPolicy::SanitizeStoredMethod(*currentUpscaleMode, featureDLSS);
+
 	std::vector<std::string> upscaleModes = {
 		T(TKEY("method_none"), "None"),
-		T(TKEY("method_taa"), "TAA")
+		T(TKEY("method_taa"), "TAA"),
+		"AMD FSR 4 / 3.1"
 	};
-
-	std::string fsrLabel = "AMD FSR 4 / 3.1";
-	upscaleModes.push_back(fsrLabel);
-
-	std::string dlssLabel = "NVIDIA DLSS";
-	upscaleModes.push_back(dlssLabel);
-
-	// Determine available modes
-	bool featureDLSS = streamline.featureDLSS;
-	bool featureFSR = true;  // FSR is always available
-
-	uint32_t* currentUpscaleMode = &settings.upscaleMethod;
-	uint32_t availableModes = 1;  // Start with TAA
-	if (featureFSR)
-		availableModes = 2;  // Add FSR
 	if (featureDLSS)
-		availableModes = 3;  // Add DLSS if available
-	else
-		currentUpscaleMode = &settings.upscaleMethodNoDLSS;
+		upscaleModes.push_back("NVIDIA DLSS");
+	upscaleModes.push_back("Intel XeSS");
 
-	// Dropdown for method selection
 	std::vector<const char*> modeLabels;
-	for (uint32_t i = 0; i <= availableModes; ++i)
-		modeLabels.push_back(upscaleModes[i].c_str());
-	ImGui::Combo(T(TKEY("method"), "Method"), (int*)currentUpscaleMode, modeLabels.data(), (int)modeLabels.size());
+	modeLabels.reserve(upscaleModes.size());
+	for (const auto& label : upscaleModes)
+		modeLabels.push_back(label.c_str());
 
-	*currentUpscaleMode = std::min(availableModes, *currentUpscaleMode);
+	int methodComboIdx = XeSSPolicy::MethodToComboIndex(*currentUpscaleMode, featureDLSS);
+	if (ImGui::Combo(T(TKEY("method"), "Method"), &methodComboIdx, modeLabels.data(), static_cast<int>(modeLabels.size()))) {
+		const uint32_t nextMethod = XeSSPolicy::ComboIndexToMethod(methodComboIdx, featureDLSS);
+		if (nextMethod != *currentUpscaleMode) {
+			*currentUpscaleMode = nextMethod;
+			if (nextMethod == static_cast<uint32_t>(UpscaleMethod::kXeSS))
+				xeSS.CreateResources();
+		}
+	}
 
-	// Check the current upscale method
+	// Check the active upscale method (may fall back if RenderDoc is loaded or XeSS DLL is missing/faulted)
 	auto upscaleMethod = GetUpscaleMethod();
 
 	if (*currentUpscaleMode == (uint)UpscaleMethod::kFSR && upscaleMethod == UpscaleMethod::kTAA)
 		Util::Text::Warning("%s", T(TKEY("fsr_renderdoc_fallback"), "AMD FSR is unavailable while RenderDoc is loaded, using TAA."));
+
+	if (*currentUpscaleMode == (uint)UpscaleMethod::kXeSS && upscaleMethod != UpscaleMethod::kXeSS) {
+		if (RenderDoc::IsLoaded()) {
+			Util::Text::Warning("%s", T(TKEY("xess_renderdoc_fallback"), "Intel XeSS is unavailable while RenderDoc is loaded, using TAA."));
+		} else if (!xeSS.IsAvailable()) {
+			Util::Text::Warning("%s", T(TKEY("xess_dll_missing_hint"),
+										  "libxess.dll is not installed in Data\\Shaders\\Upscaling\\XeSS\\. Falling back to AMD FSR; run tools/fetch_xess_sdk.py to install official Intel XeSS SDK DLLs."));
+		} else if (!xeSS.GetFallbackReason().empty()) {
+			Util::Text::Warning(T(TKEY("xess_fallback_notice"), "Intel XeSS unavailable (%s). Falling back to AMD FSR."), xeSS.GetFallbackReason().c_str());
+		}
+	}
 
 	// Display warning for DLSS resolution limits
 	if (upscaleMethod == UpscaleMethod::kDLSS) {
@@ -277,7 +287,7 @@ void Upscaling::DrawSettings()
 		// single SliderInt to avoid duplicated calls.
 		const char* baseLabel = nullptr;
 
-		if (upscaleMethod == UpscaleMethod::kFSR) {
+		if (upscaleMethod == UpscaleMethod::kFSR || upscaleMethod == UpscaleMethod::kXeSS) {
 			baseLabel = upscalePresets[presetIndex];
 		} else if (upscaleMethod == UpscaleMethod::kDLSS) {
 			baseLabel = upscalePresetsDLSS[presetIndex];
@@ -369,6 +379,63 @@ void Upscaling::DrawSettings()
 									  "Each model offers different visual quality, performance, and motion stability.\n"
 									  "Set to 'Default' for automatic selection based on your Upscale Preset and hardware.\n"
 									  "Changing this setting requires a restart to take effect."));
+			}
+		} else if (upscaleMethod == UpscaleMethod::kXeSS) {
+			ImGui::Checkbox(T(TKEY("enable_sharpening_xess"), "Enable Sharpening"), &settings.sharpnessEnabledXeSS);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("%s", T(TKEY("enable_sharpening_xess_tooltip"),
+									  "Applies RCAS sharpening after Intel XeSS upscaling.\n"
+									  "Intel XeSS has no built-in sharpener."));
+			}
+
+			if (settings.sharpnessEnabledXeSS)
+				ImGui::SliderFloat(T(TKEY("sharpness_xess"), "Sharpness"), &settings.sharpnessXeSS, 0.0f, 1.0f, "%.1f");
+
+			const char* xessBackends[] = {
+				T(TKEY("xess_backend_auto"), "Auto (DX12 -> DX11)"),
+				T(TKEY("xess_backend_dx12"), "DX12 (XMX / DP4a)"),
+				T(TKEY("xess_backend_dx11"), "DX11 (Intel Arc)")
+			};
+			int xessBackendIdx = static_cast<int>(std::min(settings.xessBackendMode, 2u));
+			if (ImGui::Combo(T(TKEY("xess_backend"), "XeSS Backend"), &xessBackendIdx, xessBackends, IM_ARRAYSIZE(xessBackends))) {
+				settings.xessBackendMode = static_cast<uint>(xessBackendIdx);
+				xeSS.NotifyBackendModeChanged();
+			}
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::TextUnformatted(T(TKEY("xess_backend_tooltip_1"), "Auto prefers DX12 via DX12Bridge (XMX on Intel Arc, SM 6.4 DP4a on AMD and NVIDIA GPUs), falling back to native DX11 on Intel Arc if DX12Bridge is unavailable."));
+				ImGui::TextUnformatted(T(TKEY("xess_backend_tooltip_2"), "Changes apply live without restarting."));
+			}
+
+			const auto& palette = Menu::GetSingleton()->GetTheme().StatusPalette;
+			const auto activePath = xeSS.GetActivePath();
+			const char* activePathLabel = T(TKEY("xess_path_inactive"), "Inactive");
+			ImVec4 statusColor = palette.Disable;
+			switch (activePath) {
+			case XeSS::ActivePath::kDX12XMX:
+				activePathLabel = T(TKEY("xess_path_dx12_xmx"), "DX12 XeSS (XMX)");
+				statusColor = palette.SuccessColor;
+				break;
+			case XeSS::ActivePath::kDX12DP4a:
+				activePathLabel = T(TKEY("xess_path_dx12_dp4a"), "DX12 XeSS (DP4a)");
+				statusColor = palette.SuccessColor;
+				break;
+			case XeSS::ActivePath::kDX11:
+				activePathLabel = T(TKEY("xess_path_dx11"), "DX11 XeSS (Intel Arc)");
+				statusColor = palette.InfoColor;
+				break;
+			default:
+				break;
+			}
+
+			const auto& sdkVer = xeSS.GetSDKVersionString();
+			if (!sdkVer.empty()) {
+				ImGui::TextColored(statusColor, T(TKEY("xess_active_path_with_version"), "Active XeSS Path: %s (v%s)"), activePathLabel, sdkVer.c_str());
+			} else {
+				ImGui::TextColored(statusColor, T(TKEY("xess_active_path"), "Active XeSS Path: %s"), activePathLabel);
+			}
+
+			if (xeSS.IsOldDriverWarning()) {
+				ImGui::TextColored(palette.Warning, "%s", T(TKEY("xess_old_driver_warning"), "Warning: Graphics driver may be outdated for optimal XeSS performance and quality."));
 			}
 		}
 	}
@@ -650,7 +717,113 @@ void Upscaling::DrawDebugSection()
 	}
 
 	ImGui::Separator();
+	ImGui::SeparatorText(T(TKEY("xess_debug_heading"), "Intel XeSS Upscaler"));
+	{
+		const auto& palette = Menu::GetSingleton()->GetTheme().StatusPalette;
+		const auto activePath = xeSS.GetActivePath();
+		const char* pathLabel = T(TKEY("xess_path_inactive"), "Inactive");
+		ImVec4 pathColor = palette.Disable;
+		switch (activePath) {
+		case XeSS::ActivePath::kDX12XMX:
+			pathLabel = T(TKEY("xess_path_dx12_xmx"), "DX12 XeSS (XMX)");
+			pathColor = palette.SuccessColor;
+			break;
+		case XeSS::ActivePath::kDX12DP4a:
+			pathLabel = T(TKEY("xess_path_dx12_dp4a"), "DX12 XeSS (DP4a)");
+			pathColor = palette.SuccessColor;
+			break;
+		case XeSS::ActivePath::kDX11:
+			pathLabel = T(TKEY("xess_path_dx11"), "DX11 XeSS (Intel Arc)");
+			pathColor = palette.InfoColor;
+			break;
+		default:
+			break;
+		}
+
+		const auto* bridge = DX12Bridge::GetSingleton();
+		const bool bridgeReady = bridge && bridge->IsReady();
+
+		if (ImGui::BeginTable("##XeSSDebugTable", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH)) {
+			ImGui::TableSetupColumn(T(TKEY("fsr_debug_col_property"), "Property"), ImGuiTableColumnFlags_WidthFixed);
+			ImGui::TableSetupColumn(T(TKEY("fsr_debug_col_value"), "Value"), ImGuiTableColumnFlags_WidthStretch);
+
+			ImGui::TableNextRow();
+			ImGui::TableNextColumn();
+			ImGui::TextUnformatted(T(TKEY("xess_debug_active_path"), "Active XeSS Path"));
+			ImGui::TableNextColumn();
+			Util::Badge(pathLabel, pathColor);
+
+			ImGui::TableNextRow();
+			ImGui::TableNextColumn();
+			ImGui::TextUnformatted(T(TKEY("xess_debug_sdk_version"), "XeSS SR Version"));
+			ImGui::TableNextColumn();
+			if (!xeSS.GetSDKVersionString().empty()) {
+				ImGui::TextUnformatted(xeSS.GetSDKVersionString().c_str());
+			} else {
+				ImGui::TextDisabled("%s", T(TKEY("fsr_debug_none"), "None"));
+			}
+
+			ImGui::TableNextRow();
+			ImGui::TableNextColumn();
+			ImGui::TextUnformatted(T(TKEY("xess_debug_xefx_version"), "Intel XeFX Version"));
+			ImGui::TableNextColumn();
+			if (!xeSS.GetXeFXVersionString().empty()) {
+				ImGui::TextUnformatted(xeSS.GetXeFXVersionString().c_str());
+			} else {
+				ImGui::TextDisabled("%s", T(TKEY("xess_debug_xefx_none"), "None (DP4a / Non-Intel GPU)"));
+			}
+
+			ImGui::TableNextRow();
+			ImGui::TableNextColumn();
+			ImGui::TextUnformatted(T(TKEY("xess_debug_dx12_dll"), "DX12 DLL (libxess.dll)"));
+			ImGui::TableNextColumn();
+			Util::Badge(
+				xeSS.featureDX12 ? T(TKEY("fsr_debug_loaded"), "Loaded") : T(TKEY("fsr_debug_missing"), "Missing"),
+				xeSS.featureDX12 ? palette.SuccessColor : palette.Warning);
+
+			ImGui::TableNextRow();
+			ImGui::TableNextColumn();
+			ImGui::TextUnformatted(T(TKEY("xess_debug_dx11_dll"), "DX11 DLL (libxess_dx11.dll)"));
+			ImGui::TableNextColumn();
+			Util::Badge(
+				xeSS.featureDX11 ? T(TKEY("fsr_debug_loaded"), "Loaded") : T(TKEY("fsr_debug_missing"), "Missing"),
+				xeSS.featureDX11 ? palette.SuccessColor : palette.Disable);
+
+			ImGui::TableNextRow();
+			ImGui::TableNextColumn();
+			ImGui::TextUnformatted(T(TKEY("fsr_debug_dx12_interop"), "DX12 Interop Status"));
+			ImGui::TableNextColumn();
+			if (xeSS.IsDX12Active()) {
+				ImGui::TextColored(palette.SuccessColor, "%s", T(TKEY("fsr_debug_interop_active"), "Active (DX12Bridge Shared Fence & Textures)"));
+			} else if (!xeSS.GetFallbackReason().empty()) {
+				ImGui::TextColored(palette.Warning, "%s", xeSS.GetFallbackReason().c_str());
+			} else if (!bridgeReady) {
+				ImGui::TextColored(palette.Warning, "%s", T(TKEY("fsr_debug_interop_unavailable"), "DX12Bridge Unavailable"));
+			} else {
+				ImGui::TextDisabled("%s", T(TKEY("xess_debug_interop_standby"), "Standby (XeSS Inactive)"));
+			}
+
+			ImGui::TableNextRow();
+			ImGui::TableNextColumn();
+			ImGui::TextUnformatted(T(TKEY("fsr_debug_resolution"), "Shared Interop Resolution"));
+			ImGui::TableNextColumn();
+			if (xeSS.GetActiveDisplayWidth() > 0 && xeSS.GetActiveDisplayHeight() > 0) {
+				ImGui::Text(T(TKEY("fsr_debug_resolution_fmt"), "%ux%u -> %ux%u (R32_FLOAT Depth)"),
+					xeSS.GetActiveRenderWidth(),
+					xeSS.GetActiveRenderHeight(),
+					xeSS.GetActiveDisplayWidth(),
+					xeSS.GetActiveDisplayHeight());
+			} else {
+				ImGui::TextDisabled("%s", T(TKEY("fsr_debug_none"), "None"));
+			}
+
+			ImGui::EndTable();
+		}
+	}
+
+	ImGui::Separator();
 	Util::DrawDllVersionTable(T(TKEY("amd_dlls_title"), "AMD FidelityFX DLLs (click to open folder)"), FidelityFX::PluginDir, FidelityFX::dllVersions, "ffx_dll_versions");
+	Util::DrawDllVersionTable(T(TKEY("intel_dlls_title"), "Intel XeSS DLLs (click to open folder)"), XeSS::PluginDir, XeSS::dllVersions, "xess_dll_versions");
 	Util::DrawDllVersionTable(T(TKEY("nvidia_dlls_title"), "NVIDIA Streamline DLLs (click to open folder)"), Streamline::PluginDir, Streamline::dllVersions, "sl_dll_versions");
 
 	ImGui::Separator();
@@ -673,15 +846,16 @@ void Upscaling::LoadSettings(json& o_json)
 {
 	settings = o_json;
 
-	// Sanitize loaded settings to ensure enum indices are valid
-	constexpr auto enumCount = 4;  // UpscaleMethod has 4 values: kNONE, kTAA, kFSR, kDLSS
-	if (settings.upscaleMethod >= static_cast<uint>(enumCount)) {
-		logger::warn("[Upscaling] Loaded upscaleMethod {} out of range, clamping to {}", settings.upscaleMethod, enumCount ? enumCount - 1 : 0);
-		settings.upscaleMethod = enumCount ? enumCount - 1 : 0;
+	// Sanitize loaded settings to ensure enum indices are valid (0=None, 1=TAA, 2=FSR, 3=DLSS, 4=XeSS)
+	const uint sanitizedMethod = XeSSPolicy::SanitizeStoredMethod(settings.upscaleMethod, true);
+	if (sanitizedMethod != settings.upscaleMethod) {
+		logger::warn("[Upscaling] Loaded upscaleMethod {} out of range, resetting to {}", settings.upscaleMethod, sanitizedMethod);
+		settings.upscaleMethod = sanitizedMethod;
 	}
-	if (settings.upscaleMethodNoDLSS > static_cast<uint>(UpscaleMethod::kFSR)) {
-		logger::warn("[Upscaling] Loaded upscaleMethodNoDLSS {} out of range, clamping to {}", settings.upscaleMethodNoDLSS, static_cast<uint>(UpscaleMethod::kFSR));
-		settings.upscaleMethodNoDLSS = static_cast<uint>(UpscaleMethod::kFSR);
+	const uint sanitizedNoDLSS = XeSSPolicy::SanitizeStoredMethod(settings.upscaleMethodNoDLSS, false);
+	if (sanitizedNoDLSS != settings.upscaleMethodNoDLSS) {
+		logger::warn("[Upscaling] Loaded upscaleMethodNoDLSS {} out of range, resetting to {}", settings.upscaleMethodNoDLSS, sanitizedNoDLSS);
+		settings.upscaleMethodNoDLSS = sanitizedNoDLSS;
 	}
 	if (settings.qualityMode > 4) {
 		logger::warn("[Upscaling] Loaded qualityMode {} out of range, resetting to 1", settings.qualityMode);
@@ -695,10 +869,13 @@ void Upscaling::LoadSettings(json& o_json)
 		logger::warn("[Upscaling] Loaded fsrBackendMode {} out of range, resetting to 0 (Auto)", settings.fsrBackendMode);
 		settings.fsrBackendMode = 0;
 	}
-	if (settings.qualityMode > 4) {
-		logger::warn("[Upscaling] Loaded qualityMode {} out of range, clamping to 4 (Ultra Performance)", settings.qualityMode);
-		settings.qualityMode = 4;
+	if (settings.xessBackendMode > 2) {
+		logger::warn("[Upscaling] Loaded xessBackendMode {} out of range, resetting to 0 (Auto)", settings.xessBackendMode);
+		settings.xessBackendMode = 0;
 	}
+	if (!std::isfinite(settings.sharpnessXeSS))
+		settings.sharpnessXeSS = 0.0f;
+	settings.sharpnessXeSS = std::clamp(settings.sharpnessXeSS, 0.0f, 1.0f);
 	const float originalReflexFPSLimit = settings.reflexFPSLimit;
 	if (!std::isfinite(settings.reflexFPSLimit)) {
 		settings.reflexFPSLimit = 60.0f;
@@ -837,9 +1014,15 @@ void Upscaling::PostPostLoad()
 
 Upscaling::UpscaleMethod Upscaling::GetUpscaleMethod() const
 {
-	const auto method = (UpscaleMethod)(streamline.featureDLSS ? settings.upscaleMethod : settings.upscaleMethodNoDLSS);
-	// FSR3 does not work under RenderDoc
-	return method == UpscaleMethod::kFSR && RenderDoc::IsLoaded() ? UpscaleMethod::kTAA : method;
+	const uint32_t rawMethod = streamline.featureDLSS ? settings.upscaleMethod : settings.upscaleMethodNoDLSS;
+	const auto method = static_cast<UpscaleMethod>(XeSSPolicy::SanitizeStoredMethod(rawMethod, streamline.featureDLSS));
+	// FSR and XeSS DX12 do not work cleanly under RenderDoc
+	if (RenderDoc::IsLoaded() && (method == UpscaleMethod::kFSR || method == UpscaleMethod::kXeSS))
+		return UpscaleMethod::kTAA;
+	// Fall back automatically to FSR if XeSS DLLs are absent or the XeSS backend faulted
+	if (method == UpscaleMethod::kXeSS && (!xeSS.IsAvailable() || xeSS.HasRuntimeFaulted()))
+		return UpscaleMethod::kFSR;
+	return method;
 }
 
 void Upscaling::CreateUpscalingTextureResources(UpscaleMethod a_upscalemethod)
@@ -858,7 +1041,7 @@ void Upscaling::CreateUpscalingTextureResources(UpscaleMethod a_upscalemethod)
 
 	texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
 
-	if (a_upscalemethod == UpscaleMethod::kDLSS || a_upscalemethod == UpscaleMethod::kFSR) {
+	if (a_upscalemethod == UpscaleMethod::kDLSS || a_upscalemethod == UpscaleMethod::kFSR || a_upscalemethod == UpscaleMethod::kXeSS) {
 		texDesc.Format = DXGI_FORMAT_R8_UNORM;
 		srvDesc.Format = texDesc.Format;
 		uavDesc.Format = texDesc.Format;
@@ -876,7 +1059,7 @@ void Upscaling::CreateUpscalingTextureResources(UpscaleMethod a_upscalemethod)
 		}
 	}
 
-	// Motion vector copy texture is only needed for DLSS
+	// Motion vector copy texture is only needed for DLSS (5x5 dilated MVec)
 	if (a_upscalemethod == UpscaleMethod::kDLSS) {
 		if (!motionVectorCopyTexture) {
 			auto& motionVector = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMOTION_VECTOR];
@@ -892,8 +1075,10 @@ void Upscaling::CreateUpscalingTextureResources(UpscaleMethod a_upscalemethod)
 			motionVectorCopyTexture->CreateSRV(srvDesc);
 			motionVectorCopyTexture->CreateUAV(uavDesc);
 		}
+	}
 
-		// RCAS sharpener texture - matches kMAIN format for HDR sharpening
+	// RCAS sharpener texture - matches kMAIN format for HDR sharpening after DLSS or XeSS
+	if (a_upscalemethod == UpscaleMethod::kDLSS || a_upscalemethod == UpscaleMethod::kXeSS) {
 		if (!sharpenerTexture) {
 			main.texture->GetDesc(&texDesc);
 			main.SRV->GetDesc(&srvDesc);
@@ -922,7 +1107,7 @@ void Upscaling::DestroyUpscalingTextureResources(UpscaleMethod a_upscalemethod)
 
 	// Clean up D3D11 textures that are no longer needed
 	// Only destroy textures when switching away from methods that use them
-	if (a_upscalemethod != UpscaleMethod::kDLSS && a_upscalemethod != UpscaleMethod::kFSR) {
+	if (a_upscalemethod != UpscaleMethod::kDLSS && a_upscalemethod != UpscaleMethod::kFSR && a_upscalemethod != UpscaleMethod::kXeSS) {
 		if (reactiveMaskTexture) {
 			reactiveMaskTexture->srv = nullptr;
 			reactiveMaskTexture->uav = nullptr;
@@ -952,6 +1137,10 @@ void Upscaling::DestroyUpscalingTextureResources(UpscaleMethod a_upscalemethod)
 			delete motionVectorCopyTexture;
 			motionVectorCopyTexture = nullptr;
 		}
+	}
+
+	// Sharpener texture is used by DLSS and XeSS
+	if (a_upscalemethod != UpscaleMethod::kDLSS && a_upscalemethod != UpscaleMethod::kXeSS) {
 		if (sharpenerTexture) {
 			sharpenerTexture->srv = nullptr;
 			sharpenerTexture->uav = nullptr;
@@ -968,16 +1157,18 @@ void Upscaling::CheckResources(UpscaleMethod a_upscalemethod)
 	static auto previousUpscaleMode = UpscaleMethod::kTAA;
 	static bool previousFrameGenMode = false;
 	static uint previousFsrBackendMode = settings.fsrBackendMode;
+	static uint previousXessBackendMode = settings.xessBackendMode;
 
 	bool frameGenModeCurrent = (settings.frameGenerationMode && d3d12SwapChainActive);
 	bool frameGenModeChanged = frameGenModeCurrent != previousFrameGenMode;
 	bool upscaleModeChanged = (previousUpscaleMode != a_upscalemethod);
 	bool fsrBackendModeChanged = (a_upscalemethod == UpscaleMethod::kFSR) && (previousFsrBackendMode != settings.fsrBackendMode);
+	bool xessBackendModeChanged = (a_upscalemethod == UpscaleMethod::kXeSS) && (previousXessBackendMode != settings.xessBackendMode);
 
-	if (upscaleModeChanged || frameGenModeChanged || fsrBackendModeChanged) {
+	if (upscaleModeChanged || frameGenModeChanged || fsrBackendModeChanged || xessBackendModeChanged) {
 		PrepareShaders(a_upscalemethod);
-		logger::debug("[Upscaling] Resource change detected - Upscale: {} ({}) -> {} ({}), FrameGen: {} -> {} (d3d12Active={}), FSRBackend: {} -> {}",
-			static_cast<int>(previousUpscaleMode), magic_enum::enum_name(previousUpscaleMode), static_cast<int>(a_upscalemethod), magic_enum::enum_name(a_upscalemethod), previousFrameGenMode, frameGenModeCurrent, d3d12SwapChainActive, previousFsrBackendMode, settings.fsrBackendMode);
+		logger::debug("[Upscaling] Resource change detected - Upscale: {} ({}) -> {} ({}), FrameGen: {} -> {} (d3d12Active={}), FSRBackend: {} -> {}, XeSSBackend: {} -> {}",
+			static_cast<int>(previousUpscaleMode), magic_enum::enum_name(previousUpscaleMode), static_cast<int>(a_upscalemethod), magic_enum::enum_name(a_upscalemethod), previousFrameGenMode, frameGenModeCurrent, d3d12SwapChainActive, previousFsrBackendMode, settings.fsrBackendMode, previousXessBackendMode, settings.xessBackendMode);
 
 		// Destroy previous upscaling method resources (only if they were actually active)
 		if (upscaleModeChanged) {
@@ -989,12 +1180,19 @@ void Upscaling::CheckResources(UpscaleMethod a_upscalemethod)
 					streamline.DestroyDLSSResources();
 				else if (previousUpscaleMode == UpscaleMethod::kFSR)
 					fidelityFX.DestroyFSRResources();
+				else if (previousUpscaleMode == UpscaleMethod::kXeSS)
+					xeSS.DestroyResources();
 			}
 			if (a_upscalemethod == UpscaleMethod::kFSR)
 				fidelityFX.CreateFSRResources();
+			else if (a_upscalemethod == UpscaleMethod::kXeSS)
+				xeSS.CreateResources();
 		} else if (fsrBackendModeChanged) {
 			fidelityFX.NotifyBackendModeChanged();
 			fidelityFX.CreateFSRResources();
+		} else if (xessBackendModeChanged) {
+			xeSS.NotifyBackendModeChanged();
+			xeSS.CreateResources();
 		}
 
 		// Create new upscaling method resources
@@ -1006,7 +1204,8 @@ void Upscaling::CheckResources(UpscaleMethod a_upscalemethod)
 		previousUpscaleMode = a_upscalemethod;
 		previousFrameGenMode = (settings.frameGenerationMode && d3d12SwapChainActive);
 		previousFsrBackendMode = settings.fsrBackendMode;
-		previousUpscalingWasActive = a_upscalemethod == UpscaleMethod::kDLSS || a_upscalemethod == UpscaleMethod::kFSR;
+		previousXessBackendMode = settings.xessBackendMode;
+		previousUpscalingWasActive = a_upscalemethod == UpscaleMethod::kDLSS || a_upscalemethod == UpscaleMethod::kFSR || a_upscalemethod == UpscaleMethod::kXeSS;
 	}
 }
 
@@ -1022,7 +1221,7 @@ namespace
 	{
 		if (method == Upscaling::UpscaleMethod::kDLSS)
 			return { { "DLSS", "" } };
-		if (method == Upscaling::UpscaleMethod::kFSR) {
+		if (method == Upscaling::UpscaleMethod::kFSR || method == Upscaling::UpscaleMethod::kXeSS) {
 			if (depth)
 				return { { "FSR", "" }, { "DEPTH_OUTPUT", "" } };
 			return { { "FSR", "" } };
@@ -1035,28 +1234,28 @@ void Upscaling::PrepareShaders(UpscaleMethod method)
 {
 	if (!globals::d3d::device || globals::game::quitGame)
 		return;
-	if (method == UpscaleMethod::kFSR || method == UpscaleMethod::kDLSS) {
+	if (method == UpscaleMethod::kFSR || method == UpscaleMethod::kDLSS || method == UpscaleMethod::kXeSS) {
 		shaderWarmup.Queue(kEncodePath, EncodeDefines(method, false), "cs_5_0");
-		if (method == UpscaleMethod::kFSR)
+		if (method == UpscaleMethod::kFSR || method == UpscaleMethod::kXeSS)
 			shaderWarmup.Queue(kEncodePath, EncodeDefines(method, true), "cs_5_0");
 		shaderWarmup.Queue(kDepthRefractionPath, { { "PSHADER", "" } }, "ps_5_0");
 		shaderWarmup.Queue(kUnderwaterMaskPath, { { "PSHADER", "" } }, "ps_5_0");
 	}
-	if (method == UpscaleMethod::kFSR || method == UpscaleMethod::kDLSS || d3d12SwapChainActive)
+	if (method == UpscaleMethod::kFSR || method == UpscaleMethod::kDLSS || method == UpscaleMethod::kXeSS || d3d12SwapChainActive)
 		shaderWarmup.Queue(kUpscaleVSPath, { { "VSHADER", "" } }, "vs_5_0");
-	if (d3d12SwapChainActive) {
+	if (d3d12SwapChainActive || method == UpscaleMethod::kXeSS) {
 		shaderWarmup.Queue(kCopyDepthPath, { { "PSHADER", "" } }, "ps_5_0");
 	}
 }
 
-ID3D11ComputeShader* Upscaling::GetEncodeTexturesCS(bool a_writeFSRDepth)
+ID3D11ComputeShader* Upscaling::GetEncodeTexturesCS(bool a_writeSharedDepth)
 {
 	const auto method = GetUpscaleMethod();
-	if (method == UpscaleMethod::kFSR && a_writeFSRDepth) {
+	if ((method == UpscaleMethod::kFSR || method == UpscaleMethod::kXeSS) && a_writeSharedDepth) {
 		if (!encodeTexturesFSRDepthCS) {
 			encodeTexturesFSRDepthCS.attach(static_cast<ID3D11ComputeShader*>(shaderWarmup.Require(kEncodePath, EncodeDefines(method, true), "cs_5_0")));
 			if (encodeTexturesFSRDepthCS)
-				Util::SetResourceName(encodeTexturesFSRDepthCS.get(), "Upscaling::EncodeTexturesFSRDepthCS");
+				Util::SetResourceName(encodeTexturesFSRDepthCS.get(), "Upscaling::EncodeTexturesSharedDepthCS");
 		}
 		if (encodeTexturesFSRDepthCS)
 			return encodeTexturesFSRDepthCS.get();
@@ -1087,6 +1286,16 @@ ID3D11VertexShader* Upscaling::GetUpscaleVS()
 	if (!upscaleVS)
 		upscaleVS.attach(static_cast<ID3D11VertexShader*>(shaderWarmup.Require(kUpscaleVSPath, { { "VSHADER", "" } }, "vs_5_0")));
 	return upscaleVS.get();
+}
+
+ID3D11PixelShader* Upscaling::GetCopyDepthToSharedBufferPS()
+{
+	if (!copyDepthToSharedBufferPS) {
+		copyDepthToSharedBufferPS.attach(static_cast<ID3D11PixelShader*>(shaderWarmup.Require(kCopyDepthPath, { { "PSHADER", "" } }, "ps_5_0")));
+		if (copyDepthToSharedBufferPS)
+			Util::SetResourceName(copyDepthToSharedBufferPS.get(), "Upscaling::CopyDepthToSharedBufferPS");
+	}
+	return copyDepthToSharedBufferPS.get();
 }
 
 eastl::unique_ptr<Texture2D> Upscaling::CreateTextureFromSource(ID3D11Resource* src, uint32_t width, uint32_t height,
@@ -1186,10 +1395,27 @@ void Upscaling::ConfigureUpscaling(RE::BSGraphics::State* a_viewport)
 	auto screenHeight = static_cast<int>(screenSize.y);
 
 	if (upscaleMethod != UpscaleMethod::kNONE && upscaleMethod != UpscaleMethod::kTAA) {
-		float resolutionScaleBase = 1.0f / ffxFsr3GetUpscaleRatioFromQualityMode((FfxFsr3QualityMode)settings.qualityMode);
-
-		auto renderWidth = static_cast<int>(screenWidth * resolutionScaleBase);
-		auto renderHeight = static_cast<int>(screenHeight * resolutionScaleBase);
+		int renderWidth = screenWidth;
+		int renderHeight = screenHeight;
+		if (upscaleMethod == UpscaleMethod::kXeSS) {
+			uint32_t optW = 0;
+			uint32_t optH = 0;
+			if (xeSS.QueryOptimalInputResolution(
+					static_cast<uint32_t>(std::max(screenWidth, 1)),
+					static_cast<uint32_t>(std::max(screenHeight, 1)),
+					settings.qualityMode,
+					optW,
+					optH)) {
+				renderWidth = static_cast<int>(optW);
+				renderHeight = static_cast<int>(optH);
+			}
+		} else {
+			float resolutionScaleBase = 1.0f / ffxFsr3GetUpscaleRatioFromQualityMode((FfxFsr3QualityMode)settings.qualityMode);
+			renderWidth = static_cast<int>(screenWidth * resolutionScaleBase);
+			renderHeight = static_cast<int>(screenHeight * resolutionScaleBase);
+		}
+		renderWidth = std::clamp(renderWidth, 1, std::max(screenWidth, 1));
+		renderHeight = std::clamp(renderHeight, 1, std::max(screenHeight, 1));
 
 		resolutionScale.x = static_cast<float>(renderWidth) / static_cast<float>(screenWidth);
 		resolutionScale.y = static_cast<float>(renderHeight) / static_cast<float>(screenHeight);
@@ -1309,8 +1535,8 @@ void Upscaling::SetupResources()
 
 void Upscaling::ClearShaderCache()
 {
-	for (int i = 0; i < 4; ++i) {
-		encodeTexturesCS[i] = nullptr;  // com_ptr automatically releases
+	for (auto& cs : encodeTexturesCS) {
+		cs = nullptr;  // com_ptr automatically releases
 	}
 	encodeTexturesFSRDepthCS = nullptr;
 
@@ -1327,12 +1553,7 @@ bool Upscaling::CopySharedD3D12Resources()
 {
 	// Frame generation must not run on inputs that were never copied this frame.
 	auto* vs = GetUpscaleVS();
-	if (!copyDepthToSharedBufferPS) {
-		copyDepthToSharedBufferPS.attach(static_cast<ID3D11PixelShader*>(shaderWarmup.Require(kCopyDepthPath, { { "PSHADER", "" } }, "ps_5_0")));
-		if (copyDepthToSharedBufferPS)
-			Util::SetResourceName(copyDepthToSharedBufferPS.get(), "Upscaling::CopyDepthToSharedBufferPS");
-	}
-	auto* ps = copyDepthToSharedBufferPS.get();
+	auto* ps = GetCopyDepthToSharedBufferPS();
 	if (!vs || !ps || !dx12SwapChain.motionVectorBufferShared12 || !dx12SwapChain.depthBufferShared12)
 		return false;
 
@@ -1578,10 +1799,10 @@ bool Upscaling::IsUpscalingActive() const
 {
 	auto method = GetUpscaleMethod();
 
-	// Only consider vendor upscalers (FSR/DLSS) as "active" when the
+	// Only consider vendor upscalers (FSR/DLSS/XeSS) as "active" when the
 	// selected method actually produces a downscale. If the renderer is
 	// currently running at 1:1 (no downscale), treat upscaling as inactive.
-	if (!(method == UpscaleMethod::kFSR || method == UpscaleMethod::kDLSS)) {
+	if (!(method == UpscaleMethod::kFSR || method == UpscaleMethod::kDLSS || method == UpscaleMethod::kXeSS)) {
 		return false;
 	}
 
@@ -1596,6 +1817,7 @@ void Upscaling::LoadUpscalingSDKs()
 	// This ensures all SDKs are available before any D3D device creation
 	streamline.LoadInterposer();
 	fidelityFX.LoadFFX();  // Loader, DX12 FSR 4.x/3.1 upscaler, and frame generation DLLs
+	xeSS.LoadXeSS();       // Intel XeSS DX12 (libxess.dll) and optional native DX11 (libxess_dx11.dll)
 }
 
 HANDLE Upscaling::GetFrameLatencyWaitableObject() const
@@ -1687,6 +1909,8 @@ void Upscaling::Upscale()
 
 	if (upscaleMethod == UpscaleMethod::kFSR) {
 		fidelityFX.PrepareForEncode(main.texture, motionVector.texture);
+	} else if (upscaleMethod == UpscaleMethod::kXeSS) {
+		xeSS.PrepareForEncode(main.texture, motionVector.texture);
 	}
 
 	{
@@ -1702,12 +1926,21 @@ void Upscaling::Upscale()
 		auto renderSize = Util::ConvertToDynamic(float2{ (float)globals::game::graphicsState->screenWidth, (float)globals::game::graphicsState->screenHeight });
 		uint32_t renderWidth = (uint32_t)renderSize.x;
 		uint32_t renderHeight = (uint32_t)renderSize.y;
+		if (upscaleMethod == UpscaleMethod::kXeSS && xeSS.GetActiveRenderWidth() > 0 && xeSS.GetActiveRenderHeight() > 0) {
+			renderWidth = xeSS.GetActiveRenderWidth();
+			renderHeight = xeSS.GetActiveRenderHeight();
+		}
 
-		ID3D11UnorderedAccessView* sharedDepthUAV = (upscaleMethod == UpscaleMethod::kFSR) ? fidelityFX.GetSharedDepthUAV() : nullptr;
+		ID3D11UnorderedAccessView* sharedDepthUAV = nullptr;
+		if (upscaleMethod == UpscaleMethod::kFSR)
+			sharedDepthUAV = fidelityFX.GetSharedDepthUAV();
+		else if (upscaleMethod == UpscaleMethod::kXeSS)
+			sharedDepthUAV = xeSS.GetSharedDepthUAV();
 		timings.Mark("Upscale.Bindings");
 		auto* encodeCS = GetEncodeTexturesCS(sharedDepthUAV != nullptr);
 		timings.Mark("Upscale.Shader");
-		const bool wroteFSRDepth = (upscaleMethod == UpscaleMethod::kFSR) && (sharedDepthUAV != nullptr) && (encodeCS == encodeTexturesFSRDepthCS.get());
+		const bool wroteSharedDepth = (upscaleMethod == UpscaleMethod::kFSR || upscaleMethod == UpscaleMethod::kXeSS) &&
+		                              (sharedDepthUAV != nullptr) && (encodeCS == encodeTexturesFSRDepthCS.get());
 
 		ID3D11ShaderResourceView* views[4] = { temporalAAMask.SRV, normals.SRV, motionVector.SRV, depth.depthSRV };
 		context->CSSetShaderResources(0, ARRAYSIZE(views), views);
@@ -1721,12 +1954,12 @@ void Upscaling::Upscale()
 		context->CSSetConstantBuffers(0, 1, &upscalingBuffer);
 
 		// u2 (MotionVectorOutput): DLSS only — 5x5 dilated MVec for ghosting reduction.
-		// u3 (DepthOutput): DX12 FSR only — plain single-plane R32_FLOAT shared depth copy.
+		// u3 (DepthOutput): DX12 FSR / XeSS — plain single-plane R32_FLOAT shared depth copy.
 		ID3D11UnorderedAccessView* uavs[4] = {
 			reactiveMaskTexture->uav.get(),
 			transparencyCompositionMaskTexture->uav.get(),
 			(upscaleMethod == UpscaleMethod::kDLSS) ? motionVectorCopyTexture->uav.get() : nullptr,
-			wroteFSRDepth ? sharedDepthUAV : nullptr
+			wroteSharedDepth ? sharedDepthUAV : nullptr
 		};
 		context->CSSetUnorderedAccessViews(0, ARRAYSIZE(uavs), uavs, nullptr);
 
@@ -1734,7 +1967,9 @@ void Upscaling::Upscale()
 		timings.Mark("Upscale.Dispatch");
 
 		if (upscaleMethod == UpscaleMethod::kFSR)
-			fidelityFX.MarkDepthCopiedInEncode(wroteFSRDepth);
+			fidelityFX.MarkDepthCopiedInEncode(wroteSharedDepth);
+		else if (upscaleMethod == UpscaleMethod::kXeSS)
+			xeSS.MarkDepthCopiedInEncode(wroteSharedDepth);
 
 		ID3D11ShaderResourceView* nullViews[4] = { nullptr, nullptr, nullptr, nullptr };
 		context->CSSetShaderResources(0, ARRAYSIZE(nullViews), nullViews);
@@ -1763,6 +1998,16 @@ void Upscaling::Upscale()
 		} else if (upscaleMethod == UpscaleMethod::kFSR) {
 			fidelityFX.Upscale(main.texture, reactiveMaskTexture->resource.get(), transparencyCompositionMaskTexture->resource.get(), motionVector.texture, settings.sharpnessFSR);
 			timings.Mark("Upscale.FSR");
+		} else if (upscaleMethod == UpscaleMethod::kXeSS) {
+			const bool willSharpen = settings.sharpnessEnabledXeSS && settings.sharpnessXeSS > 0.0f && sharpenerTexture != nullptr;
+			ID3D11Resource* xessOutputTarget = willSharpen ? sharpenerTexture->resource.get() : nullptr;
+			if (!xeSS.Upscale(main.texture, xessOutputTarget, reactiveMaskTexture->resource.get(), motionVector.texture)) {
+				// Graceful same-frame fallback to FSR so a XeSS fault never drops or corrupts a frame
+				fidelityFX.Upscale(main.texture, reactiveMaskTexture->resource.get(), transparencyCompositionMaskTexture->resource.get(), motionVector.texture, settings.sharpnessFSR);
+				if (willSharpen)
+					context->CopyResource(sharpenerTexture->resource.get(), main.texture);
+			}
+			timings.Mark("Upscale.XeSS");
 		}
 
 		state->EndPerfEvent();
@@ -1963,20 +2208,24 @@ void Upscaling::ApplySharpening()
 	if (!main.texture)
 		return;
 
+	const auto method = GetUpscaleMethod();
+	const bool sharpenEnabled = (method == UpscaleMethod::kXeSS) ? settings.sharpnessEnabledXeSS : settings.sharpnessEnabledDLSS;
+	const float sharpenStrength = (method == UpscaleMethod::kXeSS) ? settings.sharpnessXeSS : settings.sharpnessDLSS;
+
 	context->OMSetRenderTargets(0, nullptr, nullptr);
 
-	if (settings.sharpnessEnabledDLSS && settings.sharpnessDLSS > 0.0f && main.UAV) {
+	if (sharpenEnabled && sharpenStrength > 0.0f && main.UAV) {
 		// Match FSR3's slider->RCAS conversion exactly (ffx_fsr3upscaler.cpp + FsrRcasCon):
 		//   sharpenessRemapped = -2*slider + 2   (sharpness in stops)
 		//   rcasAttenuation    = exp2(-sharpenessRemapped) = exp2(2*slider - 2)
-		float currentSharpness = (-2.0f * settings.sharpnessDLSS) + 2.0f;
+		float currentSharpness = (-2.0f * sharpenStrength) + 2.0f;
 		currentSharpness = exp2(-currentSharpness);
 
-		// DLSS has already written to sharpenerTexture; sharpen directly into kMAIN.UAV.
+		// DLSS / XeSS has already written to sharpenerTexture; sharpen directly into kMAIN.UAV.
 		if (!rcas.ApplySharpen(sharpenerTexture->srv.get(), main.UAV, currentSharpness))
 			context->CopyResource(main.texture, sharpenerTexture->resource.get());
 	} else {
-		// Sharpening is disabled: resolve the DLSS output without altering it.
+		// Sharpening is disabled: resolve the upscaled output without altering it.
 		context->CopyResource(main.texture, sharpenerTexture->resource.get());
 	}
 
@@ -2022,7 +2271,8 @@ void Upscaling::Main_PostProcessing::thunk(RE::ImageSpaceManager* a_this, uint32
 	if (upscaleMethod != UpscaleMethod::kNONE && upscaleMethod != UpscaleMethod::kTAA)
 		upscaling.PerformUpscaling();
 
-	if (upscaleMethod == UpscaleMethod::kDLSS)
+	if (upscaleMethod == UpscaleMethod::kDLSS ||
+		(upscaleMethod == UpscaleMethod::kXeSS && upscaling.settings.sharpnessEnabledXeSS && upscaling.settings.sharpnessXeSS > 0.0f))
 		upscaling.ApplySharpening();
 
 	Util::SetTemporal(upscaleMethod == UpscaleMethod::kTAA);

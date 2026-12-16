@@ -19,6 +19,7 @@ public:
 
 	Settings settings;
 
+	FeatureOverride::Slot GetOverrideSlot() const override { return FeatureOverride::Slot::CloudShadows; }
 	virtual inline std::string GetName() override { return "Cloud Shadows"; }
 	virtual std::string GetDisplayName() override { return T("feature.cloud_shadows.name", "Cloud Shadows"); }
 	virtual inline std::string GetShortName() override { return "CloudShadows"; }

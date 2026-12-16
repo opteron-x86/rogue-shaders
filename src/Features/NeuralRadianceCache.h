@@ -32,23 +32,28 @@ public:
 	virtual inline std::string GetName() override { return "Neural Radiance Cache"; }
 	virtual std::string GetDisplayName() override { return T("feature.neural_radiance_cache.name", "Neural Radiance Cache"); }
 	virtual inline std::string GetShortName() override { return "NeuralRadianceCache"; }
+	// The cache has no pipeline until a consumer opts in. Load its settings
+	// with the GI panel unless the user or a pack explicitly disables it at boot.
+	bool IsDisabledByDefault() const override { return false; }
+	bool IsInMenu() const override;
+	bool IsInSceneManager() const override { return true; }
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kLighting; }
 
 	/** @brief Returns a localized description and bullet list for the feature summary panel. */
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
 	{
 		return { T("feature.neural_radiance_cache.description",
-					 "Predicts multi-bounce indirect lighting for Ray Traced GI. Training runs while Ray Traced GI or the NRC Debug preview is active."),
+					 "Predicts multi-bounce indirect lighting for Radiance Cascades and Ray Traced GI. Training runs only for an active consumer or the live preview."),
 			{ T("feature.neural_radiance_cache.key_feature_1", "4-level multi-resolution spatial hash grid (32-864 units) paired with a 1,635-weight tiny MLP (16->32->32->3)"),
 				T("feature.neural_radiance_cache.key_feature_2", "Real-time per-frame GPU Adam optimizer with Relative-L2 loss and zero-stall 3-frame telemetry readback"),
 				T("feature.neural_radiance_cache.key_feature_3", "DX12 SM 6.6 FP16 wave-cooperative compute acceleration with full DX11 SM 5.0 fallback"),
-				T("feature.neural_radiance_cache.key_feature_4", "Blends predicted radiance into Ray Traced GI at an adjustable strength"),
+				T("feature.neural_radiance_cache.key_feature_4", "Adjustable multi-bounce contribution for Radiance Cascades and Ray Traced GI"),
 				T("feature.neural_radiance_cache.key_feature_5", "Live convergence loss sparkline, hash utilization readout, and Residual Error Heatmap preview in Debug") } };
 	}
 
 	/** @brief Initializes OnlineNRC GPU resources, shaders, and capability probing. */
 	virtual void SetupResources() override;
-	/** @brief Refreshes DX12/DXC capability diagnostics after reset or resolution changes. */
+	/** @brief Invalidates training history during loading screens. */
 	virtual void Reset() override;
 	/** @brief Resets neural weights and spatial hash table when loading a save or starting a new game. */
 	virtual void GameReset() override;
@@ -76,7 +81,7 @@ public:
 	/** @brief Returns true when NeuralRadianceCache is loaded and enabled. */
 	bool IsActive() const { return loaded && settings.Enabled; }
 
-	/** @brief Returns whether Ray Traced GI or the live Debug preview needs inference. */
+	/** @brief Returns whether a GI backend or the live Debug preview needs inference. */
 	bool HasActiveConsumer() const;
 
 	/** @brief Returns the smooth Predicted Multi-Bounce Radiance SRV (R16G16B16A16_FLOAT) for GI coupling, or nullptr when inactive. */
@@ -101,6 +106,20 @@ public:
 	} settings;
 
 private:
+	// Render-thread snapshot. A prediction is only valid for the next frame
+	// in the same space, even if no deferred passes ran during a loading screen.
+	struct TrainingFrame
+	{
+		uint32_t frame;
+		uint32_t space;
+		bool interiorCell;
+		bool interior;
+		bool hideSky;
+	};
+	static TrainingFrame CurrentFrame();
+	bool CanReuse(const TrainingFrame& current) const;
+	std::optional<TrainingFrame> lastTrainingFrame_;
+
 	void ClampSettings();
 	std::optional<uint32_t> debugSectionFrame_;
 

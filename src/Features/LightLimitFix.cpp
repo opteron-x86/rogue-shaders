@@ -1,7 +1,6 @@
 #include "LightLimitFix.h"
 #include "CSEditor/EditorWindow.h"
 #include "CSEditor/NativeEmitterEditor.h"
-#include "Effects11.h"
 #include "LightLimitFix/AreaLightCommon.h"
 #include "LightLimitFix/Common.h"
 #include "LightLimitFix/EffectLightPass.h"
@@ -12,6 +11,7 @@
 #include "PhysicalSky.h"
 #include "SparseVolumetrics.h"
 #include "Utils/ColorSpace.h"
+#include "Utils/Lighting.h"
 
 #include "I18n/I18n.h"
 #include "Menu.h"
@@ -36,6 +36,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	EnableLightsVisualisation,
 	LightsVisualisationMode,
 	EnableLocalShadows,
+	EnableLocalShadowPCSS,
+	LocalShadowPCSSQuality,
 	LocalShadowSlots,
 	LocalShadowResolution,
 	LocalShadowSamples,
@@ -106,6 +108,13 @@ void LightLimitFix::DrawLocalShadowSettings()
 			ImGui::Text("%s", T(TKEY("local_shadow_resolution_tooltip"), "Resolution of each cached shadow map. Match Game uses the shadow map resolution from the game INI, the same detail as the game's own shadow-casting lights. Lower values save video memory but soften shadows."));
 		}
 
+		ImGui::Checkbox(T(TKEY("enable_local_pcss"), "Contact-Hardening Local Shadows"), &settings.EnableLocalShadowPCSS);
+		if (settings.EnableLocalShadowPCSS) {
+			const char* quality[] = { T(TKEY("pcss_off"), "Off (Fixed PCF)"), T(TKEY("pcss_fast"), "Fast (8 + 8 taps)"), T(TKEY("pcss_quality"), "Quality (12 + 16 taps)") };
+			ImGui::Combo(T(TKEY("local_pcss_quality"), "Local PCSS Quality"), &settings.LocalShadowPCSSQuality, quality, IM_ARRAYSIZE(quality));
+		}
+
+		auto fixedFilter = Util::DisableGuard(settings.EnableLocalShadowPCSS && settings.LocalShadowPCSSQuality > 0);
 		static const char* sampleOptions[] = { "1", "4", "8" };
 		int sampleIndex = FindOptionIndex(LOCAL_SHADOW_SAMPLE_OPTIONS, settings.LocalShadowSamples);
 		if (ImGui::Combo(T(TKEY("local_shadow_samples"), "Shadow Filter Samples"), &sampleIndex, sampleOptions, static_cast<int>(std::size(sampleOptions))))
@@ -340,6 +349,7 @@ LightLimitFix::PerFrame LightLimitFix::GetCommonBufferData()
 	if (!IsLocalShadowsEnabled())
 		return perFrame;
 	perFrame.EnableLocalShadows = true;
+	perFrame.LocalShadowPCSSQuality = settings.EnableLocalShadowPCSS ? std::clamp(settings.LocalShadowPCSSQuality, 0, 2) : 0;
 
 	const float texelSize = 1.0f / static_cast<float>(std::max(localShadowCacheResolution, 1u));
 	if (!poissonRadiusScaleLookedUp && globals::game::iniSettingCollection) {
@@ -483,6 +493,7 @@ void LightLimitFix::SaveSettings(json& o_json)
 void LightLimitFix::LoadSettings(json& o_json)
 {
 	settings = o_json;
+	settings.LocalShadowPCSSQuality = std::clamp(settings.LocalShadowPCSSQuality, 0, 2);
 }
 
 void LightLimitFix::RestoreDefaultSettings()
@@ -553,9 +564,8 @@ void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLig
 		light.lightFlags.reset(LightFlags::Shadow, LightFlags::ShadowCaster, LightFlags::LocalShadow);
 		light.fade *= bsLight->lodDimmer;
 
-		auto& effects11 = globals::features::effects11;
-		if (inWorld && effects11.enableEffect)
-			effects11.OverridePointLightColor(light.color);
+		if (inWorld)
+			Util::ApplyPointLightOverride(light.color);
 
 		SetLightPosition(light, niLight->world.translate, inWorld);
 
@@ -648,6 +658,7 @@ void LightLimitFix::Prepass()
 	PrepareRoomLighting();
 	UpdateLights();
 	UpdateAreaLights();
+	RefreshRoomProbes();
 	UpdateRoomShadows();
 
 	ID3D11ShaderResourceView* views[3]{};
@@ -882,9 +893,7 @@ void LightLimitFix::UpdateLights()
 						light.fade *= bsLight->lodDimmer;
 					}
 
-					auto& effects11 = globals::features::effects11;
-					if (effects11.enableEffect)
-						effects11.OverridePointLightColor(light.color);
+					Util::ApplyPointLightOverride(light.color);
 
 					if (!IsGlobalLight(bsLight)) {
 						// List of BSMultiBoundRooms affected by a light
@@ -1664,7 +1673,6 @@ void LightLimitFix::UpdateAreaLights()
 	candidates.reserve(std::min<size_t>(trackedAreaLights.size(), MAX_AREA_LIGHTS * 2));
 
 	auto& linearLighting = globals::features::linearLighting;
-	auto& effects11 = globals::features::effects11;
 
 	for (const auto& tracked : trackedAreaLights) {
 		const float timeWeight = ComputeAreaLightTimeFactor(tracked.timeMode, hour, interior);
@@ -1696,8 +1704,7 @@ void LightLimitFix::UpdateAreaLights()
 		if (linearLighting.IsACEScgActive())
 			Util::ColorSpace::SRGBGamutToAP1(linearRgb);
 		float3 lightColor{ linearRgb[0], linearRgb[1], linearRgb[2] };
-		if (effects11.enableEffect)
-			effects11.OverridePointLightColor(lightColor);
+		Util::ApplyPointLightOverride(lightColor);
 		lightColor *= totalIntensity;
 
 		AreaLightData gpu{};
@@ -1912,8 +1919,6 @@ void LightLimitFix::AddParticleLightsToBuffer(eastl::vector<LightData>& a_lights
 	currentParticleLights.clear();
 	std::swap(currentParticleLights, queuedParticleLights);
 
-	auto& effects11 = globals::features::effects11;
-
 	for (const auto& pl : currentParticleLights) {
 		if (a_lightsData.size() >= MAX_LIGHTS)
 			break;
@@ -1924,8 +1929,7 @@ void LightLimitFix::AddParticleLightsToBuffer(eastl::vector<LightData>& a_lights
 		light.color.y = pl.color.green;
 		light.color.z = pl.color.blue;
 
-		if (effects11.enableEffect)
-			effects11.OverridePointLightColor(light.color);
+		Util::ApplyPointLightOverride(light.color);
 
 		light.color *= invPI * pl.color.alpha;
 

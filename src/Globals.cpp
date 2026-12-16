@@ -6,7 +6,6 @@
 #include "CSEditor/SceneManager/SceneManager.h"
 #include "CSEditor/SceneManager/SceneSettingsManager.h"
 #include "Deferred.h"
-#include "Features/AdaptiveVRS.h"
 #include "Features/CSEditor.h"
 #include "Features/CapsuleShadows.h"
 #include "Features/CloudShadows.h"
@@ -22,7 +21,6 @@
 #include "Features/GrassLighting.h"
 #include "Features/GrassOptimizations.h"
 #include "Features/HDRDisplay.h"
-#include "Features/HairBacklighting.h"
 #include "Features/HairSpecular.h"
 #include "Features/HorizonFix.h"
 #include "Features/IBL.h"
@@ -32,13 +30,11 @@
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
 #include "Features/NeuralRadianceCache.h"
-#include "Features/NeuralTextureCompression.h"
 #include "Features/PerformanceOverlay.h"
 #include "Features/PhysicalSky.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralAurora.h"
 #include "Features/ProceduralLightning.h"
-#include "Features/ProceduralSun.h"
 #include "Features/RadianceCascadesGI.h"
 #include "Features/RainRefraction.h"
 #include "Features/RayTracedGI.h"
@@ -67,7 +63,6 @@
 #include "Features/TreeWind.h"
 #include "Features/UnifiedWater.h"
 #include "Features/Upscaling.h"
-#include "Features/VanillaFresnel.h"
 #include "Features/ViewAtmosphere.h"
 #include "Features/VolumetricLighting.h"
 #include "Features/VolumetricShadows.h"
@@ -102,13 +97,10 @@ namespace globals
 		LightLimitFix lightLimitFix{};
 		LinearLighting linearLighting{};
 		LODBlending lodBlending{};
-		NeuralTextureCompression neuralTextureCompression{};
-		HairBacklighting hairBacklighting{};
 		HairSpecular hairSpecular{};
 		HorizonFix horizonFix{};
 		InteriorSun interiorSun{};
 		PhysicalSky physicalSky{};
-		ProceduralSun proceduralSun{};
 		RadianceCascadesGI radianceCascadesGI{};
 		RainRefraction rainRefraction{};
 		ReverseZ reverseZ{};
@@ -148,7 +140,6 @@ namespace globals
 		CapsuleShadows capsuleShadows{};
 		DetailMaps detailMaps{};
 		FurShells furShells{};
-		VanillaFresnel vanillaFresnel{};
 		LandscapeSeams landscapeSeams{};
 		SnowCover snowCover{};
 		SnowDeformation snowDeformation{};
@@ -157,7 +148,6 @@ namespace globals
 		NeuralRadianceCache neuralRadianceCache{};
 		RayTracedGI rayTracedGI{};
 		SparseVolumetrics sparseVolumetrics{};
-		AdaptiveVRS adaptiveVRS{};
 		ShadowOptimizations shadowOptimizations{};
 		TextureStreaming textureStreaming{};
 

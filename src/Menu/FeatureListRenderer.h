@@ -193,6 +193,9 @@ public:
 	 */
 	static void DrawFeatureBody(Feature* feat);
 
+	/** @brief Draws a feature's controls in their own scene and edit scope, including inside a host page. */
+	static void DrawFeatureControls(Feature* feat, bool showSettings, bool showDebug);
+
 	/**
 	 * @brief Draws a feature's full page (header with its action buttons, then its settings) inside a built-in page.
 	 *

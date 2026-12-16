@@ -16,7 +16,7 @@ namespace ViewAtmosphere
 	{
 		Grid grids[3];
 		uint4 atlas;
-		uint4 flags;
+		uint4 flags;  // grid count, height fog, lighting resources, reflection
 		float4 history;
 		row_major float4x4 clipToWorld;
 	};
@@ -28,7 +28,14 @@ namespace ViewAtmosphere
 	{
 		uint count, stride;
 		Data.GetDimensions(count, stride);
-		return count > 0u && SharedData::PostWaterComposite != 0u && Data[0].flags.x != 0u && Data[0].flags.w == 0u;
+		return count > 0u && SharedData::PostWaterComposite != 0u && Data[0].flags.x == 3u;
+	}
+
+	bool LocalFogEnabled()
+	{
+		uint count, stride;
+		Data.GetDimensions(count, stride);
+		return count > 0u && Data[0].flags.x == 2u;
 	}
 
 	bool ReflectionEnabled()
@@ -70,7 +77,24 @@ namespace ViewAtmosphere
 	{
 		const float2 uv = (coord.xy + offset.xy) / grid.size.xy;
 		float4 ray = mul(Data[0].clipToWorld, float4(uv * float2(2, -2) + float2(-1, 1), 0.5, 1));
-		return normalize(ray.xyz / ray.w) * lerp(Distance(grid, coord.z), Distance(grid, coord.z + 1u), offset.z);
+		// The unprojected ray has unit clip w (view depth). AP uses radial distance instead.
+		const float3 direction = Data[0].flags.x == 2u ? ray.xyz : normalize(ray.xyz / ray.w);
+		return direction * lerp(Distance(grid, coord.z), Distance(grid, coord.z + 1u), offset.z);
+	}
+
+	// Local fog stores scalar transmittance alongside radiance. Each grid starts at identity.
+	float4 SampleLocalFog(float2 uv, float depth, SamplerState samp)
+	{
+		const Grid first = Data[0].grids[0];
+		const Grid second = Data[0].grids[1];
+		float4 fog = Luminance.SampleLevel(samp, AtlasUv(first, uv, Slice(first, min(depth, first.depth.y))), 0);
+		[branch] if (depth > second.depth.x)
+		{
+			const float4 distant = Luminance.SampleLevel(samp, AtlasUv(second, uv, Slice(second, min(depth, second.depth.y))), 0);
+			fog.rgb += fog.a * distant.rgb;
+			fog.a *= distant.a;
+		}
+		return fog;
 	}
 
 	struct Medium
@@ -91,12 +115,15 @@ namespace ViewAtmosphere
 	{
 		// Material samplers need not wrap. Explicitly join the azimuth seam.
 		uvw.x = frac(uvw.x);
+		float3 result;
 		if (uvw.x < 0.5 / 32.0 || uvw.x > 31.5 / 32.0) {
 			const float weight = frac(uvw.x * 32.0 + 0.5);
-			return lerp(source.SampleLevel(samp, float3(31.5 / 32.0, uvw.yz), 0).rgb,
+			result = lerp(source.SampleLevel(samp, float3(31.5 / 32.0, uvw.yz), 0).rgb,
 				source.SampleLevel(samp, float3(0.5 / 32.0, uvw.yz), 0).rgb, weight);
+		} else {
+			result = source.SampleLevel(samp, uvw, 0).rgb;
 		}
-		return source.SampleLevel(samp, uvw, 0).rgb;
+		return result;
 	}
 
 	Medium SampleReflection(float2 uv, float distance, SamplerState samp)
@@ -126,7 +153,7 @@ namespace ViewAtmosphere
 	{
 		Medium result = Identity();
 		// Not unrolled: callers inline this several times and unrolling triples each copy.
-		[loop] for (uint level = 0; level < 3; ++level)
+		[loop] for (uint level = 0; level < Data[0].flags.x; ++level)
 		{
 			const Grid grid = Data[0].grids[level];
 			if (distance <= grid.depth.x)

@@ -1,4 +1,5 @@
 // C++20 reference checks for the snow draw and shader math.
+#include "../src/Features/SnowCoverExternalMath.h"
 #include "../src/Utils/SeasonsOfSkyrim.h"
 
 #include <algorithm>
@@ -191,6 +192,57 @@ namespace
 			}
 		}
 	}
+
+	void CheckExternalSnowCover()
+	{
+		SnowCoverExternal::Params p{};
+		p.mapScaleX = 1.0f / 100.0f;
+		p.mapScaleY = 1.0f / 100.0f;
+		p.mapOffsetX = 0.0f;
+		p.mapOffsetY = 0.0f;
+		p.mapZscale = 1000.0f;
+		p.heightOffset = 0.0f;
+		p.seasonalAltitude = 0.0f;
+		p.blendSmoothness = 1000.0f;
+		p.weather = 0.0f;
+		p.minAngle = 0.3f;
+		p.maxAngle = 0.9f;
+
+		// No map falls back to 0.5 (zero map offset). Flat ground above snow line gets full cover.
+		assert(std::abs(SnowCoverExternal::Sample(p, nullptr, 0, 0, 0, 50.0f, 50.0f, 1000.0f, 1.0f, -1000.0f) - 1.0f) < 1e-6f);
+		// Mid-transition altitude (500 / 1000 = 0.5) on flat ground.
+		assert(std::abs(SnowCoverExternal::Sample(p, nullptr, 0, 0, 0, 50.0f, 50.0f, 500.0f, 1.0f, -1000.0f) - 0.5f) < 1e-6f);
+		// Steep cliff (normalZ <= minAngle) receives zero snow.
+		assert(SnowCoverExternal::Sample(p, nullptr, 0, 0, 0, 50.0f, 50.0f, 2000.0f, 0.3f, -1000.0f) == 0.0f);
+		// Underwater terrain fades snow away completely when waterZ - landZ >= 8.
+		assert(SnowCoverExternal::Sample(p, nullptr, 0, 0, 0, 50.0f, 50.0f, 1000.0f, 1.0f, 1008.0f) == 0.0f);
+		// Weather snowfall blankets low ground even below altitude snow line.
+		p.weather = 0.75f;
+		assert(std::abs(SnowCoverExternal::Sample(p, nullptr, 0, 0, 0, 50.0f, 50.0f, -5000.0f, 1.0f, -10000.0f) - 0.75f) < 1e-6f);
+		p.weather = 0.0f;
+
+		// 2x2 bilinear map sampling: corners 0, 255, 255, 0 -> center (50, 50) averages to 0.5.
+		const std::array<uint8_t, 4> texels{ 0, 255, 255, 0 };
+		const float center = SnowCoverExternal::Sample(p, texels.data(), 2, 2, texels.size(), 50.0f, 50.0f, 500.0f, 1.0f, -1000.0f);
+		assert(std::abs(center - 0.5f) < 1e-6f);
+		// Corner (0, 0) samples texel 0 -> (0 - 0.5) * 1000 = -500 offset -> landZ 500 yields 0 snow.
+		const float corner0 = SnowCoverExternal::Sample(p, texels.data(), 2, 2, texels.size(), 0.0f, 0.0f, 500.0f, 1.0f, -1000.0f);
+		assert(corner0 == 0.0f);
+		// Corner (100, 0) samples texel 255 -> (1 - 0.5) * 1000 = +500 offset -> landZ 500 yields 1.0 snow.
+		const float corner1 = SnowCoverExternal::Sample(p, texels.data(), 2, 2, texels.size(), 100.0f, 0.0f, 500.0f, 1.0f, -1000.0f);
+		assert(std::abs(corner1 - 1.0f) < 1e-6f);
+		// Truncated buffer safely falls back to 0.5 without out-of-bounds access.
+		const float truncated = SnowCoverExternal::Sample(p, texels.data(), 2, 2, 3, 100.0f, 0.0f, 500.0f, 1.0f, -1000.0f);
+		assert(std::abs(truncated - 0.5f) < 1e-6f);
+
+		// Non-finite inputs are rejected cleanly.
+		const float nan = std::numeric_limits<float>::quiet_NaN();
+		const float inf = std::numeric_limits<float>::infinity();
+		assert(!SnowCoverExternal::AreInputsFinite(nan, 0.0f, 0.0f, 1.0f, -1000.0f));
+		assert(!SnowCoverExternal::AreInputsFinite(0.0f, inf, 0.0f, 1.0f, -1000.0f));
+		assert(SnowCoverExternal::Sample(p, texels.data(), 2, 2, texels.size(), nan, 0.0f, 500.0f, 1.0f, -1000.0f) == 0.0f);
+		assert(SnowCoverExternal::Sample(p, texels.data(), 2, 2, texels.size(), 0.0f, 0.0f, inf, 1.0f, -1000.0f) == 0.0f);
+	}
 }
 
 int main()
@@ -199,4 +251,5 @@ int main()
 	CheckEdges();
 	CheckCoverage();
 	CheckDepth();
+	CheckExternalSnowCover();
 }

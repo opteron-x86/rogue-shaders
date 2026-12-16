@@ -5,6 +5,8 @@
 #include "../I18n/I18n.h"
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
 #include "Deferred.h"
+#include "GIBackendSelection.h"
+#include "RadianceCascadesGI.h"
 #include "State.h"
 #include "Util.h"
 #include "Utils/DebugSection.h"
@@ -39,6 +41,11 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 
 ////////////////////////////////////////////////////////////////////////////////////
 
+bool ScreenSpaceGI::IsInMenu() const
+{
+	return !globals::features::radianceCascadesGI.loaded;
+}
+
 void ScreenSpaceGI::RestoreDefaultSettings()
 {
 	settings = {};
@@ -49,28 +56,28 @@ void ScreenSpaceGI::DrawSettings()
 {
 	static bool showAdvanced;
 
-	if (!ShadersOK())
+	if (!recompileFlag && !pendingShaders.Pending() && !ShadersOK())
 		Util::Text::Error("%s", T(TKEY("shader_compile_error"), "Compute shaders failed to compile!"));
 
-	if (const auto* activeGI = GetActiveGIBackend(); activeGI && activeGI != this) {
-		Util::Text::WrappedInfo("%s", T(TKEY("overridden_by_radiance_cascades"), "Radiance Cascades GI is currently active and overriding Screen Space GI. Disable Radiance Cascades GI to switch back live."));
-	}
-
+	const bool enabled = IsRequested();
 	///////////////////////////////
 	ImGui::SeparatorText(T(TKEY("toggles"), "Toggles"));
 
 	ImGui::Checkbox(T(TKEY("show_advanced"), "Show Advanced Options"), &showAdvanced);
 
-	if (ImGui::BeginTable("Toggles", 4)) {
-		ImGui::TableNextColumn();
-		ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &settings.Enabled);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("enabled_tooltip"), "Enable Screen Space Global Illumination. When disabled, all other settings are ignored."));
+	const bool showEnabled = IsInMenu() || SceneWidgetInterceptor::IsArmed();
+	if (ImGui::BeginTable("Toggles", showEnabled ? 4 : 3)) {
+		if (showEnabled) {
+			ImGui::TableNextColumn();
+			ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &settings.Enabled);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("%s", T(TKEY("enabled_tooltip"), "Enable Screen Space Global Illumination. When disabled, all other settings are ignored."));
+			}
 		}
 
 		ImGui::TableNextColumn();
 		{
-			auto ilToggleGuard = Util::DisableGuard(!settings.Enabled);
+			auto ilToggleGuard = Util::DisableGuard(!enabled);
 			recompileFlag |= ImGui::Checkbox(T(TKEY("indirect_lighting"), "Indirect Lighting (IL)"), &settings.EnableGI);
 		}
 		ImGui::TableNextColumn();
@@ -94,7 +101,7 @@ void ScreenSpaceGI::DrawSettings()
 	ImGui::SeparatorText(T(TKEY("quality_performance"), "Quality/Performance"));
 
 	{
-		auto qualityGuard = Util::DisableGuard(!settings.Enabled);
+		auto qualityGuard = Util::DisableGuard(!enabled);
 
 		// A preset button writes several settings at once, which the per-control override system
 		// cannot represent, so hide it while a Scene Manager replica is borrowing this panel.
@@ -192,7 +199,7 @@ void ScreenSpaceGI::DrawSettings()
 	ImGui::SeparatorText(T(TKEY("visual"), "Visual"));
 
 	{
-		auto visualGuard = Util::DisableGuard(!settings.Enabled);
+		auto visualGuard = Util::DisableGuard(!enabled);
 
 		ImGui::SliderFloat(T(TKEY("ao_power"), "AO Power"), &settings.AOPower, 0.f, 6.f, "%.2f");
 
@@ -260,7 +267,7 @@ void ScreenSpaceGI::DrawSettings()
 	ImGui::SeparatorText(T(TKEY("visual_il"), "Visual - IL"));
 
 	{
-		auto visualILGuard = Util::DisableGuard(!settings.Enabled || !settings.EnableGI);
+		auto visualILGuard = Util::DisableGuard(!enabled || !settings.EnableGI);
 
 		if (showAdvanced) {
 			ImGui::SliderFloat(T(TKEY("il_distance_compensation"), "IL Distance Compensation"), &settings.GIDistanceCompensation, -5.0f, 5.0f, "%.1f");
@@ -277,7 +284,7 @@ void ScreenSpaceGI::DrawSettings()
 	ImGui::SeparatorText(T(TKEY("denoising"), "Denoising"));
 
 	{
-		auto denoiseGuard = Util::DisableGuard(!settings.Enabled);
+		auto denoiseGuard = Util::DisableGuard(!enabled);
 
 		if (ImGui::BeginTable("denoisers", 2)) {
 			ImGui::TableNextColumn();
@@ -646,9 +653,14 @@ void ScreenSpaceGI::SetupResources()
 	ClearShaderCache();
 }
 
+bool ScreenSpaceGI::IsRequested() const
+{
+	return loaded && GI::GetSelection().RequestScreenSpace(REL::Module::IsVR());
+}
+
 void ScreenSpaceGI::PublishShaders()
 {
-	if (settings.Enabled && recompileFlag)
+	if (recompileFlag && IsRequested())
 		ClearShaderCache();
 	pendingShaders.Publish();
 }
@@ -665,7 +677,7 @@ void ScreenSpaceGI::ClearShaderCache()
 		*shader = nullptr;
 
 	recompileFlag = true;
-	if (settings.Enabled)
+	if (IsRequested())
 		CompileComputeShaders();
 }
 
@@ -803,7 +815,7 @@ void ScreenSpaceGI::DrawSSGI()
 	if (BSImagespaceShaderISSAOBlurH)
 		BSImagespaceShaderISSAOBlurH->enableSAO = settings.EnableVanillaSSAO;
 
-	if (!(settings.Enabled && ShadersOK()) || globals::state->IsFlatWorldMapOpen()) {
+	if (!IsGIActive() || globals::state->IsFlatWorldMapOpen()) {
 		queuedResetHistory = true;
 		FLOAT clr[4] = { 0.f, 0.f, 0.f, 0.f };
 		context->ClearUnorderedAccessViewFloat(texAoOutput->uav.get(), clr);

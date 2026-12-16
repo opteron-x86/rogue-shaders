@@ -3,6 +3,7 @@
 #include <array>
 #include <nlohmann/json.hpp>
 
+#include "FeatureOverridePolicy.h"
 #include "Features/Effects11.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralAurora.h"
@@ -12,17 +13,32 @@ namespace E11Handoff
 {
 	namespace
 	{
-		constexpr std::array<std::string_view, static_cast<size_t>(Feature::Count)> kShortNames{
-			"ImageBasedLighting",
-			"CloudShadows",
-			"ExponentialHeightFog",
-			"ProceduralAurora",
-			"PhysicalSky",
-			"ScreenSpaceReflections",
-			"PostProcessing.DoF",
-			"PostProcessing.Bloom",
-			"PostProcessing.Adaptation"
+		using FeatureOverride::Slot;
+
+		struct Entry
+		{
+			std::string_view shortName;
+			Slot slot;
 		};
+
+		constexpr std::array entries{
+			Entry{ "ImageBasedLighting", Slot::IBL },
+			Entry{ "CloudShadows", Slot::CloudShadows },
+			Entry{ "ExponentialHeightFog", Slot::HeightFog },
+			Entry{ "ProceduralAurora", Slot::ProceduralAurora },
+			Entry{ "PhysicalSky", Slot::PhysicalSky },
+			Entry{ "ScreenSpaceReflections", Slot::SSR },
+			Entry{ "PostProcessing.DoF", Slot::PostDoF },
+			Entry{ "PostProcessing.Bloom", Slot::PostBloom },
+			Entry{ "PostProcessing.Adaptation", Slot::PostAdaptation }
+		};
+		static_assert(entries.size() == static_cast<size_t>(Feature::Count));
+		static_assert([] {
+			uint64_t mask = 0;
+			for (const auto& entry : entries)
+				mask |= FeatureOverride::Bit(entry.slot);
+			return mask == FeatureOverride::HandoffSlots;
+		}());
 
 		/** @brief An Effects 11 setting a feature replaces; an empty key covers its whole category. */
 		struct E11Setting
@@ -67,16 +83,22 @@ namespace E11Handoff
 		}
 	}
 
+	uint64_t SlotBit(Feature feature)
+	{
+		assert(feature < Feature::Count);
+		return FeatureOverride::Bit(entries[static_cast<size_t>(feature)].slot);
+	}
+
 	std::string_view GetShortName(Feature feature)
 	{
 		assert(feature < Feature::Count);
-		return kShortNames[static_cast<size_t>(feature)];
+		return entries[static_cast<size_t>(feature)].shortName;
 	}
 
 	std::optional<Feature> FromShortName(std::string_view shortName)
 	{
-		for (size_t i = 0; i < kShortNames.size(); ++i) {
-			if (kShortNames[i] == shortName)
+		for (size_t i = 0; i < entries.size(); ++i) {
+			if (entries[i].shortName == shortName)
 				return static_cast<Feature>(i);
 		}
 		return std::nullopt;
@@ -92,22 +114,23 @@ namespace E11Handoff
 	nlohmann::json ToManifest()
 	{
 		auto manifest = nlohmann::json::object();
-		for (size_t i = 0; i < kShortNames.size(); ++i) {
+		for (size_t i = 0; i < entries.size(); ++i) {
 			if (globals::features::effects11.IsHandedOff(static_cast<Feature>(i)))
-				manifest[std::string(kShortNames[i])] = true;
+				manifest[std::string(entries[i].shortName)] = true;
 		}
 		return manifest;
 	}
 
 	void ApplyManifest(const nlohmann::json& sceneControl)
 	{
-		for (size_t i = 0; i < kShortNames.size(); ++i) {
-			bool handedOff = false;
-			if (sceneControl.is_object()) {
-				const auto entry = sceneControl.find(std::string(kShortNames[i]));
-				handedOff = entry != sceneControl.end() && entry->is_boolean() && entry->get<bool>();
+		uint64_t mask = 0;
+		if (sceneControl.is_object()) {
+			for (const auto& entry : entries) {
+				const auto value = sceneControl.find(entry.shortName);
+				if (value != sceneControl.end() && value->is_boolean() && value->get<bool>())
+					mask |= FeatureOverride::Bit(entry.slot);
 			}
-			globals::features::effects11.SetHandedOff(static_cast<Feature>(i), handedOff);
 		}
+		globals::features::effects11.SetHandoffMask(mask);
 	}
 }

@@ -783,9 +783,9 @@ bool GpuDistantVfxManager::Tick(
 					}
 				}
 
-				rs.sourceSRV = textureCache_->Acquire(device, sm.sourceTexPath, sm.sourceDds, kVfxMaxTextureDim, std::nullopt);
+				rs.sourceSRV = textureCache_->Acquire(device, sm.sourceTexPath, sm.sourceDds, kVfxMaxTextureDim, true);
 				if (!rs.sourceSRV) rs.sourceSRV = fallbackWhiteSRV_;
-				rs.greyscaleSRV = textureCache_->Acquire(device, sm.greyscaleTexPath, sm.greyscaleDds, kVfxMaxTextureDim, std::nullopt);
+				rs.greyscaleSRV = textureCache_->Acquire(device, sm.greyscaleTexPath, sm.greyscaleDds, kVfxMaxTextureDim, true);
 				if (rs.greyscaleSRV) {
 					rs.materialFlags |= DistantVfxMaterialFlags::HasGreyscaleTex;
 				} else {

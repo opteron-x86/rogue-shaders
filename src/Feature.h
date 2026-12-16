@@ -2,6 +2,7 @@
 
 #include "FeatureCategories.h"
 #include "FeatureConstraints.h"
+#include "FeatureOverridePolicy.h"
 #include "FeatureVersions.h"
 #include "I18n/I18n.h"
 #include "Utils/RestartSettings.h"
@@ -53,6 +54,11 @@ struct Feature
 	bool installed = false;
 	std::string version;
 	std::string failedLoadedMessage;
+
+	/** @brief The capability controlled by this feature, if it has a single external owner. */
+	virtual FeatureOverride::Slot GetOverrideSlot() const { return FeatureOverride::Slot::None; }
+	/** @brief Whether the external provider currently drives this feature. */
+	bool IsExternallyManaged() const { return FeatureOverride::IsOwned(GetOverrideSlot()); }
 
 	virtual std::string GetName() = 0;
 	virtual std::string GetShortName() = 0;
@@ -154,6 +160,21 @@ public:
 	 * Whether the feature will show up in the GUI menu
 	 */
 	virtual bool IsInMenu() const { return true; }
+
+	/** @brief Whether Scene Manager can list this feature, including settings embedded in another page. */
+	virtual bool IsInSceneManager() const { return IsInMenu(); }
+
+	/** @brief Independently serialized features whose settings share this page's undo and restore actions. */
+	virtual std::span<Feature* const> GetEmbeddedFeatures() const { return {}; }
+
+	/** @brief Applies a page action to its owner and loaded embedded features. */
+	void ForEachPageFeature(auto&& visit)
+	{
+		visit(this);
+		for (auto* child : GetEmbeddedFeatures())
+			if (child->loaded)
+				visit(child);
+	}
 
 	/**
 	 * @brief Whether the feature gets its own entry in the menu's feature list.
@@ -320,7 +341,7 @@ public:
 	static Feature* FindFeatureByShortName(const std::string& shortName);
 
 	/**
-	 * @brief Gets sorted short names of all loaded features that appear in the menu.
+	 * @brief Gets sorted short names of all loaded features available in Scene Manager.
 	 *
 	 * @return Sorted vector of short name strings.
 	 */

@@ -9,6 +9,7 @@
 #define I18N_KEY_PREFIX "feature.sky_sync."
 
 #include "PhysicalSky.h"
+#include "ProceduralLightning.h"
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	SkySync::Settings,
@@ -260,14 +261,14 @@ bool SkySync::HasLightningFlash(const RE::Sky* sky) const
 	if (!sky || sky->mode.get() != RE::Sky::Mode::kFull)
 		return false;
 	const auto& physicalSky = globals::features::physicalSky;
-	if (physicalSky.lightning.OwnsWeather())
+	if (globals::features::proceduralLightning.OwnsWeather())
 		return physicalSky.IsRendering() && physicalSky.cbData.lightningColorIntensity.w > 0.f;
 	return (loaded && active && directionalFlashActive) || (!sky->lastWeather && sky->flash > 0.f);
 }
 
 float SkySync::GetDirectionalFlash(const RE::Sky* sky)
 {
-	if (globals::features::physicalSky.lightning.OwnsWeather())
+	if (globals::features::proceduralLightning.OwnsWeather())
 		return 0.f;
 	// Sky::SetColor caps the added flash at 1
 	return !sky->lastWeather && gWeatherFlashDirectional ? std::min(gWeatherFlashDirectional->GetFloat() * sky->flash, 1.0f) : 0.0f;
@@ -323,7 +324,7 @@ RE::BSVolumetricLightingRenderData SkySync::BlendNightVolumetricLighting(const R
 
 void SkySync::Sky_Update::thunk(RE::Sky* sky, float deltaTime)
 {
-	auto& lightning = globals::features::physicalSky.lightning;
+	auto& lightning = globals::features::proceduralLightning;
 	lightning.SuppressVanilla(sky);
 	func(sky, deltaTime);
 	lightning.SuppressVanilla(sky);

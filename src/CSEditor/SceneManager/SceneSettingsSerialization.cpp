@@ -3,6 +3,7 @@
 #include "SaveManager.h"
 #include "SceneSettingsInternal.h"
 #include "SceneSettingsUndo.h"
+#include "Utils/FeatureSettingsMigration.h"
 #include "Utils/FileSystem.h"
 
 #include <cmath>
@@ -359,6 +360,15 @@ static bool LoadEntryFromJson(const nlohmann::json& item, SceneSettingsManager::
 		}
 	}
 	entry.settingKey = item["setting"].get<std::string>();
+	if (const auto* merge = Util::Settings::FindFeatureMerge(entry.featureShortName)) {
+		const auto target = merge->TargetKey(entry.settingKey);
+		if (target.empty() || !entry.settingPath.empty())
+			return false;
+		entry.featureShortName = merge->parentName;
+		entry.settingKey = target;
+		if (merge->group)
+			entry.settingPath.emplace_back(merge->group);
+	}
 	entry.value = item["value"];
 	entry.originalValue = item.value("originalValue", entry.value);
 	entry.serializedTemplate = item.is_object() ? item : json::object();

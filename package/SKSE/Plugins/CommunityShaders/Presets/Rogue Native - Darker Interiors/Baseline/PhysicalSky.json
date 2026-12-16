@@ -1,3 +1,6 @@
 {
-    "enabled": false
+    "enabled": false,
+    "vanillaSun": {
+        "enableVanillaSkySunDisc": 0
+    }
 }

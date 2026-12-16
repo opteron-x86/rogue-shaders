@@ -12,7 +12,8 @@
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
 #include "CloudShadows.h"
 #include "Deferred.h"
-#include "Effects11.h"
+#include "FeatureOverridePolicy.h"
+#include "Features/ProceduralLightning.h"
 #include "Features/ViewAtmosphere.h"
 #include "I18n/I18n.h"
 #include "LinearLighting.h"
@@ -154,6 +155,63 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	groundChance, cloudBaseChance, color)
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
+	PhysicalSky::VanillaSunSettings,
+	enableVanillaSkySunDisc,
+	sunDiskAngularRadius,
+	diskIntensity,
+	edgeSoftness,
+	haloEnabled,
+	haloAngularWidth,
+	haloIntensity,
+	haloFalloff,
+	cloudOcclusionStrength)
+
+namespace
+{
+	constexpr float kMinimumAngularRadius = DirectX::XMConvertToRadians(0.05f);
+	constexpr float kMaximumAngularRadius = DirectX::XMConvertToRadians(5.0f);
+	// A physical disc (L = E / solid angle) is ~3700x the sunlight at the default radius
+	constexpr float kMaximumDiskIntensity = 5000.0f;
+	constexpr float kMinimumEdgeSoftness = 0.01f;
+	constexpr float kMaximumEdgeSoftness = 1.0f;
+	constexpr float kMinimumHaloAngularWidth = DirectX::XMConvertToRadians(0.05f);
+	constexpr float kMaximumHaloAngularWidth = DirectX::XMConvertToRadians(5.0f);
+	constexpr float kMaximumHaloIntensity = 20.0f;
+	constexpr float kMinimumHaloFalloff = 1.0f;
+	constexpr float kMaximumHaloFalloff = 100.0f;
+	constexpr float kMaximumCloudOcclusionStrength = 4.0f;
+
+	void ClampVanillaSun(PhysicalSky::VanillaSunSettings& settings)
+	{
+		const PhysicalSky::VanillaSunSettings defaults;
+		settings.enableVanillaSkySunDisc = settings.enableVanillaSkySunDisc != 0;
+		settings.haloEnabled = settings.haloEnabled != 0;
+		if (!std::isfinite(settings.sunDiskAngularRadius))
+			settings.sunDiskAngularRadius = defaults.sunDiskAngularRadius;
+		if (!std::isfinite(settings.diskIntensity))
+			settings.diskIntensity = defaults.diskIntensity;
+		if (!std::isfinite(settings.edgeSoftness))
+			settings.edgeSoftness = defaults.edgeSoftness;
+		if (!std::isfinite(settings.haloAngularWidth))
+			settings.haloAngularWidth = defaults.haloAngularWidth;
+		if (!std::isfinite(settings.haloIntensity))
+			settings.haloIntensity = defaults.haloIntensity;
+		if (!std::isfinite(settings.haloFalloff))
+			settings.haloFalloff = defaults.haloFalloff;
+		if (!std::isfinite(settings.cloudOcclusionStrength))
+			settings.cloudOcclusionStrength = defaults.cloudOcclusionStrength;
+
+		settings.sunDiskAngularRadius = std::clamp(settings.sunDiskAngularRadius, kMinimumAngularRadius, kMaximumAngularRadius);
+		settings.diskIntensity = std::clamp(settings.diskIntensity, 0.0f, kMaximumDiskIntensity);
+		settings.edgeSoftness = std::clamp(settings.edgeSoftness, kMinimumEdgeSoftness, kMaximumEdgeSoftness);
+		settings.haloAngularWidth = std::clamp(settings.haloAngularWidth, kMinimumHaloAngularWidth, kMaximumHaloAngularWidth);
+		settings.haloIntensity = std::clamp(settings.haloIntensity, 0.0f, kMaximumHaloIntensity);
+		settings.haloFalloff = std::clamp(settings.haloFalloff, kMinimumHaloFalloff, kMaximumHaloFalloff);
+		settings.cloudOcclusionStrength = std::clamp(settings.cloudOcclusionStrength, 0.0f, kMaximumCloudOcclusionStrength);
+	}
+}
+
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	PhysicalSky::Settings,
 	enabled,
 	enableAllExteriorCells,
@@ -170,6 +228,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	sunlightColor,
 	masserColor,
 	secundaColor,
+	vanillaSun,
 	proceduralSun,
 	sunDiskRad,
 	masserDiskRad,
@@ -557,14 +616,16 @@ namespace
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
+void PhysicalSky::PostPostLoad()
+{
+	ProceduralLightning::InstallWeatherHook();
+	Hooks::Install();
+}
+
 void PhysicalSky::DataLoaded()
 {
 	cloudStormManager.LoadInstances();
 	voxelCloudManager.LoadInstances();
-	if (!globals::features::skySync.loaded) {
-		failedLoadedMessage = T("feature.physical_sky.sky_sync_required", "Sky Sync is required for Physical Sky to function.");
-		loaded = false;
-	}
 }
 
 void PhysicalSky::RestoreDefaultSettings()
@@ -572,6 +633,32 @@ void PhysicalSky::RestoreDefaultSettings()
 	settings = {};
 	// The scene picker mirrors the inputs it seeds from, so it goes back with them.
 	sceneAerosolPicker = {};
+}
+
+void PhysicalSky::Settings::SanitizeLightning()
+{
+	const auto finiteClamp = [](float value, float low, float high, float fallback) {
+		return std::isfinite(value) ? std::clamp(value, low, high) : fallback;
+	};
+	lightningIntensity = finiteClamp(lightningIntensity, 0.f, 8.f, 0.f);
+	lightning.rate = finiteClamp(lightning.rate, 0.f, 600.f, 3.f);
+	lightning.distanceRange.x = finiteClamp(lightning.distanceRange.x, 0.05f, 50.f, 0.35f);
+	lightning.distanceRange.y = finiteClamp(lightning.distanceRange.y, lightning.distanceRange.x, 50.f, 7.f);
+	lightning.distanceRange.y = std::max(lightning.distanceRange.x, lightning.distanceRange.y);
+	lightning.radius = finiteClamp(lightning.radius, 10.f, 5000.f, 600.f);
+	lightning.cloudLuminance = finiteClamp(lightning.cloudLuminance, 0.f, 1.0e9f, 1000.f);
+	lightning.channelLuminance = finiteClamp(lightning.channelLuminance, 0.f, 1.0e9f, 1.0e7f);
+	lightning.channelRadius = finiteClamp(lightning.channelRadius, 0.001f, 5.f, 0.12f);
+	lightning.strokeCount = std::clamp(lightning.strokeCount, 1, 1024);
+	lightning.strokeDuration = finiteClamp(lightning.strokeDuration, 1.f, 60000.f, 20.f);
+	lightning.strokeInterval = finiteClamp(lightning.strokeInterval, lightning.strokeDuration, 60000.f, 90.f);
+	lightning.strokeInterval = std::max(lightning.strokeDuration, lightning.strokeInterval);
+	lightning.strokeDecay = finiteClamp(lightning.strokeDecay, 0.f, 1.f, 0.65f);
+	lightning.groundChance = finiteClamp(lightning.groundChance, 0.f, 100.f, 35.f);
+	lightning.cloudBaseChance = finiteClamp(lightning.cloudBaseChance, 0.f, 100.f - lightning.groundChance, 0.f);
+	lightning.color.x = finiteClamp(lightning.color.x, 0.f, 1.f, 0.86f);
+	lightning.color.y = finiteClamp(lightning.color.y, 0.f, 1.f, 0.9f);
+	lightning.color.z = finiteClamp(lightning.color.z, 0.f, 1.f, 1.f);
 }
 
 void PhysicalSky::LoadSettings(json& o_json)
@@ -587,6 +674,7 @@ void PhysicalSky::LoadSettings(json& o_json)
 	settings = o_json;
 	settings.cloudBlurRadius = std::clamp(settings.cloudBlurRadius, 0, 2);
 	settings.SanitizeLightning();
+	ClampVanillaSun(settings.vanillaSun);
 	for (auto* color : { &settings.sunlightColor, &settings.masserColor, &settings.secundaColor })
 		ClampLightColor(*color);
 	if (settings.aerosolType != loadedType ||
@@ -619,15 +707,25 @@ void PhysicalSky::Settings::ApplyAerosolOptics()
 bool PhysicalSky::IsActive() const
 {
 	// Needs Linear Lighting, which only Post Processing mode runs. Interiors run only when forced on.
-	return loaded && settings.enabled && PostProcessingMode::Get() == PostProcessingMode::Mode::PostProcessing &&
+	return loaded && settings.enabled && globals::features::skySync.loaded && PostProcessingMode::Get() == PostProcessingMode::Mode::PostProcessing &&
 	       (settings.forceEnableAllInteriorCells || !IsCurrentCellInterior());
 }
 
 void PhysicalSky::DrawSettings()
 {
+	if (!IsRendering() && ImGui::CollapsingHeader(T(TKEY("vanilla_sky_sun_disc"), "Vanilla Sky Sun Disc"))) {
+		ImGui::PushID("VanillaSun");
+		SettingsVanillaSun();
+		ImGui::PopID();
+	}
+
+	if (!globals::features::skySync.loaded) {
+		ImGui::TextWrapped("%s", T(TKEY("atmosphere_requires_sky_sync"), "Enable Sky Sync to use the physical atmosphere."));
+		return;
+	}
 	const Util::LockedSection modeLock(PostProcessingMode::Get() != PostProcessingMode::Mode::PostProcessing,
-		globals::features::effects11.OwnsFeature(E11Handoff::Feature::PhysicalSky) ?
-			T("common.settings_managed_by_enb", "This setting is managed by Effects 11.") :
+		IsExternallyManaged() ?
+			Util::ExternalOverrideLock::Message() :
 			T(TKEY("requires_post_processing"), "Physical Sky requires Post Processing mode, which runs Linear Lighting. Select Post Processing on the Post Processing page."));
 
 	if (SceneWidgetInterceptor::IsArmed())
@@ -788,6 +886,75 @@ void PhysicalSky::SettingsGeneral()
 	}
 }
 
+void PhysicalSky::SettingsVanillaSun()
+{
+	const Util::LockedSection ownerLock(FeatureOverride::IsOwned(FeatureOverride::Slot::ProceduralSun), Util::ExternalOverrideLock::Message());
+	bool enabled = settings.vanillaSun.enableVanillaSkySunDisc != 0;
+	if (ImGui::Checkbox(T("feature.procedural_sun.enabled", "Enabled"), &enabled))
+		settings.vanillaSun.enableVanillaSkySunDisc = enabled;
+
+	ImGui::SliderAngle(T("feature.procedural_sun.angular_radius", "Angular Radius"), &settings.vanillaSun.sunDiskAngularRadius, 0.05f, 5.0f, "%.2f deg", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextWrapped("%s", T("feature.procedural_sun.angular_radius_tooltip", "The real sun's angular radius is about 0.27 degrees. The 0.53 degree default preserves Jiaye's established procedural-sun scale."));
+
+	ImGui::SliderFloat(T("feature.procedural_sun.disk_intensity", "Disk Intensity"), &settings.vanillaSun.diskIntensity, 0.0f, kMaximumDiskIntensity, "%.2f", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextWrapped("%s", T("feature.procedural_sun.disk_intensity_tooltip", "Brightness of the procedural disc before the existing sky brightness and HDR adjustments."));
+
+	ImGui::SliderFloat(T("feature.procedural_sun.edge_softness", "Edge Softness"), &settings.vanillaSun.edgeSoftness, kMinimumEdgeSoftness, kMaximumEdgeSoftness, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextWrapped("%s", T("feature.procedural_sun.edge_softness_tooltip", "Width of the anti-aliased transition at the edge of the sun disc."));
+
+	ImGui::SliderFloat(T("feature.procedural_sun.cloud_occlusion_strength", "Cloud Occlusion Strength"), &settings.vanillaSun.cloudOcclusionStrength, 0.0f, kMaximumCloudOcclusionStrength, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextWrapped("%s", T("feature.procedural_sun.cloud_occlusion_strength_tooltip", "Additional fading of the disc and halo behind clouds. 0 preserves normal cloud blending; higher values hide the sun more strongly. Clear sky is unchanged."));
+
+	bool haloEnabled = settings.vanillaSun.haloEnabled != 0;
+	if (ImGui::Checkbox(T("feature.procedural_sun.halo_enabled", "Enable Halo"), &haloEnabled))
+		settings.vanillaSun.haloEnabled = haloEnabled;
+
+	ImGui::BeginDisabled(!haloEnabled);
+	ImGui::SliderAngle(T("feature.procedural_sun.halo_width", "Halo Width"), &settings.vanillaSun.haloAngularWidth, 0.05f, 5.0f, "%.2f deg", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextWrapped("%s", T("feature.procedural_sun.halo_width_tooltip", "Angular distance the halo extends beyond the edge of the sun disc."));
+
+	ImGui::SliderFloat(T("feature.procedural_sun.halo_intensity", "Halo Intensity"), &settings.vanillaSun.haloIntensity, 0.0f, kMaximumHaloIntensity, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextWrapped("%s", T("feature.procedural_sun.halo_intensity_tooltip", "Brightness of the halo before the normal sun tint, HDR, and bloom adjustments."));
+
+	ImGui::SliderFloat(T("feature.procedural_sun.halo_falloff", "Halo Falloff"), &settings.vanillaSun.haloFalloff, kMinimumHaloFalloff, kMaximumHaloFalloff, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextWrapped("%s", T("feature.procedural_sun.halo_falloff_tooltip", "How quickly the halo fades with angle. Higher values concentrate it near the sun disc."));
+	ImGui::EndDisabled();
+}
+
+PhysicalSky::CbData PhysicalSky::GetCommonBufferData() const
+{
+	auto result = cbData;
+	const auto& sun = settings.vanillaSun;
+	if (!loaded || cbData.enabled || !sun.enableVanillaSkySunDisc || FeatureOverride::IsOwned(FeatureOverride::Slot::ProceduralSun))
+		return result;
+
+	result.vanillaSun = {
+		.enabled = 1u,
+		.sunDiskCos = std::cos(sun.sunDiskAngularRadius),
+		.diskIntensity = sun.diskIntensity,
+		.edgeSoftness = sun.edgeSoftness,
+		.haloEnabled = sun.haloEnabled,
+		.sunHaloCos = std::cos(sun.sunDiskAngularRadius + sun.haloAngularWidth),
+		.haloIntensity = sun.haloIntensity,
+		.haloFalloff = sun.haloFalloff,
+		.cloudOcclusionStrength = sun.cloudOcclusionStrength
+	};
+	const auto* sky = globals::game::sky;
+	if (sky && sky->sun && sky->sun->sunBase) {
+		const float radius = sky->sun->sunBase->GetModelData().modelBound.radius;
+		if (std::isfinite(radius) && radius > 0.0f)
+			result.vanillaSun.sunQuadModelRadius = radius;
+	}
+	return result;
+}
+
 void PhysicalSky::SettingsCelestials()
 {
 	InfoBox(T(TKEY("the_sun_and_moons_and_their_lights"), "The sun and moons, and their lights."));
@@ -893,7 +1060,7 @@ void PhysicalSky::SettingsAtmosphere()
 	if (globals::features::viewAtmosphere.settings.enabled)
 		ImGui::TextWrapped("%s", T(TKEY("froxel_mix_hint"), "In the shared volume, AP mixes scale air scattering and extinction, including the foreground atmosphere of the sky. Fog density is independent."));
 
-	ImGui::BeginDisabled(globals::features::viewAtmosphere.IsReady());
+	ImGui::BeginDisabled(globals::features::viewAtmosphere.HasAerialPerspective());
 	ImGui::Checkbox(T(TKEY("half_resolution_cloud_shadow"), "Half Resolution Cloud Shadow"), &settings.halfResApShadow);
 	ImGui::EndDisabled();
 	if (auto _tt = Util::HoverTooltipWrapper())
@@ -1194,7 +1361,7 @@ void PhysicalSky::DrawCloudLayerProfile()
 void PhysicalSky::SettingsWeatherEffects()
 {
 	if (!settings.enableVolumetricClouds)
-		ImGui::TextWrapped("%s", T(TKEY("lightning_cloud_requirement"), "Lightning requires volumetric clouds. Enable them in Clouds to see the effect."));
+		ImGui::TextWrapped("%s", T(TKEY("lightning_weather_source"), "Enable volumetric clouds for cloud discharges. Procedural Lightning follows vanilla weather while cloud discharges are off."));
 	if (ImGui::CollapsingHeader(T(TKEY("lightning_section"), "Lightning"), ImGuiTreeNodeFlags_DefaultOpen)) {
 		ImGui::SliderFloat(T(TKEY("lightning_intensity"), "Lightning Intensity"), &settings.lightningIntensity, 0.f, 4.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		Util::HoverTip(T(TKEY("lightning_intensity_desc"), "Controls lightning, its illumination and thunder using Physical Sky weather settings, independently of vanilla weather. A nonzero value replaces vanilla flashes and thunder; zero restores them."));
@@ -1228,13 +1395,13 @@ void PhysicalSky::SettingsWeatherEffects()
 		settings.SanitizeLightning();
 		ImGui::Text(T(TKEY("lightning_duration"), "Discharge Duration: %.2f s"), ((settings.lightning.strokeCount - 1) * settings.lightning.strokeInterval + settings.lightning.strokeDuration) * 0.001f);
 		if (settings.enableVolumetricClouds && settings.lightningIntensity > 0.f && (!csLightningQuery || !csLightningComposite || !csLightningCubeComposite))
-			Util::Text::Error("%s", T(TKEY("lightning_unavailable"), "Lightning rendering is unavailable. Nonzero Lightning Intensity still suppresses vanilla flashes and thunder. See the log for details."));
+			Util::Text::Error("%s", T(TKEY("cloud_lightning_unavailable"), "Cloud lightning is unavailable. Skyrim controls flashes and thunder until the cloud shaders are ready."));
 		if (ImGui::Button(T(TKEY("lightning_trigger"), "New Lightning")))
-			lightning.Trigger();
+			globals::features::proceduralLightning.Trigger();
 		Util::HoverTip(T(TKEY("lightning_trigger_desc"), "Creates a new source using the current distance, radius and event chances. Requires active Physical Sky lightning and a suitable cloud."));
 		ImGui::SameLine();
 		if (ImGui::Button(T(TKEY("lightning_replay"), "Replay Lightning")))
-			lightning.Replay();
+			globals::features::proceduralLightning.Replay();
 		Util::HoverTip(T(TKEY("lightning_replay_desc"), "Replays the last source and channel geometry with the current brightness and timing. Requires active Physical Sky lightning. If there is no previous source, it searches for one within the configured range."));
 	}
 }
@@ -1763,6 +1930,9 @@ void PhysicalSky::DrawDebugSection()
 
 void PhysicalSky::SetupResources()
 {
+	// A vanilla-sun-only preset needs the feature buffer and sky hooks, but no LUTs or clouds.
+	if (!settings.enabled || !globals::features::skySync.loaded)
+		return;
 	auto device = globals::d3d::device;
 
 	logger::debug("Creating samplers...");
@@ -2001,7 +2171,13 @@ bool PhysicalSky::SetLocalCloudState(const LocalNdfState& state)
 
 void PhysicalSky::Reset()
 {
-	UpdateShaders();
+	if (!texTrLut) {
+		if (!IsActive())
+			return;
+		SetupResources();
+	} else {
+		UpdateShaders();
+	}
 	const auto worldspaceID = GetCurrentWorldspaceEditorID();
 	if (cloudAmbientWorldspace != worldspaceID) {
 		cloudAmbientValid = false;
@@ -2041,7 +2217,7 @@ void PhysicalSky::Reset()
 
 	auto& linearLighting = globals::features::linearLighting;
 
-	bool allGood = IsActive() && ShadersOK() && skySync.loaded && skySync.settings.Enabled;
+	bool allGood = IsActive() && ShadersOK() && skySync.settings.Enabled;
 
 	// check worldspace
 	bool worldspaceEnabled = false;
@@ -2073,7 +2249,7 @@ void PhysicalSky::Reset()
 	const auto* sky = globals::game::sky;
 	const auto sunDir = allGood ? skySync.GetComputedDirection(sky, SkySync::Caster::Sun) : RE::NiPoint3{};
 	if (!allGood || sunDir.SqrLength() == 0.0f) {
-		lightning.Update(*this, worldspaceID, false);
+		globals::features::proceduralLightning.UpdateCloudWeather(*this, worldspaceID, false);
 		if (skySync.loaded && skySync.settings.Enabled)
 			skySync.workingLightColors = std::nullopt;
 		// Some shader paths read cloud shadow and lightning fields without checking enabled, so clear them all
@@ -2167,7 +2343,7 @@ void PhysicalSky::Reset()
 		.lightSkyStatics = settings.lightSkyStatics ? 1u : 0u,
 		.skyStaticsBrightness = settings.skyStaticsBrightness,
 	};
-	lightning.Update(*this, worldspaceID, allGood && !inInterior && !globals::state->isMapMenuOpen && VolumetricCloudsEnabled() && csLightningQuery && csLightningComposite && csLightningCubeComposite);
+	globals::features::proceduralLightning.UpdateCloudWeather(*this, worldspaceID, allGood && !inInterior && !globals::state->isMapMenuOpen && VolumetricCloudsEnabled() && csLightningQuery && csLightningComposite && csLightningCubeComposite);
 	auto lightningColor = sRGBToWorkingGamut({ cbData.lightningColorIntensity.x, cbData.lightningColorIntensity.y, cbData.lightningColorIntensity.z });
 	// Same working-gamut Y and photometric scale as the solar illuminance control.
 	const float lightningY = wideGamut ? lightningColor.x * 0.2722287168f + lightningColor.y * 0.6740817658f + lightningColor.z * 0.0536895174f :
@@ -2278,7 +2454,7 @@ void PhysicalSky::ReflectionsPrepass()
 	if (cbData.enabled) {
 		auto* phaseSrv = texDiskPhaseLut->srv.get();
 		globals::d3d::context->PSSetShaderResources(57, 1, &phaseSrv);
-		auto* lightningReflection = texLightningCubeLum ? texLightningCubeLum->srv.get() : nullptr;
+		auto* lightningReflection = cbData.lightningColorIntensity.w > 0.f && texLightningCubeLum ? texLightningCubeLum->srv.get() : nullptr;
 		globals::d3d::context->PSSetShaderResources(24, 1, &lightningReflection);
 		std::array srvs = { texTrLut->srv.get(), texSvLut->srv.get(), texApLut->srv.get() };
 		globals::d3d::context->PSSetShaderResources(61, (uint)srvs.size(), srvs.data());
@@ -2363,7 +2539,7 @@ void PhysicalSky::Prepass()
 				{ "stormRevision", cloudStormManager.Revision() },
 				{ "range", settings.rayMarchRange },
 				{ "step", settings.marchStepScale },
-				{ "froxel", globals::features::viewAtmosphere.IsPrepared() },
+				{ "froxel", globals::features::viewAtmosphere.HasAerialPerspective() },
 				{ "planet", settings.planetRadius },
 				{ "bottom", cbData.zBottom }
 			}.dump();
@@ -2405,7 +2581,7 @@ void PhysicalSky::Prepass()
 				{ "middleDetailMode", settings.cloudLayer.middle.detailMode },
 				{ "cirrusEnabled", settings.cloudLayer.cirrus.enabled },
 				{ "stormRevision", cloudStormManager.Revision() },
-				{ "froxel", globals::features::viewAtmosphere.IsPrepared() },
+				{ "froxel", globals::features::viewAtmosphere.HasAerialPerspective() },
 				{ "planet", settings.planetRadius },
 				{ "bottom", cbData.zBottom },
 				{ "worldspace", GetCurrentWorldspaceEditorID() }
@@ -2421,7 +2597,7 @@ void PhysicalSky::Prepass()
 		}
 
 		GenerateSkyTail();
-		if (!globals::features::viewAtmosphere.IsPrepared())
+		if (!globals::features::viewAtmosphere.HasAerialPerspective())
 			AccumShadow();
 
 		// Volumetric clouds
@@ -2436,8 +2612,8 @@ void PhysicalSky::Prepass()
 		}
 
 		std::array srvs = { texTrLut->srv.get(), texSvLut->srv.get(), texApLut->srv.get(), texApShadow->srv.get() };
-		auto* channels = texLightningChannels ? texLightningChannels->srv.get() : nullptr;
-		auto* reflection = texLightningCubeLum ? texLightningCubeLum->srv.get() : nullptr;
+		auto* channels = cbData.lightningColorIntensity.w > 0.f && texLightningChannels ? texLightningChannels->srv.get() : nullptr;
+		auto* reflection = cbData.lightningColorIntensity.w > 0.f && texLightningCubeLum ? texLightningCubeLum->srv.get() : nullptr;
 		globals::d3d::context->PSSetShaderResources(54, 1, &channels);
 		globals::d3d::context->PSSetShaderResources(24, 1, &reflection);
 		globals::d3d::context->PSSetShaderResources(61, (uint)srvs.size(), srvs.data());

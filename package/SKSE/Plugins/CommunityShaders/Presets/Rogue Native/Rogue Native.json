@@ -34,8 +34,7 @@
         "Skin": false,
         "SubsurfaceScattering": false,
         "RayTracedGI": true,
-        "PhysicalSky": true,
-        "ProceduralSun": true
+        "PhysicalSky": true
     },
     "tags": [
         "Native lighting",

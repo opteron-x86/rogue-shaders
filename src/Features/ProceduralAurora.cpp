@@ -1,6 +1,5 @@
 #include "ProceduralAurora.h"
 
-#include "Effects11.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
 #include "State.h"
@@ -174,15 +173,14 @@ void ProceduralAurora::ApplyPreset(int index)
 
 bool ProceduralAurora::IsActive() const
 {
-	return loaded && settings.Enabled && !globals::features::effects11.OwnsFeature(E11Handoff::Feature::ProceduralAurora);
+	return loaded && settings.Enabled && !IsExternallyManaged();
 }
 
 void ProceduralAurora::DrawSettings()
 {
-	const bool managedByEffects11 = globals::features::effects11.OwnsFeature(E11Handoff::Feature::ProceduralAurora);
-	const Util::LockedSection enbLock(managedByEffects11,
-		T("common.settings_managed_by_enb", "This setting is managed by Effects 11."));
-	const Util::DefaultsWhileActive<Settings> shownDefaults(settings, managedByEffects11);
+	const bool managed = IsExternallyManaged();
+	const Util::ExternalOverrideLock ownerLock(managed);
+	const Util::DefaultsWhileActive<Settings> shownDefaults(settings, managed);
 
 	ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &settings.Enabled);
 	{

@@ -9,6 +9,7 @@
 #include "../../I18n/I18n.h"
 #include "../Browser/BrowserWidgets.h"
 #include "../EditorWindow.h"
+#include "FeatureOverridePolicy.h"
 #include "Features/Effects11.h"
 #include "Globals.h"
 #include "IconsTabler.h"
@@ -390,7 +391,7 @@ namespace
 	{
 		const auto& effects11 = globals::features::effects11;
 		const auto feature = E11Handoff::FromShortName(featureShortName);
-		if (!feature || !effects11.loaded || !effects11.enableEffect)
+		if (!feature || !FeatureOverride::IsOwned(FeatureOverride::Slot::SceneControl))
 			return;
 
 		bool handedOff = effects11.IsHandedOff(*feature);

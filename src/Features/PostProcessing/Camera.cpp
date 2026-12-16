@@ -34,6 +34,8 @@ namespace
 			return upscaling.settings.sharpnessFSR > 0.0f;
 		if (method == Upscaling::UpscaleMethod::kDLSS)
 			return upscaling.settings.sharpnessEnabledDLSS && upscaling.settings.sharpnessDLSS > 0.0f;
+		if (method == Upscaling::UpscaleMethod::kXeSS)
+			return upscaling.settings.sharpnessEnabledXeSS && upscaling.settings.sharpnessXeSS > 0.0f;
 		return false;
 	}
 }

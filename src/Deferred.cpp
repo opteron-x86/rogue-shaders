@@ -10,9 +10,9 @@
 #include "Utils/D3D.h"
 #include "VanillaBinding.h"
 
-#include "Features/AdaptiveVRS.h"
 #include "Features/CSEditor.h"
 #include "Features/CapsuleShadows.h"
+#include "Features/CloudShadows.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
@@ -26,6 +26,7 @@
 #include "Features/RayTracedGI.h"
 #include "Features/ScreenSpaceGI.h"
 #include "Features/ScreenSpaceReflections.h"
+#include "Features/ShadowOptimizations.h"
 #include "Features/Skylighting.h"
 #include "Features/SnowDeformation.h"
 #include "Features/SparseVolumetrics.h"
@@ -464,6 +465,16 @@ void Deferred::DeferredPasses()
 	if (dynamicCubemaps.loaded)
 		dynamicCubemaps.UpdateCubemap();
 
+	// Cloud Shadows may leave a TextureCube at CS t25. Keep the SRV type
+	// correct even for a zero-count SSR dispatch and restore it afterwards.
+	winrt::com_ptr<ID3D11ShaderResourceView> previousProbeSlot;
+	const bool bindProbeSlot = dynamicCubemaps.loaded && (dynamicCubemaps.roomProbeCount != 0 || globals::features::cloudShadows.loaded);
+	if (bindProbeSlot) {
+		auto* rooms = dynamicCubemaps.roomProbesSB->SRV();
+		context->CSGetShaderResources(DynamicCubemaps::kRoomProbesSlot, 1, previousProbeSlot.put());
+		context->CSSetShaderResources(DynamicCubemaps::kRoomProbesSlot, 1, &rooms);
+	}
+
 	auto& ssr = globals::features::screenSpaceReflections;
 	if (ssr.loaded)
 		ssr.DrawSSR();
@@ -492,10 +503,6 @@ void Deferred::DeferredPasses()
 	constexpr UINT LTC_MAT_SLOT = 75;
 	constexpr UINT LTC_AMP_SLOT = 124;
 
-	auto& adaptiveVRS = globals::features::adaptiveVRS;
-	if (adaptiveVRS.loaded)
-		adaptiveVRS.DispatchClassification();
-
 	// Deferred Composite
 	{
 		TracyD3D11Zone(globals::state->tracyCtx, "Deferred Composite");
@@ -519,11 +526,11 @@ void Deferred::DeferredPasses()
 			giOutputs.valid ? giOutputs.specular : nullptr,                                       // t13 SsgiSpecularTexture (unified GI Specular)
 			ibl.loaded ? ibl.envIBLTexture->srv.get() : nullptr,                                  // t14 EnvIBLTexture
 			ibl.loaded ? ibl.skyIBLTexture->srv.get() : nullptr,                                  // t15 SkyIBLTexture
-			physSky.loaded ? physSky.texApLut->srv.get() : nullptr,
-			physSky.loaded ? physSky.texApShadow->srv.get() : nullptr,
-			physSky.loaded && physSky.texVolTr ? physSky.texVolTr->srv.get() : nullptr,
-			physSky.loaded && physSky.texVolLum ? physSky.texVolLum->srv.get() : nullptr,
-			physSky.loaded && physSky.texShadowVolume ? physSky.texShadowVolume->srv.get() : nullptr,
+			physSky.IsRendering() ? physSky.texApLut->srv.get() : nullptr,
+			physSky.IsRendering() ? physSky.texApShadow->srv.get() : nullptr,
+			physSky.IsRendering() && physSky.texVolTr ? physSky.texVolTr->srv.get() : nullptr,
+			physSky.IsRendering() && physSky.texVolLum ? physSky.texVolLum->srv.get() : nullptr,
+			physSky.IsRendering() && physSky.texShadowVolume ? physSky.texShadowVolume->srv.get() : nullptr,
 		};
 		ID3D11ShaderResourceView* skylightingCoverageSrvs[2]{
 			skylightingReady ? skylighting.texProbeCoverage->srv.get() : nullptr,    // t21 SkylightingProbeCoverage
@@ -542,7 +549,7 @@ void Deferred::DeferredPasses()
 
 		ID3D11SamplerState* samplers[]{
 			(dynamicCubemaps.loaded || ltcAreaLightsReady || waterEffectsReady) ? linearSampler : nullptr,
-			physSky.loaded ? physSky.sampSv.get() : nullptr,
+			physSky.IsRendering() ? physSky.sampSv.get() : nullptr,
 		};
 		context->CSSetSamplers(0, ARRAYSIZE(samplers), samplers);
 
@@ -557,8 +564,6 @@ void Deferred::DeferredPasses()
 		context->CSSetShaderResources(LTC_AMP_SLOT, 1, &ltcAmpSrv);
 		context->CSSetConstantBuffers(0, 1, &ltcAreaLightCb);
 		globals::features::viewAtmosphere.Bind(true);
-		if (adaptiveVRS.loaded)
-			adaptiveVRS.BindForDeferredComposite(context);
 
 		ID3D11UnorderedAccessView* uavs[3]{ main.UAV, normals.UAV, motionVectors.UAV };
 		context->CSSetUnorderedAccessViews(0, ARRAYSIZE(uavs), uavs, nullptr);
@@ -579,14 +584,16 @@ void Deferred::DeferredPasses()
 		context->CSSetShaderResources(0, ARRAYSIZE(views), views);
 		context->CSSetShaderResources(SKYLIGHTING_COVERAGE_SLOT, 2, views);
 		context->CSSetShaderResources(SSR_SLOT, 1, views);
+		if (bindProbeSlot) {
+			auto* previous = previousProbeSlot.get();
+			context->CSSetShaderResources(DynamicCubemaps::kRoomProbesSlot, 1, &previous);
+		}
 		context->CSSetShaderResources(CAPSULE_SHADOWS_SLOT, 1, views);
 		context->CSSetShaderResources(LTC_AREA_LIGHTS_SLOT, 1, views);
 		context->CSSetShaderResources(WATER_SWE_NORMALS_SLOT, 2, views);
 		context->CSSetShaderResources(WATER_CAUSTICS_SLOT, 1, views);
 		context->CSSetShaderResources(LTC_MAT_SLOT, 1, views);
 		context->CSSetShaderResources(LTC_AMP_SLOT, 1, views);
-		if (adaptiveVRS.loaded)
-			adaptiveVRS.UnbindForDeferredComposite(context);
 
 		ID3D11UnorderedAccessView* uavs[3]{ nullptr, nullptr, nullptr };
 		context->CSSetUnorderedAccessViews(0, ARRAYSIZE(uavs), uavs, nullptr);
@@ -604,8 +611,7 @@ void Deferred::DeferredPasses()
 	if (dynamicCubemaps.loaded)
 		dynamicCubemaps.PostDeferred();
 
-	if (auto& nrcFeature = globals::features::neuralRadianceCache; nrcFeature.IsActive() && nrcFeature.HasActiveConsumer())
-		nrcFeature.UpdateAndInfer();
+	globals::features::neuralRadianceCache.UpdateAndInfer();
 
 	if (globals::features::sparseVolumetrics.loaded)
 		globals::features::sparseVolumetrics.Render();
@@ -752,6 +758,7 @@ void Deferred::CopyShadowLightData()
 	ZoneScoped;
 	TracyD3D11Zone(globals::state->tracyCtx, "CopyShadowLightData");
 	directionalShadowDataFrame = UINT32_MAX;
+	BindDirectionalShadowMap();
 
 	auto* shadowSceneNode = globals::game::smState->shadowSceneNode[0];
 	if (!shadowSceneNode)
@@ -773,8 +780,28 @@ void Deferred::CopyShadowLightData()
 	constexpr auto distant = std::extent_v<decltype(dd.ShadowProj)>;
 	if (sunShadowLight->shadowMapCount > distant && lightData.shadowmapDescriptors.size() > distant) {
 		dd.DistantEndSplit = dirData.endSplitDistances[distant];
+		dd.DistantStartSplit = dirData.startSplitDistances[distant];
 		const auto& projection = lightData.shadowmapDescriptors[distant].lightTransform;
 		DirectX::XMStoreFloat4x4(&dd.DistantShadowProj, DirectX::XMLoadFloat4x4(reinterpret_cast<const DirectX::XMFLOAT4X4*>(&projection)));
+	}
+
+	const auto& shadows = globals::features::shadowOptimizations;
+	if (shadows.UseDirectionalPCSS()) {
+		dd.ShadowFlags = 1u | (shadows.settings.EnableCascadeBlending ? 2u : 0u);
+		// Use the final slice assignments, which can change during RenderShadowmaps.
+		const uint32_t count = std::min({ sunShadowLight->shadowMapCount, lightData.shadowmapDescriptors.size(), 3u });
+		for (uint32_t i = 0; i < count; ++i)
+			dd.ShadowFlags |= std::min(lightData.shadowmapDescriptors[i].shadowmapIndex, 255u) << (8 * (i + 1));
+		dd.WeatherScale = 1.0f;
+		if (auto* sky = globals::game::sky; sky && sky->currentWeather) {
+			const auto cloudiness = [](const RE::TESWeather* weather) {
+				using Flag = RE::TESWeather::WeatherDataFlag;
+				return weather->data.flags.any(Flag::kCloudy, Flag::kRainy, Flag::kSnow) ? 1.0f : 0.0f;
+			};
+			const float current = cloudiness(sky->currentWeather);
+			const float previous = sky->lastWeather ? cloudiness(sky->lastWeather) : current;
+			dd.WeatherScale += 1.5f * std::lerp(previous, current, std::clamp(sky->currentWeatherPct, 0.0f, 1.0f));
+		}
 	}
 
 	D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -785,12 +812,20 @@ void Deferred::CopyShadowLightData()
 
 	ID3D11ShaderResourceView* srv = directionalShadowLights->srv.get();
 	context->PSSetShaderResources(98, 1, &srv);
+	BindDirectionalShadowMap();
+}
+
+void Deferred::BindDirectionalShadowMap() const
+{
+	auto* srv = globals::features::shadowOptimizations.UseDirectionalPCSS() ? GetDirectionalShadowMap() : nullptr;
+	globals::d3d::context->PSSetShaderResources(19, 1, &srv);
 }
 
 void Deferred::CaptureDirectionalShadowMap()
 {
 	directionalShadowMap = nullptr;
 	directionalShadowMapFrame = UINT32_MAX;
+	BindDirectionalShadowMap();
 	if (!globals::state->HasDirectionalShadows())
 		return;
 
@@ -806,6 +841,7 @@ void Deferred::CaptureDirectionalShadowMap()
 
 	directionalShadowMap = std::move(shadowMap);
 	directionalShadowMapFrame = globals::state->frameCount;
+	BindDirectionalShadowMap();
 }
 
 ID3D11ShaderResourceView* Deferred::GetDirectionalShadowMap() const
@@ -921,12 +957,6 @@ namespace
 		if (globals::features::terrainBlending.loaded)
 			defines.push_back({ "TERRAIN_BLENDING", nullptr });
 
-		if (globals::features::adaptiveVRS.loaded) {
-			defines.push_back({ "ADAPTIVE_VRS", nullptr });
-			if (!globals::features::adaptiveVRS.settings.EnableFP16FastPath)
-				defines.push_back({ "ADAPTIVE_VRS_DISABLE_FP16", nullptr });
-		}
-
 		return defines;
 	}
 }
@@ -962,6 +992,9 @@ ID3D11ComputeShader* Deferred::GetComputeMainComposite(bool a_interior)
 void Deferred::Hooks::Main_RenderShadowMaps::thunk()
 {
 	FrameTrace::Section("ToShadowMaps");
+	// Release last frame's read view before the engine binds cascade DSVs.
+	ID3D11ShaderResourceView* none = nullptr;
+	globals::d3d::context->PSSetShaderResources(19, 1, &none);
 	if (globals::features::snowDeformation.loaded)
 		globals::features::snowDeformation.UpdateFieldOnce();
 	auto& sun = globals::features::interiorSun;

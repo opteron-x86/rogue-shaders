@@ -48,6 +48,8 @@ public:
 	virtual std::string GetDisplayName() override { return T("feature.ray_traced_gi.name", "Ray Traced GI"); }
 	virtual inline std::string GetShortName() override { return "RayTracedGI"; }
 	virtual inline std::string_view GetShaderDefineName() override { return "RAY_TRACED_GI"; }
+	bool IsInMenu() const override;
+	bool IsInSceneManager() const override { return true; }
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kLighting; }
 
 	/** @brief Returns a localized summary and key-feature list for the settings UI. */

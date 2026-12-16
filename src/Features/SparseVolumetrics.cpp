@@ -21,6 +21,11 @@
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	SparseVolumetrics::Settings,
+	FluidMode,
+	CardBudget,
+	SoftParticleDepthRange,
+	EnableHeatShimmer,
+	HeatShimmerStrength,
 	Enabled,
 	ReplaceHearths,
 	ReplaceTorchFlames,
@@ -71,6 +76,11 @@ void SparseVolumetrics::LoadSettings(json& o_json)
 {
 	const Settings defaults{};
 	settings = o_json;
+	if (settings.FluidMode > Settings::FluidMode::Ultra3D)
+		settings.FluidMode = defaults.FluidMode;
+	settings.CardBudget = settings.CardBudget <= 16 ? 16 : 32;
+	ClampFloatSetting(settings.SoftParticleDepthRange, .25f, 32.f, defaults.SoftParticleDepthRange);
+	ClampFloatSetting(settings.HeatShimmerStrength, 0.f, 2.f, defaults.HeatShimmerStrength);
 
 	settings.BrickBudget = SparseFluidGrid::QuantizeBrickBudget(settings.BrickBudget);
 	settings.SpriteReplacementMode = std::min(settings.SpriteReplacementMode, 2u);
@@ -101,7 +111,7 @@ void SparseVolumetrics::SetupResources()
 	if (!globals::d3d::device)
 		return;
 	hearths.Setup();
-	if (UsesFluidGrid())
+	if (settings.Enabled && UsesFluidGrid())
 		SetupFluidResources();
 	emitterCatalog.LoadCatalog();
 }
@@ -174,14 +184,14 @@ void SparseVolumetrics::ClearShaderCache()
 
 bool SparseVolumetrics::ShadersOK() const
 {
-	if (settings.ReplaceHearths)
+	if (!Ultra())
 		return hearths.Ready();
 	return fluidGrid.ShadersOK() && compositeCS != nullptr;
 }
 
 std::string SparseVolumetrics::GetShaderCompileError() const
 {
-	if (settings.ReplaceHearths && !hearths.Ready())
+	if (!Ultra() && !hearths.Ready())
 		return "HearthCS.hlsl";
 	const auto gridTelemetry = fluidGrid.GetTelemetry();
 	if (!gridTelemetry.dx11CompileError.empty() && !compositeCompileError.empty())
@@ -214,7 +224,7 @@ void SparseVolumetrics::RefreshWindBindingFromTreeWindIfUnset()
 		fluidGrid.SetExternalWindField(treeWind.GetWindFieldSRV(), params);
 	} else {
 		WindFieldParams params{};
-		if (const auto* sky = globals::game::sky; settings.ReplaceHearths && sky && std::isfinite(sky->windAngle) && std::isfinite(sky->windSpeed)) {
+		if (const auto* sky = globals::game::sky; !Ultra() && sky && std::isfinite(sky->windAngle) && std::isfinite(sky->windSpeed)) {
 			const float speed = 9.25f * std::clamp(sky->windSpeed, 0.0f, 1.0f);
 			params.globalWind = { std::cos(sky->windAngle) * speed, std::sin(sky->windAngle) * speed, 0.f, 0.f };
 		}
@@ -253,12 +263,22 @@ void SparseVolumetrics::ResetFluidGrid()
 	fluidGrid.ResetGrid();
 }
 
+bool SparseVolumetrics::IsFluidCardsActive() const
+{
+	return loaded && settings.Enabled && settings.FluidMode == Settings::FluidMode::FluidCards && hearths.cards.Ready();
+}
+
+float SparseVolumetrics::GetCoupledFlickerMultiplier(RE::FormID a_refID, const RE::NiPoint3& a_pos, float a_fallback) const
+{
+	return hearths.cards.Multiplier(a_refID, a_pos, a_fallback);
+}
+
 bool SparseVolumetrics::ShouldSuppressEffectPass(RE::BSRenderPass* a_pass)
 {
 	if (!loaded || !settings.Enabled)
 		return false;
-	if (settings.ReplaceHearths)
-		return !REL::Module::IsVR() && hearths.Observe(a_pass, settings.ReplaceTorchFlames, settings.ReplaceCandleFlames);
+	if (!Ultra())
+		return settings.ReplaceHearths && !REL::Module::IsVR() && hearths.Observe(a_pass, settings.ReplaceTorchFlames, settings.ReplaceCandleFlames);
 	if (settings.SpriteReplacementMode == 0u || !ShadersOK())
 		return false;
 
@@ -267,19 +287,24 @@ bool SparseVolumetrics::ShouldSuppressEffectPass(RE::BSRenderPass* a_pass)
 
 void SparseVolumetrics::Render()
 {
-	const bool hearthMode = settings.Enabled && settings.ReplaceHearths;
-	emitterCatalog.SetSpellBurstsActive(loaded && settings.Enabled && !hearthMode && settings.EnableDynamicSpells);
-	if (wasHearthMode != hearthMode) {
-		ResetFluidGrid();
-		wasHearthMode = hearthMode;
+	const bool hearthMode = !Ultra();
+	const bool cards = IsFluidCardsActive();
+	const bool enabled = loaded && settings.Enabled && !(hearthMode && REL::Module::IsVR());
+	emitterCatalog.SetSpellBurstsActive(enabled && (cards || Ultra()) && settings.EnableDynamicSpells);
+	const uint32_t mode = enabled ? static_cast<uint32_t>(settings.FluidMode) : UINT32_MAX;
+	if (previousMode != mode) {
+		if (enabled && UsesFluidGrid() && fluidGrid.GetTelemetry().brickCapacity)
+			fluidGrid.ResetGrid();
+		hearths.Reset();
+		emitterCatalog.InvalidateTrackedReferences();
+		if (!cards || !enabled)
+			hearths.cards.Release();
+		previousMode = mode;
 	}
-	if (hearthMode && REL::Module::IsVR())
+	if ((!enabled || !UsesFluidGrid()) && fluidGrid.GetTelemetry().brickCapacity)
+		fluidGrid.ReleaseGPUResources();
+	if (!enabled)
 		return;
-	if (!loaded || !settings.Enabled) {
-		if (!settings.Enabled && fluidGrid.GetTelemetry().brickCapacity > 0u)
-			fluidGrid.ReleaseGPUResources();
-		return;
-	}
 
 	if (!globals::state)
 		return;
@@ -291,7 +316,7 @@ void SparseVolumetrics::Render()
 
 	RefreshWindBindingFromTreeWindIfUnset();
 
-	// Flame-only installs need neither a fluid atlas nor a DX12 device.
+	// Only Ultra 3D and explicit volumetric smoke initialize the brick solver.
 	// Initialize the solver on the render thread on first opt-in.
 	if (UsesFluidGrid() && !compositeCB)
 		SetupFluidResources();
@@ -303,8 +328,10 @@ void SparseVolumetrics::Render()
 		emitterCatalog.InvalidateTrackedReferences();
 		return;
 	}
-	if (globals::state->IsFlatWorldMapOpen())
+	if (globals::state->IsFlatWorldMapOpen()) {
+		hearths.Reset();
 		return;
+	}
 
 	auto* context = globals::d3d::context;
 	auto* renderer = globals::game::renderer;
@@ -346,11 +373,12 @@ void SparseVolumetrics::Render()
 	if (globals::state->frameAnnotations)
 		globals::state->BeginPerfEvent("SparseVolumetrics");
 
-	// 1. Scan active Skyrim emitters, actors, torches, spells, and projectiles
-	if (!hearthMode)
-		emitterCatalog.UpdateFrame(anchorPos, paused ? 0.0f : dt, settings.EmitterScanRange, settings.EnableDynamicSpells, frame);
+	// The card solver consumes spells and debug fires from the catalog. Its
+	// stationary and carried flames come from verified effect passes.
+	if (!hearthMode || cards)
+		emitterCatalog.UpdateFrame(anchorPos, paused ? 0.0f : dt, settings.EmitterScanRange, settings.EnableDynamicSpells, frame, cards);
 
-	// 2. Step sparse 3D combustion/fluid solver and raymarch half-res volumetrics
+	// Both renderers use the same wind, timing, camera and HDR exposure.
 	const SharedDataCB& sharedData = globals::state->GetSharedData();
 
 	SparseFluidGrid::SimParams simParams{};
@@ -402,12 +430,16 @@ void SparseVolumetrics::Render()
 			hearthSpace = space;
 		}
 		simParams.hearthSmoke = UsesFluidGrid() && fluidGrid.ShadersOK() && compositeCS;
-		hearths.Draw(frameInputs, simParams, fluidGrid, mainTarget.UAV, settings.EmitterScanRange);
+		const FluidCardAtlas::Options options{ cards ? settings.CardBudget : 0u, settings.SoftParticleDepthRange,
+			settings.EnableHeatShimmer ? settings.HeatShimmerStrength : 0.f,
+			settings.ReplaceHearths && settings.ReplaceTorchFlames, settings.ReplaceHearths && settings.ReplaceCandleFlames };
+		hearths.Draw(frameInputs, simParams, fluidGrid, mainTarget.UAV, settings.ReplaceHearths ? settings.EmitterScanRange : 0.f,
+			options, emitterCatalog.GetActiveEmitters());
 		const bool visible = !hearths.Plumes().empty();
 		plumeIdleTime = visible ? 0.f : (plumeIdleTime + (paused ? 0.f : dt));
 		// Briefly advect residual wisps above an off-screen source. Keep
 		// the atlas warm across camera turns, then give its memory back.
-		const bool tail = plumeIdleTime < 1.5f && fluidGrid.GetTelemetry().activeBrickCount > 0u;
+		const bool tail = !cards && plumeIdleTime < 1.5f && fluidGrid.GetTelemetry().activeBrickCount > 0u;
 		if (simParams.hearthSmoke && (visible || tail)) {
 			// Keep detailed reaction fronts separate from the coarser grid.
 			simParams.fireIntensity = 0.f;
@@ -506,6 +538,25 @@ void SparseVolumetrics::DrawSettings()
 	const auto catStats = emitterCatalog.GetStats();
 
 	ImGui::SeparatorText(T(TKEY("general"), "General"));
+	const char* modes[] = { T(TKEY("fluid_cards"), "Fluid Cards"), T(TKEY("analytic"), "Procedural Analytic"), T(TKEY("ultra"), "Ultra 3D") };
+	int mode = static_cast<int>(settings.FluidMode);
+	if (ImGui::Combo(T(TKEY("fluid_mode"), "Simulation mode"), &mode, modes, 3))
+		settings.FluidMode = static_cast<decltype(settings.FluidMode)>(mode);
+	if (settings.FluidMode == Settings::FluidMode::FluidCards) {
+		auto cardGuard = Util::DisableGuard(!settings.Enabled);
+		if (!hearths.cards.Ready())
+			Util::Text::Error("%s", T(TKEY("card_error"), "Fluid card shaders unavailable. Using procedural flames."));
+		const char* budgets[] = { T(TKEY("cards_16"), "16 tiles"), T(TKEY("cards_32"), "32 tiles") };
+		int quality = settings.CardBudget == 16 ? 0 : 1;
+		if (ImGui::Combo(T(TKEY("card_budget"), "Fluid card budget"), &quality, budgets, 2))
+			settings.CardBudget = quality == 0 ? 16 : 32;
+		ImGui::SliderFloat(T(TKEY("soft_depth"), "Soft particle depth range"), &settings.SoftParticleDepthRange, .25f, 32.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::Checkbox(T(TKEY("heat_shimmer"), "Heat shimmer"), &settings.EnableHeatShimmer);
+		auto heatGuard = Util::DisableGuard(!settings.EnableHeatShimmer);
+		ImGui::SliderFloat(T(TKEY("shimmer_strength"), "Heat shimmer strength"), &settings.HeatShimmerStrength, 0.f, 2.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (settings.EnableHeatShimmer && !hearths.cards.ShimmerReady())
+			Util::Text::Error("%s", T(TKEY("shimmer_error"), "Heat shimmer shader unavailable."));
+	}
 
 	if (ImGui::BeginTable("##SparseVolumetricsToggles", 3)) {
 		ImGui::TableNextColumn();
@@ -513,12 +564,12 @@ void SparseVolumetrics::DrawSettings()
 			fluidGrid.ResetGrid();
 		}
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("enabled_tooltip"), "Enables real-time sparse active-brick 3D smoke, fire, steam, and waterfall-mist simulation."));
+			ImGui::Text("%s", T(TKEY("enabled_tooltip"), "Enable the selected fire and smoke renderer."));
 		}
 
 		ImGui::TableNextColumn();
 		{
-			auto dx12Guard = Util::DisableGuard(!settings.Enabled || REL::Module::IsVR());
+			auto dx12Guard = Util::DisableGuard(!settings.Enabled || !UsesFluidGrid() || REL::Module::IsVR());
 			if (ImGui::Checkbox(T(TKEY("prefer_dx12_async"), "Prefer DX12 Async Compute (SM 6.6)"), &settings.PreferDX12AsyncCompute)) {
 				fluidGrid.ResetGrid();
 			}
@@ -529,10 +580,10 @@ void SparseVolumetrics::DrawSettings()
 
 		ImGui::TableNextColumn();
 		{
-			auto dynGuard = Util::DisableGuard(!settings.Enabled || settings.ReplaceHearths);
+			auto dynGuard = Util::DisableGuard(!settings.Enabled || settings.FluidMode == Settings::FluidMode::ProceduralAnalytic);
 			ImGui::Checkbox(T(TKEY("enable_dynamic_spells"), "Dynamic Spells & Torches"), &settings.EnableDynamicSpells);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("%s", T(TKEY("enable_dynamic_spells_tooltip"), "Tracks handheld torches, active fire and frost spells, dragon breath, shouts, and flying magic projectiles."));
+				ImGui::Text("%s", T(TKEY("enable_dynamic_spells_tooltip"), "Add fluid cards to fire spells and projectiles. Ultra 3D also tracks torches, frost spells and shouts."));
 			}
 		}
 
@@ -540,21 +591,23 @@ void SparseVolumetrics::DrawSettings()
 	}
 
 	{
-		auto guard = Util::DisableGuard(!settings.Enabled || REL::Module::IsVR());
+		auto guard = Util::DisableGuard(!settings.Enabled || Ultra() || REL::Module::IsVR());
 		ImGui::Checkbox(T(TKEY("replace_hearths"), "Replace wood fires and braziers"), &settings.ReplaceHearths);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("replace_hearths_help"), "Uses wind-driven flames on recognized hearths, braziers, campfires and forges. Requires Light Limit Fix. Spell effects stay unchanged."));
+			ImGui::Text("%s", T(TKEY("replace_hearths_help"), "Uses wind-driven flames on recognized hearths, braziers, campfires and forges. Requires Light Limit Fix."));
 		}
 		auto flameGuard = Util::DisableGuard(!settings.ReplaceHearths);
 		ImGui::Checkbox(T(TKEY("replace_torch_flames"), "Replace carried and mounted torch flames"), &settings.ReplaceTorchFlames);
 		ImGui::Checkbox(T(TKEY("replace_candle_flames"), "Replace candle flames"), &settings.ReplaceCandleFlames);
-		ImGui::Checkbox(T(TKEY("hearth_smoke"), "Simulate hearth smoke (experimental)"), &settings.HearthSmoke);
+		ImGui::Checkbox(T(TKEY("hearth_smoke"), "Add 3D hearth smoke"), &settings.HearthSmoke);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("hearth_smoke_help"), "Off keeps the smoke supplied by the game or your installed meshes. Turning this on runs the sparse fluid simulation and costs more GPU time."));
+			ImGui::Text("%s", T(TKEY("hearth_smoke_help"), "Add a sparse 3D plume above the flame. Fluid cards already simulate soot within each tile."));
 		}
 	}
 	// Live status telemetry
-	if (settings.Enabled) {
+	if (IsFluidCardsActive()) {
+		ImGui::Text(T(TKEY("card_stats"), "DX11 fluid cards: %u / %u | GPU: %.2f ms"), hearths.cards.Count(), settings.CardBudget, lastGpuMs);
+	} else if (settings.Enabled && UsesFluidGrid()) {
 		const char* backendLabel = gridTelemetry.dx12AsyncActive ?
 		                               (gridTelemetry.dx12ComputeQueueUsed ?
 											   T(TKEY("backend_dx12_async"), "DX12 SM 6.6 (Async Compute)") :
@@ -565,7 +618,7 @@ void SparseVolumetrics::DrawSettings()
 			backendLabel,
 			gridTelemetry.activeBrickCount,
 			gridTelemetry.brickCapacity > 0u ? gridTelemetry.brickCapacity : settings.BrickBudget,
-			settings.ReplaceHearths ? hearths.Count() : catStats.activeEmitterCount,
+			!Ultra() ? hearths.Count() : catStats.activeEmitterCount,
 			lastGpuMs);
 	}
 
@@ -574,22 +627,23 @@ void SparseVolumetrics::DrawSettings()
 	{
 		auto simGuard = Util::DisableGuard(!settings.Enabled);
 
-		int brickBudget = static_cast<int>(SparseFluidGrid::QuantizeBrickBudget(settings.BrickBudget));
-		if (ImGui::SliderInt(T(TKEY("brick_budget"), "Active Brick Budget"), &brickBudget,
-				static_cast<int>(SparseFluidGrid::kMinBrickBudget),
-				static_cast<int>(SparseFluidGrid::kMaxBrickBudget),
-				"%d", ImGuiSliderFlags_AlwaysClamp)) {
-			settings.BrickBudget = SparseFluidGrid::QuantizeBrickBudget(static_cast<uint32_t>(brickBudget));
-		}
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("brick_budget_tooltip"), "Maximum simultaneous active 16x16x16 voxel bricks (quantized in steps of 64). Empty air uses zero bricks."));
-		}
+		if (UsesFluidGrid()) {
+			int brickBudget = static_cast<int>(SparseFluidGrid::QuantizeBrickBudget(settings.BrickBudget));
+			if (ImGui::SliderInt(T(TKEY("brick_budget"), "Active Brick Budget"), &brickBudget,
+					static_cast<int>(SparseFluidGrid::kMinBrickBudget),
+					static_cast<int>(SparseFluidGrid::kMaxBrickBudget),
+					"%d", ImGuiSliderFlags_AlwaysClamp)) {
+				settings.BrickBudget = SparseFluidGrid::QuantizeBrickBudget(static_cast<uint32_t>(brickBudget));
+			}
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("%s", T(TKEY("brick_budget_tooltip"), "Maximum simultaneous active 16x16x16 voxel bricks (quantized in steps of 64). Empty air uses zero bricks."));
+			}
 
-		ImGui::SliderFloat(T(TKEY("voxel_size"), "Voxel Size"), &settings.VoxelSize, 6.0f, 20.0f, "%.1f units", ImGuiSliderFlags_AlwaysClamp);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("voxel_size_tooltip"), "World-space size of each fluid voxel. Smaller values sharpen campfire curls; larger values extend total plume reach."));
+			ImGui::SliderFloat(T(TKEY("voxel_size"), "Voxel Size"), &settings.VoxelSize, 6.0f, 20.0f, "%.1f units", ImGuiSliderFlags_AlwaysClamp);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("%s", T(TKEY("voxel_size_tooltip"), "World-space size of each fluid voxel. Smaller values sharpen campfire curls; larger values extend total plume reach."));
+			}
 		}
-
 		ImGui::SliderFloat(T(TKEY("fire_intensity"), "Fire / Combustion Intensity"), &settings.FireIntensity, 0.0f, 3.5f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", T(TKEY("fire_intensity_tooltip"), "Controls blackbody flame emission brightness and warm firelight scatter inside rising smoke."));
@@ -600,9 +654,11 @@ void SparseVolumetrics::DrawSettings()
 			ImGui::Text("%s", T(TKEY("smoke_density_tooltip"), "Optical thickness of simulated wood smoke, Dwemer steam jets, hot springs, and waterfall mist."));
 		}
 
-		ImGui::SliderFloat(T(TKEY("self_shadow_strength"), "Self-Shadowing Strength"), &settings.SelfShadowStrength, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("self_shadow_strength_tooltip"), "Directional volumetric self-shadowing through thick smoke and steam plumes."));
+		if (UsesFluidGrid()) {
+			ImGui::SliderFloat(T(TKEY("self_shadow_strength"), "Self-Shadowing Strength"), &settings.SelfShadowStrength, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("%s", T(TKEY("self_shadow_strength_tooltip"), "Directional volumetric self-shadowing through thick smoke and steam plumes."));
+			}
 		}
 
 		ImGui::SliderFloat(T(TKEY("wind_coupling"), "3D Wind Coupling Strength"), &settings.WindCoupling, 0.0f, 2.5f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
@@ -614,7 +670,7 @@ void SparseVolumetrics::DrawSettings()
 	ImGui::SeparatorText(T(TKEY("emitters_and_sprites"), "Vanilla Sprite Replacement & Catalog"));
 
 	{
-		auto catGuard = Util::DisableGuard(!settings.Enabled || settings.ReplaceHearths);
+		auto catGuard = Util::DisableGuard(!settings.Enabled || !Ultra());
 
 		const std::array<const char*, 3> modeLabels = {
 			T(TKEY("sprite_mode_augment"), "Augment Vanilla (Default)"),
@@ -654,6 +710,7 @@ void SparseVolumetrics::DrawSettings()
 		ImGui::SliderFloat(T(TKEY("vorticity"), "Vorticity Confinement"), &settings.Vorticity, 0.0f, 6.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		ImGui::SliderFloat(T(TKEY("dissipation"), "Smoke Dissipation Rate"), &settings.DissipationRate, 0.1f, 2.5f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		ImGui::SliderFloat(T(TKEY("cooling"), "Combustion Cooling Rate"), &settings.CoolingRate, 0.4f, 5.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		auto gridGuard = Util::DisableGuard(!UsesFluidGrid());
 		int jacobiIters = static_cast<int>(settings.JacobiIterations);
 		if (ImGui::SliderInt(T(TKEY("jacobi_iters"), "Jacobi Pressure Iterations"), &jacobiIters, 4, 8, "%d", ImGuiSliderFlags_AlwaysClamp))
 			settings.JacobiIterations = static_cast<uint32_t>(jacobiIters);
@@ -670,9 +727,9 @@ void SparseVolumetrics::DrawDebugSection()
 	if (!section)
 		return;
 
-	section.Hint(T(TKEY("debug_hint"), "Spawn an interactive test bonfire ahead of the player, reset the sparse 3D brick pool, and inspect live volumetric raymarch buffers."));
+	section.Hint(T(TKEY("debug_hint"), "Inspect the combustion atlas or 3D raymarch output, reset the simulation, or spawn a test bonfire."));
 
-	if (settings.Enabled && settings.ReplaceHearths) {
+	if (settings.Enabled && !Ultra() && settings.ReplaceHearths) {
 		const auto stats = hearths.GetStats();
 		ImGui::Text(T(TKEY("debug_hearth_stats"), "Hearths: %u | Torches: %u | Candles: %u | Skipped torch passes: %u"),
 			stats.hearths, stats.torches, stats.candles, stats.skippedTorchPasses);
@@ -703,7 +760,7 @@ void SparseVolumetrics::DrawDebugSection()
 		ResetFluidGrid();
 	}
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T(TKEY("debug_reset_grid_tooltip"), "Clears all active 3D fluid bricks, velocities, and any active test bonfire."));
+		ImGui::Text("%s", T(TKEY("debug_reset_grid_tooltip"), "Clear the card atlas, 3D grid, velocities and test bonfire."));
 	}
 
 	if (catStats.testBonfireActive) {
@@ -754,6 +811,9 @@ void SparseVolumetrics::DrawDebugSection()
 	static float previewScale = 0.45f;
 	ImGui::SliderFloat(T(TKEY("debug_preview_scale"), "Preview Scale"), &previewScale, 0.1f, 1.0f, "%.2f");
 
+	if (auto* atlas = hearths.cards.Preview()) {
+		BUFFER_VIEWER_NODE_TITLE(atlas, T(TKEY("debug_card_atlas"), "2D Fluid Card Atlas"), previewScale);
+	}
 	if (auto* previewTex = fluidGrid.GetPreviewTexture()) {
 		BUFFER_VIEWER_NODE_TITLE(previewTex, T(TKEY("debug_volumetric_output"), "Sparse Volumetrics Half-Res Raymarch Output"), previewScale);
 	}

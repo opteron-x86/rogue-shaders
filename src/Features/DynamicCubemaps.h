@@ -151,12 +151,39 @@ public:
 	{
 		uint EnabledCreator = false;
 		uint EnabledSSR = true;
-		uint pad0[2];
+		bool EnableParallaxCorrectedCubemaps = true;
+		float ParallaxCorrectionStrength = 1.0f;
 		float4 CubemapColor{ 1.0f, 1.0f, 1.0f, 0.0f };
 	};
 
 	Settings settings;
-	Settings GetCommonBufferData() const;
+	// Mirrors SharedData::CubemapCreatorSettings. Keep the native bool out of the GPU layout.
+	struct alignas(16) SharedData
+	{
+		uint EnabledCreator;
+		uint EnabledSSR;
+		uint RoomProbeCount;
+		float ParallaxCorrectionStrength;
+		float4 CubemapColor;
+		float3 ProbeOriginWS;
+		uint pad;
+	};
+	static_assert(sizeof(SharedData) == 48 && offsetof(SharedData, ProbeOriginWS) == 32);
+
+	struct alignas(16) RoomProbe
+	{
+		float4 center;
+		float4 axes[3];  // Unit direction in xyz, inverse half extent in w.
+	};
+	static_assert(sizeof(RoomProbe) == 64);
+	static constexpr uint kRoomProbesSlot = 25;
+	std::unique_ptr<StructuredBuffer> roomProbesSB;
+	float3 publishedCaptureOrigin{};
+	uint roomProbeCount = 0;
+
+	/** @brief Uploads the camera-relative room snapshot for in-world rendering. */
+	SharedData GetCommonBufferData(bool a_inWorld);
+
 	void UpdateCubemap();
 
 	void PostDeferred();

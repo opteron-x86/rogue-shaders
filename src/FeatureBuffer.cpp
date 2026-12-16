@@ -9,7 +9,6 @@
 #include "Features/ExtendedMaterials.h"
 #include "Features/ExtendedTranslucency.h"
 #include "Features/GrassLighting.h"
-#include "Features/HairBacklighting.h"
 #include "Features/HairSpecular.h"
 #include "Features/HorizonFix.h"
 #include "Features/IBL.h"
@@ -18,7 +17,6 @@
 #include "Features/LinearLighting.h"
 #include "Features/PhysicalSky.h"
 #include "Features/ProceduralAurora.h"
-#include "Features/ProceduralSun.h"
 #include "Features/RainRefraction.h"
 #include "Features/ScreenSpaceReflections.h"
 #include "Features/Skin.h"
@@ -29,10 +27,11 @@
 #include "Features/TerrainBlending.h"
 #include "Features/TerrainShadows.h"
 #include "Features/TerrainVariation.h"
-#include "Features/VanillaFresnel.h"
 #include "Features/ViewAtmosphere.h"
 #include "Features/WetnessEffects.h"
 #include "TruePBR.h"
+
+static_assert(sizeof(TruePBR::Settings) % 16 == 0 && sizeof(DynamicCubemaps::SharedData) % 16 == 0);
 
 template <class... Ts>
 std::pair<unsigned char*, size_t> _GetFeatureBufferData(Ts... feat_datas)
@@ -55,9 +54,12 @@ std::pair<unsigned char*, size_t> _GetFeatureBufferData(Ts... feat_datas)
 
 std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 {
+	// Resolve weather and the overlay before any consumer, independent of argument evaluation order.
+	const auto effectsData = globals::features::effects11.GetCommonBufferData();
+
 	// Apply the preset before uploading the SSR toggle consumed by the composite.
 	if (a_inWorld && globals::features::screenSpaceReflections.loaded)
-		globals::features::screenSpaceReflections.RefreshE11Overlay();
+		globals::features::screenSpaceReflections.RefreshExternalOverlay();
 
 	auto lodBlendingData = globals::features::lodBlending.settings;
 	lodBlendingData.SuppressActiveCellLodBlend =
@@ -66,7 +68,7 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 	return _GetFeatureBufferData(
 		globals::features::grassLighting.settings,
 		globals::features::extendedMaterials.settings,
-		globals::features::dynamicCubemaps.GetCommonBufferData(),
+		globals::features::dynamicCubemaps.GetCommonBufferData(a_inWorld),
 		globals::features::terrainShadows.GetCommonBufferData(),
 		globals::features::lightLimitFix.GetCommonBufferData(),
 		globals::features::wetnessEffects.GetCommonBufferData(),
@@ -78,19 +80,16 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::ibl.GetCommonBufferData(),
 		globals::features::extendedTranslucency.GetCommonBufferData(),
 		globals::features::linearLighting.GetCommonBufferData(),
-		globals::features::effects11.GetCommonBufferData(),
+		effectsData,
 		globals::features::terrainBlending.settings,
-		globals::features::exponentialHeightFog.GetCommonBufferData(a_inWorld),
+		globals::features::exponentialHeightFog.GetCommonBufferData(),
 		globals::features::truePBR.settings,
 		globals::features::skin.GetCommonBufferData(),
 		globals::features::horizonFix.GetCommonBufferData(),
-		globals::features::physicalSky.cbData,
+		globals::features::physicalSky.GetCommonBufferData(),
 		globals::features::rainRefraction.GetCommonBufferData(),
 		globals::features::viewAtmosphere.settings,
-		globals::features::proceduralSun.GetCommonBufferData(),
 		globals::features::proceduralAurora.GetCommonBufferData(),
-		globals::features::hairBacklighting.settings,
-		globals::features::vanillaFresnel.settings,
 		globals::features::snowCover.GetCommonBufferData(),
 		globals::features::screenSpaceReflections.GetCommonBufferData(),
 		globals::features::softBody.GetCommonBufferData());

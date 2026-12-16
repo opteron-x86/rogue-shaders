@@ -66,25 +66,6 @@ float SampleDirectionalShadow(float3 positionWS)
 	return lerp(1.0f, shadow, fadeFactor);
 }
 
-float SampleDirectionalWorldShadow(float3 positionWS)
-{
-	if (SharedData::InInterior || SharedData::HideSky || SharedData::InMapMenu)
-		return 1.0f;
-
-	float worldShadow = 1.0f;
-#if defined(TERRAIN_SHADOWS)
-	worldShadow *= TerrainShadows::GetTerrainShadow(positionWS + FrameBuffer::CameraPosAdjust.xyz, LinearSampler);
-#endif
-#if defined(CLOUD_SHADOWS)
-	worldShadow *= CloudShadows::GetCloudShadowMult(positionWS, LinearSampler);
-#endif
-#if defined(PHYSICAL_SKY)
-	if (SharedData::physSkyData.enabled)
-		worldShadow *= dot(PhysSky::GetDirlightTransmittance(positionWS + FrameBuffer::CameraPosAdjust.xyz, LinearSampler, true), 1.0f.xxx / 3.0f);
-#endif
-	return worldShadow;
-}
-
 float3 ComputeSkyLightScattering(float3 positionWS, float3 viewDirection)
 {
 	float phaseG = SharedData::exponentialHeightFogSettings.volumetricFogScatteringDistribution;
@@ -139,20 +120,20 @@ float3 ComputeDirectionalLightColor(float3 positionWS)
 #if defined(LIGHT_LIMIT_FIX)
 float SampleLocalLightShadow(LightLimitFix::Light light, float3 positionWS, float3 towardLight, float noise)
 {
+	float visibility = 0.0;
 	if (light.lightFlags & LightLimitFix::LightFlags::LocalShadow) {
-		if (!VolumetricFogHasLocalShadowCache)
-			return 0.0f;
-		return LightLimitFix::GetLocalShadow(LinearSampler, light.localShadowIndex, positionWS, FrameBuffer::CameraPosAdjust.xyz, towardLight, false, noise);
+		if (VolumetricFogHasLocalShadowCache)
+			visibility = LightLimitFix::GetLocalShadow(LinearSampler, light, positionWS, FrameBuffer::CameraPosAdjust.xyz, towardLight, false, noise);
+	} else if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
+		if (VolumetricFogHasEngineLocalShadows && light.shadowLightIndex < 4u) {
+			const LightLimitFix::LocalShadowData data = EngineLocalShadows[light.shadowLightIndex];
+			if (data.Params.y > 0.0f)
+				visibility = LightLimitFix::GetLocalShadow(EngineLocalShadowMaps, LinearSampler, data, (uint)data.Params2.z, positionWS, FrameBuffer::CameraPosAdjust.xyz, towardLight, false, noise, data.Params2.w, 1u, 0.0f);
+		}
+	} else if (!(light.lightFlags & LightLimitFix::LightFlags::ShadowCaster)) {
+		visibility = 1.0;
 	}
-	if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
-		if (!VolumetricFogHasEngineLocalShadows || light.shadowLightIndex >= 4u)
-			return 0.0f;
-		LightLimitFix::LocalShadowData data = EngineLocalShadows[light.shadowLightIndex];
-		if (data.Params.y <= 0.0f)
-			return 0.0f;
-		return LightLimitFix::GetLocalShadow(EngineLocalShadowMaps, LinearSampler, data, (uint)data.Params2.z, positionWS, FrameBuffer::CameraPosAdjust.xyz, towardLight, false, noise, data.Params2.w, 1u, 0.0f);
-	}
-	return (light.lightFlags & LightLimitFix::LightFlags::ShadowCaster) ? 0.0f : 1.0f;
+	return visibility;
 }
 
 float ComputeLocalLightAttenuation(float distanceSqr, float cellRadius, LightLimitFix::Light light)
@@ -188,8 +169,7 @@ float3 AccumulateLocalLightScattering(
 	LightLimitFix::LightGrid grid = LightLimitFix::lightGrid[clusterIndex];
 	uint lightCount = min(grid.lightCount, (uint)MAX_CLUSTER_LIGHTS);
 
-	float cornerViewDepth;
-	float3 cellCornerWS = ExponentialHeightFog::ComputeCellWorldPosition(coord + uint3(1, 1, 1), cellOffset, cornerViewDepth);
+	float3 cellCornerWS = ViewAtmosphere::Position(ViewAtmosphere::Data[0].grids[MediumLevel], coord + uint3(1, 1, 1), cellOffset);
 	float cellRadius = max(length(cellCornerWS - positionWS), 1.0f);
 
 	float phaseG = SharedData::exponentialHeightFogSettings.volumetricFogScatteringDistribution;
@@ -241,71 +221,20 @@ float3 AccumulateLocalLightScattering(
 }
 #endif
 
-float4 ComputeLightScattering(uint3 coord, float3 cellOffset
-#ifdef VIEW_ATMOSPHERE_INJECTION
-	,
-	float sharedShadow, float3 materialPosition
-#endif
-)
+float4 ComputeLightScattering(uint3 coord, float3 cellOffset, float3 positionWS, float3 directionalShadow, float extinction)
 {
-	float viewDepth;
-	float3 positionWS = ExponentialHeightFog::ComputeCellWorldPosition(coord, cellOffset, viewDepth);
-
-#ifdef VIEW_ATMOSPHERE_INJECTION
-	const float fogExtinction = ExponentialHeightFog::EvaluateHeightFogExtinction(materialPosition, FrameBuffer::CameraPosAdjust.xyz);
-	const float3 fogAlbedo = saturate(SharedData::exponentialHeightFogSettings.volumetricFogAlbedo.rgb) * SharedData::exponentialHeightFogSettings.volumetricFogAlbedo.a;
-	float4 materialScatteringAndExtinction = float4(fogExtinction * fogAlbedo, fogExtinction);
-#else
-	float4 materialScatteringAndExtinction = VBufferA[coord];
-#endif
-	float extinction = materialScatteringAndExtinction.w;
-#ifdef VIEW_ATMOSPHERE_INJECTION
-	if (extinction <= 0.0)
-		return 0.0;
-#endif
-
-	float3 viewDirection = normalize(positionWS);
-	float phase = ExponentialHeightFog::HenyeyGreenstein(
-		dot(GetFogLightDirection(), viewDirection),
-		SharedData::exponentialHeightFogSettings.volumetricFogScatteringDistribution);
-
-#ifdef VIEW_ATMOSPHERE_INJECTION
-	float directionalShadow = sharedShadow;
-#else
-	float directionalShadow = SampleDirectionalShadow(positionWS) *
-	                          SampleDirectionalWorldShadow(positionWS);
-#endif
-	float3 directionalScattering =
-		ComputeDirectionalLightColor(positionWS) *
-		SharedData::exponentialHeightFogSettings.volumetricDirectionalScatteringIntensity *
-		directionalShadow *
-		phase *
-		materialScatteringAndExtinction.rgb;
-
-	float3 skyScattering = ComputeSkyLightScattering(positionWS, viewDirection) *
-	                       materialScatteringAndExtinction.rgb;
-
-#if !defined(VOLUMETRIC_FOG_FAR_GRID)
-	float3 localScattering = 0.0;
-#	ifdef VIEW_ATMOSPHERE_INJECTION
-	if (MediumLevel == 0u)
-#	endif
-		localScattering = AccumulateLocalLightScattering(
-			coord,
-			cellOffset,
-			positionWS,
-			viewDepth,
-			viewDirection,
-			materialScatteringAndExtinction.rgb);
-#else
-	float3 localScattering = 0.0f.xxx;
-#endif
-
-	float3 emissive = SharedData::exponentialHeightFogSettings.volumetricFogEmissive.rgb *
-	                  SharedData::exponentialHeightFogSettings.volumetricFogEmissive.a *
-	                  extinction;
-
-	return float4(max(directionalScattering + skyScattering + localScattering + emissive, 0.0f.xxx), extinction);
+	const SharedData::ExponentialHeightFogSettings fog = SharedData::exponentialHeightFogSettings;
+	const float3 scattering = extinction * saturate(fog.volumetricFogAlbedo.rgb) * fog.volumetricFogAlbedo.a;
+	const float3 viewDirection = normalize(positionWS);
+	const float phase = ExponentialHeightFog::HenyeyGreenstein(dot(GetFogLightDirection(), viewDirection), fog.volumetricFogScatteringDistribution);
+	float3 light = ComputeDirectionalLightColor(positionWS) * fog.volumetricDirectionalScatteringIntensity * directionalShadow * phase * scattering;
+	light += ComputeSkyLightScattering(positionWS, viewDirection) * scattering;
+	if (MediumLevel == 0u && VolumetricFogHasLocalLights) {
+		const float viewDepth = abs(mul(FrameBuffer::CameraView, float4(positionWS, 1)).z);
+		light += AccumulateLocalLightScattering(coord, cellOffset, positionWS, viewDepth, viewDirection, scattering);
+	}
+	light += fog.volumetricFogEmissive.rgb * fog.volumetricFogEmissive.a * extinction;
+	return float4(max(light, 0.0), extinction);
 }
 
 #endif
