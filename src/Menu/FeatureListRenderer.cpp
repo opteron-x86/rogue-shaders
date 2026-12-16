@@ -2196,7 +2196,8 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureSettings(Feature* feat, 
 			if (FeatureIssues::IsObsoleteFeature(feat->GetShortName())) {
 				feat->DrawUnloadedUI();
 			} else if (feat->installed) {
-				ImGui::Text("%s", T("menu.features.available_after_restart", "This feature will be available after restart."));
+				if (!hasFailedMessage)
+					ImGui::Text("%s", T("menu.features.available_after_restart", "This feature will be available after restart."));
 			} else {
 				feat->DrawUnloadedUI();
 				if (!feat->GetFeatureModLink().empty()) {

@@ -1,4 +1,5 @@
 #include "SnowCover.h"
+#include "SnowCoverExternalMath.h"
 
 #include "FrameTrace.h"
 #include "Globals.h"
@@ -199,7 +200,7 @@ namespace
 		snapshot->weather = timeSnowing * timeSnowing * timeSnowing * std::max(500.0f, a_frame.SnowingDensity) / 500.0f;
 		snapshot->minAngle = world.MinAngle;
 		snapshot->maxAngle = world.MaxAngle;
-		if (a_map)
+		if (a_map && !a_map->levels.empty())
 			snapshot->map = { a_map, &a_map->levels.front() };
 
 		const auto quantize = [](float a_value, float a_step) { return static_cast<uint64_t>(std::llround(a_value / a_step)); };
@@ -230,35 +231,27 @@ namespace
 
 	float SampleExternalSnowCover(const ExternalSnowCover& a_snapshot, float a_x, float a_y, float a_landZ, float a_normalZ, float a_waterZ)
 	{
-		float map = 0.5f;
-		if (const auto* level = a_snapshot.map.get(); level && level->width > 0 && level->height > 0) {
-			const float u = std::clamp(a_x * a_snapshot.mapScale.x + a_snapshot.mapOffset.x, 0.0f, 1.0f) * static_cast<float>(level->width) - 0.5f;
-			const float v = std::clamp(a_y * a_snapshot.mapScale.y + a_snapshot.mapOffset.y, 0.0f, 1.0f) * static_cast<float>(level->height) - 0.5f;
-			const float u0f = std::floor(u);
-			const float v0f = std::floor(v);
-			const float fx = u - u0f;
-			const float fy = v - v0f;
-			const auto clampIndex = [](float a_value, uint32_t a_size) {
-				return static_cast<size_t>(std::clamp(static_cast<int64_t>(a_value), int64_t{ 0 }, static_cast<int64_t>(a_size) - 1));
-			};
-			const size_t x0 = clampIndex(u0f, level->width);
-			const size_t x1 = clampIndex(u0f + 1.0f, level->width);
-			const size_t y0 = clampIndex(v0f, level->height);
-			const size_t y1 = clampIndex(v0f + 1.0f, level->height);
-			const auto texel = [level](size_t a_tx, size_t a_ty) {
-				return static_cast<float>(level->texels[a_ty * level->width + a_tx]) / 255.0f;
-			};
-			const float top = std::lerp(texel(x0, y0), texel(x1, y0), fx);
-			const float bottom = std::lerp(texel(x0, y1), texel(x1, y1), fx);
-			map = std::lerp(top, bottom, fy);
-		}
-
-		const float environment = (a_landZ - a_snapshot.heightOffset + (map - 0.5f) * a_snapshot.mapZscale + a_snapshot.seasonalAltitude) / std::max(a_snapshot.blendSmoothness, 1.0f);
-		const float weather = std::clamp(a_snapshot.weather * std::max(a_snapshot.minAngle, a_normalZ), -1.0f, 1.0f);
-		const float slope = std::clamp((a_normalZ - a_snapshot.minAngle) / std::max(a_snapshot.maxAngle - a_snapshot.minAngle, 1e-4f), 0.0f, 1.0f);
-		const float water = std::clamp((a_waterZ - a_landZ + 64.0f) / 72.0f, 0.0f, 1.0f);
-		const float waterFade = water * water * (3.0f - 2.0f * water);
-		return std::max(std::clamp(std::max(environment, weather), 0.0f, 1.0f) - waterFade, 0.0f) * slope * slope * (3.0f - 2.0f * slope);
+		const SnowCoverExternal::Params params{
+			a_snapshot.mapScale.x,
+			a_snapshot.mapScale.y,
+			a_snapshot.mapOffset.x,
+			a_snapshot.mapOffset.y,
+			a_snapshot.mapZscale,
+			a_snapshot.heightOffset,
+			a_snapshot.seasonalAltitude,
+			a_snapshot.blendSmoothness,
+			a_snapshot.weather,
+			a_snapshot.minAngle,
+			a_snapshot.maxAngle
+		};
+		const auto* level = a_snapshot.map.get();
+		return SnowCoverExternal::Sample(
+			params,
+			level ? level->texels.data() : nullptr,
+			level ? level->width : 0u,
+			level ? level->height : 0u,
+			level ? level->texels.size() : 0u,
+			a_x, a_y, a_landZ, a_normalZ, a_waterZ);
 	}
 }
 
@@ -278,6 +271,8 @@ extern "C" __declspec(dllexport) bool BottledShaders_GetSnowCover(float a_x, flo
 	if (!a_amount)
 		return false;
 	*a_amount = 0.0f;
+	if (!SnowCoverExternal::AreInputsFinite(a_x, a_y, a_landZ, a_normalZ, a_waterZ))
+		return false;
 	std::shared_ptr<const ExternalSnowCover> snapshot;
 	{
 		std::scoped_lock lock(externalLock);
