@@ -12,6 +12,7 @@
 #include <winrt/base.h>
 
 #include "../Features/StreamLOD/WorldSceneProxy.h"
+#include "TLASFrame.h"
 
 /**
  * @brief Lightweight DXR 1.1 Inline Ray Tracing (RayQuery) acceleration structure manager.
@@ -111,7 +112,7 @@ public:
 	static_assert(sizeof(ProxyBuildCB) == 144u, "ProxyBuildCB must be 144 bytes");
 	static_assert(alignof(ProxyBuildCB) == 16u, "ProxyBuildCB must be 16-byte aligned");
 
-	/** @brief Per-frame scene data provided by RayTracedGI prior to acceleration structure updates. */
+	/** @brief Per-frame scene data provided by the first GI or reflection pass to request a TLAS. */
 	struct FrameSceneInput
 	{
 		ID3D11DeviceContext* d3d11Context = nullptr;
@@ -185,11 +186,17 @@ public:
 	/** @brief Returns true when a valid TLAS was built and is safe to bind for RayQuery. */
 	bool IsTLASValid() const;
 
+	/** @brief True when another consumer has already built the current camera-relative TLAS. */
+	bool HasTLASForFrame(uint32_t a_frame) const;
+
+	/** @brief Discard a recorded frame if queue submission or interop synchronization failed. */
+	void InvalidateTLAS(uint32_t a_frame);
+
 	/** @brief Updates the maximum GPU memory budget (in megabytes) for acceleration structures and geometry. */
 	void SetMemoryBudgetMB(uint32_t a_budgetMB);
 
 	/**
-	 * @brief Runs budgeted D3D11 staging copies for newly visible Dynamic LOD proxies/meshes prior to DX12 sync.
+	 * @brief Caches Dynamic LOD proxy bounds and stages budgeted mesh copies prior to DX12 sync.
 	 *
 	 * Must be called on the render thread BEFORE DX12Bridge::ExecuteComputePass() opens the DX12 command list.
 	 */
@@ -313,7 +320,7 @@ private:
 		D3D12_RESOURCE_STATES a_initialState,
 		const wchar_t* a_debugName);
 	bool EnsureStagingBuffer11(ID3D11Device* a_device11, uint32_t a_byteSize);
-	void StageCoarsePrimitivesFromD3D11(const FrameSceneInput& a_input);
+	void StageCoarsePrimitives(const FrameSceneInput& a_input);
 	void StageStaticMeshesFromD3D11(const FrameSceneInput& a_input);
 	void EvictStaticBlasToBudget(uint32_t a_currentFrame, uint64_t a_extraBytesNeeded);
 	void RecomputeMemoryStatsLocked();
@@ -323,7 +330,7 @@ private:
 
 	bool initAttempted = false;
 	bool available = false;
-	bool tlasValid = false;
+	TLASFrame tlasFrame;
 	bool proxyPipelineAttempted = false;
 	bool proxyPipelineReady = false;
 
@@ -398,7 +405,6 @@ private:
 	std::vector<CachedCoarseProxy> cachedCoarseProxies;
 	winrt::com_ptr<ID3D11Buffer> d3d11StagingBuf;
 	uint32_t d3d11StagingCapacity = 0u;
-	bool loggedCoarseReadbackWarning = false;
 
 	std::string lastError;
 	Stats stats{};

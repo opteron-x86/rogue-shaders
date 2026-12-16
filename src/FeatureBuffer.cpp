@@ -31,6 +31,8 @@
 #include "Features/WetnessEffects.h"
 #include "TruePBR.h"
 
+static_assert(sizeof(TruePBR::Settings) % 16 == 0 && sizeof(DynamicCubemaps::SharedData) % 16 == 0);
+
 template <class... Ts>
 std::pair<unsigned char*, size_t> _GetFeatureBufferData(Ts... feat_datas)
 {
@@ -66,7 +68,7 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 	return _GetFeatureBufferData(
 		globals::features::grassLighting.settings,
 		globals::features::extendedMaterials.settings,
-		globals::features::dynamicCubemaps.GetCommonBufferData(),
+		globals::features::dynamicCubemaps.GetCommonBufferData(a_inWorld),
 		globals::features::terrainShadows.GetCommonBufferData(),
 		globals::features::lightLimitFix.GetCommonBufferData(),
 		globals::features::wetnessEffects.GetCommonBufferData(),

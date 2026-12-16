@@ -2085,6 +2085,7 @@ bool RayTracedGI::TryExecuteDX12RayTracedPasses(
 		/*useAsyncCompute=*/false);
 
 	if (!ok) {
+		rt->InvalidateTLAS(rtInput.frameIndex);
 		dxrFallbackReason = "DX12Bridge::ExecuteComputePass failed (fence/queue sync)";
 		return false;
 	}

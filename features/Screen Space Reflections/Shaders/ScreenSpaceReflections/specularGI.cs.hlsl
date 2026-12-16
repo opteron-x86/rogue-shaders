@@ -24,6 +24,9 @@ Texture2D<float4> ScreenColorTexture : register(t2);
 Texture2D<float2> HiZPyramidTexture : register(t3);
 Texture2D<float3> ColorPyramidTexture : register(t7);
 #if defined(DYNAMIC_CUBEMAPS)
+#	define ROOM_PROBES_ONLY
+#	include "DynamicCubemaps/DynamicCubemaps.hlsli"
+#	undef ROOM_PROBES_ONLY
 TextureCube<float3> EnvTexture : register(t4);
 TextureCube<float3> EnvReflectionsTexture : register(t5);
 #	if defined(SKYLIGHTING)
@@ -33,6 +36,14 @@ TextureCube<float3> EnvReflectionsTexture : register(t5);
 #endif
 
 RWTexture2D<float4> OutSpecRadiance : register(u0);
+
+#if defined(SSR_HYBRID)
+// The DX11 fallback in u0 remains complete even if a TLAS build fails.
+// Keep hit confidence separate from the roughness-based traceWeight.
+RWTexture2D<float4> OutRawTrace : register(u1);
+RWTexture2D<float> OutRayDepth : register(u2);
+RWTexture2D<uint> OutRaySurface : register(u3);
+#endif
 
 SamplerState LinearSampler : register(s1);
 
@@ -180,24 +191,26 @@ float2 SSRT_GetMipResolution(float2 screen_dimensions, int mip_level)
 float SSRT_LoadDepth(int2 pixel_coordinate, int mip)
 {
 	const int2 maxCoord = max(int2(FrameDim) - 1, int2(0, 0));
+	float rawDepth;
 	if (mip == 0) {
-		return FrameBuffer::ToStandardDepth(DepthTexture.Load(int3(clamp(pixel_coordinate, int2(0, 0), maxCoord), 0)).x);
-	}
-	if (mip == 1) {
+		rawDepth = DepthTexture.Load(int3(clamp(pixel_coordinate, int2(0, 0), maxCoord), 0)).x;
+	} else if (mip == 1) {
 		const int2 base = pixel_coordinate << 1;
 		float d0 = DepthTexture.Load(int3(clamp(base + int2(0, 0), int2(0, 0), maxCoord), 0)).x;
 		float d1 = DepthTexture.Load(int3(clamp(base + int2(1, 0), int2(0, 0), maxCoord), 0)).x;
 		float d2 = DepthTexture.Load(int3(clamp(base + int2(0, 1), int2(0, 0), maxCoord), 0)).x;
 		float d3 = DepthTexture.Load(int3(clamp(base + int2(1, 1), int2(0, 0), maxCoord), 0)).x;
 #ifdef REVERSE_Z
-		return FrameBuffer::ToStandardDepth(max(max(d0, d1), max(d2, d3)));
+		rawDepth = max(max(d0, d1), max(d2, d3));
 #else
-		return FrameBuffer::ToStandardDepth(min(min(d0, d1), min(d2, d3)));
+		rawDepth = min(min(d0, d1), min(d2, d3));
 #endif
+	} else {
+		const int hizMip = mip - 2;
+		const int2 hizMax = max(int2(HiZTexDim) >> hizMip, int2(1, 1)) - 1;
+		rawDepth = HiZPyramidTexture.Load(int3(clamp(pixel_coordinate, int2(0, 0), hizMax), hizMip)).y;
 	}
-	const int hizMip = mip - 2;
-	const int2 hizMax = max(int2(HiZTexDim) >> hizMip, int2(1, 1)) - 1;
-	return FrameBuffer::ToStandardDepth(HiZPyramidTexture.Load(int3(clamp(pixel_coordinate, int2(0, 0), hizMax), hizMip)).y);
+	return FrameBuffer::ToStandardDepth(rawDepth);
 }
 
 float3 SSRT_ScreenSpaceToViewSpace(float3 screen_space_position)
@@ -377,8 +390,15 @@ float SSRT_ValidateHit(float3 hit,
 	outPixelPos = DTid.xy;
 #endif
 
-	float depth = FrameBuffer::ToStandardDepth(DepthTexture[fullResCoords].x);
+	float rawDepth = DepthTexture[fullResCoords].x;
+#if defined(SSR_HYBRID)
+	OutRayDepth[outPixelPos] = rawDepth;
+#endif
+	float depth = FrameBuffer::ToStandardDepth(rawDepth);
 	if (depth >= 1.0 - 1e-6) {
+#if defined(SSR_HYBRID)
+		OutRaySurface[outPixelPos] = 1023u << 20;
+#endif
 		OutSpecRadiance[outPixelPos] = 0;
 		return;
 	}
@@ -390,6 +410,9 @@ float SSRT_ValidateHit(float3 hit,
 
 	const float traceWeight = saturate((MaxTraceRoughness - roughness) * 10.0);
 	if (traceWeight <= 0.0) {
+#if defined(SSR_HYBRID)
+		OutRaySurface[outPixelPos] = 1023u << 20;
+#endif
 		OutSpecRadiance[outPixelPos] = 0;
 		return;
 	}
@@ -401,7 +424,7 @@ float SSRT_ValidateHit(float3 hit,
 	float3 view_space_surface_normal = normalVS;
 	float3 view_space_ray_direction = normalize(view_space_ray);
 
-#if defined(DYNAMIC_CUBEMAPS) && defined(SKYLIGHTING)
+#if defined(DYNAMIC_CUBEMAPS)
 	float3 unbiased_view_space_ray = view_space_ray;
 #endif
 
@@ -426,6 +449,9 @@ float SSRT_ValidateHit(float3 hit,
 	if (valid_hit && all(isfinite(hit))) {
 		confidence = SSRT_ValidateHit(hit, uv, view_space_ray, depth_screen_size, thickness, occlusion, isBackfaceHit);
 	}
+#if defined(SSR_HYBRID)
+	const float hitConfidence = confidence;
+#endif
 	confidence *= traceWeight;
 
 	float3 sampleColor = 0;
@@ -443,9 +469,24 @@ float SSRT_ValidateHit(float3 hit,
 		sampleColor *= SharedData::ssrSettings.SpecularMult;
 	}
 
+#if defined(SSR_HYBRID)
+	// Pack the actual Bayer receiver. A 10-bit octahedral normal leaves
+	// enough room for the G-buffer gloss without another full-size copy.
+	float3 normalWS = mul(FrameBuffer::CameraViewInverse, float4(normalVS, 0)).xyz;
+	uint2 oct = uint2(saturate(GBuffer::EncodeNormal(normalWS)) * 1023.0 + 0.5);
+	OutRaySurface[outPixelPos] = oct.x | (oct.y << 10) | (uint(roughness * 1023.0 + 0.5) << 20);
+#endif
+
 #if defined(DYNAMIC_CUBEMAPS)
 	if (SpecUseDynamicCubemap != 0 && (confidence < 0.999f)) {
 		float3 world_space_reflected_direction = mul(FrameBuffer::CameraViewInverse, float4(reflect(view_space_ray_direction, view_space_surface_normal), 0)).xyz;
+		[branch] if (SharedData::cubemapCreatorSettings.RoomProbeCount != 0)
+		{
+			float3 receiverWS = mul(FrameBuffer::CameraViewInverse, float4(unbiased_view_space_ray, 1)).xyz;
+			float roomConfidence;
+			world_space_reflected_direction = DynamicCubemaps::ParallaxCorrectReflectionRay(receiverWS,
+				world_space_reflected_direction, SharedData::cubemapCreatorSettings.ProbeOriginWS, roomConfidence);
+		}
 		const float envLevel = roughness * 8.0;
 		float3 biased_view_space_ray_direction = normalize(view_space_ray);
 		const float NdotV = saturate(dot(biased_view_space_ray_direction, view_space_surface_normal));
@@ -524,5 +565,8 @@ float SSRT_ValidateHit(float3 hit,
 #endif
 
 	const float3 safeColor = all(isfinite(sampleColor)) ? ClampDenoiserRadiance(max(sampleColor, 0.0)) : 0.0;
+#if defined(SSR_HYBRID)
+	OutRawTrace[outPixelPos] = float4(safeColor, hitConfidence);
+#endif
 	OutSpecRadiance[outPixelPos] = float4(safeColor, traceWeight);
 }

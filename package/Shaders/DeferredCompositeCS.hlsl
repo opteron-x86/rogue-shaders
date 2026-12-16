@@ -33,6 +33,11 @@ SamplerState LinearSampler : register(s0);
 #endif
 
 #if defined(DYNAMIC_CUBEMAPS)
+#	if defined(INTERIOR)
+#		define ROOM_PROBES_ONLY
+#		include "DynamicCubemaps/DynamicCubemaps.hlsli"
+#		undef ROOM_PROBES_ONLY
+#	endif
 TextureCube<float3> EnvTexture : register(t6);
 TextureCube<float3> EnvReflectionsTexture : register(t7);
 #endif
@@ -425,6 +430,10 @@ Texture2D<float4> SsrTexture : register(t23);
 	if (any(reflectance > 0.0)) {
 		float3 V = -normalize(positionWS.xyz);
 		float3 R = reflect(-V, normalWS);
+#	if defined(INTERIOR)
+		float roomConfidence;
+		R = DynamicCubemaps::ParallaxCorrectReflectionRay(positionWS.xyz, R, SharedData::cubemapCreatorSettings.ProbeOriginWS, roomConfidence);
+#	endif
 
 		float roughness = 1.0 - glossiness;
 		float level = roughness * 8.0;

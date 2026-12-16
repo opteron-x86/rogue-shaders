@@ -97,9 +97,11 @@ namespace SharedData
 	{
 		uint Enabled;
 		uint EnabledSSR;
-		uint2 pad0;
-
+		uint RoomProbeCount;
+		float ParallaxCorrectionStrength;
 		float4 CubemapColor;
+		float3 ProbeOriginWS;
+		uint pad;
 	};
 
 	struct TerraOccSettings
@@ -528,7 +530,10 @@ namespace SharedData
 		float MultiScatterStrength;
 		uint EnableThinFilmIridescence;
 		float ThinFilmStrength;
-		uint pad;
+		uint EnableSpecularAA;
+		float SpecularAAVariance;
+		float SpecularAAThreshold;
+		uint2 pad;
 	};
 
 	struct SkinData

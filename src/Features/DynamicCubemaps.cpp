@@ -4,17 +4,50 @@
 #include <DirectXTex.h>
 #include <cassert>
 
+#include "CloudShadows.h"
 #include "Deferred.h"
 #include "I18n/I18n.h"
+#include "LightLimitFix.h"
 #include "LinearLighting.h"
 #include "PhysicalSky.h"
 #include "State.h"
 #include "Utils/D3D.h"
 
-DynamicCubemaps::Settings DynamicCubemaps::GetCommonBufferData() const
+DynamicCubemaps::SharedData DynamicCubemaps::GetCommonBufferData(bool a_inWorld)
 {
-	auto data = settings;
+	SharedData data{ settings.EnabledCreator, settings.EnabledSSR, 0, settings.ParallaxCorrectionStrength, settings.CubemapColor };
 	globals::features::linearLighting.SRGBToWorking(&data.CubemapColor.x);
+	roomProbeCount = 0;
+	const auto& lights = globals::features::lightLimitFix;
+	if (!a_inWorld || !loaded || !lights.loaded || !roomProbesSB || !settings.EnableParallaxCorrectedCubemaps ||
+		settings.ParallaxCorrectionStrength <= 0.f || !Util::IsInterior() ||
+		(!cubemapValid[0] && nextTask != NextTask::kIrradianceBBAndBC6H))
+		return data;
+
+	LightLimitFix::RoomProbes rooms{};
+	data.RoomProbeCount = lights.GetActiveRoomProbes(rooms);
+	if (!data.RoomProbeCount)
+		return data;
+
+	const auto eye = Util::GetEyePosition();
+	// UpdateCubemap publishes the filtered environment just before SSR. Its
+	// capture can be several frames older than the current camera position.
+	const auto origin = nextTask == NextTask::kIrradianceBBAndBC6H ? cameraPreviousPosAdjust[0] : publishedCaptureOrigin;
+	data.ProbeOriginWS = { origin.x - eye.x, origin.y - eye.y, origin.z - eye.z };
+
+	std::array<RoomProbe, LightLimitFix::kMaxRoomProbes> probes{};
+	for (uint i = 0; i < data.RoomProbeCount; ++i) {
+		const auto center = rooms[i].center - eye;
+		probes[i].center = { center.x, center.y, center.z, 0.f };
+		for (uint j = 0; j < 3; ++j) {
+			const auto& axis = rooms[i].axes[j];
+			const float invExtent = std::sqrt(axis.SqrLength());
+			const auto unit = axis * (1.f / invExtent);
+			probes[i].axes[j] = { unit.x, unit.y, unit.z, invExtent };
+		}
+	}
+	roomProbesSB->Update(probes.data(), sizeof(probes));
+	roomProbeCount = data.RoomProbeCount;
 	return data;
 }
 
@@ -25,7 +58,9 @@ constexpr auto MIPLEVELS = 9;
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	DynamicCubemaps::Settings,
 	EnabledSSR,
-	EnabledCreator);
+	EnabledCreator,
+	EnableParallaxCorrectedCubemaps,
+	ParallaxCorrectionStrength);
 
 void DynamicCubemaps::DrawSettings()
 {
@@ -33,6 +68,12 @@ void DynamicCubemaps::DrawSettings()
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("enable_ssr_tooltip"), "Enable Screen Space Reflections on Water"));
 	}
+
+	ImGui::Checkbox(T(TKEY("parallax_corrected"), "Parallax-Corrected Room Reflections"), &settings.EnableParallaxCorrectedCubemaps);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text("%s", T(TKEY("parallax_corrected_tooltip"), "Anchor indoor reflections to room bounds supplied by Light Limit Fix."));
+	if (settings.EnableParallaxCorrectedCubemaps)
+		ImGui::SliderFloat(T(TKEY("parallax_strength"), "Parallax Correction Strength"), &settings.ParallaxCorrectionStrength, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 
 	ImGui::SeparatorText(T(TKEY("dynamic_cubemap_creator"), "Dynamic Cubemap Creator"));
 	ImGui::Text("%s", T(TKEY("creator_info"), "You must enable creator mode by adding the shader define CREATOR"));
@@ -115,6 +156,8 @@ void DynamicCubemaps::DrawSettings()
 void DynamicCubemaps::LoadSettings(json& o_json)
 {
 	settings = o_json;
+	settings.ParallaxCorrectionStrength = std::isfinite(settings.ParallaxCorrectionStrength) ?
+	                                         std::clamp(settings.ParallaxCorrectionStrength, 0.f, 1.f) : 1.f;
 }
 
 void DynamicCubemaps::SaveSettings(json& o_json)
@@ -612,6 +655,7 @@ void DynamicCubemaps::UpdateCubemap()
 	case NextTask::kIrradianceBBAndBC6H:
 		Irradiance(false, kIrradianceSplitB, MIPLEVELS, /*doSetup=*/false);
 		CompressToBC6H(false);
+		publishedCaptureOrigin = cameraPreviousPosAdjust[0];
 		nextTask = activeReflections ? NextTask::kCaptureInferAndIrradianceA2 : NextTask::kCaptureInferAndIrradianceA;
 		break;
 
@@ -644,10 +688,19 @@ void DynamicCubemaps::PostDeferred()
 		cubemapValid[0] ? envTextureBC6H->srv.get() : nullptr
 	};
 	context->PSSetShaderResources(30, 2, views);
+	// Forward cloud-shadow permutations already own PS t25.
+	if (!globals::features::cloudShadows.loaded && roomProbeCount) {
+		auto* probes = roomProbesSB->SRV();
+		context->PSSetShaderResources(kRoomProbesSlot, 1, &probes);
+	}
 }
 
 void DynamicCubemaps::SetupResources()
 {
+	constexpr auto count = LightLimitFix::kMaxRoomProbes;
+	roomProbesSB = std::make_unique<StructuredBuffer>(StructuredBufferDesc<RoomProbe>(count), count, "DynamicCubemaps::RoomProbesSB");
+	roomProbesSB->CreateSRV();
+
 	GetComputeShaderDetectLighting();
 	GetComputeShaderUpdate();
 	GetComputeShaderUpdateReflections();
