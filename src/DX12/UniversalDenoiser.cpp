@@ -1204,6 +1204,12 @@ UniversalDenoiser* UniversalDenoiser::GetSingleton()
 	return &instance;
 }
 
+UniversalDenoiser* UniversalDenoiser::GetReflections()
+{
+	static UniversalDenoiser instance;
+	return &instance;
+}
+
 UniversalDenoiser::~UniversalDenoiser()
 {
 	if (globals::game::quitGame.load(std::memory_order_relaxed)) {

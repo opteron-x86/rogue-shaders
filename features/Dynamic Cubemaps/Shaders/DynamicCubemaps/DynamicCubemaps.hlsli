@@ -1,6 +1,58 @@
 #ifndef DYNAMICCUBEMAPS_HLSLI
 #define DYNAMICCUBEMAPS_HLSLI
 
+#include "Common/SharedData.hlsli"
+
+// PS t25 is owned by Cloud Shadows in forward cloud permutations.
+// Compute callers bind the room snapshot only around SSR and composite.
+#if defined(ROOM_PROBES_ONLY) || (defined(PSHADER) && !defined(CLOUD_SHADOWS) && !defined(WATER))
+namespace DynamicCubemaps
+{
+	struct RoomProbe
+	{
+		float4 center;
+		float4 axis0;
+		float4 axis1;
+		float4 axis2;
+	};
+	StructuredBuffer<RoomProbe> RoomProbes : register(t25);
+
+	float3 ParallaxCorrectReflectionRay(float3 posWS, float3 R, float3 probeOriginWS, out float confidence)
+	{
+		confidence = 0.0;
+		const uint count = SharedData::cubemapCreatorSettings.RoomProbeCount;
+		float3 result = R;
+		[loop] for (uint i = 0; i < count; ++i)
+		{
+			RoomProbe room = RoomProbes[i];
+			float3x3 axes = float3x3(room.axis0.xyz, room.axis1.xyz, room.axis2.xyz);
+			float3 invExtent = float3(room.axis0.w, room.axis1.w, room.axis2.w);
+			float3 local = mul(axes, posWS - room.center.xyz) * invExtent;
+			float edge = max(abs(local.x), max(abs(local.y), abs(local.z)));
+			if (edge >= 1.0)
+				continue;
+
+			// Inside the box, only the far slab on each axis can be the exit.
+			// Parallel axes contribute infinity, including at grazing incidence.
+			float3 dir = mul(axes, R) * invExtent;
+			float3 tMax = (1.0 - sign(dir) * local) / max(abs(dir), 1e-20);
+			float tExit = min(tMax.x, min(tMax.y, tMax.z));
+			float3 fromProbe = posWS + R * tExit - probeOriginWS;
+			float lengthSq = dot(fromProbe, fromProbe);
+			if (lengthSq < 1e-8)
+				break;
+
+			confidence = (1.0 - smoothstep(0.90, 1.0, edge)) * SharedData::cubemapCreatorSettings.ParallaxCorrectionStrength;
+			float3 blended = lerp(R, fromProbe * rsqrt(lengthSq), confidence);
+			result = dot(blended, blended) > 1e-8 ? normalize(blended) : R;
+			break;
+		}
+		return result;
+	}
+}
+#endif
+
+#if !defined(ROOM_PROBES_ONLY)
 #include "Common/BRDF.hlsli"
 #include "Common/ColorManagement.hlsli"
 
@@ -47,6 +99,10 @@ namespace DynamicCubemaps
 #		endif
 
 		if (!useStaticIBL) {
+#		if defined(PSHADER) && !defined(CLOUD_SHADOWS)
+			float confidence;
+			R = ParallaxCorrectReflectionRay(positionMS, R, SharedData::cubemapCreatorSettings.ProbeOriginWS, confidence);
+#		endif
 #		if defined(SKYLIGHTING)
 			float skylightingSpecular = 0.0;
 			float skylightingVisibility = 1.0;
@@ -138,4 +194,5 @@ namespace DynamicCubemaps
 	}
 #endif  // !WATER
 }
+#endif  // !ROOM_PROBES_ONLY
 #endif  // DYNAMICCUBEMAPS_HLSLI

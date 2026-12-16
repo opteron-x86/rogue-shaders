@@ -3,11 +3,13 @@
 #include "NativeOverrideFile.h"
 
 #include "CSEditor/SceneManager/SceneSettingsManager.h"
+#include "Features/DynamicCubemaps.h"
 #include "Features/LinearLighting.h"
 #include "State.h"
 #include "Utils/ColorSpace.h"
 #include "Utils/FileSystem.h"
 #include "Utils/Form.h"
+#include "Utils/Game.h"
 #include "Utils/Lighting.h"
 #include "Utils/WeatherContext.h"
 
@@ -334,8 +336,9 @@ namespace
 		return false;
 	}
 
-	std::vector<RoomBox> GetRooms(LightLimitFix::NativeScanStats& a_stats)
+	std::vector<RoomBox> GetRooms(LightLimitFix::NativeScanStats& a_stats, std::vector<NativeRoom>& a_probes)
 	{
+		a_probes.clear();
 		std::vector<RoomBox> result;
 		const auto* sm = globals::game::smState;
 		auto* scene = sm ? sm->shadowSceneNode[0] : nullptr;
@@ -344,11 +347,13 @@ namespace
 		if (const auto* graph = scene->GetRuntimeData().portalGraph) {
 			a_stats.roomNodes = graph->rooms.size();
 			result.reserve(graph->rooms.size());
+			a_probes.reserve(graph->rooms.size());
 			for (const auto& node : graph->rooms) {
 				NativeRoom room{};
 				if (node && ReadBounds(*node, room)) {
 					room.id = static_cast<uint32_t>(result.size() + 1);
 					result.push_back({ node.get(), room });
+					a_probes.push_back(room);
 				}
 			}
 		}
@@ -754,6 +759,50 @@ float4 LightLimitFix::NativePaneDelta(const RE::BSRenderPass& a_pass)
 	return pane.sourceID ? nativeWeatherDelta : nativePaneDelta;
 }
 
+uint32_t LightLimitFix::GetActiveRoomProbes(RoomProbes& a_out) const
+{
+	std::scoped_lock lock(probeMutex);
+	std::copy_n(activeRoomProbes.begin(), activeProbeCount, a_out.begin());
+	return activeProbeCount;
+}
+
+void LightLimitFix::RefreshRoomProbes()
+{
+	const auto& cubes = globals::features::dynamicCubemaps;
+	const auto* tes = RE::TES::GetSingleton();
+	const auto* cell = tes ? tes->interiorCell : nullptr;
+	if (!cell || !cubes.loaded || !cubes.settings.EnableParallaxCorrectedCubemaps ||
+		cubes.settings.ParallaxCorrectionStrength <= 0.f || globals::state->isLoadingMenuOpen) {
+		if (probeCell) {
+			probeCell = 0;
+			probeRooms.clear();
+			std::scoped_lock lock(probeMutex);
+			activeProbeCount = 0;
+		}
+		return;
+	}
+
+	// Native emitters normally populate this cache. Keep room projection
+	// independent of the LTC toggle and of whether the room has any emitters.
+	const auto frame = globals::state->frameCount;
+	if (cell->GetFormID() != probeCell || frame - probeScanFrame >= AREA_LIGHT_SCAN_INTERVAL) {
+		NativeScanStats stats{};
+		GetRooms(stats, probeRooms);
+		probeCell = cell->GetFormID();
+		probeScanFrame = frame;
+	}
+
+	const auto eye = Util::GetEyePosition();
+	RoomProbes nearest{};
+	const auto end = std::partial_sort_copy(probeRooms.begin(), probeRooms.end(), nearest.begin(), nearest.end(),
+		[&eye](const NativeRoom& a, const NativeRoom& b) {
+			return a.center.GetSquaredDistance(eye) < b.center.GetSquaredDistance(eye);
+		});
+	std::scoped_lock lock(probeMutex);
+	activeProbeCount = static_cast<uint32_t>(end - nearest.begin());
+	activeRoomProbes = nearest;
+}
+
 void LightLimitFix::ScanNativeEmitters(RE::TES& a_tes, RE::PlayerCharacter& a_player, bool a_interior, float a_scanDistance)
 {
 	auto* cell = a_interior ? a_tes.interiorCell : a_player.GetParentCell();
@@ -784,7 +833,11 @@ void LightLimitFix::ScanNativeEmitters(RE::TES& a_tes, RE::PlayerCharacter& a_pl
 		return;
 	}
 	const auto& rules = areaLightCatalog.nativeRules;
-	const auto rooms = a_interior ? GetRooms(nativeScanStats) : std::vector<RoomBox>{};
+	const auto rooms = a_interior ? GetRooms(nativeScanStats, probeRooms) : std::vector<RoomBox>{};
+	if (a_interior && cell) {
+		probeCell = cell->GetFormID();
+		probeScanFrame = globals::state->frameCount;
+	}
 	const bool unmarked = a_interior && !nativeScanStats.roomNodes && !preservePlacedLighting;
 	const auto* manager = SceneSettingsManager::GetSingleton();
 	const auto roomID = !preservePlacedLighting && a_interior && cell && manager && !manager->GetRoomProfileName(cell->GetFormID()).empty() &&

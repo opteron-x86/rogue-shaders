@@ -11,6 +11,9 @@
  */
 struct ScreenSpaceReflections : Feature
 {
+	ScreenSpaceReflections();
+	~ScreenSpaceReflections();
+
 	FeatureOverride::Slot GetOverrideSlot() const override { return FeatureOverride::Slot::SSR; }
 	virtual inline std::string GetName() override { return "Screen Space Reflections"; }
 	virtual std::string GetDisplayName() override { return T("feature.screen_space_reflections.name", "Screen Space Reflections"); }
@@ -46,7 +49,7 @@ struct ScreenSpaceReflections : Feature
 	bool ShadersOK() const;
 
 	void DrawSSR();
-	void UpdateSB();
+	void UpdateSB(bool a_spatialOnly = false);
 
 	ID3D11ShaderResourceView* GetOutputTexture();
 
@@ -70,6 +73,11 @@ struct ScreenSpaceReflections : Feature
 
 		bool UseDynamicCubemapsAsFallback = true;
 		float SpecCubemapMult = 1.0f;
+
+		bool EnableHybridRTFallback = true;
+		float HybridRTMaxRoughness = 0.40f;
+		float HybridRTMaxDistance = 2048.0f;
+		bool UseUniversalDenoiser = false;
 
 		float TemporalBlend = 0.85f;
 		float SpatialBlurRadius = 1.0f;
@@ -157,6 +165,7 @@ struct ScreenSpaceReflections : Feature
 	struct TraceShaders
 	{
 		winrt::com_ptr<ID3D11ComputeShader> trace;
+		winrt::com_ptr<ID3D11ComputeShader> hybridTrace;
 		winrt::com_ptr<ID3D11ComputeShader> denoise;
 	};
 	std::array<TraceShaders, 2> traceShaders;  // Full and half resolution, indexed by HalfRes.
@@ -168,6 +177,30 @@ struct ScreenSpaceReflections : Feature
 	bool outputReady = false;
 
 private:
+	enum class HybridStatus
+	{
+		Inactive,
+		Disabled,
+		Unsupported,
+		NoDXC,
+		Compiling,
+		ShaderFailure,
+		InteropFailure,
+		NoTLAS,
+		SubmissionFailure,
+		Active
+	};
+	struct HybridResources;
+	std::unique_ptr<HybridResources> hybrid;
+	HybridStatus hybridStatus = HybridStatus::Inactive;
+	bool hybridWasActive = false;
+	bool universalWasActive = false;
+	bool universalFailed = false;
+	bool hybridShadersRequested = false;
+
+	bool PrepareHybrid(std::array<ID3D11UnorderedAccessView*, 4>& a_outputs);
+	void DispatchHybrid(uint32_t a_width, uint32_t a_height);
+	void ReleaseHybrid();
 	void SetupTraceTexture(uint32_t a_fullW, uint32_t a_fullH, bool a_halfRes);
 	void SetupWorkingTextures(uint32_t a_fullW, uint32_t a_fullH);
 	void ReleaseWorkingTextures();

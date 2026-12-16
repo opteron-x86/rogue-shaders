@@ -98,10 +98,13 @@ public:
 		float MultiScatterStrength = 1.0f;
 		uint EnableThinFilmIridescence = 1;
 		float ThinFilmStrength = 1.0f;
-		uint pad = 0;
+		uint EnableSpecularAA = 1;
+		float SpecularAAVariance = 0.15f;
+		float SpecularAAThreshold = 0.18f;
+		uint pad[2]{};
 	};
 	STATIC_ASSERT_ALIGNAS_16(Settings);
-	static_assert(sizeof(Settings) == 32);
+	static_assert(sizeof(Settings) == 48);
 	static_assert(offsetof(Settings, VertexAOStrength) == 0);
 	static_assert(offsetof(Settings, EnableMicroShadows) == 4);
 	static_assert(offsetof(Settings, MicroShadowStrength) == 8);
@@ -109,7 +112,9 @@ public:
 	static_assert(offsetof(Settings, MultiScatterStrength) == 16);
 	static_assert(offsetof(Settings, EnableThinFilmIridescence) == 20);
 	static_assert(offsetof(Settings, ThinFilmStrength) == 24);
-	static_assert(offsetof(Settings, pad) == 28);
+	static_assert(offsetof(Settings, EnableSpecularAA) == 28);
+	static_assert(offsetof(Settings, SpecularAAVariance) == 32);
+	static_assert(offsetof(Settings, SpecularAAThreshold) == 36);
 
 	Settings settings;
 

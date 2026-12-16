@@ -115,7 +115,10 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	EnableMultiScatterGGX,
 	MultiScatterStrength,
 	EnableThinFilmIridescence,
-	ThinFilmStrength);
+	ThinFilmStrength,
+	EnableSpecularAA,
+	SpecularAAVariance,
+	SpecularAAThreshold);
 
 #define CHECK_PBR_TEXTURE(textureName)                                                                         \
 	if (!(pbrMaterial->textureName)) {                                                                         \
@@ -207,6 +210,13 @@ void TruePBR::DrawSettings()
 	if (ImGui::TreeNodeEx(T(TKEY("global_settings"), "Global Settings"), ImGuiTreeNodeFlags_DefaultOpen)) {
 		ImGui::SliderFloat(T(TKEY("vertex_ao_strength"), "Vertex AO Strength"), &settings.VertexAOStrength, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 
+		ImGui::Checkbox(T(TKEY("specular_aa"), "Geometric Specular Anti-Aliasing"), reinterpret_cast<bool*>(&settings.EnableSpecularAA));
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::Text("%s", T(TKEY("specular_aa_tooltip"), "Broaden highlights where neighboring surface normals vary sharply. Reduces shimmer on glossy materials and wet surfaces."));
+		if (settings.EnableSpecularAA) {
+			ImGui::SliderFloat(T(TKEY("specular_aa_variance"), "Normal Variance Scale"), &settings.SpecularAAVariance, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+			ImGui::SliderFloat(T(TKEY("specular_aa_threshold"), "Maximum Added Squared Roughness"), &settings.SpecularAAThreshold, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		}
 		ImGui::Checkbox(T(TKEY("micro_shadows"), "Micro Shadows"), (bool*)&settings.EnableMicroShadows);
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::Text("%s", T(TKEY("micro_shadows_tooltip"), "Occludes direct light with the material's ambient occlusion map, adding contact shadowing to surface detail such as seams, rivets and fabric weave."));
@@ -502,7 +512,9 @@ void TruePBR::LoadSettings(json& o_json)
 	settings.MultiScatterStrength = std::isfinite(settings.MultiScatterStrength) ? std::clamp(settings.MultiScatterStrength, 0.f, 1.f) : 1.f;
 	settings.EnableThinFilmIridescence = settings.EnableThinFilmIridescence ? 1u : 0u;
 	settings.ThinFilmStrength = std::isfinite(settings.ThinFilmStrength) ? std::clamp(settings.ThinFilmStrength, 0.f, 2.f) : 1.f;
-	settings.pad = 0;
+	settings.EnableSpecularAA = settings.EnableSpecularAA ? 1u : 0u;
+	settings.SpecularAAVariance = std::isfinite(settings.SpecularAAVariance) ? std::clamp(settings.SpecularAAVariance, 0.f, 1.f) : Settings{}.SpecularAAVariance;
+	settings.SpecularAAThreshold = std::isfinite(settings.SpecularAAThreshold) ? std::clamp(settings.SpecularAAThreshold, 0.f, 1.f) : Settings{}.SpecularAAThreshold;
 	enableVerboseJsonLogging = o_json.value("EnableVerboseJsonLogging", false);
 }
 

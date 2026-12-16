@@ -1,5 +1,28 @@
 #ifndef __PBR_DEPENDENCY_HLSL__
 #define __PBR_DEPENDENCY_HLSL__
+#include "Common/SharedData.hlsli"
+
+#if defined(PSHADER)
+namespace PBR
+{
+	// Tokuyoshi/Kaplanyan normal variance, bounded in squared roughness space.
+	// The switch is draw-uniform so the gradients always see an intact quad.
+	float ApplyGeometricSpecularAA(float3 N, float roughness, float varianceScale, float maxThreshold)
+	{
+		[branch] if (SharedData::truePBRSettings.EnableSpecularAA)
+		{
+			float3 dndu = ddx(N);
+			float3 dndv = ddy(N);
+			float variance = varianceScale * (dot(dndu, dndu) + dot(dndv, dndv));
+			float kernelRoughness2 = min(2.0 * variance, maxThreshold);
+			roughness = sqrt(saturate(roughness * roughness + kernelRoughness2));
+		}
+		return roughness;
+	}
+}
+#endif
+
+#if defined(TRUE_PBR)
 #include "Common/LightingCommon.hlsli"
 
 #include "Common/BRDF.hlsli"
@@ -8,7 +31,6 @@
 #include "Common/Math.hlsli"
 #include "Common/PBRMath.hlsli"
 #include "Common/Shading.hlsli"
-#include "Common/SharedData.hlsli"
 
 namespace PBR
 {
@@ -628,4 +650,5 @@ namespace PBR
 	}
 }
 
+#endif  // TRUE_PBR
 #endif  // __PBR_DEPENDENCY_HLSL__

@@ -647,6 +647,7 @@ void LightLimitFix::Prepass()
 	PrepareRoomLighting();
 	UpdateLights();
 	UpdateAreaLights();
+	RefreshRoomProbes();
 	UpdateRoomShadows();
 
 	ID3D11ShaderResourceView* views[3]{};

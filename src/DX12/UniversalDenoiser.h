@@ -130,6 +130,9 @@ public:
 	/** @brief Returns the process-wide UniversalDenoiser singleton. */
 	static UniversalDenoiser* GetSingleton();
 
+	/** @brief Isolated specular history so SSR and GI can denoise in the same frame. */
+	static UniversalDenoiser* GetReflections();
+
 	/**
 	 * @brief Initializes device references, probes optional vendor DLLs, and prepares backend availability.
 	 * @param device Active D3D11 device.

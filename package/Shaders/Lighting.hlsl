@@ -999,9 +999,7 @@ float GetSnowParameterY(float texProjTmp, float alpha)
 #		include "DynamicCubemaps/DynamicCubemaps.hlsli"
 #	endif
 
-#	if defined(TRUE_PBR)
-#		include "Common/PBR.hlsli"
-#	endif
+#	include "Common/PBR.hlsli"
 
 #	if defined(LANDSCAPE) && defined(LANDSCAPE_SEAMS)
 #		include "LandscapeSeams/LandscapeSeams.hlsli"
@@ -3045,6 +3043,40 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	float3 wetnessNormal = wetnessState.normal;
 	waterRoughnessSpecular = wetnessState.roughness;
+#	endif
+
+#	if defined(PSHADER)
+	// Filter the final perturbed normals once per lobe, before direct lights,
+	// indirect BRDF weights and the deferred glossiness write. Leaf cards
+	// and skin already have dedicated variance filters.
+#		if defined(TRUE_PBR) || defined(EXTENDED_MATERIALS) || defined(DETAIL_MAPS)
+#			if defined(TRUE_PBR)
+	if (!foliageNormals)
+#			elif defined(CS_SKIN_SHADING)
+	if (!skinEnabled)
+#			endif
+	{
+		material.Roughness = PBR::ApplyGeometricSpecularAA(worldNormal, material.Roughness,
+			SharedData::truePBRSettings.SpecularAAVariance, SharedData::truePBRSettings.SpecularAAThreshold);
+#			if defined(DETAIL_MAPS) && !defined(TRUE_PBR) && !defined(MODELSPACENORMALS) && !defined(LANDSCAPE)
+		// VanillaSpecular consumes a Blinn exponent even with detail normals.
+		// Convert the filtered lobe back only on that legacy shading path.
+		[branch] if (!useGGX && hasSpecular && SharedData::truePBRSettings.EnableSpecularAA)
+		{
+			float roughness = PBR::ApplyGeometricSpecularAA(worldNormal, ShininessToRoughness(material.Shininess),
+				SharedData::truePBRSettings.SpecularAAVariance, SharedData::truePBRSettings.SpecularAAThreshold);
+			float alpha = roughness * roughness;
+			material.Shininess = max(2.0 / max(alpha * alpha, 1e-8) - 2.0, 0.0);
+			if (!enableFresnel && material.Roughness == 1.0)
+				material.Roughness = roughness;
+		}
+#			endif
+	}
+#		endif
+#		if defined(WETNESS_EFFECTS)
+	waterRoughnessSpecular = PBR::ApplyGeometricSpecularAA(wetnessNormal, waterRoughnessSpecular,
+		SharedData::truePBRSettings.SpecularAAVariance, SharedData::truePBRSettings.SpecularAAThreshold);
+#		endif
 #	endif
 
 	float3 dirLightColor = Color::DirectionalLight(DirLightColor.xyz) * Permutation::InteriorDirectionalIntensity;

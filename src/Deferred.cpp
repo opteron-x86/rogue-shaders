@@ -12,6 +12,7 @@
 
 #include "Features/CSEditor.h"
 #include "Features/CapsuleShadows.h"
+#include "Features/CloudShadows.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
@@ -463,6 +464,16 @@ void Deferred::DeferredPasses()
 	if (dynamicCubemaps.loaded)
 		dynamicCubemaps.UpdateCubemap();
 
+	// Cloud Shadows may leave a TextureCube at CS t25. Keep the SRV type
+	// correct even for a zero-count SSR dispatch and restore it afterwards.
+	winrt::com_ptr<ID3D11ShaderResourceView> previousProbeSlot;
+	const bool bindProbeSlot = dynamicCubemaps.loaded && (dynamicCubemaps.roomProbeCount != 0 || globals::features::cloudShadows.loaded);
+	if (bindProbeSlot) {
+		auto* rooms = dynamicCubemaps.roomProbesSB->SRV();
+		context->CSGetShaderResources(DynamicCubemaps::kRoomProbesSlot, 1, previousProbeSlot.put());
+		context->CSSetShaderResources(DynamicCubemaps::kRoomProbesSlot, 1, &rooms);
+	}
+
 	auto& ssr = globals::features::screenSpaceReflections;
 	if (ssr.loaded)
 		ssr.DrawSSR();
@@ -572,6 +583,10 @@ void Deferred::DeferredPasses()
 		context->CSSetShaderResources(0, ARRAYSIZE(views), views);
 		context->CSSetShaderResources(SKYLIGHTING_COVERAGE_SLOT, 2, views);
 		context->CSSetShaderResources(SSR_SLOT, 1, views);
+		if (bindProbeSlot) {
+			auto* previous = previousProbeSlot.get();
+			context->CSSetShaderResources(DynamicCubemaps::kRoomProbesSlot, 1, &previous);
+		}
 		context->CSSetShaderResources(CAPSULE_SHADOWS_SLOT, 1, views);
 		context->CSSetShaderResources(LTC_AREA_LIGHTS_SLOT, 1, views);
 		context->CSSetShaderResources(WATER_SWE_NORMALS_SLOT, 2, views);
