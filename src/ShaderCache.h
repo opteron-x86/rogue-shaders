@@ -635,6 +635,17 @@ namespace SIE
 			uint32_t descriptor);
 
 		static std::string GetDefinesString(const RE::BSShader& shader, uint32_t descriptor);
+		static std::vector<std::pair<const char*, const char*>> GetTechniqueDefines(const RE::BSShader& shader, uint32_t descriptor);
+		/** @brief GetTechniqueDefines with an empty value for valueless defines, as Util::CompileShader takes them. */
+		static std::vector<std::pair<const char*, const char*>> GetDefinePairs(const RE::BSShader& shader, uint32_t descriptor)
+		{
+			auto defines = GetTechniqueDefines(shader, descriptor);
+			for (auto& define : defines) {
+				if (!define.second)
+					define.second = "";
+			}
+			return defines;
+		}
 		/** @brief Reuse the native Utility permutation for the interior caster pixel shader. */
 		static std::vector<std::pair<const char*, const char*>> GetUtilityDefines(uint32_t descriptor);
 
@@ -787,6 +798,7 @@ namespace SIE
 			LandscapeSeams = 1 << 5,
 			FurShells = 1 << 6,
 			FurShellsDepth = 1 << 7,
+			SoftBody = 1 << 8,
 			// Community Shaders end
 			Specular = 1 << 9,
 			SoftLighting = 1 << 10,
@@ -910,7 +922,8 @@ namespace SIE
 			SkyObject = 1 << 24,
 			MsnSpuSkinned = 1 << 25,
 			MotionVectorsNormals = 1 << 26,
-			Deferred = 1 << 27
+			Deferred = 1 << 27,
+			SoftBody = 1 << 29
 		};
 
 		enum class UtilityShaderFlags : uint64_t
@@ -946,6 +959,7 @@ namespace SIE
 			LocalMapFogOfWar = 1 << 28,
 			OpaqueEffect = 1 << 29,
 			TruePbr = 1 << 30,
+			SoftBody = 1u << 31,
 		};
 
 		// Shader blocking data for developer mode

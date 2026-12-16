@@ -5,6 +5,10 @@
 #include "Common/Random.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/Skinned.hlsli"
+
+#if defined(SOFT_BODY)
+#	include "SoftBody/SoftBody.hlsli"
+#endif
 #if defined(PSHADER) && (defined(INTERIOR_WINDOW_PANE) || defined(INTERIOR_WINDOW_CASTER) || defined(RENDER_SHADOWMASK))
 #	include "Common/WindowShadow.hlsli"
 #endif
@@ -35,7 +39,7 @@ struct VS_INPUT
 };
 #endif
 
-struct VS_OUTPUT
+struct RasterOutput
 {
 	float4 PositionCS: SV_POSITION0;
 
@@ -83,6 +87,16 @@ struct VS_OUTPUT
 #endif
 };
 
+#if defined(SOFT_BODY_UTILITY_CURVE) && defined(SKINNED) && !defined(PSHADER)
+struct VS_OUTPUT : RasterOutput
+{
+	SoftBody::CurvePoint SoftBodyCurve;
+	float3 SoftBodyWorldPosition: TEXCOORD18;
+};
+#else
+typedef RasterOutput VS_OUTPUT;
+#endif
+
 #ifdef VSHADER
 cbuffer PerTechnique : register(b0)
 {
@@ -114,13 +128,17 @@ float2 SmoothSaturate(float2 value)
 #		include "TreeWind/TreeWind.hlsli"
 #	endif
 
-#	if defined(TREE_WIND_VS)
+#	if defined(TREE_WIND_VS) || defined(SOFT_BODY_VS)
 VS_OUTPUT main(VS_INPUT input, uint vertexID : SV_VertexID)
 #	else
 VS_OUTPUT main(VS_INPUT input)
 #	endif
 {
 	VS_OUTPUT vsout;
+#	if defined(SOFT_BODY_VS) && defined(SOFT_BODY_UTILITY_CURVE)
+	vsout.SoftBodyCurve = (SoftBody::CurvePoint)0;
+	vsout.SoftBodyWorldPosition = 0.0;
+#	endif
 
 #	if (defined(RENDER_DEPTH) && defined(RENDER_SHADOWMASK_ANY)) || SHADOWFILTER == 2
 	vsout.PositionCS.xy = input.PositionMS.xy;
@@ -169,6 +187,16 @@ VS_OUTPUT main(VS_INPUT input)
 	float3x4 worldMatrix = Skinned::GetBoneTransformMatrix(Bones, boneIndices, FrameBuffer::CameraPosAdjust.xyz, input.BoneWeights);
 	precise float4 positionWS = float4(mul(positionMS, transpose(worldMatrix)), 1);
 
+#			if defined(SOFT_BODY_VS)
+	// Same deformation as Lighting.hlsl, so depth and shadow passes match the lit shape
+	SoftBody::Deformation softBody = SoftBody::Load(vertexID);
+	positionWS.xyz += softBody.Offset;
+#				if defined(SOFT_BODY_UTILITY_CURVE)
+	vsout.SoftBodyCurve = SoftBody::GetCurvePoint(softBody, mul(softBody.Rotation, (float3x3)worldMatrix), FrameBuffer::CameraViewProj);
+	vsout.SoftBodyWorldPosition = positionWS.xyz;
+#				endif
+#			endif
+
 	positionCS = mul(FrameBuffer::CameraViewProj, positionWS);
 #		else
 	precise float4x4 modelViewProj = mul(FrameBuffer::CameraViewProj, World);
@@ -197,7 +225,11 @@ VS_OUTPUT main(VS_INPUT input)
 #		if defined(RENDER_NORMAL)
 	float3 normalVS = float3(1, 1, 1);
 #			if defined(SKINNED)
+#				if defined(SOFT_BODY_VS)
+	float3x3 boneRSMatrix = mul(softBody.Rotation, (float3x3)worldMatrix);
+#				else
 	float3x3 boneRSMatrix = Skinned::GetBoneRSMatrix(Bones, boneIndices, input.BoneWeights);
+#				endif
 	normalMS = normalize(mul(normalMS, transpose(boneRSMatrix)));
 	normalVS = mul(FrameBuffer::CameraView, float4(normalMS, 0)).xyz;
 #			else
@@ -282,6 +314,40 @@ VS_OUTPUT main(VS_INPUT input)
 
 	return vsout;
 }
+#endif
+
+// The depth pass and the flat-projection shadow map passes are drawn curved; the Soft Body feature binds
+// these stages for nothing else
+#if defined(SOFT_BODY_CURVE) && defined(SOFT_BODY_UTILITY_CURVE)
+#	define SOFT_BODY_CLIP PositionCS
+#	define SOFT_BODY_WORLD SoftBodyWorldPosition
+#	include "SoftBody/Hull.hlsli"
+
+#	if defined(DOMAINSHADER)
+[domain("tri")] RasterOutput main(SoftBody::PatchConstants constants, float3 uvw : SV_DomainLocation, const OutputPatch<VS_OUTPUT, 3> patch) {
+	RasterOutput vsout;
+	SOFT_BODY_BLEND(PositionCS);
+#		if defined(ALPHA_TEST) && (defined(RENDER_DEPTH) || defined(RENDER_SHADOWMAP)) || defined(ADDITIONAL_ALPHA_MASK)
+	SOFT_BODY_BLEND(TexCoord1);
+#		endif
+#		if defined(ALPHA_TEST) && defined(VC) && !defined(TREE_ANIM)
+	SOFT_BODY_BLEND(Alpha);
+#		endif
+
+	vsout.PositionCS += SoftBody::GetBulge(patch[0].SoftBodyCurve, patch[1].SoftBodyCurve, patch[2].SoftBodyCurve,
+		patch[0].SoftBodyWorldPosition, patch[1].SoftBodyWorldPosition, patch[2].SoftBodyWorldPosition, uvw).Clip;
+#		if defined(RENDER_SHADOWMAP) && !defined(RENDER_SHADOWMAP_PB) && !defined(INTERIOR_WINDOW_PANE)
+	vsout.CasterClipZW = vsout.PositionCS.zw;
+#		endif
+#		if defined(RENDER_SHADOWMAP) && defined(RENDER_SHADOWMAP_CLAMPED)
+	vsout.PositionCS.z = max(0, vsout.PositionCS.z);
+#		endif
+#		if defined(ALPHA_TEST) && (defined(RENDER_DEPTH) || defined(RENDER_SHADOWMAP)) || defined(ADDITIONAL_ALPHA_MASK)
+	vsout.TexCoord1.xy = vsout.PositionCS.zw;
+#		endif
+	return vsout;
+}
+#	endif
 #endif
 
 typedef VS_OUTPUT PS_INPUT;

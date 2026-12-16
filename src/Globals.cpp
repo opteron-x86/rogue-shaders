@@ -55,6 +55,7 @@
 #include "Features/Skylighting.h"
 #include "Features/SnowCover.h"
 #include "Features/SnowDeformation.h"
+#include "Features/SoftBody.h"
 #include "Features/SparseVolumetrics.h"
 #include "Features/StreamLOD.h"
 #include "Features/SubsurfaceScattering.h"
@@ -151,6 +152,7 @@ namespace globals
 		LandscapeSeams landscapeSeams{};
 		SnowCover snowCover{};
 		SnowDeformation snowDeformation{};
+		SoftBody softBody{};
 		ProceduralLightning proceduralLightning{};
 		NeuralRadianceCache neuralRadianceCache{};
 		RayTracedGI rayTracedGI{};

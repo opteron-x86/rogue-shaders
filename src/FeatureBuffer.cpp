@@ -24,6 +24,7 @@
 #include "Features/Skin.h"
 #include "Features/Skylighting.h"
 #include "Features/SnowCover.h"
+#include "Features/SoftBody.h"
 #include "Features/StreamLOD.h"
 #include "Features/TerrainBlending.h"
 #include "Features/TerrainShadows.h"
@@ -91,5 +92,6 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::hairBacklighting.settings,
 		globals::features::vanillaFresnel.settings,
 		globals::features::snowCover.GetCommonBufferData(),
-		globals::features::screenSpaceReflections.GetCommonBufferData());
+		globals::features::screenSpaceReflections.GetCommonBufferData(),
+		globals::features::softBody.GetCommonBufferData());
 }

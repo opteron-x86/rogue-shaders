@@ -25,6 +25,7 @@
 #include "Features/InteriorSun.h"
 #include "Features/RenderDoc.h"
 #include "Features/ReverseZ.h"
+#include "Features/SoftBody.h"
 #include "Features/TreeWind.h"
 
 #include "Plugin.h"
@@ -190,7 +191,10 @@ namespace SIE
 		static void GetLightingShaderDefines(uint32_t descriptor, std::span<D3D_SHADER_MACRO> defines)
 		{
 			static REL::Relocation<void(uint32_t, D3D_SHADER_MACRO*)> VanillaGetLightingShaderDefines(RELOCATION_ID(101631, 108698));
-			VanillaGetLightingShaderDefines(descriptor & ~static_cast<uint32_t>(ShaderCache::LightingShaderFlags::DetailMaps), defines.data());
+			VanillaGetLightingShaderDefines(
+				descriptor & ~(static_cast<uint32_t>(ShaderCache::LightingShaderFlags::DetailMaps) |
+								  static_cast<uint32_t>(ShaderCache::LightingShaderFlags::SoftBody)),
+				defines.data());
 
 			size_t lastIndex = std::ranges::find_if(defines, [](const D3D_SHADER_MACRO& macro) { return macro.Name == nullptr; }) - defines.begin();
 
@@ -214,6 +218,9 @@ namespace SIE
 			}
 			if ((descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::DetailMaps)) != 0) {
 				defines[lastIndex++] = { "DETAIL_MAPS", nullptr };
+			}
+			if ((descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::SoftBody)) != 0) {
+				defines[lastIndex++] = { globals::features::softBody.GetShaderDefineName().data(), nullptr };
 			}
 
 			for (auto* feature : Feature::GetFeatureList()) {
@@ -540,6 +547,9 @@ namespace SIE
 			if (descriptor & static_cast<uint32_t>(ShaderCache::EffectShaderFlags::Deferred)) {
 				defines[lastIndex++] = { "DEFERRED", nullptr };
 			}
+			if (descriptor & static_cast<uint32_t>(ShaderCache::EffectShaderFlags::SoftBody)) {
+				defines[lastIndex++] = { globals::features::softBody.GetShaderDefineName().data(), nullptr };
+			}
 
 			for (auto* feature : Feature::GetFeatureList()) {
 				if (feature->loaded && feature->HasShaderDefine(RE::BSShader::Type::Effect)) {
@@ -745,6 +755,12 @@ namespace SIE
 			}
 			if (descriptor & static_cast<uint32_t>(TruePbr)) {
 				defines[lastIndex++] = { "TRUE_PBR", nullptr };
+			}
+			if (descriptor & static_cast<uint32_t>(SoftBody)) {
+				defines[lastIndex++] = { globals::features::softBody.GetShaderDefineName().data(), nullptr };
+				if (::SoftBody::CanCurveUtility(descriptor)) {
+					defines[lastIndex++] = { "SOFT_BODY_UTILITY_CURVE", nullptr };
+				}
 			}
 
 			if (hasShadowMask) {
@@ -3392,6 +3408,19 @@ namespace SIE
 		SIE::SShaderCache::GetShaderDefines(shader, descriptor, std::span{ defines });
 
 		return SIE::SShaderCache::MergeDefinesString(defines, true);
+	}
+
+	std::vector<std::pair<const char*, const char*>> ShaderCache::GetTechniqueDefines(const RE::BSShader& shader, uint32_t descriptor)
+	{
+		std::array<D3D_SHADER_MACRO, kMaxShaderDefines> macros{};
+		SIE::SShaderCache::GetShaderDefines(shader, descriptor, std::span{ macros });
+		std::vector<std::pair<const char*, const char*>> defines;
+		for (const auto& macro : macros) {
+			if (!macro.Name)
+				break;
+			defines.emplace_back(macro.Name, macro.Definition);
+		}
+		return defines;
 	}
 
 	uint64_t ShaderCache::GetCachedHitTasks()

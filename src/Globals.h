@@ -60,6 +60,7 @@ struct VanillaFresnel;
 struct LandscapeSeams;
 struct SnowCover;
 struct SnowDeformation;
+struct SoftBody;
 struct ProceduralLightning;
 struct NeuralRadianceCache;
 struct RayTracedGI;
@@ -182,6 +183,7 @@ namespace globals
 		extern LandscapeSeams landscapeSeams;
 		extern SnowCover snowCover;
 		extern SnowDeformation snowDeformation;
+		extern SoftBody softBody;
 		extern ProceduralLightning proceduralLightning;
 		extern NeuralRadianceCache neuralRadianceCache;
 		extern RayTracedGI rayTracedGI;

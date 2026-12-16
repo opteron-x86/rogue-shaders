@@ -1,5 +1,6 @@
 #include "FurShells.h"
 
+#include "Features/SoftBody.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
 #include "ShaderCache.h"
@@ -828,6 +829,12 @@ void FurShells::EndPass()
 	savedPixelShader = nullptr;
 }
 
+uint32_t FurShells::GetBoundVertexFlags() const
+{
+	// An overlay pass binds the shell shader only around its own shell draw
+	return instanceCount != 0 && !overlayPass ? FurFlag : 0;
+}
+
 const FurShells::DepthStates* FurShells::GetDepthStates(ID3D11DepthStencilState* a_source)
 {
 	if (!a_source)
@@ -891,9 +898,11 @@ bool FurShells::DrawShells(UINT a_indexCount, UINT a_startIndexLocation, INT a_b
 		context->OMSetDepthStencilState(states->overlay.get(), stencilRef);
 		context->VSSetShader(furVertexShader, nullptr, 0);
 		context->PSSetShader(furPixelShader, nullptr, 0);
+		globals::features::softBody.SwitchCurve(FurFlag);
 		context->DrawIndexedInstanced(a_indexCount, instanceCount, a_startIndexLocation, a_baseVertexLocation, 0);
 		context->VSSetShader(savedVertexShader.get(), nullptr, 0);
 		context->PSSetShader(savedPixelShader.get(), nullptr, 0);
+		globals::features::softBody.SwitchCurve(0);
 		context->OMSetDepthStencilState(depthState.get(), stencilRef);
 		return replaying;
 	}
@@ -1081,10 +1090,15 @@ void FurShells::SetupResources()
 
 void FurShells::PostPostLoad()
 {
+	stl::write_thunk_call<Hooks::BSBatchRenderer_RenderPassImmediately>(REL::RelocationID(100852, 107642).address() + REL::Relocate(0x29E, 0x28F));
+	logger::info("[Fur Shells] Installed render pass hook");
+}
+
+void FurShells::DataLoaded()
+{
 	stl::write_vfunc<0x6, Hooks::BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
 	stl::write_vfunc<0x7, Hooks::BSLightingShader_RestoreGeometry>(RE::VTABLE_BSLightingShader[0]);
-	stl::write_thunk_call<Hooks::BSBatchRenderer_RenderPassImmediately>(REL::RelocationID(100852, 107642).address() + REL::Relocate(0x29E, 0x28F));
-	logger::info("[Fur Shells] Installed hooks");
+	logger::info("[Fur Shells] Installed geometry hooks");
 }
 
 #undef I18N_KEY_PREFIX
