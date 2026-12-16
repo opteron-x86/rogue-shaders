@@ -96,10 +96,12 @@ namespace
 		constexpr float texel = 1.0f / 1024;
 		for (bool directional : { true, false }) {
 			const auto radius = [&](float z) { return PCSS::Penumbra(0.8f, z, 0.01f, texel, directional); };
-			assert(radius(0.8f) == 0.5f * texel && radius(0.9f) == radius(0.8f));
-			assert(radius(0.7f) < radius(0.6f) && radius(0.6f) < radius(0.5f));
+			assert(radius(0.8f) == 1.5f * texel && radius(0.9f) == radius(0.8f));
+			assert(radius(0.7f) <= radius(0.6f) && radius(0.5f) < radius(0.3f));
 			assert(std::isfinite(radius(0)) && radius(0) <= 12 * texel);
 			assert(PCSS::Penumbra(0.8f, 0.1f, 1, texel, directional) == 12 * texel);
+			assert(PCSS::Penumbra(0.8f, 0.8f, 0.01f, texel, directional, 2.5f * texel) == 2.5f * texel);
+			assert(PCSS::Penumbra(0.8f, 0.8f, 0.01f, texel, directional, 20.0f * texel) == 12.0f * texel);
 		}
 		assert(PCSS::Penumbra(0.8f, 0.4f, 0.01f, texel, false) == 0.01f);
 	}

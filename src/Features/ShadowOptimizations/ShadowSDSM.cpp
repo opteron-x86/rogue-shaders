@@ -122,7 +122,9 @@ bool ShadowSDSM::Override(RE::BSShadowDirectionalLight* light, const RE::NiCamer
 		return false;
 	const auto& vf = view->GetRuntimeData2().viewFrustum;
 	static const auto* distance = reinterpret_cast<const float*>(REL::RelocationID(528314, 415263).address());
-	const auto splits = ShadowSplits::Practical(history.stable, vf.fNear, *distance, lambda, count);
+	const float engineEnd = ends[count - 1];
+	const float shadowDistance = (engineEnd > vf.fNear + 1.0f && std::isfinite(engineEnd)) ? std::min(*distance, engineEnd) : *distance;
+	const auto splits = ShadowSplits::Practical(history.stable, vf.fNear, shadowDistance, lambda, count);
 	if (!splits.end[0] || vf.bOrtho)
 		return false;
 

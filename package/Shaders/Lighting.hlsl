@@ -3147,7 +3147,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 	// Sunlit interiors may have cascades but no native mask draw.
 	[branch] if ((masked || SharedData::InInterior) && inWorld && !inReflection && windowVisibility > 0.0 && SharedData::ShadowUVPerDepth.x > 0.0)
-		dirDetailedShadow = ShadowSampling::SampleDirectionalPCSS(input.WorldPosition.xyz, screenNoise, dirDetailedShadow);
+		dirDetailedShadow = ShadowSampling::SampleDirectionalPCSS(input.WorldPosition.xyz, screenNoise, dirDetailedShadow, vertexNormal);
 #	if !defined(VOLUMETRIC_SHADOWS)
 	if ((masked || SharedData::InInterior) && !UseSkylightingShadowVisibility())
 		dirSoftShadow = dirDetailedShadow;
@@ -3492,7 +3492,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		[branch] if (light.lightFlags & LightLimitFix::LightFlags::LocalShadow)
 		{
 			const float3 localShadowEye = LightLimitFix::FirstPerson ? LightLimitFix::WorldEyePosition.xyz : FrameBuffer::CameraPosAdjust.xyz;
-			shadowComponent = LightLimitFix::GetLocalShadow(LinearSampler, light, localShadowPosition, localShadowEye, normalizedLightDirection, localShadowSkinned, screenNoise);
+			shadowComponent = LightLimitFix::GetLocalShadow(LinearSampler, light, localShadowPosition, localShadowEye, normalizedLightDirection, localShadowSkinned, screenNoise, vertexNormal);
 			lightShadow *= shadowComponent;
 		}
 		else if (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow)

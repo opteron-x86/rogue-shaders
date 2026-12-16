@@ -45,7 +45,7 @@ namespace ShadowSampling
 #if defined(LIGHTING) && defined(PSHADER)
 	// Choose one cascade stochastically, so the expected visibility is the
 	// smooth crossfade without doubling the two-pass filter in the overlap.
-	float SampleDirectionalPCSS(float3 position, float noise, float fallback)
+	float SampleDirectionalPCSS(float3 position, float noise, float fallback, float3 surfaceNormal = float3(0.0, 0.0, 0.0))
 	{
 		float visibility = fallback;
 		uint width, height, layers;
@@ -64,19 +64,40 @@ namespace ShadowSampling
 				}
 
 				const uint slice = (sun.ShadowFlags >> (8u * (cascade + 1u))) & 255u;
-				float4 world = float4(position + FrameBuffer::CameraPosAdjust.xyz, 1);
-				float3 ls = cascade == 2 ? mul(sun.DistantShadowProj, world).xyz : mul(sun.ShadowProj[min(cascade, 1u)], world).xyz;
-				float scale = SharedData::ShadowUVPerDepth[cascade];
-				[branch] if (slice < layers && all(ls >= 0.0) && all(ls <= 1.0) && scale > 0.0) {
-					// LightDisk returns sin/cos of half the angular diameter. Use the
-					// solar half-angle (0.266 degrees) when Physical Sky is unavailable.
-					float2 disk = LightDisk::DirectionalSource();
-					float tangent = disk.x > 0.0 ? disk.x / max(disk.y, 0.01) : 0.00465;
-					float texel = rcp(float(width));
-					float receiver = ls.z - 0.5 * texel / scale;
-					float shadow = PCSS::Filter(SunShadowMap, LinearSampler, slice, ls.xy, receiver, frac(noise + 0.37),
-						texel, 1.0 - texel, texel, tangent * sun.WeatherScale * scale, 1.0, 1u, true, 0.0);
-					visibility = lerp(shadow, fallback, smoothstep(0.94 * limit, limit, depth));
+				const float scale = SharedData::ShadowUVPerDepth[cascade];
+				[branch] if (slice < layers && scale > 0.0) {
+					const float4x4 proj = cascade == 2 ? sun.DistantShadowProj : sun.ShadowProj[min(cascade, 1u)];
+					const float texel = rcp(float(width));
+					float3 worldPos = position + FrameBuffer::CameraPosAdjust.xyz;
+					float2 receiverPlaneDZ = 0.0;
+					const float normalLenSq = dot(surfaceNormal, surfaceNormal);
+					if (normalLenSq > 1e-6) {
+						const float3 gU = proj[0].xyz;
+						const float3 gV = proj[1].xyz;
+						const float3 gZ = proj[2].xyz;
+						const float invDu = rsqrt(max(dot(gU, gU), 1e-12));
+						const float invDv = rsqrt(max(dot(gV, gV), 1e-12));
+						const float dz = sqrt(max(dot(gZ, gZ), 1e-12));
+						const float3 N = surfaceNormal * rsqrt(max(normalLenSq, 1e-12));
+						const float nDotL = saturate(dot(N, -gZ / dz));
+						const float sinTheta = sqrt(saturate(1.0 - nDotL * nDotL));
+						const float worldTexel = texel * max(invDu, invDv);
+						worldPos += N * (worldTexel * (0.75 + 1.75 * sinTheta));
+						const float nU = dot(N, gU * invDu);
+						const float nV = dot(N, gV * invDv);
+						receiverPlaneDZ = float2(nU * invDu, nV * invDv) * (dz / max(nDotL, 0.35));
+					}
+					const float3 ls = mul(proj, float4(worldPos, 1.0)).xyz;
+					[branch] if (all(ls >= 0.0) && all(ls <= 1.0)) {
+						// LightDisk returns sin/cos of half the angular diameter. Use the
+						// solar half-angle (0.266 degrees) when Physical Sky is unavailable.
+						float2 disk = LightDisk::DirectionalSource();
+						float tangent = disk.x > 0.0 ? disk.x / max(disk.y, 0.01) : 0.00465;
+						float receiver = ls.z - max(1.0 * texel / scale, 4.0 / 65535.0);
+						float shadow = PCSS::Filter(SunShadowMap, LinearSampler, slice, ls.xy, receiver, frac(noise + 0.37),
+							texel, 1.0 - texel, texel, tangent * sun.WeatherScale * scale, 1.0, 1u, true, 0.0, receiverPlaneDZ, 1.5 * texel);
+						visibility = lerp(shadow, fallback, smoothstep(0.94 * limit, limit, depth));
+					}
 				}
 			}
 		}
