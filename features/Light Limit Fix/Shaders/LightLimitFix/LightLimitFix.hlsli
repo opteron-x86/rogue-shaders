@@ -1,6 +1,7 @@
 #include "Common/FrameBuffer.hlsli"
 #include "Common/Math.hlsli"
 #include "Common/Random.hlsli"
+#include "Common/PCSS.hlsli"
 #include "Common/SharedData.hlsli"
 
 #include "Common/Game.hlsli"
@@ -124,21 +125,12 @@ namespace LightLimitFix
 		return float2x2(cosAngle, sinAngle, -sinAngle, cosAngle);
 	}
 
-	/** @brief Bilinear PCF tap equivalent to SampleCmpLevelZero; the host shaders have no comparison sampler bound, so this uses Gather. */
-	float SampleLocalShadowTap(Texture2DArray<float> shadowMaps, SamplerState samp, uint slice, float2 uv, float receiverDepth, float texel)
-	{
-		float2 texelPosition = uv / texel - 0.5;
-		float2 weight = frac(texelPosition);
-		float4 lit = float4(shadowMaps.GatherRed(samp, float3((floor(texelPosition) + 1.0) * texel, slice)) >= receiverDepth);
-		return lerp(lerp(lit.w, lit.z, weight.x), lerp(lit.x, lit.y, weight.x), weight.y);
-	}
-
 	float SampleLocalShadowPCF(Texture2DArray<float> shadowMaps, SamplerState samp, uint slice, float2 uv, float receiverDepth, float noise, float2 clampMin, float2 clampMax, float texel, uint sampleCount, float radiusUV)
 	{
 		float shadow = 0.0;
 		[branch] if (sampleCount <= 1)
 		{
-			shadow = SampleLocalShadowTap(shadowMaps, samp, slice, clamp(uv, clampMin, clampMax), receiverDepth, texel);
+			shadow = PCSS::Tap(shadowMaps, samp, slice, clamp(uv, clampMin, clampMax), receiverDepth, texel);
 		}
 		else
 		{
@@ -148,15 +140,33 @@ namespace LightLimitFix
 			[loop] for (uint i = 0; i < 8; i += stride)
 			{
 				float2 offset = mul(Random::SpiralSampleOffsets8[i], rotationMatrix) * radiusUV;
-				sum += SampleLocalShadowTap(shadowMaps, samp, slice, clamp(uv + offset, clampMin, clampMax), receiverDepth, texel);
+				sum += PCSS::Tap(shadowMaps, samp, slice, clamp(uv + offset, clampMin, clampMax), receiverDepth, texel);
 			}
 			shadow = sum * (stride == 1 ? 0.125 : 0.25);
 		}
 		return shadow;
 	}
 
+	float SampleLocalShadowPCSS(Texture2DArray<float> maps, SamplerState samp, uint slice, float2 uv, float receiver, float noise,
+		float2 lo, float2 hi, float texel, uint sampleCount, float radiusUV, float emitterUV, float aspect, float spotAsymptote)
+	{
+		uint quality = SharedData::lightLimitFixSettings.LocalShadowPCSSQuality;
+		float shadow = 1.0;
+		[branch] if (quality != 0 && emitterUV > 0.0)
+			shadow = PCSS::Filter(maps, samp, slice, uv, receiver, noise, lo, hi, texel, emitterUV, aspect, quality, false, spotAsymptote);
+		else
+			shadow = SampleLocalShadowPCF(maps, samp, slice, uv, receiver, noise, lo, hi, texel, sampleCount, radiusUV);
+		return shadow;
+	}
+
+	float EmitterRadius(Light light)
+	{
+		const float scale = GetLTCPointLightRadiusScale();
+		return GetPointLightEmitterRadius(light, scale > 0.0 ? scale : 1.0);
+	}
+
 	// position is relative to eyePosition; each cached projection is relative to its own Origin.
-	float GetLocalShadow(Texture2DArray<float> shadowMaps, SamplerState samp, LocalShadowData data, uint slice, float3 position, float3 eyePosition, float3 towardLight, bool skinnedReceiver, float noise, float texel, uint sampleCount, float radiusUV)
+	float GetLocalShadow(Texture2DArray<float> shadowMaps, SamplerState samp, LocalShadowData data, uint slice, float3 position, float3 eyePosition, float3 towardLight, bool skinnedReceiver, float noise, float texel, uint sampleCount, float radiusUV, float emitterRadius = 0.0)
 	{
 		float rawShadow = 1.0;
 		float fade = 0.0;
@@ -180,7 +190,10 @@ namespace LightLimitFix
 						float2 uv = positionLS.xy * 0.5 + 0.5;
 						float receiverDepth = positionLS.z - data.Params.z;
 						float spotFalloff = saturate(1.0 - pow(length(positionLS.xy), data.Params2.x));
-						rawShadow = SampleLocalShadowPCF(shadowMaps, samp, slice, uv, receiverDepth, noise, texel, 1.0 - texel, texel, sampleCount, radiusUV) * spotFalloff;
+						float3 w = data.ShadowProj[3].xyz;
+						float asymptote = dot(data.ShadowProj[2].xyz, w) / max(dot(w, w), 1e-6);
+						float emitterUV = 0.5 * emitterRadius * length(data.ShadowProj[0].xyz) / positionLS.w;
+						rawShadow = SampleLocalShadowPCSS(shadowMaps, samp, slice, uv, receiverDepth, noise, texel, 1.0 - texel, texel, sampleCount, radiusUV, emitterUV, 1.0, asymptote) * spotFalloff;
 					}
 				}
 			}
@@ -206,7 +219,8 @@ namespace LightLimitFix
 					}
 
 					float receiverDepth = saturate(length(positionLS.xyz) / data.Params.y) - data.Params.z;
-					rawShadow = SampleLocalShadowPCF(shadowMaps, samp, slice, uv, receiverDepth, noise, clampMin, clampMax, texel, sampleCount, radiusUV);
+					float emitterUV = 0.5 * emitterRadius / max(length(positionLS.xyz) + abs(positionLS.z), 1e-4);
+					rawShadow = SampleLocalShadowPCSS(shadowMaps, samp, slice, uv, receiverDepth, noise, clampMin, clampMax, texel, sampleCount, radiusUV, emitterUV, omni ? 0.5 : 1.0, 0.0);
 				}
 			}
 		}
@@ -214,19 +228,21 @@ namespace LightLimitFix
 		return lerp(1.0, rawShadow, fade);
 	}
 
-	float GetLocalShadow(SamplerState samp, uint slice, float3 position, float3 eyePosition, float3 towardLight, bool skinnedReceiver, float noise)
+	float GetLocalShadow(SamplerState samp, Light light, float3 position, float3 eyePosition, float3 towardLight, bool skinnedReceiver, float noise)
 	{
+		const uint slice = light.localShadowIndex;
 		return GetLocalShadow(LocalShadowMaps, samp, LocalShadows[slice], slice, position, eyePosition, towardLight, skinnedReceiver, noise,
-			SharedData::lightLimitFixSettings.LocalShadowTexelSize, SharedData::lightLimitFixSettings.LocalShadowSamples, SharedData::lightLimitFixSettings.LocalShadowFilterRadius);
+			SharedData::lightLimitFixSettings.LocalShadowTexelSize, SharedData::lightLimitFixSettings.LocalShadowSamples, SharedData::lightLimitFixSettings.LocalShadowFilterRadius, EmitterRadius(light));
 	}
 
 	// For receivers that skip a caster until it is cached: fades in the whole light, not just its shadow.
-	float GetLocalShadowWithLightFade(SamplerState samp, uint slice, float3 position, float3 eyePosition, float3 towardLight, bool skinnedReceiver, float noise)
+	float GetLocalShadowWithLightFade(SamplerState samp, Light light, float3 position, float3 eyePosition, float3 towardLight, bool skinnedReceiver, float noise)
 	{
+		const uint slice = light.localShadowIndex;
 		LocalShadowData data = LocalShadows[slice];
 		const float fadeIn = data.Params.w;
 		data.Params.w = 1.0;
 		return fadeIn * GetLocalShadow(LocalShadowMaps, samp, data, slice, position, eyePosition, towardLight, skinnedReceiver, noise,
-							SharedData::lightLimitFixSettings.LocalShadowTexelSize, SharedData::lightLimitFixSettings.LocalShadowSamples, SharedData::lightLimitFixSettings.LocalShadowFilterRadius);
+							SharedData::lightLimitFixSettings.LocalShadowTexelSize, SharedData::lightLimitFixSettings.LocalShadowSamples, SharedData::lightLimitFixSettings.LocalShadowFilterRadius, EmitterRadius(light));
 	}
 }

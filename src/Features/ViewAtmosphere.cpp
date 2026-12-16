@@ -12,6 +12,7 @@
 #include "Features/IBL.h"
 #include "Features/LightLimitFix.h"
 #include "Features/PhysicalSky.h"
+#include "Features/InteriorSun.h"
 #include "Features/Skylighting.h"
 #include "Features/TerrainShadows.h"
 #include "HiZPyramid.h"
@@ -319,11 +320,13 @@ void ViewAtmosphere::Render()
 	auto* shadowData = globals::deferred->directionalShadowLights ? globals::deferred->directionalShadowLights->srv.get() : nullptr;
 	const bool terrainReady = terrain.IsShadowMapReady();
 	auto* cloudLayer = clouds.loaded ? clouds.texCloudShadowLayers[CloudShadows::kMaxCloudLayers - 1] : nullptr;
-	const auto previousShadowFlags = data.flags.z & (1u | 256u | 512u);
-	data.flags.z = (shadowView && shadowData ? 1u : 0u) | (useIBL ? 4u : 0u) |
+	auto* colored = globals::features::interiorSun.GetTransmittance();
+	constexpr uint32_t shadowFlags = 1u | 256u | 512u | 2048u;
+	const auto previousShadowFlags = data.flags.z & shadowFlags;
+	data.flags.z = (colored ? 2048u : 0u) | (shadowView && shadowData ? 1u : 0u) | (useIBL ? 4u : 0u) |
 	               (skylighting.loaded && skylighting.texProbeArray ? 8u : 0u) | (localLights ? 32u : 0u) |
 	               (localShadows ? 64u : 0u) | (engineShadows ? 128u : 0u) | (terrainReady ? 256u : 0u) | (cloudLayer ? 512u : 0u) | (environment ? 1024u : 0u);
-	if ((data.flags.z & (1u | 256u | 512u)) != previousShadowFlags)
+	if ((data.flags.z & shadowFlags) != previousShadowFlags)
 		data.history.x = 0.0f;
 	parameters->Update(&data, sizeof(data));
 	auto* paramSrv = parameters->SRV();
@@ -340,6 +343,7 @@ void ViewAtmosphere::Render()
 	auto bind = [&](UINT slot, ID3D11ShaderResourceView* srv) { context->CSSetShaderResources(slot, 1, &srv); };
 	bind(0, history->srv.get());
 	bind(1, shadowView);
+	bind(46, colored);
 	bind(2, HasAerialPerspective() ? sky.texMsLut->srv.get() : nullptr);
 	// Reuse current main-view depth when the engine has already paid for the shared
 	// pyramid. No private depth history, reduction pass or pyramid build for fog.
@@ -383,10 +387,11 @@ void ViewAtmosphere::Render()
 			}
 		}
 		dispatchCB->Update(params);
-		context->Dispatch((size.x + 7u) / 8u, (size.y + 7u) / 8u, (size.z + 1u) / 2u);
+		context->Dispatch((size.x + 7u) / 8u, (size.y + 7u) / 8u, size.z);
 	}
 	context->CSSetUnorderedAccessViews(0, 2, nullUavs, nullptr);
 	globals::profiler->EndPass();
+	bind(46, nullptr);
 	bind(0, source->srv.get());
 	globals::profiler->BeginPass("ViewAtmosphere::Integration");
 	ID3D11UnorderedAccessView* uavs[] = { integratedLum->uav.get(), integratedTr ? integratedTr->uav.get() : nullptr };

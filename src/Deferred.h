@@ -43,7 +43,9 @@ public:
 		float2 EndSplitDistances;
 		float2 StartSplitDistances;
 		float DistantEndSplit;
-		float padding[3];
+		float DistantStartSplit;
+		uint32_t ShadowFlags;
+		float WeatherScale;
 		float4x4 DistantShadowProj;
 	};
 	STATIC_ASSERT_ALIGNAS_16(DirectionalShadowLightData);
@@ -127,6 +129,7 @@ private:
 	Util::ShaderWarmup compositeWarmup;
 	bool compositesRequested = false;
 
+	void BindDirectionalShadowMap() const;
 	winrt::com_ptr<ID3D11ShaderResourceView> directionalShadowMap;
 	uint32_t directionalShadowMapFrame = UINT32_MAX;
 	uint32_t directionalShadowDataFrame = UINT32_MAX;

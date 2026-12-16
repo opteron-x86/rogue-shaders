@@ -50,6 +50,8 @@ namespace SharedData
 		float RcpPreExposure;
 		float PreviousPreExposure;
 		float PreExposureHistoryRatio;
+		uint HasColoredShadows;
+		float3 ShadowUVPerDepth;
 	};
 
 	struct GrassLightingSettings
@@ -115,7 +117,8 @@ namespace SharedData
 		uint EnableLightsVisualisation;
 		uint LightsVisualisationMode;
 		float2 pad0;
-		uint4 ClusterSize;
+		uint3 ClusterSize;
+		uint LocalShadowPCSSQuality;
 		uint EnableLocalShadows;
 		uint LocalShadowSamples;
 		float LocalShadowFilterRadius;

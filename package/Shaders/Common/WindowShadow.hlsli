@@ -50,7 +50,55 @@ namespace WindowShadow
 		return (asuint(entry) & TransmitOnlyBit) != 0u || ReachesPane(depth, entry);
 	}
 
+	// Mapped opening masks store opacity. Ordinary translucent materials
+	// instead use diffuse alpha as the coverage of the colored filter.
+	float Transmission(float channel, float luminance, float alpha, float saturation, bool mapped)
+	{
+		float tint = saturate(luminance + (channel - luminance) * saturation);
+		return mapped ? tint * (1.0f - saturate(alpha)) : 1.0f + (tint - 1.0f) * saturate(alpha);
+	}
+
+	float ApplyTransmission(float value, bool active)
+	{
+		return active ? value : 1.0f;
+	}
+
 #ifndef __cplusplus
+#	ifdef DIRECTIONAL_SHADOW_DATA_HLSLI
+	Texture2DArray<float4> ColoredShadows : register(t46);
+
+	float3 SampleTransmittance(uint cascade, float3 positionLS)
+	{
+		float3 result = 1.0;
+		[branch] if (SharedData::HasColoredShadows && cascade < 2u && all(positionLS.xy >= 0.0) && all(positionLS.xy < 1.0)) {
+			float4 pane = ColoredShadows.SampleLevel(LinearSampler, float3(positionLS.xy, cascade), 0);
+			// Alpha stores the furthest pane depth. Never tint a sunward receiver.
+			bool behind = positionLS.z >= pane.w;
+			result = float3(ApplyTransmission(pane.r, behind), ApplyTransmission(pane.g, behind), ApplyTransmission(pane.b, behind));
+		}
+		return result;
+	}
+
+	float3 SceneTransmittance(float3 position)
+	{
+		const DirectionalShadowLightData sun = DirectionalShadowLights[0];
+		const float depth = SharedData::GetScreenDepth(FrameBuffer::GetShadowDepth(position));
+		float3 color = 1.0;
+		[branch] if (depth < sun.EndSplitDistances.y) {
+			const float4 world = float4(position + FrameBuffer::CameraPosAdjust.xyz, 1);
+			const uint cascade = uint(depth >= sun.EndSplitDistances.x);
+			color = SampleTransmittance(cascade, mul(sun.ShadowProj[cascade], world).xyz);
+			[branch] if (cascade == 0 && depth > sun.StartSplitDistances.y) {
+				float3 farColor = SampleTransmittance(1, mul(sun.ShadowProj[1], world).xyz);
+				color = lerp(color, farColor, smoothstep(sun.StartSplitDistances.y, sun.EndSplitDistances.x, depth));
+			}
+			if (cascade == 1 && sun.DistantStartSplit > 0.0 && sun.DistantEndSplit > sun.EndSplitDistances.y)
+				color = lerp(color, 1.0, smoothstep(sun.DistantStartSplit, sun.EndSplitDistances.y, depth));
+		}
+		return color;
+	}
+#	endif
+
 	Texture2D<float> NearEntry : register(t47);
 	Texture2D<float> FarEntry : register(t48);
 	Texture2D<float> DistantEntry : register(t49);

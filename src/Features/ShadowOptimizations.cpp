@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
+#include "Features/InteriorSun.h"
 #include "Features/Skylighting.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
@@ -22,6 +23,10 @@
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	ShadowOptimizations::Settings,
 	Enabled,
+	EnableGPUSDSM,
+	SDSMLambda,
+	EnableDirectionalPCSS,
+	EnableCascadeBlending,
 	EnableCascadeCaching,
 	EnableTexelSnapping,
 	EnableCasterMicroCulling,
@@ -116,6 +121,25 @@ thread_local RE::BSShadowDirectionalLight* ShadowOptimizations::s_renderingDirLi
 ShadowOptimizations::ShadowOptimizations()
 {
 	s_instance = this;
+	SetExtensionHooks({
+		.onCascadeEvaluated = [](const CascadeSnapshot& snap, void* data) {
+			// Orthographic depth deltas become world distances via the inverse
+			// depth gradient, then UV radii via the inverse cascade span.
+			const auto& m = snap.lightTransform;
+			const float dz = std::sqrt(m._13 * m._13 + m._23 * m._23 + m._33 * m._33);
+			const float du = std::sqrt(m._11 * m._11 + m._21 * m._21 + m._31 * m._31);
+			static_cast<ShadowOptimizations*>(data)->uvPerDepth_[snap.cascadeIndex] = dz > 1e-8f ? du / dz : 0.0f;
+		},
+		.onSplitOverride = [](RE::BSShadowDirectionalLight* light, float* starts, float* ends, void* data) {
+			auto& self = *static_cast<ShadowOptimizations*>(data);
+			return self.settings.EnableGPUSDSM && self.sdsm_.Override(light, self.splitView_, starts, ends, self.settings.SDSMLambda);
+		},
+		.onPostCascadeDepth = [](const CascadeSnapshot& snap, ID3D11DeviceContext* ctx, void*) {
+			auto& sun = globals::features::interiorSun;
+			if (snap.cascadeIndex < 2 && sun.loaded && sun.settings.EnableColoredWindowShadows)
+				sun.DrawTransmittance(snap.cascadeIndex, snap.lightTransform, ctx);
+		},
+		.userData = this });
 }
 
 ShadowOptimizations::~ShadowOptimizations()
@@ -151,6 +175,7 @@ void ShadowOptimizations::ForceRefreshCascades(InvalidationReason a_reason) noex
 void ShadowOptimizations::ClampSettings() noexcept
 {
 	const Settings defaults{};
+	ClampFloatSetting(settings.SDSMLambda, 0.0f, 1.0f, defaults.SDSMLambda);
 	settings.Cascade1Interval = std::clamp(settings.Cascade1Interval, 1, 8);
 	settings.Cascade2Interval = std::clamp(settings.Cascade2Interval, 1, 12);
 	ClampFloatSetting(settings.SunAngleThresholdDeg, 0.05f, 2.0f, defaults.SunAngleThresholdDeg);
@@ -207,12 +232,15 @@ void ShadowOptimizations::ConsumePendingInvalidation() noexcept
 	const auto raw = pendingInvalidation_.exchange(static_cast<uint8_t>(InvalidationReason::None), std::memory_order_acq_rel);
 	if (raw != static_cast<uint8_t>(InvalidationReason::None)) {
 		ClearCascadeCacheMetadata(static_cast<InvalidationReason>(raw));
+		if (static_cast<InvalidationReason>(raw) != InvalidationReason::ManualRefresh)
+			sdsm_.ResetHistory();
 	}
 }
 
 void ShadowOptimizations::SetupResources()
 {
 	ReleaseGpuCaches();
+	sdsm_ = {};
 	ForceRefreshCascades(InvalidationReason::ShadowTargetChanged);
 }
 
@@ -244,6 +272,8 @@ void ShadowOptimizations::PublishTelemetrySnapshot(bool a_advanceFrameCounters) 
 
 	std::scoped_lock lock(telemetryMutex_);
 	publishedTelemetry_.activeCascades = activeCascadesCount_;
+	publishedTelemetry_.measured = sdsm_.Measured();
+	publishedTelemetry_.splits = splitEnds_;
 	if (a_advanceFrameCounters) {
 		publishedTelemetry_.lastFrameMicroCulledDraws = microCulled;
 		publishedTelemetry_.lastFrameCachedSkippedDraws = cachedSkipped;
@@ -259,6 +289,15 @@ void ShadowOptimizations::PublishTelemetrySnapshot(bool a_advanceFrameCounters) 
 
 void ShadowOptimizations::Reset()
 {
+	// Reset precedes the frame counter increment. All producers have finished
+	// the shared Hi-Z pyramid, including the final opaque depth refresh.
+	if (resetSDSM_.exchange(false))
+		sdsm_ = {};
+	if (settings.Enabled && settings.EnableGPUSDSM && !REL::Module::IsVR() && globals::state->HasDirectionalShadows() &&
+		!globals::state->IsMainOrLoadingMenuOpen() && !globals::state->isMapMenuOpen)
+		sdsm_.Reduce();
+	else
+		sdsm_.ResetHistory();
 	framePlanConsumedByRender_ = true;
 	PublishTelemetrySnapshot(true);
 }
@@ -760,10 +799,6 @@ void ShadowOptimizations::OnPostUpdateCamera(RE::BSShadowDirectionalLight* a_dir
 	auto& lightData = a_dirLight->GetRuntimeData();
 	auto& dirData = a_dirLight->GetShadowDirectionalLightRuntimeData();
 
-	if (extensionHooks_.onSplitOverride) {
-		extensionHooks_.onSplitOverride(a_dirLight, dirData.startSplitDistances, dirData.endSplitDistances, extensionHooks_.userData);
-	}
-
 	const uint32_t descriptorCount = std::min(lightData.shadowmapDescriptors.size(), kMaxCascades);
 	frameActiveCascadeCount_ = descriptorCount;
 	activeCascadesCount_ = descriptorCount;
@@ -778,6 +813,8 @@ void ShadowOptimizations::OnPostUpdateCamera(RE::BSShadowDirectionalLight* a_dir
 	const bool inMenuOrLoading = !state || state->IsMainOrLoadingMenuOpen() || state->isMapMenuOpen;
 
 	const auto* tes = globals::game::tes ? globals::game::tes : RE::TES::GetSingleton();
+	const auto previousCell = frameCellFormId_;
+	const auto previousWorld = frameWorldspaceFormId_;
 	frameIsInterior_ = tes && tes->interiorCell != nullptr;
 	frameWorldspaceFormId_ = (!frameIsInterior_ && tes && tes->GetRuntimeData2().worldSpace) ?
 	                             tes->GetRuntimeData2().worldSpace->GetFormID() :
@@ -809,6 +846,16 @@ void ShadowOptimizations::OnPostUpdateCamera(RE::BSShadowDirectionalLight* a_dir
 	}
 
 	ConsumePendingInvalidation();
+	if (previousCell != frameCellFormId_ || previousWorld != frameWorldspaceFormId_ || inMenuOrLoading)
+		sdsm_.ResetHistory();
+	if (extensionHooks_.onSplitOverride && !inMenuOrLoading) {
+		splitView_ = a_viewCamera ? a_viewCamera : RE::Main::WorldRootCamera();
+		extensionHooks_.onSplitOverride(a_dirLight, dirData.startSplitDistances, dirData.endSplitDistances, extensionHooks_.userData);
+		splitView_ = nullptr;
+	}
+	splitEnds_ = {};
+	std::copy_n(dirData.endSplitDistances, descriptorCount, splitEnds_.begin());
+	uvPerDepth_ = {};
 
 	const float sunAngleThresholdCos = std::cos(settings.SunAngleThresholdDeg * (DirectX::XM_PI / 180.0f));
 
@@ -909,8 +956,8 @@ void ShadowOptimizations::OnPostUpdateCamera(RE::BSShadowDirectionalLight* a_dir
 			const float camMove = (frameCameraPos_ - cache.cameraPos).Length();
 			if (!std::isfinite(camMove) || camMove >= moveThreshold) {
 				reason = InvalidationReason::CameraMoveExceeded;
-			} else if (std::abs(plan.worldWidth - cache.worldWidth) > std::max(cache.worldWidth * 0.05f, 1.0f) ||
-					   std::abs(plan.worldHeight - cache.worldHeight) > std::max(cache.worldHeight * 0.05f, 1.0f)) {
+			} else if (ShadowSplits::SpanChanged(plan.worldWidth, cache.worldWidth) ||
+					   ShadowSplits::SpanChanged(plan.worldHeight, cache.worldHeight)) {
 				reason = InvalidationReason::FrustumBoundsChanged;
 			}
 		}
@@ -1254,9 +1301,26 @@ void ShadowOptimizations::OnPostRenderCascade(RE::BSShadowDirectionalLight*, uin
 	if (cascadeIndex >= descriptorCount)
 		return;
 
-	if (cascadeIndex == 0) {
+	// Skyrim can assign slices late or replace a cached camera on aliasing.
+	// Use the same final transform that Deferred publishes to the receivers.
+	const auto publishDepth = [&] {
+		auto& snap = cascadeSnapshots_[cascadeIndex];
+		const auto& finalDesc = descriptors[cascadeIndex];
+		snap.shadowmapSlice = finalDesc.shadowmapIndex;
+		snap.renderTarget = finalDesc.renderTarget;
+		snap.renderedLiveThisFrame = framePlans_[cascadeIndex].renderLive;
+		if (std::memcmp(&snap.lightTransform, &finalDesc.lightTransform, sizeof(snap.lightTransform)) != 0) {
+			std::memcpy(&snap.lightTransform, &finalDesc.lightTransform, sizeof(snap.lightTransform));
+			if (extensionHooks_.onCascadeEvaluated)
+				extensionHooks_.onCascadeEvaluated(snap, extensionHooks_.userData);
+		}
 		if (extensionHooks_.onPostCascadeDepth && globals::d3d::context)
-			extensionHooks_.onPostCascadeDepth(cascadeSnapshots_[0], globals::d3d::context, extensionHooks_.userData);
+			extensionHooks_.onPostCascadeDepth(snap, globals::d3d::context, extensionHooks_.userData);
+	};
+
+	if (cascadeIndex == 0) {
+		if (a_rendered)
+			publishDepth();
 		if (descriptorCount <= 1u)
 			PublishTelemetrySnapshot(false);
 		return;
@@ -1317,8 +1381,8 @@ void ShadowOptimizations::OnPostRenderCascade(RE::BSShadowDirectionalLight*, uin
 		}
 	}
 
-	if (extensionHooks_.onPostCascadeDepth && globals::d3d::context)
-		extensionHooks_.onPostCascadeDepth(cascadeSnapshots_[cascadeIndex], globals::d3d::context, extensionHooks_.userData);
+	if (a_rendered || (!plan.renderLive && cascadeCaches_[cascadeIndex].hasValidGpuSlice))
+		publishDepth();
 
 	if (cascadeIndex + 1u >= descriptorCount)
 		PublishTelemetrySnapshot(false);
@@ -1456,6 +1520,15 @@ void ShadowOptimizations::DrawSettings()
 
 	{
 		auto enabledGuard = Util::DisableGuard(!settings.Enabled);
+		settingsChanged |= ImGui::Checkbox(T(TKEY("gpu_sdsm"), "GPU Sample Distribution Shadow Maps"), &settings.EnableGPUSDSM);
+		if (settings.EnableGPUSDSM) {
+			settingsChanged |= ImGui::SliderFloat(T(TKEY("sdsm_lambda"), "Logarithmic Split Weight"), &settings.SDSMLambda, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+			if (auto tooltip = Util::HoverTooltipWrapper())
+				ImGui::TextWrapped("%s", T(TKEY("sdsm_lambda_help"), "Higher weights concentrate shadow detail near the camera. Uses the shared depth pyramid when available."));
+		}
+		ImGui::Checkbox(T(TKEY("directional_pcss"), "Contact-Hardening Sun Shadows"), &settings.EnableDirectionalPCSS);
+		if (settings.EnableDirectionalPCSS)
+			ImGui::Checkbox(T(TKEY("blend_cascades"), "Dither Cascade Transitions"), &settings.EnableCascadeBlending);
 
 		ImGui::Spacing();
 		if (ImGui::Checkbox(T(TKEY("enable_cascade_caching"), "Enable Far-Cascade Caching"), &settings.EnableCascadeCaching))
@@ -1566,6 +1639,13 @@ void ShadowOptimizations::DrawDebugSection()
 	const float sectionGap = ThemeManager::Constants::BUTTON_SPACING * Util::GetUIScale();
 
 	ImGui::Dummy(ImVec2(0.0f, sectionGap * 0.5f));
+	if (settings.EnableGPUSDSM) {
+		if (snap.measured.maxZ > 0)
+			ImGui::Text(T(TKEY("sdsm_bounds"), "SDSM linear depth  %.1f – %.1f"), snap.measured.minZ, snap.measured.maxZ);
+		else
+			ImGui::TextDisabled("%s", T(TKEY("sdsm_pending"), "Waiting for shared depth data"));
+		ImGui::Text(T(TKEY("sdsm_splits"), "Cascade ends  %.1f / %.1f / %.1f"), snap.splits[0], snap.splits[1], snap.splits[2]);
+	}
 	ImGui::Text(T(TKEY("debug_summary"), "Active Cascades: %u | Skipped Cascade Renders: %llu | Last Invalidation: %s"),
 		snap.activeCascades,
 		static_cast<unsigned long long>(snap.totalSkippedCascadeRenders),
