@@ -1190,6 +1190,7 @@ void VolumetricEmitterCatalog::DrainPendingBursts(float a_dt)
 			if (activeBursts.size() >= kMaxActiveBursts)
 				activeBursts.erase(activeBursts.begin());
 			activeBursts.push_back(b);
+			activeBursts.back().serial = ++nextBurst;
 		}
 		pendingBursts.clear();
 	}
@@ -1228,7 +1229,7 @@ void VolumetricEmitterCatalog::GatherDynamicActorAndSpellEmitters(
 	const RE::NiPoint3& a_playerPos,
 	float a_dt,
 	float a_maxRange,
-	bool a_scanDynamicSpells)
+	bool a_scanDynamicSpells, bool a_cardsOnly)
 {
 	const float invDt = a_dt > 1e-4f ? (1.0f / a_dt) : 0.0f;
 	const float velAlpha = ExpAlpha(a_dt, 0.12f);
@@ -1257,73 +1258,76 @@ void VolumetricEmitterCatalog::GatherDynamicActorAndSpellEmitters(
 
 		const RE::FormID id = a_actor->GetFormID();
 		const float3 currPos{ p.x, p.y, p.z };
-		float3 smoothedVel{ 0.0f, 0.0f, 0.0f };
+		// Cards take exact torch transforms from the verified transparent pass.
+		if (!a_cardsOnly) {
+			float3 smoothedVel{ 0.0f, 0.0f, 0.0f };
 
-		if (const auto itPrev = actorPrevPositions.find(id); itPrev != actorPrevPositions.end() && invDt > 0.0f) {
-			const float3 delta{ currPos.x - itPrev->second.x, currPos.y - itPrev->second.y, currPos.z - itPrev->second.z };
-			const float moveSq = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
-			if (moveSq < kActorTeleportDistSq) {
-				const float3 instVel{ delta.x * invDt, delta.y * invDt, delta.z * invDt };
-				if (const auto itVel = actorSmoothedVel.find(id); itVel != actorSmoothedVel.end()) {
-					smoothedVel = {
-						std::lerp(itVel->second.x, instVel.x, velAlpha),
-						std::lerp(itVel->second.y, instVel.y, velAlpha),
-						std::lerp(itVel->second.z, instVel.z, velAlpha)
-					};
-				} else {
-					smoothedVel = instVel;
+			if (const auto itPrev = actorPrevPositions.find(id); itPrev != actorPrevPositions.end() && invDt > 0.0f) {
+				const float3 delta{ currPos.x - itPrev->second.x, currPos.y - itPrev->second.y, currPos.z - itPrev->second.z };
+				const float moveSq = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
+				if (moveSq < kActorTeleportDistSq) {
+					const float3 instVel{ delta.x * invDt, delta.y * invDt, delta.z * invDt };
+					if (const auto itVel = actorSmoothedVel.find(id); itVel != actorSmoothedVel.end()) {
+						smoothedVel = {
+							std::lerp(itVel->second.x, instVel.x, velAlpha),
+							std::lerp(itVel->second.y, instVel.y, velAlpha),
+							std::lerp(itVel->second.z, instVel.z, velAlpha)
+						};
+					} else {
+						smoothedVel = instVel;
+					}
 				}
 			}
-		}
 
-		nextActorPos[id] = currPos;
-		nextActorVel[id] = smoothedVel;
+			nextActorPos[id] = currPos;
+			nextActorVel[id] = smoothedVel;
 
-		// Add body capsule collider so actors part and swirl smoke/flames as they walk through
-		if (activeColliders.size() < kMaxActiveColliders) {
-			const float actorScale = std::clamp(a_actor->GetScale(), 0.5f, 3.0f);
-			ActiveCollider col{};
-			col.baseWorldPos = currPos;
-			col.radius = (a_isPlayer ? 34.0f : 30.0f) * actorScale;
-			col.velocity = smoothedVel;
-			col.height = 124.0f * actorScale;
-			activeColliders.push_back(col);
-		}
-
-		// The first-person arms can remain visible while the body is culled.
-		if (const auto* handName = EquippedTorchHand(*a_actor)) {
-			float3 torchPos{ currPos.x, currPos.y, currPos.z + 104.0f };
-			for (auto* root : { handRoot, actorRoot }) {
-				if (!root)
-					continue;
-				if (auto* torchNode = root->GetObjectByName("TorchFire")) {
-					const auto& pos = torchNode->world.translate;
-					torchPos = { pos.x, pos.y, pos.z };
-					break;
-				}
-				if (auto* handNode = root->GetObjectByName(handName)) {
-					const auto& pos = handNode->world.translate;
-					torchPos = { pos.x, pos.y, pos.z + 24.0f };
-					break;
-				}
+			// Add body capsule collider so actors part and swirl smoke/flames as they walk through
+			if (activeColliders.size() < kMaxActiveColliders) {
+				const float actorScale = std::clamp(a_actor->GetScale(), 0.5f, 3.0f);
+				ActiveCollider col{};
+				col.baseWorldPos = currPos;
+				col.radius = (a_isPlayer ? 34.0f : 30.0f) * actorScale;
+				col.velocity = smoothedVel;
+				col.height = 124.0f * actorScale;
+				activeColliders.push_back(col);
 			}
-			ActiveEmitter torch{};
-			torch.worldPos = torchPos;
-			torch.velocity = { smoothedVel.x * 0.35f, smoothedVel.y * 0.35f, 92.0f + smoothedVel.z * 0.25f };
-			torch.radius = 15.0f;
-			torch.height = 24.0f;
-			torch.fuelRate = 1.85f;
-			torch.temperature = 2.15f;
-			torch.smokeRate = 0.55f;
-			torch.mediumTint = 0.0f;
-			torch.turbulence = 0.7f;
-			torch.kind = EmitterKind::FireSmoke;
-			torch.flickerPhase = static_cast<float>(id & 0xFFFFu) * 0.031f;
-			torch.plumeHeightBricks = 2u;
-			torch.refID = id;
-			torch.isDynamic = true;
-			activeEmitters.push_back(torch);
-			++lastDynamicCount;
+
+			// The first-person arms can remain visible while the body is culled.
+			if (const auto* handName = EquippedTorchHand(*a_actor)) {
+				float3 torchPos{ currPos.x, currPos.y, currPos.z + 104.0f };
+				for (auto* root : { handRoot, actorRoot }) {
+					if (!root)
+						continue;
+					if (auto* torchNode = root->GetObjectByName("TorchFire")) {
+						const auto& pos = torchNode->world.translate;
+						torchPos = { pos.x, pos.y, pos.z };
+						break;
+					}
+					if (auto* handNode = root->GetObjectByName(handName)) {
+						const auto& pos = handNode->world.translate;
+						torchPos = { pos.x, pos.y, pos.z + 24.0f };
+						break;
+					}
+				}
+				ActiveEmitter torch{};
+				torch.worldPos = torchPos;
+				torch.velocity = { smoothedVel.x * 0.35f, smoothedVel.y * 0.35f, 92.0f + smoothedVel.z * 0.25f };
+				torch.radius = 15.0f;
+				torch.height = 24.0f;
+				torch.fuelRate = 1.85f;
+				torch.temperature = 2.15f;
+				torch.smokeRate = 0.55f;
+				torch.mediumTint = 0.0f;
+				torch.turbulence = 0.7f;
+				torch.kind = EmitterKind::FireSmoke;
+				torch.flickerPhase = static_cast<float>(id & 0xFFFFu) * 0.031f;
+				torch.plumeHeightBricks = 2u;
+				torch.refID = id;
+				torch.isDynamic = true;
+				activeEmitters.push_back(torch);
+				++lastDynamicCount;
+			}
 		}
 
 		// Active concentration / charging fire & frost spells and dragon breath
@@ -1367,6 +1371,7 @@ void VolumetricEmitterCatalog::GatherDynamicActorAndSpellEmitters(
 				spellEm.flickerPhase = static_cast<float>((id ^ static_cast<uint32_t>(slot)) & 0xFFFFu) * 0.023f;
 				spellEm.plumeHeightBricks = 2u;
 				spellEm.refID = id;
+				spellEm.sourceIndex = 1u + static_cast<uint32_t>(slot);
 				spellEm.isDynamic = true;
 
 				if (elem == SpellElement::Fire) {
@@ -1413,26 +1418,33 @@ void VolumetricEmitterCatalog::GatherDynamicActorAndSpellEmitters(
 	// Track live flying fire/frost projectiles in range via SE/AE-safe GetProjectileRuntimeData()
 	if (a_scanDynamicSpells && a_tes && a_player) {
 		const float projRange = std::min(a_maxRange, 2048.0f);
-		a_tes->ForEachReferenceInRange(a_player, projRange, [&](RE::TESObjectREFR* a_ref) {
-			if (!a_ref || IsRefEffectivelyDisabled(a_ref) || !IsRefInActiveParentCell(a_ref, a_tes, a_player))
-				return RE::BSContainer::ForEachResult::kContinue;
-
-			auto* projRoot = a_ref->Get3D();
+		// Snapshot projectile handles under the engine lock. Avoid visiting every
+		// static, actor and light in range each frame just to find a spell.
+		std::vector<RE::ProjectileHandle> projectiles;
+		if (auto* manager = RE::Projectile::Manager::GetSingleton()) {
+			RE::BSSpinLockGuard lock(manager->projectileLock);
+			projectiles.reserve(manager->limited.size() + manager->unlimited.size());
+			for (const auto& h : manager->limited)
+				projectiles.push_back(h);
+			for (const auto& h : manager->unlimited)
+				projectiles.push_back(h);
+		}
+		for (const auto& handle : projectiles) {
+			const auto proj = handle.get();
+			if (!proj || proj->GetPosition().GetSquaredDistance(a_playerPos) > projRange * projRange ||
+				IsRefEffectivelyDisabled(proj.get()) || !IsRefInActiveParentCell(proj.get(), a_tes, a_player))
+				continue;
+			auto* projRoot = proj->Get3D();
 			if (!projRoot || !IsNodeChainAttachedAndVisible(projRoot))
-				return RE::BSContainer::ForEachResult::kContinue;
-
-			auto* proj = a_ref->As<RE::Projectile>();
-			if (!proj)
-				return RE::BSContainer::ForEachResult::kContinue;
-
+				continue;
 			const auto& rt = proj->GetProjectileRuntimeData();
 			const SpellElement elem = ClassifySpellElement(rt.spell);
 			if (elem != SpellElement::Fire && elem != SpellElement::Frost)
-				return RE::BSContainer::ForEachResult::kContinue;
+				continue;
 
 			const RE::NiPoint3 pos = projRoot->world.translate;
 			if (!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z) || pos.z < kMinValidWorldZ)
-				return RE::BSContainer::ForEachResult::kContinue;
+				continue;
 			ActiveEmitter projEm{};
 			projEm.worldPos = { pos.x, pos.y, pos.z };
 			projEm.velocity = {
@@ -1464,8 +1476,7 @@ void VolumetricEmitterCatalog::GatherDynamicActorAndSpellEmitters(
 
 			activeEmitters.push_back(projEm);
 			++lastDynamicCount;
-			return RE::BSContainer::ForEachResult::kContinue;
-		});
+		}
 	}
 
 	// Emit decaying spell/shout bursts
@@ -1487,6 +1498,7 @@ void VolumetricEmitterCatalog::GatherDynamicActorAndSpellEmitters(
 			em.mediumTint = b.mediumTint;
 			em.turbulence = 1.2f;
 			em.kind = b.kind;
+			em.sourceIndex = b.serial;
 			em.flickerPhase = b.age * 7.5f;
 			em.plumeHeightBricks = 2u;
 			em.isDynamic = true;
@@ -1501,7 +1513,7 @@ void VolumetricEmitterCatalog::UpdateFrame(
 	float a_dt,
 	float a_maxRange,
 	bool a_scanDynamicSpells,
-	uint32_t a_frameCount)
+	uint32_t a_frameCount, bool a_cardsOnly)
 {
 	lastFrameSuppressedCount = suppressedThisFrame.exchange(0u, std::memory_order_relaxed);
 	activeEmitters.clear();
@@ -1517,7 +1529,7 @@ void VolumetricEmitterCatalog::UpdateFrame(
 	auto* player = RE::PlayerCharacter::GetSingleton();
 	const float scanRange = std::clamp(a_maxRange, 512.0f, 5120.0f);
 
-	if (tes && player) {
+	if (!a_cardsOnly && tes && player) {
 		auto* currentCell = tes->interiorCell ? tes->interiorCell : player->GetParentCell();
 		auto* currentWorldSpace = tes->interiorCell ? nullptr : tes->GetRuntimeData2().worldSpace;
 		const float movedSq = a_playerPos.GetSquaredDistance(lastScanPos);
@@ -1533,7 +1545,7 @@ void VolumetricEmitterCatalog::UpdateFrame(
 		} else {
 			RefreshTrackedStaticEmitters(tes, player);
 		}
-	} else {
+	} else if (!a_cardsOnly) {
 		InvalidateTrackedReferences();
 	}
 
@@ -1567,7 +1579,10 @@ void VolumetricEmitterCatalog::UpdateFrame(
 	}
 
 	// 2. Gather player/NPC body colliders, handheld torches, active spells, projectiles, shouts
-	GatherDynamicActorAndSpellEmitters(tes, player, a_playerPos, a_dt, scanRange, a_scanDynamicSpells);
+	if (!a_cardsOnly || a_scanDynamicSpells)
+		GatherDynamicActorAndSpellEmitters(tes, player, a_playerPos, a_dt, scanRange, a_scanDynamicSpells, a_cardsOnly);
+	if (a_cardsOnly)
+		return;
 
 	// 3. Collect nearby static world emitters sorted by distance to player
 	struct StaticCandidate

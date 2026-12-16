@@ -210,7 +210,9 @@ def validate_files(files: Files) -> None:
         required += EFFECTS11_ASSETS
     if "Shaders/Features/SparseVolumetrics.ini" in files:
         required += [f"Shaders/SparseVolumetrics/{name}" for name in (
-            "HearthCS.hlsl", "HearthFlame.hlsli", "AttachedFlame.hlsl",
+            "HearthCS.hlsl", "HearthFlame.hlsli", "AttachedFlame.hlsl", "FlameCommon.hlsli",
+            "FluidCardCommon.hlsli", "FluidCardSim.hlsli", "FluidCardSimCS.hlsl",
+            "FluidCardRender.hlsl", "FluidCardFlickerCS.hlsl", "HeatShimmerCS.hlsl",
             "SmokeBoundsCS.hlsl", "FluidRaymarchCS.hlsl",
             "FluidCompositeCS.hlsl", "FluidAdvectCombustCS.hlsl", "FluidProjectCS.hlsl",
             "FluidInjectCS.hlsl", "Common.hlsli")]

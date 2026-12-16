@@ -4,6 +4,7 @@
 
 #include "CSEditor/SceneManager/SceneSettingsManager.h"
 #include "Features/LinearLighting.h"
+#include "Features/SparseVolumetrics.h"
 #include "State.h"
 #include "Utils/ColorSpace.h"
 #include "Utils/FileSystem.h"
@@ -1009,7 +1010,10 @@ void LightLimitFix::UpdateNativeAreaLights(bool a_interior, float a_scanDistance
 			Util::ColorSpace::SRGBGamutToAP1(rgb);
 		light.color = { rgb[0], rgb[1], rgb[2] };
 		Util::ApplyPointLightOverride(light.color);
-		const float flicker = RoomLighting::Flicker(timer, light.flickerPhase, light.flicker);
+		float flicker = RoomLighting::Flicker(timer, light.flickerPhase, light.flicker);
+		const auto& volumes = globals::features::sparseVolumetrics;
+		if (light.flicker > 0.f && rules[e.ruleIndex].group == "fire" && volumes.IsFluidCardsActive())
+			flicker = volumes.GetCoupledFlickerMultiplier(e.refID, e.center, flicker);
 		const float intensity = c.intensity * flicker * c.fade;
 		light.intensity = intensity * a_globalIntensity;
 		trackedAreaLights.push_back(light);
