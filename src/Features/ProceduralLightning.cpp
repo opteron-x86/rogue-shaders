@@ -1,12 +1,12 @@
 #include "ProceduralLightning.h"
 
 #include "Deferred.h"
-#include "Features/Effects11/D3D11StateBackup.h"
 #include "Features/TerrainBlending.h"
 #include "Globals.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "Utils/D3D.h"
+#include "Utils/D3D11StateBackup.h"
 #include "Utils/DebugSection.h"
 #include "Utils/Game.h"
 #include "Utils/UI.h"
@@ -469,7 +469,7 @@ void ProceduralLightning::Draw()
 		useTemporalMask = maskDesc.Width == textureDesc.Width && maskDesc.Height == textureDesc.Height;
 	}
 
-	Effects11Util::D3D11FullStateBackup backup;
+	Util::D3D11State::D3D11FullStateBackup backup;
 	backup.Save(context);
 
 	auto profiler = globals::profiler;

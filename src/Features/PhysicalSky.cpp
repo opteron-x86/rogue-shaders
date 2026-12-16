@@ -12,7 +12,6 @@
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
 #include "CloudShadows.h"
 #include "Deferred.h"
-#include "Effects11.h"
 #include "Features/ViewAtmosphere.h"
 #include "I18n/I18n.h"
 #include "LinearLighting.h"
@@ -626,8 +625,8 @@ bool PhysicalSky::IsActive() const
 void PhysicalSky::DrawSettings()
 {
 	const Util::LockedSection modeLock(PostProcessingMode::Get() != PostProcessingMode::Mode::PostProcessing,
-		globals::features::effects11.OwnsFeature(E11Handoff::Feature::PhysicalSky) ?
-			T("common.settings_managed_by_enb", "This setting is managed by Effects 11.") :
+		IsExternallyManaged() ?
+			Util::ExternalOverrideLock::Message() :
 			T(TKEY("requires_post_processing"), "Physical Sky requires Post Processing mode, which runs Linear Lighting. Select Post Processing on the Post Processing page."));
 
 	if (SceneWidgetInterceptor::IsArmed())

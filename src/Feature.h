@@ -2,6 +2,7 @@
 
 #include "FeatureCategories.h"
 #include "FeatureConstraints.h"
+#include "FeatureOverridePolicy.h"
 #include "FeatureVersions.h"
 #include "I18n/I18n.h"
 #include "Utils/RestartSettings.h"
@@ -53,6 +54,11 @@ struct Feature
 	bool installed = false;
 	std::string version;
 	std::string failedLoadedMessage;
+
+	/** @brief The capability controlled by this feature, if it has a single external owner. */
+	virtual FeatureOverride::Slot GetOverrideSlot() const { return FeatureOverride::Slot::None; }
+	/** @brief Whether the external provider currently drives this feature. */
+	bool IsExternallyManaged() const { return FeatureOverride::IsOwned(GetOverrideSlot()); }
 
 	virtual std::string GetName() = 0;
 	virtual std::string GetShortName() = 0;

@@ -3,8 +3,7 @@
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
 #include "Deferred.h"
 #include "DynamicCubemaps.h"
-#include "Effects11.h"
-#include "Effects11/SettingManager.h"
+#include "FeatureOverridePolicy.h"
 #include "HiZPyramid.h"
 #include "I18n/I18n.h"
 #include "IBL.h"
@@ -38,10 +37,10 @@ void ScreenSpaceReflections::RestoreDefaultSettings()
 {
 	settings = {};
 	userSettings = settings;
-	appliedE11Overlay = GetE11Overlay();
-	if (appliedE11Overlay.active) {
-		settings.Enabled = appliedE11Overlay.enabled;
-		settings.SpecularMult = appliedE11Overlay.specularMult;
+	appliedOverlay = GetExternalOverlay();
+	if (appliedOverlay.active) {
+		settings.Enabled = appliedOverlay.enabled;
+		settings.SpecularMult = appliedOverlay.specularMult;
 	}
 	resetHistory = true;
 	outputReady = false;
@@ -52,17 +51,17 @@ void ScreenSpaceReflections::DrawSettings()
 	static bool showAdvanced;
 	const auto syncUserSettings = SKSE::stl::scope_exit([this]() noexcept {
 		Settings edited = settings;
-		if (appliedE11Overlay.active) {
+		if (appliedOverlay.active) {
 			edited.Enabled = userSettings.Enabled;
 			edited.SpecularMult = userSettings.SpecularMult;
 		}
 		userSettings = edited;
 	});
-	const bool e11Managed = appliedE11Overlay.active;
+	const bool managed = appliedOverlay.active;
 
 	if (globals::features::dynamicCubemaps.loaded && !pendingShaders.Pending() && !ShadersOK())
 		Util::Text::Error("%s", T(TKEY("compute_shaders_failed_to_compile"), "Compute shaders failed to compile!"));
-	if (e11Managed)
+	if (managed)
 		Util::Text::WrappedInfo("%s", T(TKEY("e11_managed"), "The active Effects 11 preset drives Enabled and Specular Multiplier from its [EFFECT] EnableReflection and [REFLECTION] Amount. Hand SSR back on its scene page to use your own values."));
 	if (!globals::features::dynamicCubemaps.loaded)
 		Util::Text::WrappedWarning("%s", T(TKEY("requires_dynamic_cubemaps"), "Requires Dynamic Cubemaps. Reflections are composited into the cubemap specular, so without it nothing is traced."));
@@ -72,7 +71,7 @@ void ScreenSpaceReflections::DrawSettings()
 	ImGui::Checkbox(T(TKEY("show_advanced_options"), "Show Advanced Options"), &showAdvanced);
 
 	{
-		auto managedGuard = Util::DisableGuard(e11Managed);
+		auto managedGuard = Util::DisableGuard(managed);
 		if (ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &settings.Enabled))
 			resetHistory = true;
 	}
@@ -94,7 +93,7 @@ void ScreenSpaceReflections::DrawSettings()
 	{
 		auto visualGuard = Util::DisableGuard(!settings.Enabled);
 		{
-			auto managedGuard = Util::DisableGuard(e11Managed);
+			auto managedGuard = Util::DisableGuard(managed);
 			ImGui::SliderFloat(T(TKEY("specular_multiplier"), "Specular Multiplier"), &settings.SpecularMult, 0.0f, 5.0f, "%.2f");
 		}
 		if (ImGui::SliderFloat(T(TKEY("max_trace_roughness"), "Max Trace Roughness"), &settings.MaxTraceRoughness, 0.0f, 1.0f, "%.2f"))
@@ -141,7 +140,7 @@ void ScreenSpaceReflections::DrawSettings()
 		}
 	}
 
-	if (globals::features::effects11.loaded) {
+	if (FeatureOverride::GetSnapshot().loaded) {
 		ImGui::SeparatorText(T(TKEY("e11_calibration"), "Effects 11 Presets"));
 		ImGui::SliderFloat(T(TKEY("e11_amount_scale"), "Preset Reflection Scale"), &settings.E11AmountScale, 0.0f, 4.0f, "%.2f");
 		if (auto _tt = Util::HoverTooltipWrapper())
@@ -198,10 +197,10 @@ void ScreenSpaceReflections::LoadSettings(json& o_json)
 	ClampSetting(settings.SpatialBlurRadius, 0.25f, 2.5f, defaults.SpatialBlurRadius);
 	ClampSetting(settings.E11AmountScale, 0.0f, 4.0f, defaults.E11AmountScale);
 	userSettings = settings;
-	appliedE11Overlay = GetE11Overlay();
-	if (appliedE11Overlay.active) {
-		settings.Enabled = appliedE11Overlay.enabled;
-		settings.SpecularMult = appliedE11Overlay.specularMult;
+	appliedOverlay = GetExternalOverlay();
+	if (appliedOverlay.active) {
+		settings.Enabled = appliedOverlay.enabled;
+		settings.SpecularMult = appliedOverlay.specularMult;
 	}
 	if (settings.HalfRes != previous.HalfRes ||
 		settings.Enabled != previous.Enabled ||
@@ -216,31 +215,22 @@ void ScreenSpaceReflections::SaveSettings(json& o_json)
 	o_json = userSettings;
 }
 
-bool ScreenSpaceReflections::IsManagedByE11() const
+ScreenSpaceReflections::ReflectionOverlay ScreenSpaceReflections::GetExternalOverlay() const
 {
-	const auto& effects11 = globals::features::effects11;
-	return effects11.IsActive() && effects11.OwnsFeature(E11Handoff::Feature::SSR);
-}
-
-ScreenSpaceReflections::E11Overlay ScreenSpaceReflections::GetE11Overlay() const
-{
-	E11Overlay overlay;
-	if (!IsManagedByE11())
+	ReflectionOverlay overlay;
+	if (!IsExternallyManaged())
 		return overlay;
-	auto& settingManager = SettingManager::GetSingleton();
-	const bool interior = Util::IsInterior();
-	overlay.active = true;
-	overlay.enabled = settingManager.GetValue<bool>("EnableReflection", "EFFECT") &&
-	                  (!interior || settingManager.GetValue<bool>("EnableInterior", "REFLECTION"));
-	const float amount = settingManager.GetValue<float>(interior ? "AmountInterior" : "Amount", "REFLECTION");
-	const float specularMult = amount * userSettings.E11AmountScale;
+	const auto preset = FeatureOverride::GetSnapshot().ssr;
+	overlay.active = preset.active;
+	overlay.enabled = preset.enabled;
+	const float specularMult = preset.specularMult * userSettings.E11AmountScale;
 	overlay.specularMult = std::isfinite(specularMult) ? std::clamp(specularMult, 0.0f, 5.0f) : 1.0f;
 	return overlay;
 }
 
-void ScreenSpaceReflections::RefreshE11Overlay()
+void ScreenSpaceReflections::RefreshExternalOverlay()
 {
-	if (GetE11Overlay() == appliedE11Overlay)
+	if (GetExternalOverlay() == appliedOverlay)
 		return;
 	json document = userSettings;
 	LoadSettings(document);

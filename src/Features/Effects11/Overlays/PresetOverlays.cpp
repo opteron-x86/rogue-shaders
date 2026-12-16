@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <cmath>
 
+#include "Features/Effects11.h"
 #include "Features/Effects11/EffectManager.h"
 #include "Features/Effects11/IniSerialization.h"
 #include "Features/Effects11/PresetManager.h"
+#include "Globals.h"
 #include "Utils/FileSystem.h"
 #include "Utils/Format.h"
 #ifdef ENABLE_ENB_EXTENDER
@@ -244,6 +246,8 @@ namespace Overlays
 			stack.live.value = ClampSlot(slot, stack.live.value);
 		WriteLive();
 		FlushWeatherWrites();
+		// Preset loads, reloads and live edits converge here once all setting layers are blended.
+		globals::features::effects11.UpdateOverridePolicy();
 
 		const auto defineOps = CollectDefineOps();
 		shaderReloadNeeded = std::any_of(compiledDefines.begin(), compiledDefines.end(), [&](const CompiledDefine& define) { return CompileDefine(define, defineOps) != define.compiledValue; });

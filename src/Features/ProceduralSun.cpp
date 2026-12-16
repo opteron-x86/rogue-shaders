@@ -3,8 +3,6 @@
 #include <algorithm>
 #include <cmath>
 
-#include "Effects11.h"
-#include "Effects11/SettingManager.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
 #include "PhysicalSky.h"
@@ -71,10 +69,10 @@ namespace
 
 void ProceduralSun::DrawSettings()
 {
-	const bool managedByENB = IsManagedByENB();
-	const Util::LockedSection ownerLock(managedByENB || IsManagedByPhysicalSky(), managedByENB ?
-																					  T("common.settings_managed_by_enb", "This setting is managed by Effects 11.") :
-																					  T(TKEY("managed_by_physical_sky"), "Procedural Sun is disabled while Physical Sky is enabled."));
+	const bool managed = IsExternallyManaged();
+	const Util::LockedSection ownerLock(managed || IsManagedByPhysicalSky(), managed ?
+																				 Util::ExternalOverrideLock::Message() :
+																				 T(TKEY("managed_by_physical_sky"), "Procedural Sun is disabled while Physical Sky is enabled."));
 
 	bool enabled = settings.enabled != 0;
 	if (ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &enabled))
@@ -131,12 +129,6 @@ void ProceduralSun::SaveSettings(json& o_json)
 void ProceduralSun::RestoreDefaultSettings()
 {
 	settings = {};
-}
-
-bool ProceduralSun::IsManagedByENB() const
-{
-	const auto& effects11 = globals::features::effects11;
-	return effects11.loaded && effects11.enableEffect && SettingManager::GetSingleton().GetValue<bool>("EnableProceduralSun", "EFFECT");
 }
 
 bool ProceduralSun::IsManagedByPhysicalSky() const

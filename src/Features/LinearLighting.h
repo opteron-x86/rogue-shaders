@@ -13,6 +13,7 @@ struct LinearLighting : Feature
 		return &singleton;
 	}
 
+	FeatureOverride::Slot GetOverrideSlot() const override { return FeatureOverride::Slot::LinearLighting; }
 	virtual inline std::string GetName() override { return "Linear Lighting"; }
 	virtual std::string GetDisplayName() override { return T("feature.linear_lighting.name", "Linear Lighting"); }
 	virtual inline std::string GetShortName() override { return "LinearLighting"; }

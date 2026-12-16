@@ -9,6 +9,7 @@ private:
 	static constexpr std::string_view MOD_ID = "180146";
 
 public:
+	FeatureOverride::Slot GetOverrideSlot() const override { return FeatureOverride::Slot::HeightFog; }
 	virtual inline std::string GetName() override { return "Exponential Height Fog"; }
 	virtual std::string GetDisplayName() override { return T("feature.exponential_height_fog.name", "Exponential Height Fog"); }
 	virtual inline std::string GetShortName() override { return "ExponentialHeightFog"; }

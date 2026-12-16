@@ -18,7 +18,7 @@
 
 #include "PostProcessing/RasterPass.h"
 
-#include "Features/Effects11.h"
+#include "FeatureOverridePolicy.h"
 #include "Features/Effects11/Editor/Effects11Editor.h"
 #include "Features/Effects11/EffectManager.h"
 #include "Features/HDRDisplay.h"
@@ -103,7 +103,7 @@ bool PostProcessing::CanCompareReference() const
 	       !REL::Module::IsVR() && !(hdr.loaded && hdr.settings.enableHDR) &&
 	       !globals::features::upscaling.IsFrameGenerationDx12PathActive() && globals::shaderCache->IsEnabled() &&
 	       PostProcessingMode::Get() == PostProcessingMode::Mode::PostProcessing &&
-	       !(enableEffects11PostPass && globals::features::effects11.loaded);
+	       !(enableEffects11PostPass && FeatureOverride::GetSnapshot().loaded);
 }
 
 void PostProcessing::DrawReferenceControls()
@@ -174,7 +174,7 @@ void PostProcessing::DrawSettings()
 		DrawReferenceControls();
 	const Util::LockedSection modeLock(mode != PostProcessingMode::Mode::PostProcessing && !hasE11Handoff,
 		mode == PostProcessingMode::Mode::Effects11 ?
-			T("common.settings_managed_by_enb", "This setting is managed by Effects 11.") :
+			Util::ExternalOverrideLock::Message() :
 			T("feature.post_processing.off_in_vanilla", "Vanilla mode is active. Select Post Processing above to use these settings."));
 	if (hasE11Handoff) {
 		Util::SettingHint(T("feature.post_processing.e11_handoff_active_hint",
@@ -314,7 +314,7 @@ void PostProcessing::DrawSettings()
 			ImGui::PopID();
 		}
 
-		if (globals::features::effects11.loaded && !SceneWidgetInterceptor::IsArmed()) {
+		if (FeatureOverride::GetSnapshot().loaded && !SceneWidgetInterceptor::IsArmed()) {
 			ImGui::Spacing();
 			Util::SeparatorTextWithFont(T("feature.post_processing.section_effects11_hybrid", "Effects 11 Hybrid Post-Pass"), Menu::FontRole::Subheading);
 
@@ -1003,7 +1003,7 @@ std::optional<RE::RENDER_TARGET> PostProcessing::PreProcess(RE::RENDER_TARGET a_
 	const auto& border = pipeline[static_cast<size_t>(FeaturePipelineIndex::Border)];
 
 	const bool runHybridPostPass = !bypass && !inMainLoadingMenu && enableEffects11PostPass &&
-	                               globals::features::effects11.loaded &&
+	                               FeatureOverride::GetSnapshot().loaded &&
 	                               EffectManager::GetSingleton().IsInitialized() &&
 	                               EffectManager::GetSingleton().enbEffectPostPass.IsCompiled();
 
@@ -1069,7 +1069,7 @@ std::optional<RE::RENDER_TARGET> PostProcessing::PreProcess(RE::RENDER_TARGET a_
 
 	if (exposureResolved && runHybridPostPass) {
 		const bool hdrActive = globals::features::hdrDisplay.loaded && globals::features::hdrDisplay.settings.enableHDR;
-		const bool useFloat16 = hdrActive || globals::features::effects11.IsFloat16OutputEnabled();
+		const bool useFloat16 = hdrActive || FeatureOverride::GetSnapshot().float16Output;
 		if (auto* postPassTarget = GetColorTarget(lastTexColor.tex, DXGI_FORMAT_R16G16B16A16_FLOAT);
 			postPassTarget && EffectManager::GetSingleton().ExecuteHybridPostPass(
 								  lastTexColor.tex, lastTexColor.srv,

@@ -1,7 +1,6 @@
 #include "LightLimitFix.h"
 #include "CSEditor/EditorWindow.h"
 #include "CSEditor/NativeEmitterEditor.h"
-#include "Effects11.h"
 #include "LightLimitFix/AreaLightCommon.h"
 #include "LightLimitFix/Common.h"
 #include "LightLimitFix/EffectLightPass.h"
@@ -12,6 +11,7 @@
 #include "PhysicalSky.h"
 #include "SparseVolumetrics.h"
 #include "Utils/ColorSpace.h"
+#include "Utils/Lighting.h"
 
 #include "I18n/I18n.h"
 #include "Menu.h"
@@ -553,9 +553,8 @@ void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLig
 		light.lightFlags.reset(LightFlags::Shadow, LightFlags::ShadowCaster, LightFlags::LocalShadow);
 		light.fade *= bsLight->lodDimmer;
 
-		auto& effects11 = globals::features::effects11;
-		if (inWorld && effects11.enableEffect)
-			effects11.OverridePointLightColor(light.color);
+		if (inWorld)
+			Util::ApplyPointLightOverride(light.color);
 
 		SetLightPosition(light, niLight->world.translate, inWorld);
 
@@ -882,9 +881,7 @@ void LightLimitFix::UpdateLights()
 						light.fade *= bsLight->lodDimmer;
 					}
 
-					auto& effects11 = globals::features::effects11;
-					if (effects11.enableEffect)
-						effects11.OverridePointLightColor(light.color);
+					Util::ApplyPointLightOverride(light.color);
 
 					if (!IsGlobalLight(bsLight)) {
 						// List of BSMultiBoundRooms affected by a light
@@ -1664,7 +1661,6 @@ void LightLimitFix::UpdateAreaLights()
 	candidates.reserve(std::min<size_t>(trackedAreaLights.size(), MAX_AREA_LIGHTS * 2));
 
 	auto& linearLighting = globals::features::linearLighting;
-	auto& effects11 = globals::features::effects11;
 
 	for (const auto& tracked : trackedAreaLights) {
 		const float timeWeight = ComputeAreaLightTimeFactor(tracked.timeMode, hour, interior);
@@ -1696,8 +1692,7 @@ void LightLimitFix::UpdateAreaLights()
 		if (linearLighting.IsACEScgActive())
 			Util::ColorSpace::SRGBGamutToAP1(linearRgb);
 		float3 lightColor{ linearRgb[0], linearRgb[1], linearRgb[2] };
-		if (effects11.enableEffect)
-			effects11.OverridePointLightColor(lightColor);
+		Util::ApplyPointLightOverride(lightColor);
 		lightColor *= totalIntensity;
 
 		AreaLightData gpu{};
@@ -1912,8 +1907,6 @@ void LightLimitFix::AddParticleLightsToBuffer(eastl::vector<LightData>& a_lights
 	currentParticleLights.clear();
 	std::swap(currentParticleLights, queuedParticleLights);
 
-	auto& effects11 = globals::features::effects11;
-
 	for (const auto& pl : currentParticleLights) {
 		if (a_lightsData.size() >= MAX_LIGHTS)
 			break;
@@ -1924,8 +1917,7 @@ void LightLimitFix::AddParticleLightsToBuffer(eastl::vector<LightData>& a_lights
 		light.color.y = pl.color.green;
 		light.color.z = pl.color.blue;
 
-		if (effects11.enableEffect)
-			effects11.OverridePointLightColor(light.color);
+		Util::ApplyPointLightOverride(light.color);
 
 		light.color *= invPI * pl.color.alpha;
 

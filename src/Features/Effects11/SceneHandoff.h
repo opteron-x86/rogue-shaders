@@ -22,6 +22,9 @@ namespace E11Handoff
 		Count
 	};
 
+	/** @brief Match manifest entries to capabilities without coupling the manifest to slot ordinals. */
+	uint64_t SlotBit(Feature feature);
+
 	/** @brief The feature's CS short name, which is also its sceneControl manifest key. */
 	std::string_view GetShortName(Feature feature);
 	/** @brief The feature with this CS short name, or null when Effects 11 does not replace it. */

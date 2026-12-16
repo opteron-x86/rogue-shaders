@@ -2,7 +2,7 @@
 
 #include <d3d11.h>
 
-namespace Effects11Util
+namespace Util::D3D11State
 {
 	static constexpr UINT kMaxSRVs = D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT;
 	static constexpr UINT kMaxSamplers = D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT;

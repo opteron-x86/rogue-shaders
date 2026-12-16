@@ -7,7 +7,6 @@
 #include "State.h"
 #include "Util.h"
 
-#include "Effects11.h"
 #include "ExponentialHeightFog.h"
 #include "Globals.h"
 #include "InteriorSun.h"
@@ -19,6 +18,7 @@
 #include "SkySync.h"
 #include "Utils/ColorSpace.h"
 #include "Utils/Game.h"
+#include "Utils/Lighting.h"
 #include "Utils/VersionedRelocation.h"
 #include "Utils/WeatherContext.h"
 #include "Utils/WeatherFog.h"
@@ -200,7 +200,7 @@ void LinearLighting::SaveSettings(json& o_json)
 
 bool LinearLighting::IsLinearLightingActive() const
 {
-	return configuredLinearLighting && !globals::features::effects11.IsActive();
+	return configuredLinearLighting && !IsExternallyManaged();
 }
 
 void LinearLighting::PostSetupResources()
@@ -215,7 +215,7 @@ void LinearLighting::Reset()
 		return;
 	if (applyGameGamma && !IsLinearLightingActive())
 		ApplyGameGamma();
-	// Needs Post Processing's display transform, so Vanilla mode turns it off; Effects 11 gates it separately via IsActive.
+	// Vanilla lacks the Post Processing display transform. The shader permutation gates linear lighting separately.
 	const bool linearLighting = globals::features::postProcessing.loaded &&
 	                            PostProcessingMode::Get() != PostProcessingMode::Mode::Vanilla;
 	const bool acescg = linearLighting && settings.enableACEScg;
@@ -704,11 +704,11 @@ namespace
 
 	struct SetDirectionalAmbientColors
 	{
-		static void thunk(Effects11::DirectionalAmbientColors& DirectionalAmbientColors, RE::NiColor* AmbientSpecularTint, float AmbientSpecularFresnel)
+		static void thunk(Util::DirectionalAmbientColors& DirectionalAmbientColors, RE::NiColor* AmbientSpecularTint, float AmbientSpecularFresnel)
 		{
 			auto& linearLighting = globals::features::linearLighting;
 			if (linearLighting.IsLinearLightingActive()) {
-				Effects11::DirectionalAmbientColors converted = DirectionalAmbientColors;
+				Util::DirectionalAmbientColors converted = DirectionalAmbientColors;
 				const auto saturation = linearLighting.GetLightSaturation().ambient;
 				const auto aces = linearLighting.IsACEScgActive();
 				for (auto& axis : converted.directionalAmbientColors) {

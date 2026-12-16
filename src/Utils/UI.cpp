@@ -4,6 +4,7 @@
 #include "../I18n/I18n.h"
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
 #include "D3D.h"
+#include "FeatureOverridePolicy.h"
 #include "FileSystem.h"
 #include "Format.h"
 #include "IconsTabler.h"
@@ -53,6 +54,11 @@
 #include <string_view>
 #include <unordered_map>
 #include <vector>
+
+const char* FeatureOverride::GetOwnerDisplayName(Slot slot)
+{
+	return IsOwned(slot) ? T("ui.post_processing_mode.effects11", "Effects 11") : "";
+}
 
 namespace Util
 {
@@ -767,6 +773,15 @@ namespace Util
 		const float lineH = ImGui::GetTextLineHeight();
 		DrawHdrSdrCapabilityPillAt(cursor, lineH, a_supportsHDR);
 		ImGui::Dummy(ImVec2(MeasureHdrSdrCapabilityPillWidth(a_supportsHDR), lineH));
+	}
+
+	ExternalOverrideLock::ExternalOverrideLock(bool locked) :
+		LockedSection(locked, locked ? Message() : nullptr)
+	{}
+
+	const char* ExternalOverrideLock::Message()
+	{
+		return T("common.settings_managed_by_enb", "This setting is managed by Effects 11.");
 	}
 
 	LockedSection::LockedSection(bool a_locked, const char* a_message, bool* a_outBannerClicked) :

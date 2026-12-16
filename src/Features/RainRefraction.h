@@ -13,6 +13,7 @@ struct RainRefraction : Feature
 public:
 	virtual bool IsCore() const override { return true; }
 
+	FeatureOverride::Slot GetOverrideSlot() const override { return FeatureOverride::Slot::RainRefraction; }
 	virtual inline std::string GetName() override { return "Rain Refraction"; }
 	virtual std::string GetDisplayName() override { return T("feature.rain_refraction.name", "Rain Refraction"); }
 	virtual inline std::string GetShortName() override { return "RainRefraction"; }
@@ -70,10 +71,8 @@ public:
 	/** @brief Loads the bundled default raindrop texture. */
 	virtual void SetupResources() override;
 
-	/** @brief Shader data for the current frame, taken from the Effects 11 preset while IsManagedByENB(). */
+	/** @brief Shader data for the current frame, taken from the Effects 11 preset while externally managed. */
 	PerFrame GetCommonBufferData();
-	/** @brief Returns true while Effects 11 is active, which then owns the rain settings. */
-	bool IsManagedByENB() const;
 	/** @brief The preset's raindrop texture while managed by ENB and it loaded, otherwise the bundled default; null if neither loaded. */
 	ID3D11ShaderResourceView* GetRaindropSRV() const;
 	/** @brief Loads enbraindrops.png from the Effects 11 preset folder; called whenever a preset is applied. */

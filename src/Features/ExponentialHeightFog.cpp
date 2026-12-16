@@ -1,8 +1,6 @@
 #include "ExponentialHeightFog.h"
 
 #include "Deferred.h"
-#include "Effects11.h"
-#include "Effects11/SettingManager.h"
 #include "Features/CloudShadows.h"
 #include "Features/IBL.h"
 #include "Features/InteriorSun.h"
@@ -112,15 +110,14 @@ ExponentialHeightFog::Settings ExponentialHeightFog::GetCommonBufferData(bool in
 bool ExponentialHeightFog::IsSuppressed() const
 {
 	// The flat world map keeps its vanilla fog; the 3D map runs on the scene kept from before it opened
-	return globals::features::effects11.OwnsFeature(E11Handoff::Feature::HeightFog) || globals::state->IsFlatWorldMapOpen();
+	return IsExternallyManaged() || globals::state->IsFlatWorldMapOpen();
 }
 
 void ExponentialHeightFog::DrawSettings()
 {
-	const bool managedByEffects11 = globals::features::effects11.OwnsFeature(E11Handoff::Feature::HeightFog);
-	const Util::LockedSection enbLock(managedByEffects11,
-		T("common.settings_managed_by_enb", "This setting is managed by Effects 11."));
-	const Util::DefaultsWhileActive<Settings> shownDefaults(settings, managedByEffects11);
+	const bool managed = IsExternallyManaged();
+	const Util::ExternalOverrideLock ownerLock(managed);
+	const Util::DefaultsWhileActive<Settings> shownDefaults(settings, managed);
 
 	ImGui::Checkbox(T(TKEY("enable_exp_height_fog"), "Enable Exponential Height Fog"), (bool*)&settings.enabled);
 	ImGui::SliderFloat(T(TKEY("start_distance"), "Start Distance"), &settings.startDistance, 0.0f, 100000.0f, "%.1f");

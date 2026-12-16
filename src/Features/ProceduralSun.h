@@ -43,6 +43,7 @@ struct ProceduralSun : Feature
 	Settings settings;
 
 	/** @brief Returns the stable feature name. */
+	FeatureOverride::Slot GetOverrideSlot() const override { return FeatureOverride::Slot::ProceduralSun; }
 	virtual inline std::string GetName() override { return "Procedural Sun"; }
 	/** @brief Returns the localized feature name. */
 	virtual std::string GetDisplayName() override { return T("feature.procedural_sun.name", "Procedural Sun"); }
@@ -74,8 +75,6 @@ struct ProceduralSun : Feature
 	/** @brief Restores default Procedural Sun settings. */
 	virtual void RestoreDefaultSettings() override;
 
-	/** @brief Returns true while the Effects 11 procedural sun is enabled, which then replaces this feature's sun. */
-	bool IsManagedByENB() const;
 	/** @brief Returns true while Physical Sky renders, which forces this feature off. */
 	bool IsManagedByPhysicalSky() const;
 

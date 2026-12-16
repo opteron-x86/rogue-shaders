@@ -44,8 +44,10 @@ namespace
 	void CommitSettingEdit(const Setting& a_setting, const std::string& a_editFile, const T& a_before, const T& a_after)
 	{
 		const std::string weatherFile = a_setting.hasWeatherSupport && a_editFile != PresetManager::kEnbSeriesIniName ? a_editFile : std::string();
-		if (!Overlays::Manager::GetSingleton().TakeSettingEdit(a_setting.id, weatherFile, SettingValue(a_before), SettingValue(a_after)))
+		if (!Overlays::Manager::GetSingleton().TakeSettingEdit(a_setting.id, weatherFile, SettingValue(a_before), SettingValue(a_after))) {
 			SettingManager::GetSingleton().SetValue<T>(a_setting.id, a_after);
+			globals::features::effects11.UpdateOverridePolicy();
+		}
 	}
 
 	/** @brief Whether the overlay edit target forbids editing this setting. */

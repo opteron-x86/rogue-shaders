@@ -8,6 +8,7 @@
 struct ProceduralAurora : Feature
 {
 public:
+	FeatureOverride::Slot GetOverrideSlot() const override { return FeatureOverride::Slot::ProceduralAurora; }
 	virtual inline std::string GetName() override { return "Procedural Aurora"; }
 	virtual std::string GetDisplayName() override { return T("feature.procedural_aurora.name", "Procedural Aurora"); }
 	virtual inline std::string GetShortName() override { return "ProceduralAurora"; }

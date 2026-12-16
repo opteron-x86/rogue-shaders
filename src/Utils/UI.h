@@ -395,6 +395,14 @@ namespace Util
 		bool m_locked;
 	};
 
+	/** @brief Lock controls with the external provider's localized settings banner. */
+	struct ExternalOverrideLock final : LockedSection
+	{
+		explicit ExternalOverrideLock(bool locked);
+		/** @brief Shared banner for sections that can also be locked by another feature. */
+		static const char* Message();
+	};
+
 	/** @brief Number of live DefaultsWhileActive scopes, across all settings types. */
 	inline int g_activeDefaultsScopes = 0;
 
