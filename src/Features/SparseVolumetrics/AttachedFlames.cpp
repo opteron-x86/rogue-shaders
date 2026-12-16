@@ -1,4 +1,5 @@
 #include "AttachedFlames.h"
+#include "SavedFlamePass.h"
 
 #include "Features/ReverseZ.h"
 #include "Globals.h"
@@ -14,73 +15,6 @@ namespace
 {
 	using AssetPath::PathEquals;
 	using Attachment = HearthSource::Attachment;
-
-	// Intercepting a single particle pass must not invalidate the game's
-	// state cache. Save exactly the bindings changed by the instanced draw.
-	// Keep the current targets, depth surface and camera viewport bound.
-	struct SavedPass
-	{
-		ID3D11DeviceContext* ctx;
-		winrt::com_ptr<ID3D11InputLayout> layout;
-		D3D11_PRIMITIVE_TOPOLOGY topology{};
-		winrt::com_ptr<ID3D11VertexShader> vs;
-		winrt::com_ptr<ID3D11GeometryShader> gs;
-		winrt::com_ptr<ID3D11HullShader> hs;
-		winrt::com_ptr<ID3D11DomainShader> ds;
-		winrt::com_ptr<ID3D11PixelShader> ps;
-		winrt::com_ptr<ID3D11Buffer> vsCB;
-		winrt::com_ptr<ID3D11Buffer> psCB;
-		winrt::com_ptr<ID3D11SamplerState> sampler;
-		winrt::com_ptr<ID3D11BlendState> blend;
-		winrt::com_ptr<ID3D11RasterizerState> raster;
-		winrt::com_ptr<ID3D11DepthStencilState> depth;
-		ID3D11ShaderResourceView* views[3]{};
-		float factors[4]{};
-		UINT mask = 0;
-		UINT stencil = 0;
-
-		explicit SavedPass(ID3D11DeviceContext* a_ctx) : ctx(a_ctx)
-		{
-			ctx->IAGetInputLayout(layout.put());
-			ctx->IAGetPrimitiveTopology(&topology);
-			ctx->VSGetShader(vs.put(), nullptr, nullptr);
-			ctx->GSGetShader(gs.put(), nullptr, nullptr);
-			ctx->HSGetShader(hs.put(), nullptr, nullptr);
-			ctx->DSGetShader(ds.put(), nullptr, nullptr);
-			ctx->PSGetShader(ps.put(), nullptr, nullptr);
-			ctx->VSGetConstantBuffers(0, 1, vsCB.put());
-			ctx->PSGetConstantBuffers(0, 1, psCB.put());
-			ctx->PSGetShaderResources(0, 3, views);
-			ctx->PSGetSamplers(0, 1, sampler.put());
-			ctx->RSGetState(raster.put());
-			ctx->OMGetBlendState(blend.put(), factors, &mask);
-			ctx->OMGetDepthStencilState(depth.put(), &stencil);
-		}
-
-		~SavedPass()
-		{
-			auto* vCB = vsCB.get();
-			auto* pCB = psCB.get();
-			auto* sample = sampler.get();
-			ctx->IASetInputLayout(layout.get());
-			ctx->IASetPrimitiveTopology(topology);
-			ctx->VSSetShader(vs.get(), nullptr, 0);
-			ctx->GSSetShader(gs.get(), nullptr, 0);
-			ctx->HSSetShader(hs.get(), nullptr, 0);
-			ctx->DSSetShader(ds.get(), nullptr, 0);
-			ctx->PSSetShader(ps.get(), nullptr, 0);
-			ctx->VSSetConstantBuffers(0, 1, &vCB);
-			ctx->PSSetConstantBuffers(0, 1, &pCB);
-			ctx->PSSetShaderResources(0, 3, views);
-			ctx->PSSetSamplers(0, 1, &sample);
-			ctx->RSSetState(raster.get());
-			ctx->OMSetBlendState(blend.get(), factors, mask);
-			ctx->OMSetDepthStencilState(depth.get(), stencil);
-			for (auto* view : views)
-				if (view)
-					view->Release();
-		}
-	};
 
 	bool IsTorch(RE::TESObjectREFR& a_ref, const RE::Actor* a_actor)
 	{
@@ -186,14 +120,16 @@ void AttachedFlames::Reset()
 	completed.clear();
 	torches.clear();
 	previousTorches.clear();
+	cards = nullptr;
 	frame = UINT32_MAX;
 	renderThread = torchCount = candleCount = 0;
 	windField = nullptr;
 }
 
 void AttachedFlames::BeginFrame(const SparseFluidGrid::RenderFrameInputs& a_frame,
-	const SparseFluidGrid::SimParams& a_sim, const SparseFluidGrid& a_wind, float a_seconds, float4 a_fireProfile)
+	const SparseFluidGrid::SimParams& a_sim, const SparseFluidGrid& a_wind, float a_seconds, float4 a_fireProfile, FluidCardAtlas* a_cards)
 {
+	cards = a_cards;
 	completed.clear();
 	previousTorches.clear();
 	if (a_frame.frameIndex - frame == 1u)
@@ -280,7 +216,7 @@ bool AttachedFlames::Replace(RE::BSGeometry& a_geometry, Attachment a_kind, cons
 	const float2 viewport{ vp.Width, vp.Height };
 	const bool firstPerson = vp.MaxDepth - vp.MinDepth < .25f;
 	const auto& worldDepth = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
-	auto* depth = !candles && !firstPerson && (dsv.get() == worldDepth.views[0] || dsv.get() == worldDepth.readOnlyViews[0]) ?
+	auto* depth = (!candles || cards) && !firstPerson && (dsv.get() == worldDepth.views[0] || dsv.get() == worldDepth.readOnlyViews[0]) ?
 	                  Util::GetCurrentSceneDepthSRV(false) :
 	                  nullptr;
 	batch.inverse = camera.GetCameraViewProjInverse();
@@ -291,6 +227,8 @@ bool AttachedFlames::Replace(RE::BSGeometry& a_geometry, Attachment a_kind, cons
 	batch.frame.z = candles ? 1.f : 0.f;
 	batch.frame.w = depth ? 1.f : 0.f;
 
+	attachments.clear();
+	uint32_t visible = 0;
 	uint32_t instances = 0;
 	uint64_t pixels = 0;
 	auto add = [&](const RE::NiAVObject& node, uint32_t id) {
@@ -315,16 +253,24 @@ bool AttachedFlames::Replace(RE::BSGeometry& a_geometry, Attachment a_kind, cons
 		if (rect.Empty())
 			return true;
 		pixels += uint64_t(rect.Width()) * rect.Height();
-		if (instances >= kMaxSources || pixels > pixelBudget)
+		if (++visible > kMaxSources || pixels > pixelBudget)
 			return false;
-		auto& source = batch.sources[instances++];
 		const float3 rel = base - origin;
+		const float coverage = height * viewport.y / std::max(1.f, rel.Length());
+		if (cards && (!candles || coverage >= 32.f)) {
+			const HearthSource::Key identity{ id, 0, reinterpret_cast<uintptr_t>(&node), firstPerson ? 1u : 0u };
+			attachments.push_back({ identity, eye + rel, radius, height,
+				candles ? FluidCardAtlas::Type::Candle : FluidCardAtlas::Type::Torch, { wick.x, wick.y, wick.z }, firstPerson });
+			if (cards->Contains(identity))
+				return true;
+		}
+		auto& source = batch.sources[instances++];
 		const auto field = (firstPerson ? eye + rel : base) - fieldOrigin;
 		// Do not derive a carried torch's phase from its moving position.
 		const float phase = Phase(id, isHeld ? RE::NiPoint3{} : p);
 		source.originRadius = { rel.x, rel.y, rel.z, radius };
 		source.wickAxis = { wick.x, wick.y, wick.z, 0.f };
-		source.shape = { height, height * viewport.y / std::max(1.f, rel.Length()), phase, 0.f };
+		source.shape = { height, coverage, phase, 0.f };
 		source.rect = { float(rect.left), float(rect.top), float(rect.right), float(rect.bottom) };
 		source.fieldUV = { field.x * fieldScale.x, field.y * fieldScale.y, field.z * fieldScale.z, windField ? 1.f : 0.f };
 		return true;
@@ -353,21 +299,23 @@ bool AttachedFlames::Replace(RE::BSGeometry& a_geometry, Attachment a_kind, cons
 				if (!valueNode || REL::RelocateMember<const uint32_t>(&valueNode->GetValueNodeRuntimeData(), 4) != (candles ? 49u : 46u))
 					return false;
 			}
-			const auto before = instances;
+			const auto before = visible;
 			if (!add(*node, owner ? owner->GetFormID() : 0u))
 				return false;
-			if (instances != before && !candles && (anchor || PathEquals(name, "torchfire")))
+			if (visible != before && !candles && (anchor || PathEquals(name, "torchfire")))
 				anchors[anchorCount++] = reinterpret_cast<uintptr_t>(anchor ? anchor : node.get());
 		}
 	} else if (!add(*a_torch, ownerID)) {
 		return false;
 	}
-	if (!instances)
+	if (!visible)
 		return false;
 
 	globals::profiler->BeginPass(candles ? "SparseVolumetrics::Candles" : "SparseVolumetrics::Torches");
-	{
-		SavedPass saved(ctx);
+	if (!attachments.empty())
+		cards->DrawAttached(attachments, depth);
+	if (instances) {
+		SparseVolumetricsDetail::SavedFlamePass saved(ctx);
 		buffer->Update(&batch, offsetof(Batch, sources) + instances * sizeof(Source));
 		auto* cb = buffer->CB();
 		ID3D11ShaderResourceView* views[]{ depth, a_noise, windField.get() };
@@ -391,9 +339,9 @@ bool AttachedFlames::Replace(RE::BSGeometry& a_geometry, Attachment a_kind, cons
 	pixelBudget -= pixels;
 	completed.push_back(key);
 	if (candles) {
-		candleCount += instances;
+		candleCount += visible;
 	} else {
-		torchCount += instances;
+		torchCount += visible;
 		if (a_torch)
 			torches.push_back(key);
 		else

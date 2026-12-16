@@ -131,7 +131,9 @@ class NativePackageTests(unittest.TestCase):
             self.assertIs(config["HearthSmoke"], False)
             self.assertFalse(config["EnableDynamicSpells"])
             self.assertEqual(config["SpriteReplacementMode"], 0)
-        for asset in ("SmokeBoundsCS.hlsl", "AttachedFlame.hlsl", "HearthFlame.hlsli"):
+        for asset in ("SmokeBoundsCS.hlsl", "AttachedFlame.hlsl", "HearthFlame.hlsli", "FlameCommon.hlsli",
+                      "FluidCardCommon.hlsli", "FluidCardSim.hlsli", "FluidCardSimCS.hlsl", "FluidCardRender.hlsl",
+                      "FluidCardFlickerCS.hlsl", "HeatShimmerCS.hlsl"):
             path = f"Shaders/SparseVolumetrics/{asset}"
             with self.subTest(asset=asset), self.assertRaisesRegex(ValueError, asset):
                 release.validate_files({k: v for k, v in files.items() if k != path})

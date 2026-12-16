@@ -68,6 +68,7 @@ void HearthRenderer::Setup()
 void HearthRenderer::Compile()
 {
 	attached.Compile();
+	cards.Compile();
 	shader = nullptr;
 	if (auto* raw = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\SparseVolumetrics\\HearthCS.hlsl", {}, "cs_5_0"))) {
 		shader.attach(raw);
@@ -82,6 +83,7 @@ void HearthRenderer::Reset()
 {
 	std::scoped_lock lock(mutex);
 	attached.Reset();
+	cards.Reset();
 	skippedTorchPasses = 0;
 	observed.clear();
 	rendered.clear();
@@ -209,8 +211,10 @@ void HearthRenderer::PublishSmoke(const SparseFluidGrid& a_grid)
 }
 
 void HearthRenderer::Draw(const SparseFluidGrid::RenderFrameInputs& a_frame, const SparseFluidGrid::SimParams& a_sim,
-	const SparseFluidGrid& a_wind, ID3D11UnorderedAccessView* a_main, float a_range)
+	const SparseFluidGrid& a_wind, ID3D11UnorderedAccessView* a_main, float a_range, FluidCardAtlas::Options a_options,
+	std::span<const VolumetricEmitterCatalog::ActiveEmitter> a_dynamic)
 {
+	const bool useCards = a_options.budget && cards.Ready();
 	// This deferred pass precedes the game's transparent draws. A fire
 	// first seen this frame stays vanilla until the next successful draw.
 	std::array<Source, 128> candidates;
@@ -233,8 +237,10 @@ void HearthRenderer::Draw(const SparseFluidGrid::RenderFrameInputs& a_frame, con
 	plumeKeys.clear();
 	if (!a_frame.paused)
 		clock += static_cast<double>(a_frame.deltaTime);
-	if (!Ready() || !(a_sim.fireIntensity > 0.f))
+	if (!Ready() || !(a_sim.fireIntensity > 0.f)) {
+		cards.Reset();
 		return;
+	}
 	const float seconds = static_cast<float>(std::fmod(clock, 4096.0));
 	// Replacement draws bypass Effect.hlsl. Follow the preset's blended
 	// FIRE controls here, once per frame for both world and attached fire.
@@ -246,7 +252,70 @@ void HearthRenderer::Draw(const SparseFluidGrid::RenderFrameInputs& a_frame, con
 	}
 	{
 		std::scoped_lock lock(mutex);
-		attached.BeginFrame(a_frame, a_sim, a_wind, seconds, fireProfile);
+		attached.BeginFrame(a_frame, a_sim, a_wind, seconds, fireProfile, useCards ? &cards : nullptr);
+	}
+	auto valid = [](const Source& source) {
+		auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(source.key.reference);
+		if (!ref || ref->IsDisabled() || ref->IsDeleted() || !ref->GetBaseObject() || ref->GetBaseObject()->GetFormID() != source.key.base)
+			return false;
+		const auto* root = ref->Get3D();
+		return root && reinterpret_cast<uintptr_t>(root) == source.key.root && root->parent && !root->GetAppCulled();
+	};
+
+	std::array<HearthSource::Key, FluidCardAtlas::Max> complete;
+	size_t draws = 0;
+	auto seedFor = [](const Source& s) {
+		return static_cast<float>(Scatter(s.key.reference ^ (s.key.bed * 0x9E3779B9u)) & 0xffffu) / 65536.f;
+	};
+	auto record = [&](const Source& source) {
+		complete[draws++] = source.key;
+		// Bonfires use their own authored smoke, outside hearth-grid scale.
+		if (!a_sim.hearthSmoke || source.kind == HearthSource::Kind::Giant || source.kind == HearthSource::Kind::Beacon)
+			return;
+		const float3 pos = source.origin;
+		const float radius = source.radius;
+		const float height = source.height;
+		plumeKeys.push_back(source.key);
+		auto& smoke = plumes.emplace_back();
+		smoke.refID = source.key.reference;
+		smoke.worldPos = { pos.x, pos.y, pos.z + height * .46f };
+		smoke.velocity = { 0.f, 0.f, 85.f };
+		smoke.radius = radius * .65f;
+		smoke.height = height * .26f;
+		smoke.fuelRate = 0.f;
+		smoke.temperature = .34f;
+		// A wider bed lengthens the optical path. A taller source also
+		// heats the plume for longer. Keep the small-brazier rate while
+		// tapering the density of scaled fireplaces.
+		const float widthScale = std::min(1.f, 24.f / radius);
+		const float heightScale = std::min(1.f, 70.f / height);
+		smoke.smokeRate = .82f * widthScale * std::sqrt(heightScale);
+		smoke.flickerPhase = seedFor(source) * 37.f;
+		smoke.turbulence = .42f;
+		smoke.plumeHeightBricks = 2;
+	};
+
+	if (useCards) {
+		std::vector<FluidCardAtlas::Source> sources;
+		sources.reserve(count + a_dynamic.size());
+		for (const auto& s : std::span(candidates).first(count)) {
+			if (valid(s))
+				sources.push_back({ s.key, s.origin, s.radius, s.height, FluidCardAtlas::Type::Hearth });
+		}
+		for (const auto& e : a_dynamic) {
+			if (e.kind != VolumetricEmitterCatalog::EmitterKind::FireSpell && e.kind != VolumetricEmitterCatalog::EmitterKind::FireSmoke)
+				continue;
+			sources.push_back({ { e.refID, 0, 0, e.sourceIndex }, e.worldPos, e.radius, e.height,
+				FluidCardAtlas::Type::Spell, {}, false, std::clamp(e.temperature * .45f, .02f, 1.f) });
+		}
+		cards.Render(a_frame, a_sim, a_wind, a_options, seconds, fireProfile, sources);
+		for (const auto& s : std::span(candidates).first(count)) {
+			if (cards.Contains(s.key))
+				record(s);
+		}
+		std::scoped_lock lock(mutex);
+		rendered.assign(complete.begin(), complete.begin() + draws);
+		return;
 	}
 	if (count == 0)
 		return;
@@ -278,20 +347,17 @@ void HearthRenderer::Draw(const SparseFluidGrid::RenderFrameInputs& a_frame, con
 	cb.wind = { wind.globalWind.x, wind.globalWind.y, a_sim.windCoupling, wind.originAndStrength.w };
 	// Fire radiance is additive. Visit larger sources first so a crowded
 	// scene can keep the remaining game draws when the pixel budget runs out.
-	std::array<HearthSource::Key, 32> complete;
-	size_t draws = 0;
 	uint64_t budget = uint64_t(a_frame.activeWidth) * a_frame.activeHeight * 2u;
 	for (size_t i = 0; i < count && draws < complete.size(); ++i) {
 		const auto& source = candidates[i];
-		auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(source.key.reference);
-		if (!ref || ref->IsDisabled() || ref->IsDeleted() || !ref->GetBaseObject() || ref->GetBaseObject()->GetFormID() != source.key.base)
-			continue;
-		const auto* root = ref->Get3D();
-		if (!root || reinterpret_cast<uintptr_t>(root) != source.key.root || !root->parent || root->GetAppCulled())
+		if (!valid(source))
 			continue;
 		const float3 pos = source.origin;
 		const float radius = source.radius;
 		const float height = source.height;
+		const float seed = seedFor(source);
+		const bool giant = source.kind == HearthSource::Kind::Giant;
+		const bool beacon = source.kind == HearthSource::Kind::Beacon;
 		// HearthCS caps the tilted volume at 1.02 heights. Allow for
 		// shear plus curvature at the maximum wind slope of 0.53.
 		const float extent = radius * 1.16f + (a_sim.windCoupling > 0.f ? height * .57f : 0.f);
@@ -302,11 +368,8 @@ void HearthRenderer::Draw(const SparseFluidGrid::RenderFrameInputs& a_frame, con
 			continue;
 		budget -= pixels;
 
-		const float seed = static_cast<float>(Scatter(source.key.reference ^ (source.key.bed * 0x9E3779B9u)) & 0xffffu) / 65536.f;
 		const auto rel = pos - a_frame.eyePosWS;
 		cb.originRadius = { rel.x, rel.y, rel.z, radius };
-		const bool giant = source.kind == HearthSource::Kind::Giant;
-		const bool beacon = source.kind == HearthSource::Kind::Beacon;
 		cb.dimensions = { height, giant ? 2.f : (beacon ? 1.f : 0.f), seconds, seed };
 		cb.rect = { float(rect.left), float(rect.top), float(rect.right), float(rect.bottom) };
 		const float size = height * dims.y / std::max(rel.Length(), 1.f);
@@ -317,29 +380,7 @@ void HearthRenderer::Draw(const SparseFluidGrid::RenderFrameInputs& a_frame, con
 		constants->Update(cb);
 		context->CSSetConstantBuffers(0, 1, &buffer);
 		context->Dispatch((rect.Width() + 7u) / 8u, (rect.Height() + 7u) / 8u, 1u);
-		complete[draws++] = source.key;
-
-		// Bonfires use their own authored smoke, outside hearth-grid scale.
-		if (!a_sim.hearthSmoke || giant || beacon)
-			continue;
-		plumeKeys.push_back(source.key);
-		auto& smoke = plumes.emplace_back();
-		smoke.refID = source.key.reference;
-		smoke.worldPos = { pos.x, pos.y, pos.z + height * .46f };
-		smoke.velocity = { 0.f, 0.f, 85.f };
-		smoke.radius = radius * .65f;
-		smoke.height = height * .26f;
-		smoke.fuelRate = 0.f;
-		smoke.temperature = .34f;
-		// A wider bed lengthens the optical path. A taller source also
-		// heats the plume for longer. Keep the small-brazier rate while
-		// tapering the density of scaled fireplaces.
-		const float widthScale = std::min(1.f, 24.f / radius);
-		const float heightScale = std::min(1.f, 70.f / height);
-		smoke.smokeRate = .82f * widthScale * std::sqrt(heightScale);
-		smoke.flickerPhase = seed * 37.f;
-		smoke.turbulence = .42f;
-		smoke.plumeHeightBricks = 2;
+		record(source);
 	}
 	views.fill(nullptr);
 	sample = nullptr;

@@ -1,12 +1,12 @@
 #pragma once
 
-#include "HearthSource.h"
+#include "FluidCardAtlas.h"
 #include "SparseFluidGrid.h"
 
 #include <array>
 
-// Transparent, camera-local draw path for lights that cannot use the
-// deferred pass's previous-frame list (animated gear and batched add-ons).
+// Draw equipment and batched add-ons in the active camera, even when
+// the deferred solver stepped their tiles using the last observed pose.
 class AttachedFlames
 {
 public:
@@ -14,7 +14,7 @@ public:
 	void Compile();
 	void Reset();
 	void BeginFrame(const SparseFluidGrid::RenderFrameInputs& a_frame, const SparseFluidGrid::SimParams& a_sim,
-		const SparseFluidGrid& a_wind, float a_seconds, float4 a_fireProfile);
+		const SparseFluidGrid& a_wind, float a_seconds, float4 a_fireProfile, FluidCardAtlas* a_cards);
 	/// Locate the attachment before inspecting custom flame textures.
 	[[nodiscard]] static const RE::NiAVObject* TorchNode(const RE::NiAVObject& a_node);
 	/// Draw an exact match or validate a custom effect under a TorchFire node.
@@ -55,6 +55,8 @@ private:
 	winrt::com_ptr<ID3D11ShaderResourceView> windField;
 	std::unique_ptr<ConstantBuffer> buffer;
 	Batch batch{};
+	FluidCardAtlas* cards = nullptr;
+	std::vector<FluidCardAtlas::Source> attachments;
 	float3 eye{};
 	float3 fieldOrigin{};
 	float3 fieldScale{};

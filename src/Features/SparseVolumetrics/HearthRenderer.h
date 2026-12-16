@@ -17,7 +17,9 @@ public:
 	void Reset();
 	bool Observe(RE::BSRenderPass* a_pass, bool a_torches, bool a_candles);
 	void Draw(const SparseFluidGrid::RenderFrameInputs& a_frame, const SparseFluidGrid::SimParams& a_sim,
-		const SparseFluidGrid& a_wind, ID3D11UnorderedAccessView* a_main, float a_range);
+		const SparseFluidGrid& a_wind, ID3D11UnorderedAccessView* a_main, float a_range, FluidCardAtlas::Options a_options,
+		std::span<const VolumetricEmitterCatalog::ActiveEmitter> a_dynamic);
+	FluidCardAtlas cards;
 	void PublishSmoke(const SparseFluidGrid& a_grid);
 	[[nodiscard]] bool Ready() const { return shader && noise && sampler && constants; }
 	[[nodiscard]] auto& Plumes() const { return plumes; }

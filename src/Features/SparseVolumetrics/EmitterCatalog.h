@@ -83,6 +83,7 @@ public:
 		uint32_t plumeHeightBricks = 2u;
 		RE::FormID refID = 0u;
 		bool isDynamic = false;
+		uint32_t sourceIndex = 0;  // Casting slot or transient burst identity
 	};
 
 	/** @brief Active actor body capsule colliding with and swirling nearby smoke/flames. */
@@ -120,7 +121,7 @@ public:
 	/** @brief Registers the TESSpellCastEvent sink once after game data is loaded. */
 	void RegisterEventSinks();
 
-	/** @brief Only the original fluid renderer consumes these events. Drop stale bursts on a mode change. */
+	/** @brief Drop stale bursts when switching off spell simulation. */
 	void SetSpellBurstsActive(bool a_active);
 
 	/** @brief Clears cell/actor/spell caches and any active debug bonfire on save load or reset. */
@@ -141,7 +142,7 @@ public:
 		float a_dt,
 		float a_maxRange,
 		bool a_scanDynamicSpells,
-		uint32_t a_frameCount);
+		uint32_t a_frameCount, bool a_cardsOnly = false);
 
 	/**
 	 * @brief Conservative render-pass filter for opt-in vanilla smoke, mist, and fire billboard suppression.
@@ -189,6 +190,7 @@ private:
 		float smokeRate = 1.4f;
 		float mediumTint = 0.0f;
 		EmitterKind kind = EmitterKind::FireSpell;
+		uint32_t serial = 0;
 		float age = 0.0f;
 		float lifetime = 1.0f;
 	};
@@ -230,7 +232,7 @@ private:
 		const RE::NiPoint3& a_playerPos,
 		float a_dt,
 		float a_maxRange,
-		bool a_scanDynamicSpells);
+		bool a_scanDynamicSpells, bool a_cardsOnly);
 	void DrainPendingBursts(float a_dt);
 	SpriteClass ClassifyTexturePath(const char* a_texturePath) const;
 	void QueueSpellBurst(const TransientBurst& a_burst);
@@ -260,6 +262,7 @@ private:
 	std::mutex pendingBurstMutex;
 	std::vector<TransientBurst> pendingBursts;
 	std::vector<TransientBurst> activeBursts;
+	uint32_t nextBurst = 0;
 
 	// Interactive debug bonfire state
 	std::mutex bonfireMutex;

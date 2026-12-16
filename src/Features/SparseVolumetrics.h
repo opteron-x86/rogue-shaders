@@ -12,18 +12,7 @@
 #include <string>
 #include <winrt/base.h>
 
-/**
- * @brief Clean-room sparse-brick 3D Eulerian combustion, smoke, steam, and mist volumetrics engine.
- *
- * Combines a virtual world-snapped 32x32x16 brick indirection table with a compact pool of 128-512
- * active 16x16x16 voxel bricks, physical fuel/heat combustion with blackbody fire rendering, bounded
- * MacCormack cross-brick advection, vorticity confinement, Jacobi pressure projection, 3D Wind Field
- * coupling, half-resolution DDA brick-skipping raymarching with directional self-shadowing, and a
- * depth-aware bilateral composite onto kMAIN.
- *
- * Executes natively on DX12Bridge's Async Compute Queue (SM 6.6 via runtime DXC) with automatic
- * seamless fallback to DX11 SM 5.0 compute shaders.
- */
+/// DX11 fluid cards, analytic flames and opt-in sparse 3D combustion.
 struct SparseVolumetrics : Feature
 {
 public:
@@ -44,6 +33,17 @@ public:
 	/** @brief User-configurable settings serialized in Community Shaders settings JSON. */
 	struct Settings
 	{
+		enum class FluidMode : uint32_t
+		{
+			FluidCards,
+			ProceduralAnalytic,
+			Ultra3D
+		};
+		Settings::FluidMode FluidMode = FluidMode::FluidCards;
+		uint32_t CardBudget = 32;
+		float SoftParticleDepthRange = 6.f;
+		bool EnableHeatShimmer = true;
+		float HeatShimmerStrength = 0.65f;
 		bool Enabled = true;
 		bool ReplaceHearths = true;
 		bool ReplaceTorchFlames = true;
@@ -69,6 +69,11 @@ public:
 		float CompositeDepthSigma = 18.0f;
 	} settings;
 
+	/// Returns whether this frame can supply simulation-driven light feedback.
+	[[nodiscard]] bool IsFluidCardsActive() const;
+	/// Returns the smoothed emission ratio or the caller's procedural flicker.
+	[[nodiscard]] float GetCoupledFlickerMultiplier(RE::FormID a_refID, const RE::NiPoint3& a_pos, float a_fallback) const;
+
 	virtual inline std::string GetName() override { return "Sparse Volumetrics"; }
 	virtual inline std::string GetDisplayName() override { return T("feature.sparse_volumetrics.name", "Sparse Volumetrics"); }
 	virtual inline std::string GetShortName() override { return "SparseVolumetrics"; }
@@ -79,8 +84,8 @@ public:
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
 	{
 		return {
-			T("feature.sparse_volumetrics.description", "Real-time sparse active-brick 3D fluid combustion, smoke, steam, and waterfall-mist volumetrics with blackbody fire, directional self-shadowing, and 3D wind coupling."),
-			{ T("feature.sparse_volumetrics.key_feature_1", "Sparse 16x16x16 active-brick pool with LRU allocation and DispatchIndirect execution over non-empty space only"),
+			T("feature.sparse_volumetrics.description", "Simulate flames and drifting soot on wind-driven fluid cards, or choose Ultra 3D for volumetric fire, steam and waterfall mist."),
+			{ T("feature.sparse_volumetrics.key_feature_1", "Soft flame edges, heat shimmer and firelight that follows the simulated flame"),
 				T("feature.sparse_volumetrics.key_feature_2", "Physical fuel combustion, blackbody fire emission, vorticity confinement, and player/NPC wake turbulence"),
 				T("feature.sparse_volumetrics.key_feature_3", "DX12 SM 6.6 Async Compute acceleration with automatic seamless DX11 SM 5.0 fallback"),
 				T("feature.sparse_volumetrics.key_feature_4", "JSON-driven Skyrim emitter catalog with opt-in vanilla smoke, mist, and fire billboard replacement") }
@@ -108,7 +113,7 @@ public:
 	void SetExternalWindField(ID3D11ShaderResourceView* a_windSRV, const WindFieldParams& a_params);
 
 	/**
-	 * @brief Steps the sparse 3D combustion/smoke solver, raymarches active bricks, and composites onto kMAIN.
+	 * @brief Runs the selected flame renderer and composites onto kMAIN.
 	 *
 	 * Intended to be invoked once per world frame from Deferred::DeferredPasses() after DeferredComposite.
 	 */
@@ -141,7 +146,8 @@ public:
 	[[nodiscard]] std::string GetShaderCompileError() const;
 
 private:
-	[[nodiscard]] bool UsesFluidGrid() const { return !settings.ReplaceHearths || (settings.HearthSmoke && settings.SmokeDensity > 0.f); }
+	[[nodiscard]] bool Ultra() const { return settings.FluidMode == Settings::FluidMode::Ultra3D; }
+	[[nodiscard]] bool UsesFluidGrid() const { return Ultra() || (settings.ReplaceHearths && settings.HearthSmoke && settings.SmokeDensity > 0.f); }
 	void SetupFluidResources();
 	void CompileCompositeShader();
 	void RefreshWindBindingFromTreeWindIfUnset();
@@ -150,7 +156,7 @@ private:
 	VolumetricEmitterCatalog emitterCatalog;
 	SparseFluidGrid fluidGrid;
 	HearthRenderer hearths;
-	bool wasHearthMode = false;
+	uint32_t previousMode = UINT32_MAX;
 	float plumeIdleTime = 0.f;
 	uint32_t hearthSpace = 0;
 
