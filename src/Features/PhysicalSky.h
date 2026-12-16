@@ -6,7 +6,6 @@
 #include "PhysicalSky/Aerosol.h"
 #include "PhysicalSky/AtmosphereLutCache.h"
 #include "PhysicalSky/CloudNoiseGenerator.h"
-#include "PhysicalSky/Lightning.h"
 #include "PhysicalSky/LocalNdf.h"
 #include "PhysicalSky/Ndf.h"
 #include "PhysicalSky/Storm.h"
@@ -95,7 +94,7 @@ struct PhysicalSky final : public Feature
 	void Prepass() override;
 	void GenerateLuts();
 	void AccumShadow();
-	inline void PostPostLoad() override { Hooks::Install(); }
+	void PostPostLoad() override;
 
 	////////////////////////////////////////////////// Feature Specific Data
 	constexpr static std::wstring_view kShaderDir = L"Data\\Shaders\\PhysicalSky";
@@ -133,6 +132,40 @@ struct PhysicalSky final : public Feature
 	constexpr static CloudQualityPreset kCloudQualityMedium = { 10.f, 8.f, 0.8f, 1, true, false, true, true };
 	constexpr static CloudQualityPreset kCloudQualityHigh = { 32.f, 8.f, 0.5f, 1, false, false, false, true };
 
+	/** @brief Vanilla sky billboard and halo. */
+	struct VanillaSunSettings
+	{
+		uint enableVanillaSkySunDisc = false;
+		float sunDiskAngularRadius = DirectX::XMConvertToRadians(0.53f);
+		float diskIntensity = 4.8f;
+		float edgeSoftness = 0.125f;
+		uint haloEnabled = true;
+		float haloAngularWidth = DirectX::XMConvertToRadians(4.0f);
+		float haloIntensity = 0.4f;
+		float haloFalloff = 10.0f;
+		float cloudOcclusionStrength = 1.0f;
+	};
+
+	/** @brief Per-frame vanilla sun disc data shared with HLSL. */
+	struct alignas(16) VanillaSunData
+	{
+		uint enabled;
+		float sunDiskCos;
+		float diskIntensity;
+		float edgeSoftness;
+
+		uint haloEnabled;
+		float sunHaloCos;
+		float haloIntensity;
+		float haloFalloff;
+
+		float cloudOcclusionStrength;
+		float sunQuadModelRadius = 0.0f;
+		float pad[2] = {};
+	};
+	STATIC_ASSERT_ALIGNAS_16(VanillaSunData);
+	static_assert(sizeof(VanillaSunData) == 48);
+
 	struct Settings
 	{
 		bool enabled = true;
@@ -154,6 +187,7 @@ struct PhysicalSky final : public Feature
 		float3 masserColor = float3{ 1.0f, 0.6f, 0.6f } * 0.1f;
 		float3 secundaColor = float3{ 0.8f, 1.0f, 1.0f } * 0.05f;
 
+		VanillaSunSettings vanillaSun;
 		bool proceduralSun = true;
 		float sunDiskRad = DirectX::XMConvertToRadians(0.53f);
 		float masserDiskRad = DirectX::XMConvertToRadians(8.f);
@@ -325,8 +359,14 @@ struct PhysicalSky final : public Feature
 		float4 dirLightDisc;                 // world direction to that body, and its glow weight fading out and back in across a swap
 		float4 diskBillboardScale;
 		float4 moonDiscRadiance[2];  // Masser, Secunda; w = 0: rgb is radiance per texture colour, 1: rgb is mean * solid angle / light Y for the glare tint, -1: vanilla
-	} cbData;
+		VanillaSunData vanillaSun;
+	} cbData{};
 	STATIC_ASSERT_ALIGNAS_16(CbData);
+
+	/** @brief Resolves the vanilla disc after external ownership is published for this frame. */
+	CbData GetCommonBufferData() const;
+	/** @brief Draws controls for Skyrim's sun billboard when the atmosphere is inactive. */
+	void SettingsVanillaSun();
 
 	/** @brief A moon's drawn texture luminance relative to its full-moon texture, and both textures' mean linear colours (zero when unreadable). */
 	struct MoonPhotometry
@@ -411,7 +451,6 @@ struct PhysicalSky final : public Feature
 	eastl::unique_ptr<Texture2D> texVolCubeTraceTr = nullptr;
 	eastl::unique_ptr<Texture2D> texVolCubeTraceLum = nullptr;
 	eastl::unique_ptr<Texture2D> texVolCubeTraceAux = nullptr;
-	SkyLightning lightning;
 	eastl::unique_ptr<Texture2D> texLightningTrace, texLightningMask, texLightningHistory;
 	eastl::unique_ptr<Texture2D> texLightningCubeTrace, texLightningCubeMask, texLightningCubeHistory;
 	eastl::unique_ptr<Texture2D> texLightningChannels, texLightningCubeLum;
@@ -825,7 +864,6 @@ struct PhysicalSky final : public Feature
 
 		static void Install()
 		{
-			SkyLightning::InstallHooks();
 			stl::write_vfunc<0x18, BSCullingProcess_AppendVirtual>(RE::VTABLE_BSCullingProcess[0]);
 			stl::write_vfunc<0x2A, BSEffectShaderProperty_GetRenderPasses>(RE::VTABLE_BSEffectShaderProperty[0]);
 			stl::write_vfunc<0x6, BSSkyShader_SetupGeometry>(RE::VTABLE_BSSkyShader[0]);

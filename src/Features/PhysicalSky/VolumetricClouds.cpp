@@ -3,6 +3,7 @@
 #include "Deferred.h"
 #include "Features/CloudShadows.h"
 #include "Features/PostProcessing/RasterPass.h"
+#include "Features/ProceduralLightning.h"
 #include "Features/TerrainShadows.h"
 #include "Features/ViewAtmosphere.h"
 #include "State.h"
@@ -624,7 +625,7 @@ void PhysicalSky::SetupVolumetricResources()
 	cloudReflectionLower->CreateUAV();
 	for (auto* texture : { texLightningTrace.get(), texLightningCubeTrace.get(), texLightningCubeMask.get(), texLightningCubeHistory.get(), texLightningCubeLum.get() })
 		context->ClearUnorderedAccessViewFloat(texture->uav.get(), kClearLuminance);
-	lightning.SetupResources();
+	globals::features::proceduralLightning.SetupCloudResources();
 	context->ClearUnorderedAccessViewFloat(texVolCubeTr->uav.get(), kClearTransmittance);
 	context->ClearUnorderedAccessViewFloat(texVolCubeLum->uav.get(), kClearLuminance);
 	context->ClearUnorderedAccessViewFloat(texVolCubeAux->uav.get(), kClearLuminance);
@@ -1064,7 +1065,7 @@ void PhysicalSky::UpdateDiskPhaseLut()
 void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 {
 	if (a_pass == VolumetricCloudPass::kMainViewAndCubemap) {
-		const bool unified = globals::features::viewAtmosphere.IsReady();
+		const bool unified = globals::features::viewAtmosphere.HasAerialPerspective();
 		if (unified != volHistoryUnifiedMedium) {
 			volMainHistoryValid = false;
 			volHistoryUnifiedMedium = unified;
@@ -1670,9 +1671,13 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 		const bool voxelVisible = !voxelRect.Empty() && !state->isMapMenuOpen;
 		texVolCubeLum.swap(texVolCubeHistoryLum);
 		texVolCubeAux.swap(texVolCubeHistoryAux);
-		texLightningCubeMask.swap(texLightningCubeHistory);
+		// Mask history is initialized from the first trace for each pending discharge.
+		const bool traceLightning = cbData.lightningPositionRadius.w > 0.f || cbData.lightningPreparationControl.w > 0.f;
+		if (traceLightning)
+			texLightningCubeMask.swap(texLightningCubeHistory);
 		context->CSSetShaderResources(1, (uint)srvs.size(), srvs.data());
 		context->CSSetShaderResources(13, 1, &ambientShSrv);
+		auto& lightning = globals::features::proceduralLightning;
 		lightning.QuerySource(csLightningQuery.get());
 		std::array<ID3D11UnorderedAccessView*, 3> uavs = {};
 		if (!state->isMapMenuOpen) {
@@ -1711,11 +1716,14 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 			texVolTr.swap(texVolHistoryTr);
 			texVolLum.swap(texVolHistoryLum);
 			texVolAux.swap(texVolHistoryAux);
-			texLightningMask.swap(texLightningHistory);
+			if (traceLightning)
+				texLightningMask.swap(texLightningHistory);
 			uavs = { texVolLowTr->uav.get(), texVolLowLum->uav.get(), texVolLowAux->uav.get() };
 			context->CSSetUnorderedAccessViews(0, (uint)uavs.size(), uavs.data(), nullptr);
-			auto* lightningOutput = texLightningTrace->uav.get();
-			context->CSSetUnorderedAccessViews(3, 1, &lightningOutput, nullptr);
+			if (traceLightning) {
+				auto* output = texLightningTrace->uav.get();
+				context->CSSetUnorderedAccessViews(3, 1, &output, nullptr);
+			}
 			auto* stormMotionOutput = texVolStormMotion->uav.get();
 			context->CSSetUnorderedAccessViews(6, 1, &stormMotionOutput, nullptr);
 			auto stormRect = cloudStormManager.ScreenRect(cloudData.bottomZ, lowW, lowH,
@@ -1775,9 +1783,9 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 				context->CSSetShaderResources(20, (uint)ndfInputs.size(), ndfInputs.data());
 				auto* motionInput = texVolStormMotion->srv.get();
 				context->CSSetShaderResources(58, 1, &motionInput);
-				auto* maskInput = texLightningTrace->srv.get();
+				auto* maskInput = traceLightning ? texLightningTrace->srv.get() : nullptr;
 				context->CSSetShaderResources(90, 1, &maskInput);
-				std::array<ID3D11UnorderedAccessView*, 4> voxelOutputs = { texVoxelTraceTr->uav.get(), texVoxelTraceLum->uav.get(), texVoxelTraceAux->uav.get(), texVoxelTraceLightning->uav.get() };
+				std::array<ID3D11UnorderedAccessView*, 4> voxelOutputs = { texVoxelTraceTr->uav.get(), texVoxelTraceLum->uav.get(), texVoxelTraceAux->uav.get(), traceLightning ? texVoxelTraceLightning->uav.get() : nullptr };
 				context->CSSetUnorderedAccessViews(0, (uint)voxelOutputs.size(), voxelOutputs.data(), nullptr);
 				auto* motionOutput = texVoxelTraceMotion->uav.get();
 				context->CSSetUnorderedAccessViews(6, 1, &motionOutput, nullptr);
@@ -1797,7 +1805,8 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 				texVolLowLum.swap(texVoxelTraceLum);
 				texVolLowAux.swap(texVoxelTraceAux);
 				texVolStormMotion.swap(texVoxelTraceMotion);
-				texLightningTrace.swap(texVoxelTraceLightning);
+				if (traceLightning)
+					texLightningTrace.swap(texVoxelTraceLightning);
 				dispatchConstants = nullptr;
 				context->CSSetConstantBuffers(3, 1, &dispatchConstants);
 			}
@@ -1810,9 +1819,9 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 				context->CSSetShaderResources(20, (uint)ndfInputs.size(), ndfInputs.data());
 				auto* motionInput = texVolStormMotion->srv.get();
 				context->CSSetShaderResources(58, 1, &motionInput);
-				auto* maskInput = texLightningTrace->srv.get();
+				auto* maskInput = traceLightning ? texLightningTrace->srv.get() : nullptr;
 				context->CSSetShaderResources(90, 1, &maskInput);
-				std::array<ID3D11UnorderedAccessView*, 4> voxelOutputs = { texVoxelTraceTr->uav.get(), texVoxelTraceLum->uav.get(), texVoxelTraceAux->uav.get(), texVoxelTraceLightning->uav.get() };
+				std::array<ID3D11UnorderedAccessView*, 4> voxelOutputs = { texVoxelTraceTr->uav.get(), texVoxelTraceLum->uav.get(), texVoxelTraceAux->uav.get(), traceLightning ? texVoxelTraceLightning->uav.get() : nullptr };
 				context->CSSetUnorderedAccessViews(0, (uint)voxelOutputs.size(), voxelOutputs.data(), nullptr);
 				auto* motionOutput = texVoxelTraceMotion->uav.get();
 				context->CSSetUnorderedAccessViews(6, 1, &motionOutput, nullptr);
@@ -1847,7 +1856,8 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 				texVolLowLum.swap(texVoxelTraceLum);
 				texVolLowAux.swap(texVoxelTraceAux);
 				texVolStormMotion.swap(texVoxelTraceMotion);
-				texLightningTrace.swap(texVoxelTraceLightning);
+				if (traceLightning)
+					texLightningTrace.swap(texVoxelTraceLightning);
 				dispatchConstants = nullptr;
 				context->CSSetConstantBuffers(3, 1, &dispatchConstants);
 			}
@@ -1864,10 +1874,12 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 			context->CSSetShaderResources(17, (uint)historySrvs.size(), historySrvs.data());
 			ID3D11UnorderedAccessView* nullLightning = nullptr;
 			context->CSSetUnorderedAccessViews(3, 1, &nullLightning, nullptr);
-			ID3D11ShaderResourceView* lightningInputs[] = { texLightningTrace->srv.get(), texLightningHistory->srv.get() };
-			context->CSSetShaderResources(90, 2, lightningInputs);
-			lightningOutput = texLightningMask->uav.get();
-			context->CSSetUnorderedAccessViews(3, 1, &lightningOutput, nullptr);
+			if (traceLightning) {
+				ID3D11ShaderResourceView* lightningInputs[] = { texLightningTrace->srv.get(), texLightningHistory->srv.get() };
+				context->CSSetShaderResources(90, 2, lightningInputs);
+				auto* lightningOutput = texLightningMask->uav.get();
+				context->CSSetUnorderedAccessViews(3, 1, &lightningOutput, nullptr);
+			}
 			context->CSSetShaderResources(20, (uint)traceSrvs.size(), traceSrvs.data());
 			uavs = { texVolTr->uav.get(), texVolLum->uav.get(), texVolAux->uav.get() };
 			context->CSSetUnorderedAccessViews(0, (uint)uavs.size(), uavs.data(), nullptr);
@@ -1917,7 +1929,7 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 		outputSrvs[0] = texVolFilteredTr->srv.get();
 		outputSrvs[1] = texVolFilteredLum->srv.get();
 		if (!state->isMapMenuOpen && cbData.lightningColorIntensity.w > 0.f) {
-			ID3D11ShaderResourceView* inputs[] = { lightning.Segments(), texLightningMask->srv.get() };
+			ID3D11ShaderResourceView* inputs[] = { lightning.CloudSegments(), texLightningMask->srv.get() };
 			context->CSSetShaderResources(94, 2, inputs);
 			ID3D11UnorderedAccessView* outputs[] = { texLightningChannels->uav.get(), texVolFilteredLum->uav.get() };
 			context->CSSetUnorderedAccessViews(4, 2, outputs, nullptr);
@@ -1930,8 +1942,10 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 		}
 
 		uavs = { texVolCubeTraceTr->uav.get(), texVolCubeTraceLum->uav.get(), texVolCubeTraceAux->uav.get() };
-		auto* cubeLightningOutput = texLightningCubeTrace->uav.get();
-		context->CSSetUnorderedAccessViews(3, 1, &cubeLightningOutput, nullptr);
+		if (traceLightning) {
+			auto* output = texLightningCubeTrace->uav.get();
+			context->CSSetUnorderedAccessViews(3, 1, &output, nullptr);
+		}
 		auto* reflectionBounds = texCloudHeightBoundsTiles->srv.get();
 		context->CSSetShaderResources(54, 1, &reflectionBounds);
 		auto* stormMotionOutput = texVolCubeStormMotion->uav.get();
@@ -1963,10 +1977,12 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 		context->CSSetShader(csVolCubeReproject.get(), nullptr, 0);
 		ID3D11UnorderedAccessView* nullLightning = nullptr;
 		context->CSSetUnorderedAccessViews(3, 1, &nullLightning, nullptr);
-		ID3D11ShaderResourceView* lightningCubeInputs[] = { texLightningCubeTrace->srv.get(), texLightningCubeHistory->srv.get() };
-		context->CSSetShaderResources(92, 2, lightningCubeInputs);
-		cubeLightningOutput = texLightningCubeMask->uav.get();
-		context->CSSetUnorderedAccessViews(3, 1, &cubeLightningOutput, nullptr);
+		if (traceLightning) {
+			ID3D11ShaderResourceView* lightningCubeInputs[] = { texLightningCubeTrace->srv.get(), texLightningCubeHistory->srv.get() };
+			context->CSSetShaderResources(92, 2, lightningCubeInputs);
+			auto* cubeLightningOutput = texLightningCubeMask->uav.get();
+			context->CSSetUnorderedAccessViews(3, 1, &cubeLightningOutput, nullptr);
+		}
 		globals::profiler->BeginPass("PhysicalSky::VolumetricCubeReproject");
 		context->Dispatch((kVolCubeSize + 7u) >> 3, (kVolCubeSize + 7u) >> 3, 6);
 		globals::profiler->EndPass();
@@ -1974,9 +1990,9 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 		context->CSSetShaderResources(23, (uint)cubeSrvs.size(), nullTemporalSrvs);
 		context->CSSetShaderResources(59, 1, nullTemporalSrvs);
 		context->CSSetUnorderedAccessViews(3, 1, &nullLightning, nullptr);
-		if (lightning.HasSource()) {
+		if (cbData.lightningColorIntensity.w > 0.f) {
 			auto* mask = texLightningCubeMask->srv.get();
-			auto* channel = lightning.Segments();
+			auto* channel = lightning.CloudSegments();
 			context->CSSetShaderResources(94, 1, &channel);
 			context->CSSetShaderResources(95, 1, &mask);
 			auto* output = texLightningCubeLum->uav.get();
@@ -2020,10 +2036,12 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 
 		// Make results available to any later pixel-shader passes that sample PhysicalSky/Common.hlsli.
 		context->PSSetShaderResources(32, (uint)outputSrvs.size(), outputSrvs.data());
-		auto* channels = texLightningChannels->srv.get();
-		auto* reflection = texLightningCubeLum->srv.get();
-		context->PSSetShaderResources(54, 1, &channels);
-		context->PSSetShaderResources(24, 1, &reflection);
+		if (cbData.lightningColorIntensity.w > 0.f) {
+			auto* channels = texLightningChannels->srv.get();
+			auto* reflection = texLightningCubeLum->srv.get();
+			context->PSSetShaderResources(54, 1, &channels);
+			context->PSSetShaderResources(24, 1, &reflection);
+		}
 	}
 }
 

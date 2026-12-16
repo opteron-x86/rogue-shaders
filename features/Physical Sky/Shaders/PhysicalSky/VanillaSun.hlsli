@@ -1,10 +1,10 @@
-#ifndef PROCEDURAL_SUN_HLSLI
-#define PROCEDURAL_SUN_HLSLI
+#ifndef PHYSICAL_SKY_VANILLA_SUN_HLSLI
+#define PHYSICAL_SKY_VANILLA_SUN_HLSLI
 
 #include "Common/SunDisc.hlsli"
 
 // Distinct from the Effects 11 ProceduralSun namespace: both headers can be included in one Sky shader
-namespace StandaloneSun
+namespace VanillaSun
 {
 	// The engine's fixed glare-visibility sample threshold assumes this sun-base half-width.
 	static const float VANILLA_SUN_BASE_HALF_WIDTH = 425.0f;

@@ -589,41 +589,39 @@ namespace LTC
 		float3 toClosest = closestPt - P;
 		float distSq = dot(toClosest, toClosest);
 
-		if (segLenSq >= 1e-6 && distSq <= r * r * 1.02) {
-			// Shading point touches/is inside the tube emitter: evaluate sphere fallback safely
-			float dummySinSq = 0.0;
-			return EvaluateSphere(M_inv, toClosest + float3(0.0, 0.0, 1e-3), r * 0.9, dummySinSq);
-		}
-
+		const bool inside = segLenSq >= 1e-6 && distSq <= r * r * 1.02;
 		float invDist = rsqrt(max(distSq, 1e-12));
 		float3 dirToClosest = toClosest * invDist;
 
 		float3 perp = cross(T, dirToClosest);
 		float perpLenSq = dot(perp, perp);
-		if (segLenSq < 1e-6 || perpLenSq < 1e-4) {
+		float integral;
+		if (inside || segLenSq < 1e-6 || perpLenSq < 1e-4) {
 			// Share the inlined disk integral between point-sized tubes and end-on views.
 			float3 pNear = (dot(p0 - P, p0 - P) < dot(p1 - P, p1 - P)) ? p0 : p1;
 			float dummySinSq = 0.0;
-			return EvaluateSphere(M_inv, (segLenSq < 1e-6 ? 0.5 * (p0 + p1) : pNear) - P, r, dummySinSq);
+			float3 offset = inside ? toClosest + float3(0.0, 0.0, 1e-3) : (segLenSq < 1e-6 ? 0.5 * (p0 + p1) : pNear) - P;
+			integral = EvaluateSphere(M_inv, offset, inside ? r * 0.9 : r, dummySinSq);
+		} else {
+			// Tangent-cone correction so the billboard ribbon matches the exact cylinder silhouette
+			float sinTheta = min(r * invDist, 0.95);
+			float cosTheta = sqrt(saturate(1.0 - sinTheta * sinTheta));
+			float halfWidth = r * cosTheta;
+			float3 shiftTowardP = -dirToClosest * (r * sinTheta);
+
+			float3 W = perp * rsqrt(perpLenSq) * halfWidth;
+			// Extend endpoints by (PI/4)*r along T to preserve exact hemispherical endcap projected area
+			float3 endExt = T * (0.78539816 * halfWidth);
+
+			float3 q0 = p0 - endExt + shiftTowardP - W;
+			float3 q1 = p0 - endExt + shiftTowardP + W;
+			float3 q2 = p1 + endExt + shiftTowardP + W;
+			float3 q3 = p1 + endExt + shiftTowardP - W;
+
+			// Two-sided because the ribbon is billboarded toward P and winding depends on sign of cross(T, dir)
+			integral = EvaluateQuad(M_inv, P, q0, q1, q2, q3, true);
 		}
-
-		// Tangent-cone correction so the billboard ribbon matches the exact cylinder silhouette
-		float sinTheta = min(r * invDist, 0.95);
-		float cosTheta = sqrt(saturate(1.0 - sinTheta * sinTheta));
-		float halfWidth = r * cosTheta;
-		float3 shiftTowardP = -dirToClosest * (r * sinTheta);
-
-		float3 W = perp * rsqrt(perpLenSq) * halfWidth;
-		// Extend endpoints by (PI/4)*r along T to preserve exact hemispherical endcap projected area
-		float3 endExt = T * (0.78539816 * halfWidth);
-
-		float3 q0 = p0 - endExt + shiftTowardP - W;
-		float3 q1 = p0 - endExt + shiftTowardP + W;
-		float3 q2 = p1 + endExt + shiftTowardP + W;
-		float3 q3 = p1 + endExt + shiftTowardP - W;
-
-		// Two-sided because the ribbon is billboarded toward P and winding depends on sign of cross(T, dir)
-		return EvaluateQuad(M_inv, P, q0, q1, q2, q3, true);
+		return integral;
 	}
 
 	/**

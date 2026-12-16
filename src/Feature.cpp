@@ -32,7 +32,6 @@
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralAurora.h"
 #include "Features/ProceduralLightning.h"
-#include "Features/ProceduralSun.h"
 #include "Features/RadianceCascadesGI.h"
 #include "Features/RainRefraction.h"
 #include "Features/RayTracedGI.h"
@@ -286,7 +285,6 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::lodBlending,
 		&globals::features::hairSpecular,
 		&globals::features::interiorSun,
-		&globals::features::proceduralSun,
 		&globals::features::terrainVariation,
 		&globals::features::ibl,
 		&globals::features::extendedTranslucency,

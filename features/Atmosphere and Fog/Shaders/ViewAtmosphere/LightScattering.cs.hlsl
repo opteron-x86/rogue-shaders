@@ -2,7 +2,11 @@
 #define PS_LINEAR_SHADOW_SAMPLER
 #include "Common/Random.hlsli"
 #include "Common/ViewAtmosphere.hlsli"
-#include "PhysicalSky/Common.hlsli"
+#ifdef PHYSICAL_SKY
+#	include "PhysicalSky/Common.hlsli"
+#elif defined(CLOUD_SHADOWS)
+#	include "CloudShadows/CloudShadows.hlsli"
+#endif
 
 SamplerState LinearSampler : register(s0);
 SamplerComparisonState ShadowSampler : register(s1);
@@ -13,8 +17,28 @@ RWTexture3D<float4> MediumSource : register(u0);
 cbuffer MediumDispatch : register(b0)
 {
 	uint MediumLevel;
-	uint3 MediumPadding;
+	uint DepthMipPlusOne;
+	float2 TexelsPerCell;
 };
+Texture2D<float2> MediumHiZ : register(t6);
+
+// The shared pyramid stores farthest native depth in red. Reject only if the
+// entire interpolation footprint is behind geometry, with a half-slice guard.
+bool BehindScene(ViewAtmosphere::Grid grid, uint3 coord)
+{
+	const int mip = int(DepthMipPlusOne) - 1;
+	const int2 lo = int2(max(float2(coord.xy) - 0.5, 0.0) * TexelsPerCell);
+	const int2 hi = max(lo, int2(ceil(min(float2(coord.xy) + 1.5, float2(grid.size.xy)) * TexelsPerCell)) - 1);
+	const float4 depths = float4(MediumHiZ.Load(int3(lo, mip)).x, MediumHiZ.Load(int3(hi.x, lo.y, mip)).x,
+		MediumHiZ.Load(int3(lo.x, hi.y, mip)).x, MediumHiZ.Load(int3(hi, mip)).x);
+#ifdef REVERSE_Z
+	const float farthest = min(min(depths.x, depths.y), min(depths.z, depths.w));
+#else
+	const float farthest = max(max(depths.x, depths.y), max(depths.z, depths.w));
+#endif
+	return ViewAtmosphere::Distance(grid, max(0.0, float(coord.z) - 0.5)) > SharedData::GetScreenDepth(farthest) * 1.01;
+}
+
 struct DirectionalShadowLightData
 {
 	column_major float4x4 ShadowProj[2];
@@ -31,43 +55,7 @@ StructuredBuffer<DirectionalShadowLightData> DirectionalShadowLights : register(
 #	include "TerrainShadows/TerrainShadows.hlsli"
 #endif
 
-float MediumVisibility(float3 position, out float atmosphereVisibility, out float3 diffuseVisibility)
-{
-	float visibility = 1.0;
-	if (ViewAtmosphere::Data[0].flags.z & 1u) {
-		const DirectionalShadowLightData light = DirectionalShadowLights[0];
-		const float depth = SharedData::GetScreenDepth(FrameBuffer::GetShadowDepth(position));
-		if (light.EndSplitDistances.y > 0.0 && depth < light.EndSplitDistances.y) {
-			const uint cascade = depth >= light.EndSplitDistances.x ? 1u : 0u;
-			const float3 posLS = mul(light.ShadowProj[cascade], float4(position + FrameBuffer::CameraPosAdjust.xyz, 1)).xyz;
-			if (all(posLS.xy >= 0.0) && all(posLS.xy <= 1.0)) {
-				const float bias = SharedData::viewAtmosphereSettings.shadowBias;
-				visibility *= dot(float4(DirectionalShadowMap.GatherRed(LinearSampler, float3(posLS.xy, cascade)) > posLS.z - bias), 0.25);
-			}
-		}
-	}
-#ifdef TERRAIN_SHADOWS
-	if (ViewAtmosphere::Data[0].flags.z & 256u)
-		visibility *= TerrainShadows::GetTerrainShadow(position + FrameBuffer::CameraPosAdjust.xyz, LinearSampler);
-#endif
-	atmosphereVisibility = visibility;
-	float layerShadow = 1.0;
-#ifdef CLOUD_SHADOWS
-	if ((ViewAtmosphere::Data[0].flags.z & 512u) && CloudShadows::IntersectCloudDist(position, SharedData::DirLightDirection.xyz) >= 0.0)
-		layerShadow = CloudShadows::GetCloudShadowMult(position, LinearSampler);
-#endif
-	const float volumeShadow = PhysSky::SampleCloudTransmittance(position + FrameBuffer::CameraPosAdjust.xyz, LinearSampler, true).x;
-	const float2 remap = SharedData::physSkyData.cloudShadowRemapRange;
-	// MS LUTs assume clear-sky illumination. Keep cloud transport on that source
-	// beyond the direct-shadow box, including light scattered by the clouds.
-	diffuseVisibility = atmosphereVisibility * PhysSky::Remap(layerShadow, remap.x, remap.y, 0, 1) * PhysSky::GetCloudDiffuseTransmittance(position + FrameBuffer::CameraPosAdjust.xyz);
-	atmosphereVisibility *= PhysSky::Remap(layerShadow, remap.x, remap.y, 0, 1) * PhysSky::Remap(volumeShadow, remap.x, remap.y, 0, 1);
-	visibility *= layerShadow * (SharedData::physSkyData.directionalLightEnabled ? volumeShadow : 1.0);
-	return saturate(visibility);
-}
-
 #ifdef EXP_HEIGHT_FOG
-#	define VIEW_ATMOSPHERE_INJECTION
 #	include "ExponentialHeightFog/VolumetricFogCommon.hlsli"
 #	include "IBL/IBL.hlsli"
 TextureCube<float3> MediumEnvironment : register(t31);
@@ -104,15 +92,6 @@ uint4 Rand4DPCG32(int4 p)
 	v.w += v.y * v.z;
 	return v;
 }
-namespace ExponentialHeightFog
-{
-	float3 ComputeCellWorldPosition(uint3 coord, float3 offset, out float viewDepth)
-	{
-		const float3 position = ViewAtmosphere::Position(ViewAtmosphere::Data[0].grids[MediumLevel], coord, offset);
-		viewDepth = abs(mul(FrameBuffer::CameraView, float4(position, 1)).z);
-		return position;
-	}
-}
 #	include "ExponentialHeightFog/VolumetricFogLighting.hlsli"
 
 float4 AnalyticalFogSource(float3 position, float3 materialPosition, float visibility)
@@ -140,6 +119,54 @@ float4 AnalyticalFogSource(float3 position, float3 materialPosition, float visib
 }
 #endif
 
+float MediumVisibility(float3 position, out float atmosphereVisibility, out float3 diffuseVisibility)
+{
+	float visibility = 1.0;
+	atmosphereVisibility = 1.0;
+	diffuseVisibility = 1.0;
+#ifdef EXP_HEIGHT_FOG
+	if (ViewAtmosphere::Data[0].flags.x == 2u) {
+		visibility = SampleDirectionalShadow(position);
+	} else
+#endif
+	if (ViewAtmosphere::Data[0].flags.z & 1u) {
+		const DirectionalShadowLightData light = DirectionalShadowLights[0];
+		const float depth = SharedData::GetScreenDepth(FrameBuffer::GetShadowDepth(position));
+		if (light.EndSplitDistances.y > 0.0 && depth < light.EndSplitDistances.y) {
+			const uint cascade = depth >= light.EndSplitDistances.x ? 1u : 0u;
+			const float3 posLS = mul(light.ShadowProj[cascade], float4(position + FrameBuffer::CameraPosAdjust.xyz, 1)).xyz;
+			if (all(posLS.xy >= 0.0) && all(posLS.xy <= 1.0)) {
+				const float bias = SharedData::viewAtmosphereSettings.shadowBias;
+				visibility *= dot(float4(DirectionalShadowMap.GatherRed(LinearSampler, float3(posLS.xy, cascade)) > posLS.z - bias), 0.25);
+			}
+		}
+	}
+#ifdef TERRAIN_SHADOWS
+	if (!SharedData::InInterior && !SharedData::HideSky && (ViewAtmosphere::Data[0].flags.z & 256u))
+		visibility *= TerrainShadows::GetTerrainShadow(position + FrameBuffer::CameraPosAdjust.xyz, LinearSampler);
+#endif
+	atmosphereVisibility = visibility;
+	float layerShadow = 1.0;
+#ifdef CLOUD_SHADOWS
+	if (!SharedData::InInterior && !SharedData::HideSky && (ViewAtmosphere::Data[0].flags.z & 512u) && CloudShadows::IntersectCloudDist(position, SharedData::DirLightDirection.xyz) >= 0.0)
+		layerShadow = CloudShadows::GetCloudShadowMult(position, LinearSampler);
+#endif
+#ifdef PHYSICAL_SKY
+	[branch] if (SharedData::physSkyData.enabled)
+	{
+		const float volumeShadow = PhysSky::SampleCloudTransmittance(position + FrameBuffer::CameraPosAdjust.xyz, LinearSampler, true).x;
+		const float2 remap = SharedData::physSkyData.cloudShadowRemapRange;
+		// MS LUTs assume clear-sky illumination. Keep cloud transport on that source
+		// beyond the direct-shadow box, including light scattered by the clouds.
+		diffuseVisibility = atmosphereVisibility * PhysSky::Remap(layerShadow, remap.x, remap.y, 0, 1) * PhysSky::GetCloudDiffuseTransmittance(position + FrameBuffer::CameraPosAdjust.xyz);
+		atmosphereVisibility *= PhysSky::Remap(layerShadow, remap.x, remap.y, 0, 1) * PhysSky::Remap(volumeShadow, remap.x, remap.y, 0, 1);
+		visibility *= SharedData::physSkyData.directionalLightEnabled ? volumeShadow : 1.0;
+	}
+#endif
+	return saturate(visibility * layerShadow);
+}
+
+#ifdef PHYSICAL_SKY
 float3 AtmosphereLight(uint lightIndex, float3 position, float3 direction, float3 lightDir, float3 color, float3 rayleigh, float3 mie, float directVisibility, float3 diffuseVisibility)
 {
 	if (!any(color > 0.0) || dot(lightDir, lightDir) < 0.5 || !any(rayleigh + mie > 0.0))
@@ -157,51 +184,89 @@ float3 AtmosphereLight(uint lightIndex, float3 position, float3 direction, float
 	return color * (directVisibility * fogTransmittance * tr * (rayleigh * PhysSky::DiskRayleigh(cosine, lightIndex) + mie * PhysSky::SampleDiskPhase(cosine, lightIndex).z) + diffuseVisibility * (rayleigh + mie) * ms);
 }
 
-[numthreads(8, 8, 4)] void main(uint3 coord : SV_DispatchThreadID) {
+#endif
+
+[numthreads(8, 8, 2)] void main(uint3 coord : SV_DispatchThreadID) {
 	const ViewAtmosphere::Parameters info = ViewAtmosphere::Data[0];
 	const ViewAtmosphere::Grid grid = info.grids[MediumLevel];
 	if (any(coord >= grid.size.xyz))
 		return;
-	const uint2 seed = Random::pcg2d(coord.xy + uint2(coord.z * 313u, MediumLevel * 997u));
-	const float jitter = lerp(0.5, Random::R2Modified(SharedData::FrameCountAlwaysActive, seed / 4294967295.0).x, info.history.y);
-	const float2 xyJitter = Random::R2Modified(SharedData::FrameCountAlwaysActive, seed.yx / 4294967295.0) - 0.5;
-	const float3 offset = float3(0.5 + xyJitter * info.history.z, jitter);
-	const float3 position = ViewAtmosphere::Position(grid, coord, offset);
-	const float3 center = ViewAtmosphere::Position(grid, coord, 0.5);
-	const float3 direction = normalize(position);
-	float atmosphereVisibility;
-	float3 diffuseVisibility;
-	const float visibility = MediumVisibility(position, atmosphereVisibility, diffuseVisibility);
-	const SharedData::PhysSkyData sky = SharedData::physSkyData;
-	float3 rayleigh, mie, extinction;
-	PhysSky::GetMediumCoefficients(position, rayleigh, mie, extinction);
-	float3 light = AtmosphereLight(0u, position, direction, sky.sunDir, sky.sunlightColor, rayleigh, mie, atmosphereVisibility, diffuseVisibility);
-	light += AtmosphereLight(1u, position, direction, sky.masserDir, sky.masserColor, rayleigh, mie, atmosphereVisibility, diffuseVisibility);
-	light += AtmosphereLight(2u, position, direction, sky.secundaDir, sky.secundaColor, rayleigh, mie, atmosphereVisibility, diffuseVisibility);
-	light *= sky.apLumMix;
-	float fogExtinction = 0.0;
-#ifdef EXP_HEIGHT_FOG
-	if (info.flags.y != 0u) {
-		float4 fog;
-		if (SharedData::exponentialHeightFogSettings.volumetricFogEnabled) {
-			fog = ComputeLightScattering(coord, offset, visibility, center);
-			const float fade = saturate((length(center) - SharedData::exponentialHeightFogSettings.volumetricFogStartDistance) /
-										max(SharedData::exponentialHeightFogSettings.volumetricFogNearFadeInDistance, 1.0));
-			fog *= fade;
-		} else {
-			fog = AnalyticalFogSource(position, center, visibility);
+	[branch] if (DepthMipPlusOne != 0u)
+	{
+		if (BehindScene(grid, coord)) {
+			MediumSource[coord + grid.offset.xyz] = 0.0;
+			return;
 		}
-		fog *= 1000.0 / GAME_UNIT_TO_M;
-		light += fog.rgb;
-		fogExtinction = fog.a;
+	}
+	const float3 center = ViewAtmosphere::Position(grid, coord, 0.5);
+	float density = 0.0;
+#ifdef EXP_HEIGHT_FOG
+	if (info.flags.y && SharedData::exponentialHeightFogSettings.volumetricFogEnabled) {
+		const SharedData::ExponentialHeightFogSettings fog = SharedData::exponentialHeightFogSettings;
+		float pathLength = length(center);
+		if (info.flags.x == 2u) {
+			const float centerDepth = 0.5 * (ViewAtmosphere::Distance(grid, coord.z) + ViewAtmosphere::Distance(grid, coord.z + 1u));
+			pathLength *= saturate(1.0 - info.grids[0].depth.x / centerDepth);
+		} else {
+			pathLength -= fog.volumetricFogStartDistance;
+		}
+		const float fade = saturate(pathLength / max(fog.volumetricFogNearFadeInDistance, 1.0));
+		density = ExponentialHeightFog::EvaluateHeightFogExtinction(center, FrameBuffer::CameraPosAdjust.xyz) * fade;
+		if (info.flags.x == 2u && density <= 0.0) {
+			MediumSource[coord + grid.offset.xyz] = 0.0;
+			return;
+		}
 	}
 #endif
-	float4 source = float4(max(light, 0.0), max(fogExtinction, 0.0));
 	const float3 previous = center + FrameBuffer::CameraPosAdjust.xyz - FrameBuffer::CameraPreviousPosAdjust.xyz;
 	const float4 clip = mul(FrameBuffer::CameraPreviousViewProjUnjittered, float4(previous, 1));
 	const float2 uv = clip.xy / max(clip.w, 1e-6) * float2(0.5, -0.5) + 0.5;
-	const float previousDistance = length(previous);
-	if (info.history.x > 0.0 && SharedData::ResetHistory == 0u && clip.w > 0.0 && all(uv > 0.0) && all(uv < 1.0) && previousDistance >= grid.depth.x && previousDistance < grid.depth.y) {
+	const float previousDistance = info.flags.x == 2u ? clip.w : length(previous);
+	const bool historyValid = info.history.x > 0.0 && SharedData::ResetHistory == 0u && clip.w > 0.0 && all(uv > 0.0) && all(uv < 1.0) && previousDistance >= grid.depth.x && previousDistance < grid.depth.y;
+	const uint samples = info.flags.x == 2u && !historyValid && info.history.y > 0.0 ? clamp(SharedData::viewAtmosphereSettings.historyMissSamples, 1u, 16u) : 1u;
+	const uint2 seed = Random::pcg2d(coord.xy + uint2(coord.z * 313u, MediumLevel * 997u));
+	float4 source = 0.0;
+	[loop] for (uint sampleIndex = 0; sampleIndex < samples; ++sampleIndex)
+	{
+		const float jitter = lerp(0.5, Random::R2Modified(SharedData::FrameCountAlwaysActive + sampleIndex, seed / 4294967295.0).x, info.history.y);
+		const float2 xyJitter = Random::R2Modified(SharedData::FrameCountAlwaysActive + sampleIndex, seed.yx / 4294967295.0) - 0.5;
+		const float3 offset = float3(0.5 + xyJitter * info.history.z, jitter);
+		const float3 position = ViewAtmosphere::Position(grid, coord, offset);
+		const float3 direction = normalize(position);
+		float atmosphereVisibility;
+		float3 diffuseVisibility;
+		const float visibility = MediumVisibility(position, atmosphereVisibility, diffuseVisibility);
+		float3 light = 0.0;
+#ifdef PHYSICAL_SKY
+		[branch] if (info.flags.x == 3u)
+		{
+			const SharedData::PhysSkyData sky = SharedData::physSkyData;
+			float3 rayleigh, mie, extinction;
+			PhysSky::GetMediumCoefficients(position, rayleigh, mie, extinction);
+			light = AtmosphereLight(0u, position, direction, sky.sunDir, sky.sunlightColor, rayleigh, mie, atmosphereVisibility, diffuseVisibility);
+			light += AtmosphereLight(1u, position, direction, sky.masserDir, sky.masserColor, rayleigh, mie, atmosphereVisibility, diffuseVisibility);
+			light += AtmosphereLight(2u, position, direction, sky.secundaDir, sky.secundaColor, rayleigh, mie, atmosphereVisibility, diffuseVisibility);
+			light *= sky.apLumMix;
+		}
+#endif
+		float fogExtinction = 0.0;
+#ifdef EXP_HEIGHT_FOG
+		if (info.flags.y != 0u) {
+			float4 fog;
+			if (SharedData::exponentialHeightFogSettings.volumetricFogEnabled) {
+				fog = ComputeLightScattering(coord, offset, position, visibility, density);
+			} else {
+				fog = AnalyticalFogSource(position, center, visibility);
+			}
+			fog *= 1000.0 / GAME_UNIT_TO_M;
+			light += fog.rgb;
+			fogExtinction = fog.a;
+		}
+#endif
+		source += float4(max(light, 0.0), max(fogExtinction, 0.0));
+	}
+	source /= samples;
+	if (historyValid) {
 		const float slice = ViewAtmosphere::SourceSlice(grid, previousDistance);
 		const float3 historyUv = ViewAtmosphere::AtlasUv(grid, uv, clamp(slice, 0.0, float(grid.size.z - 1u)));
 		const float4 old = MediumHistory.SampleLevel(LinearSampler, historyUv, 0);

@@ -223,8 +223,16 @@ namespace SceneSettingsOverwrites
 		}
 
 		bool foundAny = false;
-		CollectOverwriteEntries(data, {}, [&](const auto& settingPath, const auto& sourceKey, const auto& value) {
-			const std::string key = merge && sourceKey == "Enable" ? merge->toggle : sourceKey;
+		CollectOverwriteEntries(data, {}, [&](const auto& sourcePath, const auto& sourceKey, const auto& value) {
+			auto settingPath = sourcePath;
+			std::string key = sourceKey;
+			if (merge) {
+				key = merge->TargetKey(sourceKey);
+				if (key.empty() || !sourcePath.empty())
+					return;
+				if (merge->group)
+					settingPath.emplace_back(merge->group);
+			}
 			json parsedValue = value;
 			WidenParsedIntegerToFloat(featureShortName, settingPath, key, parsedValue);
 			if (!ValidateSceneSettingEntry("Overwrite", allowedType, featureShortName, settingPath, key, parsedValue,
@@ -232,13 +240,13 @@ namespace SceneSettingsOverwrites
 				return;
 
 			SSM::SettingEntry entry;
-			if (const auto* deletionNode = entryDeletions ? GetObjectAtPath(*entryDeletions, settingPath) : nullptr)
+			if (const auto* deletionNode = entryDeletions ? GetObjectAtPath(*entryDeletions, sourcePath) : nullptr)
 				if (auto deletedIt = deletionNode->find(sourceKey); deletedIt != deletionNode->end()) {
 					if (!deletedIt->is_boolean())
 						return;
 					entry.deleted = deletedIt->template get<bool>();
 				}
-			if (const auto* transitionNode = entryTransitions ? GetObjectAtPath(*entryTransitions, settingPath) : nullptr)
+			if (const auto* transitionNode = entryTransitions ? GetObjectAtPath(*entryTransitions, sourcePath) : nullptr)
 				if (auto transitionIt = transitionNode->find(sourceKey); transitionIt != transitionNode->end()) {
 					const auto seconds = transitionIt->is_number() ? std::optional{ transitionIt->template get<float>() } : std::nullopt;
 					if (seconds && std::isfinite(*seconds) && *seconds >= 0.0f && *seconds <= SSM::kMaxLocationTransitionSeconds)

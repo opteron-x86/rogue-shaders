@@ -419,7 +419,7 @@ void main(uint3 tid : SV_DispatchThreadID, uint gtid : SV_GroupIndex)
 									const uint speciesIdx = ExtractLutSpecies(domEntry, pickSlot);
 									if (speciesIdx < SpeciesCount) {
 										const GpuGrassSpeciesMeta sp = GrassSpeciesMeta[speciesIdx];
-										const float water = TexCellWater.Load(int3(quadCoord / 2, 0));
+										const float water = TexCellWater.Load(int3(uint2(quadCoord) / 2u, 0));
 										if (worldZ >= water + 8.0f) {
 											const float2 nRG = TexWorldNormal.SampleLevel(LinearClampSampler, atlasUV, 0.0f);
 											const float2 nxy = nRG * 2.0f - 1.0f;

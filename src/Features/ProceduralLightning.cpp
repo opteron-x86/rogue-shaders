@@ -249,6 +249,11 @@ float4 ProceduralLightning::GetBoltColor(const RE::Sky* a_sky) const
 	return { settings.Color[0], settings.Color[1], settings.Color[2], 1.0f };
 }
 
+Lightning::BoltConfig ProceduralLightning::GetBoltConfig() const
+{
+	return { settings.Alpha, settings.Beta, settings.Gamma, settings.MaxDepth, settings.MaxBranchDepth };
+}
+
 bool ProceduralLightning::SpawnStrike(const RE::Sky* a_sky, bool a_preview)
 {
 	const auto slot = std::find_if(strikes.begin(), strikes.end(), [](const Strike& a_strike) { return !a_strike.Active; });
@@ -265,7 +270,7 @@ bool ProceduralLightning::SpawnStrike(const RE::Sky* a_sky, bool a_preview)
 	const float3 end{ camera.x + std::cos(yaw) * distance, camera.y + std::sin(yaw) * distance, floorZ };
 	const float3 start{ end.x + Uniform(-kBoltLean, kBoltLean) * height, end.y + Uniform(-kBoltLean, kBoltLean) * height, topZ };
 
-	const Lightning::BoltConfig config{ settings.Alpha, settings.Beta, settings.Gamma, settings.MaxDepth, settings.MaxBranchDepth };
+	const auto config = GetBoltConfig();
 	generated.clear();
 	Lightning::GenerateBolt(start, end, config, std::min(kMaxSegmentsPerBolt, kMaxSegments - segments.size()), rng, generated);
 	if (generated.empty())
@@ -419,15 +424,24 @@ void ProceduralLightning::Render(RE::BSShaderAccumulator* a_accumulator)
 
 	auto sky = globals::game::sky;
 	const bool exterior = sky && sky->mode.get() == RE::Sky::Mode::kFull;
-	if (!settings.Enabled || !exterior)
-		ClearStrikes();
-
-	if (settings.Enabled && exterior) {
-		PollEngineFlash(sky);
-		if (testStrikeQueued)
-			SpawnBolts(sky, true);
+	if (OwnsWeather() || !settings.Enabled || !exterior || state->isMapMenuOpen) {
+		// Consume the flash edge during takeover so releasing the weather cannot replay it.
+		if (sky)
+			lastFlashStartTime = sky->pad1CC;
+		if (!segments.empty())
+			ClearStrikes();
+		testStrikeQueued = false;
+		if (temporalMaskDirty)
+			ClearTemporalMask();
+		return;
 	}
+
+	PollEngineFlash(sky);
+	if (testStrikeQueued)
+		SpawnBolts(sky, true);
 	testStrikeQueued = false;
+	if (segments.empty())
+		return;
 
 	const bool paused = globals::game::ui && globals::game::ui->GameIsPaused();
 	const bool previewing = std::any_of(strikes.begin(), strikes.end(), [](const Strike& a_strike) { return a_strike.Active && a_strike.Preview; });
@@ -475,7 +489,7 @@ void ProceduralLightning::Draw()
 	auto profiler = globals::profiler;
 	profiler->BeginPass("ProceduralLightning");
 
-	if (temporalMaskDirty) {
+	if (temporalMaskDirty && useTemporalMask) {
 		const FLOAT clearColor[4] = {};
 		context->ClearRenderTargetView(temporalMask.RTV, clearColor);
 	}
@@ -569,9 +583,9 @@ void ProceduralLightning::ApplyShapePreset(int a_preset)
 
 void ProceduralLightning::DrawSettings()
 {
-	ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &settings.Enabled);
+	ImGui::Checkbox(T(TKEY("vanilla_bolts"), "Bolts for Vanilla Weather"), &settings.Enabled);
 	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::TextWrapped("%s", T(TKEY("enabled_tooltip"), "Bolts appear with the game's lightning flashes, so only in thunderstorm weathers and outdoors."));
+		ImGui::TextWrapped("%s", T(TKEY("weather_source"), "Follows Skyrim's outdoor flashes and thunder. Physical Sky controls discharges in volumetric storms. Both use the shape controls below."));
 
 	if (ImGui::TreeNodeEx(T(TKEY("appearance"), "Appearance"), ImGuiTreeNodeFlags_DefaultOpen)) {
 		ImGui::SliderFloat(T(TKEY("intensity"), "Brightness"), &settings.Intensity, 1.0f, 64.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
@@ -646,8 +660,12 @@ void ProceduralLightning::DrawDebugSection()
 	if (!section)
 		return;
 
-	if (Util::Button(T(TKEY("test_strike"), "Trigger Test Strike")))
-		testStrikeQueued = true;
+	if (Util::Button(T(TKEY("test_strike"), "Trigger Test Strike"))) {
+		if (OwnsWeather())
+			Trigger();
+		else
+			testStrikeQueued = true;
+	}
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextWrapped("%s", T(TKEY("test_strike_tooltip"), "Fires a bolt now, in any weather. Outdoors only."));
 

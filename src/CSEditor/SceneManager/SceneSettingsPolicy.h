@@ -151,7 +151,6 @@ namespace SceneSettingsPolicy
 		{ "PhysicalSky" },
 		{ "PostProcessing" },
 		{ "ProceduralAurora" },
-		{ "ProceduralSun" },
 		{ "RadianceCascadesGI", "GIStrength" },
 		{ "RadianceCascadesGI", "GISaturation" },
 		{ "RadianceCascadesGI", "AOPower" },
