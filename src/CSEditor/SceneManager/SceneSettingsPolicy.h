@@ -81,6 +81,7 @@ namespace SceneSettingsPolicy
 		{ "RadianceCascadesGI", "EnableSpecularGI" },
 		{ "RadianceCascadesGI", "EnableVanillaSSAO" },
 		{ "RadianceCascadesGI", "EnableInteriorCache" },
+		{ "RadianceCascadesGI", "EnableNRCFallback" },
 		{ "RadianceCascadesGI", "PreferDX12Compute" },
 		{ "RadianceCascadesGI", "CascadeCount" },
 		{ "RadianceCascadesGI", "BaseProbeSpacing" },

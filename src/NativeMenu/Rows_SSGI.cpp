@@ -3,6 +3,7 @@
 #include "Features/DynamicCubemaps.h"
 #include "Features/ScreenSpaceGI.h"
 #include "Features/ScreenSpaceReflections.h"
+#include "GIBackendSelection.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
 
@@ -70,16 +71,24 @@ namespace
 		return s.Enabled ? static_cast<float>(FindSSGIPresetIndex(s) + 1) : 0.0f;
 	}
 
+	bool ScreenSpaceSelected()
+	{
+		return GI::GetSelection().Resolve(REL::Module::IsVR(), globals::features::screenSpaceGI.loaded) == GI::Backend::ScreenSpace;
+	}
+
 	float __stdcall GetSSGIQuality()
 	{
-		return SSGIOption(SSGIRoot::Live());
+		return ScreenSpaceSelected() ? static_cast<float>(FindSSGIPresetIndex(SSGIRoot::Live()) + 1) : 0.0f;
 	}
 
 	void __stdcall SetSSGIQuality(float v)
 	{
 		const auto option = static_cast<size_t>(std::clamp<float>(v, 0.0f, static_cast<float>(kSSGICustomIndex + 1)));
 		auto& s = SSGIRoot::Live();
-		s.Enabled = option != 0;
+		// A nonzero quality explicitly selects SSGI. Disabling an already
+		// inactive row must not turn off a different backend.
+		if (option != 0 || ScreenSpaceSelected())
+			GI::SelectBackend(option != 0 ? GI::Backend::ScreenSpace : GI::Backend::Off);
 
 		// Custom keeps the current values, so it re-enables without losing tuning.
 		if (option == 0 || option - 1 >= kSSGIPresets.size())

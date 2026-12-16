@@ -16,11 +16,41 @@ Texture2D<float> Cascade0ProbeDepth : register(t1);
 Texture2D<float> DepthTexture : register(t2);
 Texture2D<unorm float3> NormalRoughnessTexture : register(t3);
 
+// The cache trains after composite, so its prediction belongs to the previous viewport.
+Texture2D<float4> PredictedRadiance : register(t4);
+Texture2D<float2> MotionVectorTexture : register(t5);
+Texture2D<uint> PrevHistoryTexture : register(t6);
+
 RWTexture2D<unorm float> OutAo : register(u0);
 RWTexture2D<float4> OutIlY : register(u1);
 RWTexture2D<float2> OutIlCoCg : register(u2);
 RWTexture2D<float4> OutSpecular : register(u3);
 RWTexture2D<uint> OutHistory : register(u4);
+
+float3 ReprojectBounce(uint2 pixel, float2 uv, float3 worldPos, float3 normalWS)
+{
+	const float2 motion = MotionVectorTexture.Load(int3(pixel, 0));
+	const float2 prevUV = uv + motion;
+	if (!RadianceCascades::IsFiniteFloat(motion.x) || !RadianceCascades::IsFiniteFloat(motion.y) ||
+		any(prevUV < 0.0) || any(prevUV >= 1.0))
+		return 0.0;
+
+	const float3 prevWS = worldPos + FrameBuffer::CameraPosAdjust.xyz - FrameBuffer::CameraPreviousPosAdjust.xyz;
+	const float prevDepth = mul(FrameBuffer::CameraPreviousViewProjUnjittered, float4(prevWS, 1.0)).w;
+	const uint packed = PrevHistoryTexture.Load(int3(int2(prevUV * FrameDim), 0));
+	const float confidence = RadianceCascades::HistoryConfidence(packed, prevDepth, normalWS);
+	if (confidence <= 0.0)
+		return 0.0;
+
+	// NRC already premultiplies by its warm-up, distance and edge mask. Both
+	// inference resolutions span the active viewport, including dynamic resolution.
+	const float4 prediction = RadianceCascades::SanitizeFloat4(PredictedRadiance.SampleLevel(SamplerLinearClamp, prevUV, 0));
+	const float3 bounce = clamp(prediction.rgb, 0.0, 1.25 * saturate(prediction.a));
+	// Cap the diffuse return even for corrupt weights or very bright feedback
+	// from kMAIN. 4 units of incident light * 0.28 average reflectance / pi.
+	const float3 yCoCg = Color::RGBToYCoCg(bounce);
+	return yCoCg * (confidence * min(1.0, 0.35 / max(yCoCg.x, 1e-5)));
+}
 
 [numthreads(8, 8, 1)] void main(uint2 dtid : SV_DispatchThreadID) {
 	const uint2 activeDim = uint2(FrameDim);
@@ -279,7 +309,22 @@ RWTexture2D<uint> OutHistory : register(u4);
 	// Use one normalized cosine integral for all three channels. Keep the angular
 	// distribution of the SH coefficients for low-frequency specular, scaling the
 	// entire lobe so the deferred decoder returns the same Y as the direct integral.
-	const float3 diffuse = diffuseSum / max(cosineSum, 1e-5);
+	const float rawOcclusion = 1.0 - saturate(aoVisSum / max(aoWeightSum, 1e-4));
+	float3 diffuse = diffuseSum / max(cosineSum, 1e-5);
+	[branch] if (NRCStrength > 0.001f)
+	{
+		// Only fill the luminance shortfall in directions that transmitted
+		// through the hierarchy. Never add a second copy of resolved lighting.
+		const float3 bounce = ReprojectBounce(dtid, viewportUV, worldPos, normalWS);
+		const float shortfall = saturate((bounce.x - diffuse.x) / max(bounce.x, 1e-5));
+		const float environment = (SharedData::InInterior || SharedData::HideSky) ? 1.0 : 0.35;
+		const float3 fill = bounce * (shortfall * (1.0 - rawOcclusion) * environment * saturate(GIStrength) * NRCStrength);
+		diffuse += fill;
+		// An ambient prediction has no preferred direction. Add just the DC
+		// coefficient for half the sphere before normalizing the SH lobe.
+		shY.x += 0.28209479 * (0.5 * float(angRes * angRes)) * fill.x;
+	}
+
 	float2 coCgSum = diffuse.yz * GISaturation;
 	RadianceCascades::EnforceL1SHRealizability(shY, coCgSum, normalWS);
 	if (diffuse.x > 1e-6 && shY.x > 1e-6) {
@@ -290,7 +335,6 @@ RWTexture2D<uint> OutHistory : register(u4);
 		coCgSum = 0.0;
 	}
 
-	const float rawOcclusion = 1.0 - saturate(aoVisSum / max(aoWeightSum, 1e-4));
 	const float depthFade = 1.0 - RadianceCascades::GetDepthFade(linZ);
 
 	float resolvedAo = RadianceCascades::ApplyAOPower(rawOcclusion * depthFade);

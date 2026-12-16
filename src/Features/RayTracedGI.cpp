@@ -823,6 +823,11 @@ void RayTracedGI::SetNRCRadianceSRV(ID3D11ShaderResourceView* a_srv, float a_ble
 	explicitNrcBlend = std::isfinite(a_blendStrength) ? std::clamp(a_blendStrength, 0.0f, 1.0f) : 0.0f;
 }
 
+bool RayTracedGI::IsInMenu() const
+{
+	return !globals::features::radianceCascadesGI.loaded;
+}
+
 void RayTracedGI::RestoreDefaultSettings()
 {
 	settings = {};
@@ -843,22 +848,25 @@ void RayTracedGI::DrawSettings()
 	const bool otherGIEnabled =
 		(globals::features::radianceCascadesGI.loaded && globals::features::radianceCascadesGI.settings.Enabled) ||
 		(globals::features::screenSpaceGI.loaded && globals::features::screenSpaceGI.settings.Enabled);
-	if (settings.Enabled && otherGIEnabled) {
+	if (IsInMenu() && settings.Enabled && otherGIEnabled) {
 		Util::Text::WrappedInfo("%s", T(TKEY("mutual_exclusion_notice"), "Ray Traced GI takes precedence over Radiance Cascades GI and Screen Space GI while enabled. Toggle Enabled off to compare GI backends live without restarting."));
 	}
 
 	ImGui::SeparatorText(T(TKEY("toggles"), "Toggles"));
 	ImGui::Checkbox(T(TKEY("show_advanced"), "Show Advanced Options"), &showAdvanced);
 
-	if (ImGui::BeginTable("##RTGIToggles", 4)) {
-		ImGui::TableNextColumn();
-		if (ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &settings.Enabled)) {
-			queuedResetHistory = true;
-			queuedResetSharc = true;
-			outputReady = false;
-		}
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("enabled_tooltip"), "Enable DX12 Inline Ray Traced GI with SHaRC spatial-hash caching and ReSTIR DI."));
+	const bool showEnabled = IsInMenu() || SceneWidgetInterceptor::IsArmed();
+	if (ImGui::BeginTable("##RTGIToggles", showEnabled ? 4 : 3)) {
+		if (showEnabled) {
+			ImGui::TableNextColumn();
+			if (ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &settings.Enabled)) {
+				queuedResetHistory = true;
+				queuedResetSharc = true;
+				outputReady = false;
+			}
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("%s", T(TKEY("enabled_tooltip"), "Enable DX12 Inline Ray Traced GI with SHaRC spatial-hash caching and ReSTIR DI."));
+			}
 		}
 
 		ImGui::TableNextColumn();

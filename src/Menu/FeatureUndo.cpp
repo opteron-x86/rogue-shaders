@@ -9,17 +9,27 @@ namespace FeatureUndo
 {
 	UndoHistory::Target MakeTarget(Feature* feature)
 	{
-		UndoHistory::Target target{ .key = "feature:" + feature->GetShortName(), .label = feature->GetName() };
+		UndoHistory::Target target{ .key = "feature:" + feature->GetShortName(), .label = feature->GetDisplayName() };
 		target.capture = [feature]() -> UndoHistory::SnapshotPtr {
 			if (!feature->loaded)
 				return nullptr;
-			return UndoHistory::Capture(SceneSettingsManager::ReadFeatureBaseline(*feature));
+			// One selector click can change several Enabled flags. Capture the
+			// whole page atomically, retaining each feature's original document.
+			nlohmann::json page;
+			feature->ForEachPageFeature([&](Feature* member) {
+				page[member->GetShortName()] = SceneSettingsManager::ReadFeatureBaseline(*member);
+			});
+			return UndoHistory::Capture(std::move(page));
 		};
 		target.restore = [feature](const UndoHistory::Snapshot& snapshot) {
 			SceneSettingsManager::SceneLayerGuard sceneLayerGuard;
-			nlohmann::json values = UndoHistory::Get<nlohmann::json>(snapshot);
-			feature->LoadSettings(values);
-			globals::state->CheckFeatureSettingsChanged(feature);
+			auto page = UndoHistory::Get<nlohmann::json>(snapshot);
+			feature->ForEachPageFeature([&](Feature* member) {
+				if (auto it = page.find(member->GetShortName()); it != page.end()) {
+					member->LoadSettings(*it);
+					globals::state->CheckFeatureSettingsChanged(member);
+				}
+			});
 		};
 		return target;
 	}

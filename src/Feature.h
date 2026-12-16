@@ -161,6 +161,21 @@ public:
 	 */
 	virtual bool IsInMenu() const { return true; }
 
+	/** @brief Whether Scene Manager can list this feature, including settings embedded in another page. */
+	virtual bool IsInSceneManager() const { return IsInMenu(); }
+
+	/** @brief Independently serialized features whose settings share this page's undo and restore actions. */
+	virtual std::span<Feature* const> GetEmbeddedFeatures() const { return {}; }
+
+	/** @brief Applies a page action to its owner and loaded embedded features. */
+	void ForEachPageFeature(auto&& visit)
+	{
+		visit(this);
+		for (auto* child : GetEmbeddedFeatures())
+			if (child->loaded)
+				visit(child);
+	}
+
 	/**
 	 * @brief Whether the feature gets its own entry in the menu's feature list.
 	 *
@@ -326,7 +341,7 @@ public:
 	static Feature* FindFeatureByShortName(const std::string& shortName);
 
 	/**
-	 * @brief Gets sorted short names of all loaded features that appear in the menu.
+	 * @brief Gets sorted short names of all loaded features available in Scene Manager.
 	 *
 	 * @return Sorted vector of short name strings.
 	 */

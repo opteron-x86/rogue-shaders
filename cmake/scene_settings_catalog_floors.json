@@ -22,7 +22,7 @@
         "PostProcessing": 415,
         "ProceduralAurora": 25,
         "ProceduralSun": 9,
-        "RadianceCascadesGI": 30,
+        "RadianceCascadesGI": 32,
         "RainRefraction": 3,
         "ScreenSpaceGI": 23,
         "ScreenSpaceShadows": 5,

@@ -88,7 +88,8 @@ namespace
 		float bounce = 0, maxFrames = 10;
 		unsigned writeHistory = 0, grid = 0;
 		float cacheWeight = 0.65f;
-		unsigned timeMS = 1, traceProbeTiles = 0, reserved = 0;
+		unsigned timeMS = 1, traceProbeTiles = 0;
+		float nrcStrength = 0;
 
 		void Size(unsigned width, unsigned height)
 		{
@@ -586,6 +587,44 @@ RWTexture2D<float4> output : register(u0);
 			}
 			std::printf("Single red direction peak %.7g, worst green or blue error %.7g\n", peak, leak);
 			Check(leak < 0.002f, "single-direction hue shift");
+
+			// The last resolve wrote packed history for the same surface. Sample
+			// a half-resolution NRC prediction across the odd-sized viewport.
+			cb.writeHistory = 0;
+			auto still = Solid(w, h, DXGI_FORMAT_R32G32_FLOAT, Vec2{});
+			auto moved = Solid(w, h, DXGI_FORMAT_R32G32_FLOAT, Vec2{ 1.f, 0.f });
+			auto prediction = Solid((w + 1) / 2, (h + 1) / 2, rgba, Half(.25f, .25f, .25f, 1));
+			auto firefly = Solid(w, h, rgba, Half(60000, 60000, 60000, 1));
+			auto invalid = Solid(w, h, rgba, Half(std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN(), -1, 1));
+			auto checkFill = [&](float base, float trans, const Image& cache, const Image& motion, float expected) {
+				auto atlas = Solid(cb.w * 4, cb.h * 4, rgba, Half(base, base, base, trans));
+				Run(cb.glossy ? glossy : diffuse, w, h, { &atlas, &probe, &depth, &n, &cache, &motion, &state }, { &ao, &sh, &co, cb.glossy ? &spec : nullptr });
+				Run(decoder, w, h, { &sh, &co, &n }, { &output });
+				for (const auto& pixel : Read<Vec4>(output))
+					for (const auto channel : pixel)
+						Check(std::abs(channel - expected) < .002f, "NRC diffuse fill");
+				for (auto occlusion : Read<unsigned char>(ao))
+					Check(std::abs(occlusion / 255.f - (1 - trans)) < .005f, "NRC changed AO");
+			};
+			checkFill(0, 1, prediction, still, 0);
+			cb.nrcStrength = 1;
+			checkFill(0, 1, prediction, still, .25f * .35f);
+			std::array<Vec4, 256> shared{};
+			shared[33] = { 10000, 10, 9990, 100000 };
+			shared[35][3] = 1;
+			Constants(5, shared);
+			for (unsigned glossyEnabled : { 0u, 1u }) {
+				cb.glossy = glossyEnabled;
+				checkFill(0, 1, prediction, still, .25f);
+				checkFill(0, 0, prediction, still, 0);
+				checkFill(.125f, .5f, prediction, still, .1875f);
+				checkFill(.5f, 1, prediction, still, .5f);
+				checkFill(0, 1, prediction, moved, 0);
+				checkFill(0, 1, firefly, still, .35f);
+				checkFill(0, 1, invalid, still, 0);
+			}
+			SetReferenceFrame();
+			std::printf("NRC resolve passed visibility, luminance, motion and finite bounds checks\n");
 		}
 
 		template <class T>

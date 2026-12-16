@@ -17,8 +17,13 @@
 #include "Deferred.h"
 #include "DynamicCubemaps.h"
 #include "Features/RemoteControl/DevFlags.h"
+#include "GIBackendSelection.h"
 #include "HiZPyramid.h"
+#include "Menu.h"
+#include "Menu/FeatureListRenderer.h"
+#include "NeuralRadianceCache.h"
 #include "PhysicalSky.h"
+#include "RayTracedGI.h"
 #include "ScreenSpaceGI.h"
 #include "Skylighting.h"
 #include "State.h"
@@ -51,6 +56,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	InteriorFallbackWeight,
 	EnableInteriorCache,
 	InteriorCacheWeight,
+	EnableNRCFallback,
+	NRCFallbackStrength,
 	GIStrength,
 	GISaturation,
 	MultiBounce,
@@ -449,29 +456,137 @@ void RadianceCascadesGI::RestoreDefaultSettings()
 	outputReady = false;
 }
 
+std::span<Feature* const> RadianceCascadesGI::GetEmbeddedFeatures() const
+{
+	using namespace globals::features;
+	static constexpr std::array<Feature*, 3> children{ &screenSpaceGI, &rayTracedGI, &neuralRadianceCache };
+	return children;
+}
+
+namespace
+{
+	using GI::Backend;
+
+	const char* BackendLabel(Backend backend)
+	{
+		switch (backend) {
+		case Backend::ScreenSpace:
+			return T("feature.global_illumination.screen_space", "Screen-Space GI");
+		case Backend::RadianceCascades:
+			return T(TKEY("name"), "Radiance Cascades GI");
+		case Backend::RayTraced:
+			return T("feature.ray_traced_gi.name", "Ray Traced GI");
+		default:
+			return T("feature.global_illumination.off", "Off");
+		}
+	}
+
+	Backend DrawBackendSelector()
+	{
+		using namespace globals::features;
+		auto selected = GI::GetSelection().Preferred();
+		if (ImGui::BeginCombo(T("feature.global_illumination.backend", "GI Backend"), BackendLabel(selected))) {
+			for (const auto option : { Backend::Off, Backend::ScreenSpace, Backend::RadianceCascades, Backend::RayTraced }) {
+				if ((option == Backend::ScreenSpace && !screenSpaceGI.loaded) ||
+					(option == Backend::RayTraced && !rayTracedGI.loaded))
+					continue;
+				if (Util::Selectable(BackendLabel(option), option == selected)) {
+					GI::SelectBackend(option);
+					selected = option;
+				}
+			}
+			ImGui::EndCombo();
+		}
+
+		const auto* active = GetActiveGIBackend();
+		const auto& palette = globals::menu->GetTheme().StatusPalette;
+		if (active) {
+			const bool dx12 = active == &rayTracedGI ? rayTracedGI.IsDXRActive() :
+			                                           active == &radianceCascadesGI && radianceCascadesGI.IsDX12ComputeActive();
+			const auto backend = active == &rayTracedGI        ? Backend::RayTraced :
+			                     active == &radianceCascadesGI ? Backend::RadianceCascades :
+			                                                     Backend::ScreenSpace;
+			Util::Badge(BackendLabel(backend), palette.SuccessColor);
+			ImGui::SameLine();
+			ImGui::TextUnformatted(dx12 ? T("feature.global_illumination.dx12", "DX12") : T("feature.global_illumination.dx11", "DX11"));
+		} else {
+			Util::Badge(selected == Backend::Off ? BackendLabel(Backend::Off) : T("feature.global_illumination.inactive", "Inactive"), palette.Disable);
+		}
+
+		// Keep startup controls accessible even for a pack that disables a
+		// secondary feature at boot. Only loaded backends can be selected live.
+		if (ImGui::TreeNode(T("feature.global_illumination.startup", "Load at startup"))) {
+			ImGui::TextWrapped("%s", T("feature.global_illumination.restart", "Changes here take effect after restarting the game."));
+			for (Feature* feature : radianceCascadesGI.GetEmbeddedFeatures()) {
+				if (!feature->installed)
+					continue;
+				bool load = !globals::state->IsFeatureDisabled(feature->GetShortName());
+				if (ImGui::Checkbox(feature->GetDisplayName().c_str(), &load))
+					feature->ToggleAtBootSetting();
+			}
+			ImGui::TreePop();
+		}
+
+		const auto effective = GI::GetSelection().Resolve(REL::Module::IsVR(), screenSpaceGI.loaded);
+		if (effective != selected)
+			Util::Text::WrappedInfo("%s", T("feature.global_illumination.vr", "Radiance Cascades uses one camera. VR falls back to Screen-Space GI when available."));
+		return effective;
+	}
+}
+
 void RadianceCascadesGI::DrawSettings()
 {
 	static bool showAdvanced = false;
+	// Scene Manager replicates each backend independently, using its original
+	// serialized addresses. Only the live menu hosts the other features.
+	const bool replica = SceneWidgetInterceptor::IsArmed();
+	const auto selected = replica ? Backend::RadianceCascades : DrawBackendSelector();
+	if (selected == Backend::Off)
+		return;
+	if (selected == Backend::ScreenSpace) {
+		FeatureListRenderer::DrawFeatureControls(&globals::features::screenSpaceGI, true, false);
+		return;
+	}
+
+	auto& cache = globals::features::neuralRadianceCache;
+	if (replica || ImGui::CollapsingHeader(T("feature.global_illumination.cache", "Online Multi-Bounce Cache (NRC)"))) {
+		if (!replica)
+			ImGui::TextWrapped("%s", T("feature.global_illumination.cost", "Training and inference add GPU work every frame while in use. Start at half resolution. Higher sample counts and full resolution cost more."));
+		if (selected == Backend::RadianceCascades) {
+			ImGui::Checkbox(T(TKEY("enable_nrc_fallback"), "Use NRC for missing indirect light"), &settings.EnableNRCFallback);
+			Util::HoverTip(T(TKEY("nrc_fallback_tip"), "Fills gaps in the cascades with learned diffuse light, especially in enclosed rooms. Turn this off to stop training unless the cache preview is open."));
+			auto guard = Util::DisableGuard(!replica && (!settings.EnableNRCFallback || !cache.IsActive()));
+			ImGui::SliderFloat(T(TKEY("nrc_fallback_strength"), "NRC Fallback Strength"), &settings.NRCFallbackStrength, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		}
+		if (!replica) {
+			if (cache.loaded)
+				FeatureListRenderer::DrawFeatureControls(&cache, true, false);
+			else
+				Util::Text::WrappedWarning("%s", T("feature.global_illumination.cache_unavailable", "The cache is unavailable. Check its installation and Load at startup setting."));
+		}
+	}
+	if (selected == Backend::RayTraced) {
+		FeatureListRenderer::DrawFeatureControls(&globals::features::rayTracedGI, true, false);
+		return;
+	}
 
 	if (!pendingShaders.Pending() && !ShadersOK())
 		Util::Text::Error("%s", T(TKEY("shader_compile_error"), "Compute shaders failed to compile!"));
-
-	if (settings.Enabled && globals::features::screenSpaceGI.loaded && globals::features::screenSpaceGI.settings.Enabled) {
-		Util::Text::WrappedInfo("%s", T(TKEY("mutual_exclusion_notice"), "Radiance Cascades GI takes precedence over Screen Space GI while enabled. Toggle Enabled off to compare live against Screen Space GI without restarting."));
-	}
 
 	ImGui::SeparatorText(T(TKEY("toggles"), "Toggles"));
 
 	ImGui::Checkbox(T(TKEY("show_advanced"), "Show Advanced Options"), &showAdvanced);
 
-	if (ImGui::BeginTable("##RCGIToggles", 4)) {
-		ImGui::TableNextColumn();
-		if (ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &settings.Enabled)) {
-			queuedResetHistory = true;
-			outputReady = false;
-		}
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("enabled_tooltip"), "Enable 3D Hybrid Radiance Cascades GI. Automatically pauses Screen Space GI when active."));
+	if (ImGui::BeginTable("##RCGIToggles", replica ? 4 : 3)) {
+		if (replica) {
+			ImGui::TableNextColumn();
+			if (ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &settings.Enabled)) {
+				queuedResetHistory = true;
+				outputReady = false;
+			}
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("%s", T(TKEY("enabled_tooltip"), "Enable 3D Hybrid Radiance Cascades GI. Automatically pauses Screen Space GI when active."));
+			}
 		}
 
 		ImGui::TableNextColumn();
@@ -503,13 +618,6 @@ void RadianceCascadesGI::DrawSettings()
 		}
 
 		ImGui::EndTable();
-	}
-
-	if (settings.Enabled) {
-		const char* backendLabel = dx12ActiveThisFrame ?
-		                               T(TKEY("backend_dx12"), "DX12 SM 6.6 (Wave Ops)") :
-		                               T(TKEY("backend_dx11"), "DX11 SM 5.0 (Compute)");
-		ImGui::Text(T(TKEY("active_trace_backend"), "Active Trace Backend: %s"), backendLabel);
 	}
 
 	ImGui::SeparatorText(T(TKEY("quality_performance"), "Quality / Performance"));
@@ -736,6 +844,25 @@ void RadianceCascadesGI::DrawDebugSection()
 	if (SceneWidgetInterceptor::IsArmed())
 		return;
 
+	const auto* active = GetActiveGIBackend();
+	if (!active) {
+		Util::DebugSection section;
+		if (section)
+			section.Hint(T("feature.global_illumination.no_debug", "No GI backend is active."));
+		return;
+	}
+	auto& cache = globals::features::neuralRadianceCache;
+	if (active == &globals::features::screenSpaceGI) {
+		FeatureListRenderer::DrawFeatureControls(&globals::features::screenSpaceGI, false, true);
+		return;
+	}
+	if (cache.IsActive())
+		FeatureListRenderer::DrawFeatureControls(&cache, false, true);
+	if (active == &globals::features::rayTracedGI) {
+		FeatureListRenderer::DrawFeatureControls(&globals::features::rayTracedGI, false, true);
+		return;
+	}
+
 	Util::DebugSection section;
 	if (!section)
 		return;
@@ -820,6 +947,7 @@ void RadianceCascadesGI::LoadSettings(json& o_json)
 	ClampFloatSetting(settings.SkyRadianceWeight, 0.0f, 2.0f, defaults.SkyRadianceWeight);
 	ClampFloatSetting(settings.InteriorCacheWeight, 0.0f, 1.0f, defaults.InteriorCacheWeight);
 	ClampFloatSetting(settings.InteriorFallbackWeight, 0.0f, 1.5f, defaults.InteriorFallbackWeight);
+	ClampFloatSetting(settings.NRCFallbackStrength, 0.0f, 1.0f, defaults.NRCFallbackStrength);
 	ClampFloatSetting(settings.GIStrength, 0.0f, 4.0f, defaults.GIStrength);
 	ClampFloatSetting(settings.GISaturation, 0.0f, 2.0f, defaults.GISaturation);
 	ClampFloatSetting(settings.AOPower, 0.0f, 4.0f, defaults.AOPower);
@@ -1727,7 +1855,8 @@ void RadianceCascadesGI::DrawRadianceCascades()
 		.bias = settings.NormalBias,
 		.bounce = settings.MultiBounce,
 		.interiorCache = interiorCacheActiveThisFrame,
-		.interiorCubemap = interiorCacheActiveThisFrame && dynCubeReady
+		.interiorCubemap = interiorCacheActiveThisFrame && dynCubeReady,
+		.nrcFallback = settings.EnableNRCFallback && globals::features::neuralRadianceCache.IsActive()
 	};
 	const bool discontinuity = history.Advance(frame, key, lightning);
 	const bool resetHistory = queuedResetHistory.exchange(false) || discontinuity || cameraCut || globals::state->ShouldResetHistory();
@@ -2103,14 +2232,26 @@ void RadianceCascadesGI::DrawRadianceCascades()
 		cbData.ProbeGridDim = DirectX::XMUINT2{ c0Dims.probeW, c0Dims.probeH };
 		cbData.AngularRes = c0Dims.angularRes;
 		cbData.ActiveBackendMode = dx12ActiveThisFrame ? 1u : 0u;
+
+		// Training follows composite. Only reproject predictions from a compatible
+		// previous frame, using the same surface history as the temporal filter.
+		ID3D11ShaderResourceView* prediction = nullptr;
+		if (key.nrcFallback && cbData.ResetHistory == 0u && settings.NRCFallbackStrength > 0.001f && settings.GIStrength > 0.0f) {
+			prediction = globals::features::neuralRadianceCache.GetPredictedRadianceSRV();
+			if (prediction)
+				cbData.NRCStrength = std::clamp(settings.NRCFallbackStrength, 0.0f, 1.0f);
+		}
 		cascadeCB->Update(cbData);
 
 		resetViews();
-		std::array<ID3D11ShaderResourceView*, 4> resolveSRVs = {
-			texCascadeMerged->srv.get(),  // t0 Cascade0Merged
-			texProbeDepth[0]->srv.get(),  // t1 Cascade0ProbeDepth (Standard-Z depth)
-			depthSRV,                     // t2 DepthTexture
-			normalRoughness.SRV           // t3 NormalRoughnessTexture
+		std::array<ID3D11ShaderResourceView*, 7> resolveSRVs = {
+			texCascadeMerged->srv.get(),                               // t0 Cascade0Merged
+			texProbeDepth[0]->srv.get(),                               // t1 Cascade0ProbeDepth (Standard-Z depth)
+			depthSRV,                                                  // t2 DepthTexture
+			normalRoughness.SRV,                                       // t3 NormalRoughnessTexture
+			prediction,                                                // t4 PredictedRadiance
+			motionVectors.SRV,                                         // t5 MotionVectorTexture
+			prediction ? texHistory[prevHistIdx]->srv.get() : nullptr  // t6 PrevHistoryTexture
 		};
 		std::array<ID3D11UnorderedAccessView*, 5> resolveUAVs = {
 			runPostPass ? texAoFiltered->uav.get() : texAo[currHistIdx]->uav.get(),
@@ -2120,7 +2261,7 @@ void RadianceCascadesGI::DrawRadianceCascades()
 			runPostPass ? nullptr : texHistory[currHistIdx]->uav.get()
 		};
 
-		context->CSSetShaderResources(0, static_cast<UINT>(resolveSRVs.size()), resolveSRVs.data());
+		context->CSSetShaderResources(0, prediction ? static_cast<UINT>(resolveSRVs.size()) : 4u, resolveSRVs.data());
 		context->CSSetUnorderedAccessViews(0, static_cast<UINT>(resolveUAVs.size()), resolveUAVs.data(), nullptr);
 		context->CSSetShader(settings.EnableSpecularGI ? resolveGICS.get() : resolveDiffuseCS.get(), nullptr, 0);
 
