@@ -3,7 +3,6 @@
 #include "CSEditor/SceneManager/SceneManager.h"
 #include "FeatureIssues.h"
 #include "FeatureVersions.h"
-#include "Features/AdaptiveVRS.h"
 #include "Features/CSEditor.h"
 #include "Features/CapsuleShadows.h"
 #include "Features/CloudShadows.h"
@@ -29,7 +28,6 @@
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
 #include "Features/NeuralRadianceCache.h"
-#include "Features/NeuralTextureCompression.h"
 #include "Features/PerformanceOverlay.h"
 #include "Features/PhysicalSky.h"
 #include "Features/PostProcessing.h"
@@ -324,11 +322,9 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::proceduralLightning,
 		&globals::features::reverseZ,
 		&globals::features::screenSpaceReflections,
-		&globals::features::neuralTextureCompression,
 		&globals::features::rayTracedGI,
 		&globals::features::neuralRadianceCache,
 		&globals::features::sparseVolumetrics,
-		&globals::features::adaptiveVRS,
 		&globals::features::shadowOptimizations,
 		&globals::features::textureStreaming
 	};

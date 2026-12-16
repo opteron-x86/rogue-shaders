@@ -1128,8 +1128,8 @@ namespace streamlod::adapter
 			const std::uint32_t diffMaxDim = isAlphaTest ? config_.maxFoliageTexDim : config_.maxBarkTexDim;
 
 			if (i < job.textures.size()) {
-				rs.diffuseSRV = textureCache_->Acquire(device, job.textures[i].diffusePath, job.textures[i].diffuseDds, diffMaxDim, DistantTextureSemantic::Albedo);
-				rs.rmaosSRV = textureCache_->Acquire(device, job.textures[i].rmaosPath, job.textures[i].rmaosDds, config_.maxBarkTexDim, DistantTextureSemantic::Rmaos);
+				rs.diffuseSRV = textureCache_->Acquire(device, job.textures[i].diffusePath, job.textures[i].diffuseDds, diffMaxDim);
+				rs.rmaosSRV = textureCache_->Acquire(device, job.textures[i].rmaosPath, job.textures[i].rmaosDds, config_.maxBarkTexDim);
 			}
 			textureUsage_.Add({ rs.diffuseSRV.get(), rs.rmaosSRV.get() });
 			if (!rs.diffuseSRV) {

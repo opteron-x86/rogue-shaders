@@ -1939,9 +1939,9 @@ void GpuTerrainManager::DrainReadyMaterialUploads(ID3D11Device* device, std::uin
 
 		ResidentMaterial& rm = materials_[job.materialIndex];
 		textureUsage_.Remove({ rm.diffuseSRV.get(), rm.normalSRV.get(), rm.rmaosSRV.get() });
-		rm.diffuseSRV = textureCache_->Acquire(device, job.diffusePath, job.diffuseDds, config_.maxLayerTexDim, DistantTextureSemantic::Albedo);
-		rm.normalSRV = textureCache_->Acquire(device, job.normalPath, job.normalDds, config_.maxLayerTexDim, DistantTextureSemantic::Normal);
-		rm.rmaosSRV = textureCache_->Acquire(device, job.rmaosPath, job.rmaosDds, config_.maxLayerTexDim, DistantTextureSemantic::Rmaos);
+		rm.diffuseSRV = textureCache_->Acquire(device, job.diffusePath, job.diffuseDds, config_.maxLayerTexDim);
+		rm.normalSRV = textureCache_->Acquire(device, job.normalPath, job.normalDds, config_.maxLayerTexDim);
+		rm.rmaosSRV = textureCache_->Acquire(device, job.rmaosPath, job.rmaosDds, config_.maxLayerTexDim);
 		textureUsage_.Add({ rm.diffuseSRV.get(), rm.normalSRV.get(), rm.rmaosSRV.get() });
 		rm.state = rm.diffuseSRV ? MaterialLoadState::Ready : MaterialLoadState::Failed;
 		anyBecameReady = true;

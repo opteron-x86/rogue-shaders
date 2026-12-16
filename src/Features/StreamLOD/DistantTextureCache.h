@@ -5,7 +5,6 @@
 #include <initializer_list>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <string>
 #include <unordered_map>
 #include <winrt/base.h>
@@ -17,14 +16,6 @@ namespace streamlod
 
 namespace streamlod::adapter
 {
-	enum class DistantTextureSemantic : std::uint8_t
-	{
-		Albedo,
-		Normal,
-		Rmaos,
-		Glow
-	};
-
 	class DistantTextureCache
 	{
 		struct Texture;
@@ -36,9 +27,8 @@ namespace streamlod::adapter
 		/** Workers share decoded pixels, even if their uploads arrive out of order. */
 		Pending Prepare(const VirtualFileSystem& vfs, const std::string& path, std::uint32_t maxDim, bool forVfx = false);
 
-		/** Resolve a material on the render thread. VFX omits the semantic to sample the original DDS color space. */
-		View Acquire(ID3D11Device* device, const std::string& path, const Pending& texture, std::uint32_t maxDim,
-			std::optional<DistantTextureSemantic> semantic);
+		/** Resolve a linear material view or a VFX view in the original DDS color space on the render thread. */
+		View Acquire(ID3D11Device* device, const std::string& path, const Pending& texture, std::uint32_t maxDim, bool forVfx = false);
 
 		/** Look up a previously resolved material, including cached misses. */
 		bool Find(const std::string& path, std::uint32_t maxDim, View& out) const;
@@ -78,8 +68,6 @@ namespace streamlod::adapter
 		{
 			View material;
 			View vfx;
-			// A VFX-first upload can supply the linear DDS fallback, but the
-			// first material request still needs to run the semantic hook.
 			bool materialResolved = false;
 		};
 

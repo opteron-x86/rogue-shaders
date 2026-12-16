@@ -105,22 +105,13 @@ Texture2D<unorm float3> NormalRoughnessTexture : register(t1);
 Texture2D<float2> HiZPyramidTexture : register(t2);
 Texture2D<float3> RadiancePyramidTexture : register(t3);
 
-#if defined(ADAPTIVE_VRS)
-// Optional conservative 16x16 shading-rate mask (0=1x1, 1=2x1, 2=1x2, 3=2x2).
-// Gated behind ADAPTIVE_VRS so the default DX12 root signature (t0..t3) stays exact.
-Texture2D<uint> ShadingRateMask : register(t4);
-#endif
-
 RWTexture2D<float4> OutCascadeAtlas : register(u0);  // rgb = linear radiance, a = transmittance
 RWTexture2D<float> OutProbeDepth : register(u1);     // Standard-Z depth [0..1] per probe
 
 SamplerState SamplerPointClamp : register(s0);
 SamplerState SamplerLinearClamp : register(s1);
 
-#if defined(ADAPTIVE_VRS_DISABLE_FP16)
-typedef float rc_half;
-typedef float3 rc_half3;
-#elif defined(DXC_NATIVE_FP16)
+#if defined(DXC_NATIVE_FP16)
 typedef float16_t rc_half;
 typedef float16_t3 rc_half3;
 #else
@@ -131,49 +122,17 @@ typedef min16float3 rc_half3;
 static const float kFirstPersonZ = 18.0;
 static const float kSkyDepthEpsilon = 1e-6;
 static const float kMaxBounceLuminance = 24.0;
-#if !defined(ADAPTIVE_VRS_DISABLE_FP16)
 static const float kMaxFiniteFP16 = 65000.0;
-#endif
 
 rc_half ToHalf(float v)
 {
-#if defined(ADAPTIVE_VRS_DISABLE_FP16)
-	return v;
-#else
 	return rc_half(clamp(v, -kMaxFiniteFP16, kMaxFiniteFP16));
-#endif
 }
 
 rc_half3 ToHalf3(float3 v)
 {
-#if defined(ADAPTIVE_VRS_DISABLE_FP16)
-	return v;
-#else
 	return rc_half3(clamp(v, -kMaxFiniteFP16, kMaxFiniteFP16));
-#endif
 }
-
-#if defined(ADAPTIVE_VRS)
-uint SampleVrsRate(int2 pixelCoord)
-{
-	uint2 tileDims;
-	ShadingRateMask.GetDimensions(tileDims.x, tileDims.y);
-	if (tileDims.x == 0u || tileDims.y == 0u)
-		return 0u;
-	uint2 tileCoord = min(uint2(max(pixelCoord, int2(0, 0))) >> 4u, tileDims - 1u);
-	return min(ShadingRateMask.Load(int3(tileCoord, 0)), 3u);
-}
-
-uint AdjustRayStepsForVRS(uint baseSteps, uint cascadeIdx, uint waveMinRate)
-{
-	// Keep Cascade 0 contact GI at full step count; conservatively reduce steps only on coarse waves.
-	if (cascadeIdx == 0u || waveMinRate == 0u)
-		return baseSteps;
-	if (waveMinRate == 3u)
-		return max((baseSteps * 3u + 2u) >> 2u, 4u);
-	return max((baseSteps * 7u + 4u) >> 3u, 4u);
-}
-#endif
 
 bool IsFiniteFloat(float v)
 {
@@ -500,13 +459,7 @@ void TraceNearFieldWaveCoherent(
 	float tStart, tEnd;
 	GetCascadeInterval(CascadeIndex, BaseIntervalLength, tStart, tEnd);
 
-	uint rayStepBudget = max(RaySteps, 4u);
-#if defined(ADAPTIVE_VRS)
-	// Conservative wave-uniform VRS rate: if any active lane in the wave sits in a 1x1 tile, keep full steps.
-	const uint laneRate = laneActive ? SampleVrsRate(probePixel) : 3u;
-	const uint waveMinRate = WaveActiveMin(laneRate);
-	rayStepBudget = AdjustRayStepsForVRS(rayStepBudget, CascadeIndex, waveMinRate);
-#endif
+	const uint rayStepBudget = max(RaySteps, 4u);
 
 	rc_half3 radiance = rc_half3(0.0, 0.0, 0.0);
 	rc_half transmittance = rc_half(1.0);

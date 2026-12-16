@@ -11,39 +11,6 @@
 
 #include "RadianceCascadesGI/Common.hlsli"
 
-#if defined(ADAPTIVE_VRS)
-#	include "AdaptiveVRS/AdaptiveVRS.hlsli"
-#endif
-
-// Respect ADAPTIVE_VRS_DISABLE_FP16 on both standalone and Adaptive VRS builds so toggling
-// AdaptiveVRS::settings.EnableFP16FastPath switches radiance accumulation between FP16 and FP32.
-#if defined(ADAPTIVE_VRS_DISABLE_FP16)
-typedef float rc_half;
-typedef float3 rc_half3;
-
-rc_half RcToHalf(float v)
-{
-	return v;
-}
-
-rc_half3 RcToHalf3(float3 v)
-{
-	return v;
-}
-#elif defined(ADAPTIVE_VRS)
-typedef vrs_half rc_half;
-typedef vrs_half3 rc_half3;
-
-rc_half RcToHalf(float v)
-{
-	return AdaptiveVRS::ToHalf(v);
-}
-
-rc_half3 RcToHalf3(float3 v)
-{
-	return AdaptiveVRS::ToHalf3(v);
-}
-#else
 typedef min16float rc_half;
 typedef min16float3 rc_half3;
 static const float kMaxFiniteFP16 = 65000.0;
@@ -57,7 +24,6 @@ rc_half3 RcToHalf3(float3 v)
 {
 	return rc_half3(clamp(v, -kMaxFiniteFP16, kMaxFiniteFP16));
 }
-#endif
 
 #if defined(SKYLIGHTING)
 #	define SKYLIGHTING_PROBE_REGISTER t8
@@ -106,23 +72,6 @@ uint ProxyListOffset(float2 midpoint, float length)
 	return 6u + tile * 49u;
 }
 
-#if defined(ADAPTIVE_VRS)
-// Optional conservative 16x16 shading-rate mask bound when ADAPTIVE_VRS is enabled.
-Texture2D<uint> ShadingRateMask : register(t28);
-
-uint AdjustRayStepsForVRS(uint baseSteps, uint cascadeIdx, uint vrsRate)
-{
-	// Keep Cascade 0 contact GI at full step count; conservatively reduce steps only on coarse higher cascades.
-	if (cascadeIdx == 0u || vrsRate == AdaptiveVRS::kRate1x1) {
-		return baseSteps;
-	}
-	if (vrsRate == AdaptiveVRS::kRate2x2) {
-		return max((baseSteps * 3u + 2u) >> 2u, 4u);
-	}
-	return max((baseSteps * 7u + 4u) >> 3u, 4u);
-}
-#endif
-
 RWTexture2D<float4> OutCascadeAtlas : register(u0);  // rgb = linear radiance, a = transmittance
 #if defined(RCGI_CACHED_ORIGIN)
 Texture2D<float4> ProbeOrigins : register(t6);
@@ -164,8 +113,7 @@ rc_half3 EvaluateFarEnvironmentRadiance(float3 rayDirWS)
 }
 
 // Screen-space Hi-Z ray march over [tStart, tEnd] for near-field cascades.
-// All ray origins, directions, projections, Hi-Z coordinates, and depths remain strictly FP32;
-// radiance accumulation is safely promoted to min16float unless ADAPTIVE_VRS_DISABLE_FP16 is set.
+// Geometry and depth calculations use FP32. Radiance accumulation uses min16float.
 // outExitT receives the world-space distance where the ray left the screen (or tStart when the whole
 // interval is behind the camera) so the caller can continue it against world-space geometry; it is -1
 // when the ray hit something or stayed on screen for the whole interval.
@@ -487,15 +435,12 @@ float EvaluateSkyVisibility(float3 originWS, float3 dirWS)
 		probeCoord = dtid - dirCoord * ProbeGridDim;
 	}
 
-#if !defined(RCGI_CACHED_ORIGIN) || defined(ADAPTIVE_VRS)
-	const uint probeSpacing = max(BaseProbeSpacing, 1u) << CascadeIndex;
-	const int2 maxFull = max(int2(FrameDim) - 1, int2(0, 0));
-	const int2 probePixel = RadianceCascades::ComputeProbePixel(probeCoord, probeSpacing, maxFull);
-#endif
-
 #if defined(RCGI_CACHED_ORIGIN)
 	const float4 origin = ProbeOrigins.Load(int3(probeCoord, 0));
 #else
+	const uint probeSpacing = max(BaseProbeSpacing, 1u) << CascadeIndex;
+	const int2 maxFull = max(int2(FrameDim) - 1, int2(0, 0));
+	const int2 probePixel = RadianceCascades::ComputeProbePixel(probeCoord, probeSpacing, maxFull);
 	const float probeStdDepth = FrameBuffer::ToStandardDepth(DepthTexture.Load(int3(probePixel, 0)).x);
 	if (all(dirCoord == 0u))
 		OutProbeDepth[probeCoord] = probeStdDepth;
@@ -513,11 +458,7 @@ float EvaluateSkyVisibility(float3 originWS, float3 dirWS)
 	float tStart, tEnd;
 	RadianceCascades::GetCascadeInterval(CascadeIndex, BaseIntervalLength, tStart, tEnd);
 
-	uint rayStepBudget = max(RaySteps, 4u);
-#if defined(ADAPTIVE_VRS)
-	const uint probeVrsRate = AdaptiveVRS::SampleShadingRate(ShadingRateMask, uint2(probePixel));
-	rayStepBudget = AdjustRayStepsForVRS(rayStepBudget, CascadeIndex, probeVrsRate);
-#endif
+	const uint rayStepBudget = max(RaySteps, 4u);
 
 	rc_half3 radiance = rc_half3(0.0, 0.0, 0.0);
 	rc_half transmittance = rc_half(1.0);

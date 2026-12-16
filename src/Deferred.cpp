@@ -10,7 +10,6 @@
 #include "Utils/D3D.h"
 #include "VanillaBinding.h"
 
-#include "Features/AdaptiveVRS.h"
 #include "Features/CSEditor.h"
 #include "Features/CapsuleShadows.h"
 #include "Features/DynamicCubemaps.h"
@@ -492,10 +491,6 @@ void Deferred::DeferredPasses()
 	constexpr UINT LTC_MAT_SLOT = 75;
 	constexpr UINT LTC_AMP_SLOT = 124;
 
-	auto& adaptiveVRS = globals::features::adaptiveVRS;
-	if (adaptiveVRS.loaded)
-		adaptiveVRS.DispatchClassification();
-
 	// Deferred Composite
 	{
 		TracyD3D11Zone(globals::state->tracyCtx, "Deferred Composite");
@@ -557,8 +552,6 @@ void Deferred::DeferredPasses()
 		context->CSSetShaderResources(LTC_AMP_SLOT, 1, &ltcAmpSrv);
 		context->CSSetConstantBuffers(0, 1, &ltcAreaLightCb);
 		globals::features::viewAtmosphere.Bind(true);
-		if (adaptiveVRS.loaded)
-			adaptiveVRS.BindForDeferredComposite(context);
 
 		ID3D11UnorderedAccessView* uavs[3]{ main.UAV, normals.UAV, motionVectors.UAV };
 		context->CSSetUnorderedAccessViews(0, ARRAYSIZE(uavs), uavs, nullptr);
@@ -585,8 +578,6 @@ void Deferred::DeferredPasses()
 		context->CSSetShaderResources(WATER_CAUSTICS_SLOT, 1, views);
 		context->CSSetShaderResources(LTC_MAT_SLOT, 1, views);
 		context->CSSetShaderResources(LTC_AMP_SLOT, 1, views);
-		if (adaptiveVRS.loaded)
-			adaptiveVRS.UnbindForDeferredComposite(context);
 
 		ID3D11UnorderedAccessView* uavs[3]{ nullptr, nullptr, nullptr };
 		context->CSSetUnorderedAccessViews(0, ARRAYSIZE(uavs), uavs, nullptr);
@@ -920,12 +911,6 @@ namespace
 		// (R24_UNORM_X8_TYPELESS game depth) to `Texture2D<float>` (R32_FLOAT blendedDepth).
 		if (globals::features::terrainBlending.loaded)
 			defines.push_back({ "TERRAIN_BLENDING", nullptr });
-
-		if (globals::features::adaptiveVRS.loaded) {
-			defines.push_back({ "ADAPTIVE_VRS", nullptr });
-			if (!globals::features::adaptiveVRS.settings.EnableFP16FastPath)
-				defines.push_back({ "ADAPTIVE_VRS_DISABLE_FP16", nullptr });
-		}
 
 		return defines;
 	}

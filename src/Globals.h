@@ -16,7 +16,6 @@ struct IBL;
 struct LightLimitFix;
 struct LinearLighting;
 struct LODBlending;
-struct NeuralTextureCompression;
 struct InteriorSun;
 struct PhysicalSky;
 struct ProceduralSun;
@@ -65,7 +64,6 @@ struct ProceduralLightning;
 struct NeuralRadianceCache;
 struct RayTracedGI;
 struct SparseVolumetrics;
-struct AdaptiveVRS;
 struct ShadowOptimizations;
 struct TextureStreaming;
 
@@ -135,7 +133,6 @@ namespace globals
 		extern LightLimitFix lightLimitFix;
 		extern LinearLighting linearLighting;
 		extern LODBlending lodBlending;
-		extern NeuralTextureCompression neuralTextureCompression;
 		extern InteriorSun interiorSun;
 		extern PhysicalSky physicalSky;
 		extern ProceduralSun proceduralSun;
@@ -188,7 +185,6 @@ namespace globals
 		extern NeuralRadianceCache neuralRadianceCache;
 		extern RayTracedGI rayTracedGI;
 		extern SparseVolumetrics sparseVolumetrics;
-		extern AdaptiveVRS adaptiveVRS;
 		extern ShadowOptimizations shadowOptimizations;
 		extern TextureStreaming textureStreaming;
 
