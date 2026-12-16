@@ -373,9 +373,9 @@ void ProceduralLightning::UpdateStrikes(float a_deltaTime)
 				break;
 
 			const float since = previousAge < current.Time ? 0.0f : strike.Age - current.Time;
-			const float channel = current.Amplitude * std::exp(-since / (kStrokeDecay * settings.Duration));
-			data.Main = std::max(data.Main, channel);
-			data.Branch = std::max(data.Branch, stroke == 0 ? channel : channel * kRestrikeBranch);
+			const float strokeBrightness = current.Amplitude * std::exp(-since / (kStrokeDecay * settings.Duration));
+			data.Main = std::max(data.Main, strokeBrightness);
+			data.Branch = std::max(data.Branch, stroke == 0 ? strokeBrightness : strokeBrightness * kRestrikeBranch);
 			glow = std::max(glow, current.Amplitude * std::exp(-since / (kGlowDecay * settings.Duration)));
 		}
 		data.CloudGlow = glow * settings.CloudGlow * kCloudGlowScale;
