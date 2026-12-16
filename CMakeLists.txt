@@ -667,17 +667,30 @@ set(FEATURE_PATHS_SLASH ${FEATURE_PATHS})
 list(TRANSFORM FEATURE_PATHS_SLASH APPEND /)
 
 # Match the plugin's primary search path and the standalone local builder.
-# Track additions and deletions in these two small trees without a per-build
+# Track additions and deletions in these small trees without a per-build
 # scan of all feature assets. The generated list changes only with membership.
 set(CS_CATALOG_SOURCE "${CMAKE_SOURCE_DIR}/features/Light Limit Fix/AreaLights")
 set(CS_CATALOG_DEST "SKSE/Plugins/CommunityShaders/AreaLights")
-set(CS_NATIVE_PRESET "SKSE/Plugins/CommunityShaders/Presets/Rogue Native")
+set(CS_NATIVE_PRESETS
+    "SKSE/Plugins/CommunityShaders/Presets/Rogue Native"
+    "SKSE/Plugins/CommunityShaders/Presets/Rogue Native - Darker Interiors"
+    "SKSE/Plugins/CommunityShaders/Presets/Rogue Lux"
+)
+set(CS_HEARTHS_PRESET
+    "${CMAKE_SOURCE_DIR}/features/Sparse Volumetrics/Presets/Hearths.json"
+)
+set(CS_NATIVE_ASSET_GLOBS "${CS_CATALOG_SOURCE}/*")
+foreach(_preset IN LISTS CS_NATIVE_PRESETS)
+    list(APPEND CS_NATIVE_ASSET_GLOBS "${CMAKE_SOURCE_DIR}/package/${_preset}/*")
+endforeach()
+if(EXISTS "${CS_HEARTHS_PRESET}")
+    list(APPEND CS_NATIVE_ASSET_GLOBS "${CS_HEARTHS_PRESET}")
+endif()
 file(
     GLOB_RECURSE CS_NATIVE_ASSETS
     CONFIGURE_DEPENDS
     LIST_DIRECTORIES FALSE
-    "${CS_CATALOG_SOURCE}/*"
-    "${CMAKE_SOURCE_DIR}/package/${CS_NATIVE_PRESET}/*"
+    ${CS_NATIVE_ASSET_GLOBS}
 )
 set(CS_NATIVE_MANIFEST "${CMAKE_CURRENT_BINARY_DIR}/native_assets.txt")
 file(GENERATE OUTPUT "${CS_NATIVE_MANIFEST}" CONTENT "${CS_NATIVE_ASSETS}\n")
@@ -726,6 +739,16 @@ install(
     DESTINATION "${CS_CATALOG_DEST}"
     COMPONENT Shaders
 )
+if(EXISTS "${CS_HEARTHS_PRESET}")
+    foreach(_preset IN LISTS CS_NATIVE_PRESETS)
+        install(
+            FILES "${CS_HEARTHS_PRESET}"
+            DESTINATION "${_preset}/Baseline"
+            RENAME "SparseVolumetrics.json"
+            COMPONENT Shaders
+        )
+    endforeach()
+endif()
 # Icon fonts + licenses live under src/Menu/Icons/glyphs; deploy under Icons/glyphs (not Fonts).
 # CONFIGURE_DEPENDS picks up new TTFs / LICENSE files without editing this list.
 set(CS_ICON_FONT_SRC_DIR "${CMAKE_SOURCE_DIR}/src/Menu/Icons/glyphs")
@@ -901,6 +924,25 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
             append_copy_if_different(_prepare_aio_cmds _feature_files "${_fpath}" "${AIO_DIR}")
         endif()
     endforeach()
+
+    if(EXISTS "${CS_HEARTHS_PRESET}")
+        foreach(_preset IN LISTS CS_NATIVE_PRESETS)
+            list(
+                APPEND _prepare_aio_cmds
+                COMMAND
+                ${CMAKE_COMMAND}
+                -E
+                make_directory
+                "${AIO_DIR}/${_preset}/Baseline"
+                COMMAND
+                ${CMAKE_COMMAND}
+                -E
+                copy_if_different
+                "${CS_HEARTHS_PRESET}"
+                "${AIO_DIR}/${_preset}/Baseline/SparseVolumetrics.json"
+            )
+        endforeach()
+    endif()
 
     # Remove CORE from AIO if it exists (keep rest intact)
     list(
@@ -1315,6 +1357,21 @@ if(ZIP_TO_DIST)
             )
         endif()
     endforeach()
+    if(EXISTS "${CS_HEARTHS_PRESET}")
+        foreach(_preset IN LISTS CS_NATIVE_PRESETS)
+            add_custom_command(
+                TARGET ${PROJECT_NAME}
+                POST_BUILD
+                COMMAND
+                    ${CMAKE_COMMAND} -E make_directory
+                    "${ZIP_DIR}/${_preset}/Baseline"
+                COMMAND
+                    ${CMAKE_COMMAND} -E copy "${CS_HEARTHS_PRESET}"
+                    "${ZIP_DIR}/${_preset}/Baseline/SparseVolumetrics.json"
+                VERBATIM
+            )
+        endforeach()
+    endif()
     add_custom_command(
         TARGET ${PROJECT_NAME}
         POST_BUILD
@@ -1446,6 +1503,9 @@ file(GLOB_RECURSE CORE_SOURCES "${CMAKE_SOURCE_DIR}/package/*")
 # Add SKSE plugin dll as dependency (use target-file generator expression so CMake
 # knows the actual output path of the target at build time)
 list(APPEND CORE_SOURCES "$<TARGET_FILE:${PROJECT_NAME}>" ${CS_ICON_FONT_FILES} ${CS_NATIVE_MANIFEST})
+if(EXISTS "${CS_HEARTHS_PRESET}")
+    list(APPEND CORE_SOURCES "${CS_HEARTHS_PRESET}")
+endif()
 
 set(CORE_FEATURE_PATHS "${CMAKE_SOURCE_DIR}/package/")
 
@@ -1460,13 +1520,35 @@ endforeach()
 # Core package
 set(FEATURE_PATH "${CMAKE_BINARY_DIR}/Core")
 file(MAKE_DIRECTORY ${FEATURE_PATH})
+set(_core_clean_dirs
+    "${FEATURE_PATH}/${CS_CATALOG_DEST}"
+    "${FEATURE_PATH}/AreaLights"
+)
+set(_core_hearths_cmds)
+foreach(_preset IN LISTS CS_NATIVE_PRESETS)
+    list(APPEND _core_clean_dirs "${FEATURE_PATH}/${_preset}")
+    if(EXISTS "${CS_HEARTHS_PRESET}")
+        list(
+            APPEND _core_hearths_cmds
+            COMMAND
+            ${CMAKE_COMMAND}
+            -E
+            make_directory
+            "${FEATURE_PATH}/${_preset}/Baseline"
+            COMMAND
+            ${CMAKE_COMMAND}
+            -E
+            copy
+            "${CS_HEARTHS_PRESET}"
+            "${FEATURE_PATH}/${_preset}/Baseline/SparseVolumetrics.json"
+        )
+    endif()
+endforeach()
 add_custom_command(
     OUTPUT ${CORE_PACKAGE}
     DEPENDS ${PROJECT_NAME} ${CORE_SOURCES}
     # Only the internal Core staging tree is cleaned. Never touch a live prefix.
-    COMMAND
-        ${CMAKE_COMMAND} -E rm -rf "${FEATURE_PATH}/${CS_CATALOG_DEST}"
-        "${FEATURE_PATH}/${CS_NATIVE_PRESET}" "${FEATURE_PATH}/AreaLights"
+    COMMAND ${CMAKE_COMMAND} -E rm -rf ${_core_clean_dirs}
     COMMAND
         ${CMAKE_COMMAND} --install ${CMAKE_BINARY_DIR} --config $<CONFIG>
         --prefix ${FEATURE_PATH} --component SKSE
@@ -1475,6 +1557,7 @@ add_custom_command(
     COMMAND
         ${CMAKE_COMMAND} -E rename "${FEATURE_PATH}/AreaLights"
         "${FEATURE_PATH}/${CS_CATALOG_DEST}"
+    ${_core_hearths_cmds}
     COMMAND
         ${CMAKE_COMMAND} -E make_directory
         "${FEATURE_PATH}/${CS_ICON_FONT_DST_REL}"

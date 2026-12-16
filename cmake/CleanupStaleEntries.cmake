@@ -59,6 +59,21 @@ if(MODE STREQUAL "AIO")
             endforeach()
         endif()
     endforeach()
+    if(EXISTS "${SOURCE_DIR}/features/Sparse Volumetrics/Presets/Hearths.json")
+        foreach(
+            _preset
+            IN
+            ITEMS
+                "Rogue Native"
+                "Rogue Native - Darker Interiors"
+                "Rogue Lux"
+        )
+            list(
+                APPEND _current_aio_rels
+                "SKSE/Plugins/CommunityShaders/Presets/${_preset}/Baseline/SparseVolumetrics.json"
+            )
+        endforeach()
+    endif()
     list(REMOVE_DUPLICATES _current_aio_rels)
 
     file(GLOB_RECURSE _existing_aio_files LIST_DIRECTORIES FALSE "${AIO_DIR}/*")
@@ -68,7 +83,7 @@ if(MODE STREQUAL "AIO")
         # Own these shipped trees inside the build staging area only. Keep
         # skipping binaries, generated files and unrelated SKSE plugin data.
         if(
-            _rel MATCHES "^SKSE/Plugins/CommunityShaders/(AreaLights|Presets/Rogue Native)/"
+            _rel MATCHES "^SKSE/Plugins/CommunityShaders/(AreaLights|Presets/Rogue (Native|Native - Darker Interiors|Lux))/"
             OR (NOT _rel MATCHES "^SKSE/Plugins/" AND NOT _rel MATCHES "^Shaders/")
         )
             list(FIND _current_aio_rels "${_rel}" _idx)
