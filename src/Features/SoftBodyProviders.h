@@ -55,6 +55,9 @@ namespace SoftBodyProviders
 
 	D3D11_SHADER_RESOURCE_VIEW_DESC ViewOfRecords(uint32_t a_count);
 
+	// Called once after loading the startup config, before any runtime config switches.
+	void NotifyDisabledAtBoot();
+
 	// These are called by the renderer in order on its render thread.
 	void SetReady(ID3D11Device* a_device, bool a_ready);
 	void RunCallbacks(uint64_t a_renderFrame, ID3D11DeviceContext* a_context);

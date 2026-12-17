@@ -86,6 +86,7 @@ namespace
 		std::optional<uint64_t> lastRenderFrame;
 		CSVertexDeformationProvider nextProvider = 1;
 		bool ready = false;
+		bool disabledNoticePending = false;
 		bool gpuSupported = false;
 		bool singleThreadedDevice = false;
 	};
@@ -229,6 +230,15 @@ namespace
 		return true;
 	}
 
+	// Registration and boot configuration can arrive in either order under registry.mutex.
+	void LogDisabledIfNeeded()
+	{
+		if (registry.disabledNoticePending && !registry.providers.empty() && !registry.ready && !registry.device) {
+			registry.disabledNoticePending = false;
+			logger::info("A provider registered while Soft Body was disabled. Soft Body starts disabled by default. Enable it under 'Disable at Boot' and restart the game.");
+		}
+	}
+
 	CSVertexDeformationResult CS_VERTEX_DEFORMATION_CALL RegisterProvider(const CSVertexDeformationProviderDesc* a_desc, CSVertexDeformationProvider* a_provider) noexcept
 	try {
 		if (!a_desc || a_desc->struct_size < sizeof(*a_desc) || a_desc->reserved || !a_provider)
@@ -245,6 +255,7 @@ namespace
 		++registry.timings.providerCount;
 		++registry.nextProvider;
 		*a_provider = handle;
+		LogDisabledIfNeeded();
 		return CS_VERTEX_DEFORMATION_OK;
 	} catch (...) {
 		return CS_VERTEX_DEFORMATION_ERROR;
@@ -402,6 +413,13 @@ SoftBodyProviders::TimingStats SoftBodyProviders::GetTimingStats()
 {
 	std::lock_guard lock(registry.mutex);
 	return registry.timings;
+}
+
+void SoftBodyProviders::NotifyDisabledAtBoot()
+{
+	std::lock_guard lock(registry.mutex);
+	registry.disabledNoticePending = true;
+	LogDisabledIfNeeded();
 }
 
 void SoftBodyProviders::SetReady(ID3D11Device* a_device, bool a_ready)

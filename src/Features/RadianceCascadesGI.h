@@ -70,7 +70,11 @@ public:
 	void CompileComputeShaders();
 	/** @brief Returns true when every required DX11 SM 5.0 compute shader compiled successfully. */
 	bool ShadersOK() const;
-	void PublishShaders() { pendingShaders.Publish(); }
+	void PublishShaders()
+	{
+		pendingShaders.Publish();
+		pendingSeparateAo.Publish();
+	}
 
 	/** @brief Executes the full Radiance Cascades GI pipeline for the current frame. */
 	void DrawRadianceCascades();
@@ -273,6 +277,7 @@ public:
 	static_assert(sizeof(RadianceCascadesCB) == 336);
 
 	Util::AsyncShaderSet pendingShaders;
+	Util::AsyncShaderSet pendingSeparateAo;
 	std::atomic<bool> queuedResetHistory{ true };
 
 	eastl::unique_ptr<ConstantBuffer> cascadeCB;
@@ -324,6 +329,8 @@ public:
 		winrt::com_ptr<ID3D11ComputeShader> merge, reduce, mergeReduced;
 		winrt::com_ptr<ID3D11ComputeShader> resolveDiffuse, resolveGI;
 	} standard, separateAo;
+	bool separateAoRequested = false;
+	void QueueCascadeShaders(CascadeShaders& shaders);
 	winrt::com_ptr<ID3D11ComputeShader> mergeEmptyCS;
 	winrt::com_ptr<ID3D11ComputeShader> bilateralDiffuseCS;
 	winrt::com_ptr<ID3D11ComputeShader> bilateralFilterCS;

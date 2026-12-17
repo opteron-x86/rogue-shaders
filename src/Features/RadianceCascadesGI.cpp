@@ -1105,6 +1105,10 @@ bool RadianceCascadesGI::EnsureCascadeAtlases(uint32_t a_fullW, uint32_t a_fullH
 
 bool RadianceCascadesGI::EnsureVisibilityAtlases()
 {
+	if (!separateAoRequested) {
+		QueueCascadeShaders(separateAo);
+		separateAoRequested = true;
+	}
 	const bool mergeReady = useReducedMerge ? (separateAo.reduce && separateAo.mergeReduced) : bool(separateAo.merge);
 	if (!mergeReady || !separateAo.trace || !(settings.EnableSpecularGI ? separateAo.resolveGI : separateAo.resolveDiffuse)) {
 		visibility = {};
@@ -1429,58 +1433,64 @@ void RadianceCascadesGI::ClearShaderCache()
 
 void RadianceCascadesGI::CompileComputeShaders()
 {
-	Util::AsyncShaderSet::Defines traceDefines;
-	if (globals::features::skylighting.loaded)
-		traceDefines.push_back({ "SKYLIGHTING", "" });
-	if (globals::features::physicalSky.loaded)
-		traceDefines.push_back({ "PHYSICAL_SKY", "" });
-	if (globals::features::dynamicCubemaps.loaded)
-		traceDefines.push_back({ "DYNAMIC_CUBEMAPS", "" });
-
 	pendingShaders.Cancel();
+	pendingSeparateAo.Cancel();
 	pendingShaders.Add(prepareRadianceCS, L"Data\\Shaders\\RadianceCascadesGI\\PrepareRadiance.cs.hlsl");
 	pendingShaders.Add(captureInteriorCS, L"Data\\Shaders\\RadianceCascadesGI\\CaptureInterior.cs.hlsl");
-	pendingShaders.Add(interiorEnvironmentCS, L"Data\\Shaders\\RadianceCascadesGI\\InteriorEnvironment.cs.hlsl", traceDefines);
 	pendingShaders.Add(mergeInteriorCS, L"Data\\Shaders\\RadianceCascadesGI\\MergeInterior.cs.hlsl");
 	pendingShaders.Add(prepareProbesCS, L"Data\\Shaders\\RadianceCascadesGI\\PrepareProbes.cs.hlsl");
-	Util::AsyncShaderSet::Defines mergeDefines;
-	if (globals::features::physicalSky.loaded)
-		mergeDefines.push_back({ "PHYSICAL_SKY", "" });
-	if (globals::features::dynamicCubemaps.loaded)
-		mergeDefines.push_back({ "DYNAMIC_CUBEMAPS", "" });
-
-	const auto baseAngularRes = std::to_string(kBaseAngularRes);
+	QueueCascadeShaders(standard);
 	const bool needsSeparateAo = globals::features::streamLOD.loaded || static_cast<bool>(worldSceneProxyProvider);
-	for (auto* shaders : { &standard, &separateAo }) {
-		if (shaders == &separateAo && !needsSeparateAo) {
-			separateAo = {};
-			continue;
-		}
-		auto trace = traceDefines;
-		auto merge = mergeDefines;
-		Util::AsyncShaderSet::Defines reduce;
-		Util::AsyncShaderSet::Defines resolve{ { "RCGI_BASE_ANGULAR_RES", baseAngularRes.c_str() } };
-		if (shaders == &separateAo) {
-			for (auto* defines : { &trace, &merge, &reduce, &resolve })
-				defines->emplace_back("RCGI_SEPARATE_AO", "1");
-		}
-		pendingShaders.Add(shaders->trace, L"Data\\Shaders\\RadianceCascadesGI\\TraceCascade.cs.hlsl", trace);
-		trace.emplace_back("RCGI_CACHED_ORIGIN", "1");
-		pendingShaders.Add(shaders->traceCached, L"Data\\Shaders\\RadianceCascadesGI\\TraceCascade.cs.hlsl", trace);
-		pendingShaders.Add(shaders->merge, L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl", merge);
-		pendingShaders.Add(shaders->reduce, L"Data\\Shaders\\RadianceCascadesGI\\ReduceCascade.cs.hlsl", reduce);
-		merge.emplace_back("RCGI_REDUCED_INPUT", "1");
-		pendingShaders.Add(shaders->mergeReduced, L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl", merge);
-		if (shaders == &standard) {
-			merge.emplace_back("RCGI_EMPTY_INTERVAL", "1");
-			pendingShaders.Add(mergeEmptyCS, L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl", merge);
-		}
-		pendingShaders.Add(shaders->resolveGI, L"Data\\Shaders\\RadianceCascadesGI\\ResolveGI.cs.hlsl", resolve);
-		resolve.emplace_back("RCGI_DIFFUSE_ONLY", "1");
-		pendingShaders.Add(shaders->resolveDiffuse, L"Data\\Shaders\\RadianceCascadesGI\\ResolveGI.cs.hlsl", resolve);
-	}
+	separateAoRequested = needsSeparateAo;
+	if (needsSeparateAo)
+		QueueCascadeShaders(separateAo);
+	else
+		separateAo = {};
 	pendingShaders.Add(bilateralDiffuseCS, L"Data\\Shaders\\RadianceCascadesGI\\BilateralFilter.cs.hlsl", { { "RCGI_DIFFUSE_ONLY", "1" } });
 	pendingShaders.Add(bilateralFilterCS, L"Data\\Shaders\\RadianceCascadesGI\\BilateralFilter.cs.hlsl");
+}
+
+void RadianceCascadesGI::QueueCascadeShaders(CascadeShaders& shaders)
+{
+	// Keep the standard path available while a late proxy's permutations compile.
+	auto& queue = &shaders == &separateAo ? pendingSeparateAo : pendingShaders;
+	Util::AsyncShaderSet::Defines trace;
+	if (globals::features::skylighting.loaded)
+		trace.push_back({ "SKYLIGHTING", "" });
+	if (globals::features::physicalSky.loaded)
+		trace.push_back({ "PHYSICAL_SKY", "" });
+	if (globals::features::dynamicCubemaps.loaded)
+		trace.push_back({ "DYNAMIC_CUBEMAPS", "" });
+
+	Util::AsyncShaderSet::Defines merge;
+	if (globals::features::physicalSky.loaded)
+		merge.push_back({ "PHYSICAL_SKY", "" });
+	if (globals::features::dynamicCubemaps.loaded)
+		merge.push_back({ "DYNAMIC_CUBEMAPS", "" });
+
+	const auto baseAngularRes = std::to_string(kBaseAngularRes);
+	Util::AsyncShaderSet::Defines reduce;
+	Util::AsyncShaderSet::Defines resolve{ { "RCGI_BASE_ANGULAR_RES", baseAngularRes.c_str() } };
+	if (&shaders == &separateAo) {
+		for (auto* defines : { &trace, &merge, &reduce, &resolve })
+			defines->emplace_back("RCGI_SEPARATE_AO", "1");
+	} else {
+		queue.Add(interiorEnvironmentCS, L"Data\\Shaders\\RadianceCascadesGI\\InteriorEnvironment.cs.hlsl", trace);
+	}
+	queue.Add(shaders.trace, L"Data\\Shaders\\RadianceCascadesGI\\TraceCascade.cs.hlsl", trace);
+	trace.emplace_back("RCGI_CACHED_ORIGIN", "1");
+	queue.Add(shaders.traceCached, L"Data\\Shaders\\RadianceCascadesGI\\TraceCascade.cs.hlsl", trace);
+	queue.Add(shaders.merge, L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl", merge);
+	queue.Add(shaders.reduce, L"Data\\Shaders\\RadianceCascadesGI\\ReduceCascade.cs.hlsl", reduce);
+	merge.emplace_back("RCGI_REDUCED_INPUT", "1");
+	queue.Add(shaders.mergeReduced, L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl", merge);
+	if (&shaders == &standard) {
+		merge.emplace_back("RCGI_EMPTY_INTERVAL", "1");
+		queue.Add(mergeEmptyCS, L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl", merge);
+	}
+	queue.Add(shaders.resolveGI, L"Data\\Shaders\\RadianceCascadesGI\\ResolveGI.cs.hlsl", resolve);
+	resolve.emplace_back("RCGI_DIFFUSE_ONLY", "1");
+	queue.Add(shaders.resolveDiffuse, L"Data\\Shaders\\RadianceCascadesGI\\ResolveGI.cs.hlsl", resolve);
 }
 
 bool RadianceCascadesGI::ShadersOK() const

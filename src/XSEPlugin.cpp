@@ -1,4 +1,5 @@
 #include "Deferred.h"
+#include "Features/SoftBodyProviders.h"
 #include "Features/Upscaling.h"
 #include "FrameAnnotations.h"
 #include "Globals.h"
@@ -200,6 +201,8 @@ bool Load()
 	I18n::GetSingleton()->Init();
 
 	state->Load();
+	if (state->IsFeatureDisabled("SoftBody"))
+		SoftBodyProviders::NotifyDisabledAtBoot();
 	state->shaderDebugInfoAtStartup = state->enableShaderDebugInfo;
 	state->LoadTheme();  // Load the active theme preset
 

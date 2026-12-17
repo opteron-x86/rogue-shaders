@@ -23,6 +23,7 @@
 #include "Utils/D3D.h"
 #include "Utils/FileSystem.h"
 #include "Utils/Game.h"
+#include "Utils/SettingsCatalog.h"
 #include "Utils/WeatherContext.h"
 
 #include <DirectXPackedVector.h>
@@ -52,17 +53,6 @@
 namespace
 {
 	using json = nlohmann::json;
-
-	// Preserve omitted settings at every level. Arrays and explicit nulls replace the current value.
-	void MergeFeatureSettings(json& current, const json& changes)
-	{
-		if (!current.is_object() || !changes.is_object()) {
-			current = changes;
-			return;
-		}
-		for (const auto& [key, value] : changes.items())
-			MergeFeatureSettings(current[key], value);
-	}
 
 	// Main thread only: the only features toggle may switch back on. One off for any other
 	// reason was never loaded, or turned itself off during boot, and must stay off.
@@ -249,19 +239,25 @@ namespace
 		if (action == "set") {
 			if (!a_args.contains("settings") || !a_args["settings"].is_object())
 				return json{ { "error", "missing required object parameter 'settings'" } };
-			return RunOnMainThread([blob = a_args["settings"], shortName]() -> json {
+			return RunOnMainThread([blob = a_args["settings"], shortName, replace = a_args.value("replace", false)]() mutable -> json {
 				auto* feature = Feature::FindFeatureByShortName(shortName);
 				if (!feature)
 					return json{ { "error", "feature not found or not loaded" }, { "shortName", shortName } };
 				SceneSettingsManager::SceneLayerGuard sceneLayerGuard;
 				const char* error = "SaveSettings threw";
 				try {
-					json merged = json::object();
-					feature->SaveSettings(merged);
-					error = "Settings merge threw";
-					MergeFeatureSettings(merged, blob);
+					if (!replace) {
+						json merged = json::object();
+						feature->SaveSettings(merged);
+						error = "Settings merge threw";
+						Util::Settings::MergeSettings(merged, blob);
+						// Let Dynamic LOD derive the mode from a legacy flag unless the caller supplied both.
+						if (shortName == "StreamLOD" && blob.contains("EnableDepthPrepass") && !blob.contains("DepthPrepassMode"))
+							merged.erase("DepthPrepassMode");
+						blob.swap(merged);
+					}
 					error = "LoadSettings threw";
-					feature->LoadSettings(merged);
+					feature->LoadSettings(blob);
 					logger::info("RemoteToolsRegistry: feature(set, {}) applied", shortName);
 					return json{ { "action", "set" }, { "shortName", shortName }, { "applied", true } };
 				} catch (const std::exception& e) {
@@ -2175,9 +2171,11 @@ namespace
 				"All Community Shaders graphics-feature operations — enumerate, inspect settings, mutate settings, restore defaults, toggle on/off. Action-dispatched. "
 				"list: returns an array of {name,shortName,loaded,version,category,isCore,inMenu}; features with restart-gated settings also include restartFields:[{key,label,pending}]. "
 				"get: params shortName and optional effective. Returns the baseline by default. For inspection only, effective=true includes the current scene. "
-				"set: params shortName, settings (object). reset: params shortName, calls RestoreDefaultSettings. "
+				"set: params shortName, settings (object), optional replace (default false). Recursively merges objects using current keys from get, preserves omitted keys and replaces arrays and explicit nulls wholesale. "
+				"Use replace=true to load a full or legacy payload directly. Omitted settings may reset to defaults. "
+				"reset: params shortName, calls RestoreDefaultSettings. "
 				"toggle: params shortName, enabled (boolean, OPTIONAL — omit to flip the current loaded state); flips Feature::loaded.",
-			.inputSchema = json::parse(R"({"type":"object","properties":{"action":{"type":"string","enum":["list","get","set","reset","toggle"]},"shortName":{"type":"string"},"settings":{"type":"object"},"enabled":{"type":"boolean"},"effective":{"type":"boolean"}}})"),
+			.inputSchema = json::parse(R"({"type":"object","properties":{"action":{"type":"string","enum":["list","get","set","reset","toggle"]},"shortName":{"type":"string"},"settings":{"type":"object"},"replace":{"type":"boolean","default":false},"enabled":{"type":"boolean"},"effective":{"type":"boolean"}}})"),
 			.readOnly = false,
 			.handler = &BuildFeatureResult,
 		});
