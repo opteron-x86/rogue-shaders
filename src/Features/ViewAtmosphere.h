@@ -1,5 +1,8 @@
 #pragma once
 
+#include <cstdint>
+#include <optional>
+
 #include "Buffer.h"
 #include "Feature.h"
 #include "Utils/AsyncShaderSet.h"
@@ -51,6 +54,8 @@ public:
 
 	/** @brief Selects and allocates the active grids before the sky prepass. */
 	bool Prepare();
+	/** @brief Checks for completed celestial transitions at the frame boundary. */
+	void Reset() override;
 	/** @brief Reports whether post-water composition is available for the active media. */
 	bool CompositeEnabled();
 	/** @brief Composes the finished medium once after water and before transparency. */
@@ -71,7 +76,7 @@ public:
 	ID3D11ShaderResourceView* Transmittance() const { return integratedTr ? integratedTr->srv.get() : nullptr; }
 	ID3D11ShaderResourceView* Source() const { return ready && history ? history->srv.get() : nullptr; }
 	/** @brief Cloud/clear diffuse transport from the last completed reflection sky update. */
-	ID3D11ShaderResourceView* CloudDiffuseTransport() const { return HasAerialPerspective() && reflectionSkySH ? reflectionSkySH->srv.get() : nullptr; }
+	ID3D11ShaderResourceView* CloudDiffuseTransport() const { return HasAerialPerspective() && reflectionFrame != UINT32_MAX && reflectionSkySH ? reflectionSkySH->srv.get() : nullptr; }
 
 private:
 	struct alignas(16) Dispatch
@@ -110,6 +115,10 @@ private:
 	// Ping-pong: one pair is written while the other holds the previous result as history.
 	std::unique_ptr<Texture3D> reflectionLum[2], reflectionTr[2];
 	uint32_t reflectionIndex = 0;
+	std::optional<std::uint32_t> celestialGeneration;
+	bool celestialJumpPending = false;
+	void InvalidateHistory();
+	void CheckCelestialTransition();
 	uint32_t reflectionFrame = UINT32_MAX;
 	DirectX::XMUINT4 reflectionFlags{};
 	std::unique_ptr<Texture2D> reflectionSkySH;

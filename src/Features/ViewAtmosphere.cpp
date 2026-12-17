@@ -10,9 +10,9 @@
 #include "Features/ExponentialHeightFog.h"
 #include "Features/HorizonFix.h"
 #include "Features/IBL.h"
+#include "Features/InteriorSun.h"
 #include "Features/LightLimitFix.h"
 #include "Features/PhysicalSky.h"
-#include "Features/InteriorSun.h"
 #include "Features/Skylighting.h"
 #include "Features/TerrainShadows.h"
 #include "HiZPyramid.h"
@@ -142,11 +142,39 @@ void ViewAtmosphere::DrawDebugSection()
 
 #undef I18N_KEY_PREFIX
 
+void ViewAtmosphere::InvalidateHistory()
+{
+	lastFrame = UINT32_MAX;
+	reflectionFrame = UINT32_MAX;
+}
+
+void ViewAtmosphere::CheckCelestialTransition()
+{
+	const auto generation = Util::GetCompletedCelestialTransitionGeneration();
+	if (celestialGeneration && *celestialGeneration != generation) {
+		InvalidateHistory();
+		celestialJumpPending = true;
+	}
+	celestialGeneration = generation;
+}
+
+void ViewAtmosphere::Reset()
+{
+	CheckCelestialTransition();
+}
+
 bool ViewAtmosphere::Prepare()
 {
+	CheckCelestialTransition();
 	prepared = ready = false;
 	Unbind();
 	auto& sky = globals::features::physicalSky;
+	// All three grids share lastFrame. Suppress stale diffuse transport until
+	// the reflection pass overwrites the sky SH texture as well.
+	if (celestialJumpPending || globals::state->ShouldResetHistory() || (sky.IsRendering() && sky.sunDirectionJumped)) {
+		InvalidateHistory();
+		celestialJumpPending = false;
+	}
 	const auto& fog = globals::features::exponentialHeightFog;
 	const bool composite = CompositeEnabled();
 	const bool atmosphere = composite && sky.IsRendering() && settings.enabled && sky.texTrLut && sky.texMsLut && sky.texSkyTail && sky.csSkyTailGen;
@@ -432,7 +460,14 @@ void ViewAtmosphere::Bind(bool compute)
 void ViewAtmosphere::RenderReflection()
 {
 	Unbind();
+	CheckCelestialTransition();
 	auto& sky = globals::features::physicalSky;
+	// Reflections run before Prepare() and PhysicalSky::Prepass(). Leave the jump
+	// pending for Prepare() and skip publishing SH from stale sky LUTs and clouds.
+	if (celestialJumpPending || (sky.IsRendering() && sky.sunDirectionJumped)) {
+		InvalidateHistory();
+		return;
+	}
 	auto& fog = globals::features::exponentialHeightFog;
 	// Vanilla reflections use analytic height fog. They must never sample a camera-facing grid.
 	if (!ready || !HasAerialPerspective() || !sky.IsRendering() || globals::state->isMapMenuOpen ||
@@ -596,8 +631,8 @@ void ViewAtmosphere::ClearShaderCache()
 	injectCS = nullptr;
 	integrateCS = nullptr;
 	prepared = ready = false;
-	lastFrame = UINT32_MAX;
-	reflectionFrame = UINT32_MAX;
+	InvalidateHistory();
+	celestialJumpPending = false;
 }
 
 void ViewAtmosphere::PostSetupResources()
