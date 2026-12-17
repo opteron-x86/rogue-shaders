@@ -7,6 +7,8 @@
 //   - Wave-uniform coarse Hi-Z empty-space lockstep skipping
 //   - Exact jittered CameraViewProjInverse / CameraProj depth reconstruction & screen-space projection
 
+#include "RadianceCascadesGI/StepJitter.hlsli"
+
 // Mirrors RadianceCascadesGI::RadianceCascadesCB in src/Features/RadianceCascadesGI.h (336 bytes).
 cbuffer RadianceCascadesCB : register(b1)
 {
@@ -281,18 +283,6 @@ float LoadHiZStandardDepth(int2 mipCoord, int mip)
 	return ToStandardDepth(HiZPyramidTexture.Load(int3(clamp(mipCoord, int2(0, 0), hizMax), hizMip)).y);
 }
 
-// Mirrors RadianceCascades::StepJitter in RadianceCascadesGI/Common.hlsli (keep the two bit-identical).
-float StepJitter(uint2 probeCoord, uint2 dirCoord, uint frameIndex)
-{
-	uint h = probeCoord.x * 73856093u ^ probeCoord.y * 19349663u ^ dirCoord.x * 83492791u ^ dirCoord.y * 2654435761u;
-	h ^= h >> 16u;
-	h *= 0x7feb352du;
-	h ^= h >> 15u;
-	h *= 0x846ca68bu;
-	h ^= h >> 16u;
-	return frac(float(h & 0x00FFFFFFu) * (1.0 / 16777216.0) + float(frameIndex & 1023u) * 0.61803399);
-}
-
 void TraceNearFieldWaveCoherent(
 	float3 originWS,
 	float3 dirWS,
@@ -469,7 +459,7 @@ void TraceNearFieldWaveCoherent(
 	rc_half3 radiance = rc_half3(0.0, 0.0, 0.0);
 	rc_half transmittance = rc_half(1.0);
 
-	const float stepJitter = StepJitter(probeCoord, dirCoord, FrameIndex);
+	const float stepJitter = RadianceCascades::StepJitter(probeCoord, dirCoord, FrameIndex);
 	TraceNearFieldWaveCoherent(originWS, dirWS, tStart, tEnd, CascadeIndex, rayStepBudget, stepJitter, laneActive, radiance, transmittance);
 
 	if (inBounds) {

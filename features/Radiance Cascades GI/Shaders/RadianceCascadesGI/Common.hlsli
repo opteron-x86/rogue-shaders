@@ -8,6 +8,7 @@
 #include "Common/Math.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/Spherical Harmonics/SphericalHarmonics.hlsli"
+#include "RadianceCascadesGI/StepJitter.hlsli"
 
 // Mirrors RadianceCascadesGI::RadianceCascadesCB in src/Features/RadianceCascadesGI.h (336 bytes).
 cbuffer RadianceCascadesCB : register(b1)
@@ -109,6 +110,10 @@ namespace RadianceCascades
 #endif
 	}
 
+	// EnablePhysicalSky bits mirror RadianceCascadesGI.cpp. Directional ownership
+	// is independent of sky-view LUT availability.
+	static const uint kPhysicalSkyLutBit = 1u;
+	static const uint kPhysicalSkyDirLightBit = 2u;
 	static const float kFirstPersonZ = 18.0;
 	static const float kSkyDepthEpsilon = 1e-6;
 	static const float kMaxBounceLuminance = 8.0;
@@ -377,20 +382,6 @@ namespace RadianceCascades
 			return -1.0;
 		float t0 = -b - sqrt(disc);
 		return (t0 >= tMin && t0 <= tMax) ? t0 : -1.0;
-	}
-
-	// Per-frame step phase in [0, 1) for a probe direction: a hashed per-(probe, direction) offset plus a
-	// golden-ratio advance each frame, so a fixed step count samples different depths every frame and the
-	// temporal filter averages the result instead of leaving fixed banding.
-	float StepJitter(uint2 probeCoord, uint2 dirCoord, uint frameIndex)
-	{
-		uint h = probeCoord.x * 73856093u ^ probeCoord.y * 19349663u ^ dirCoord.x * 83492791u ^ dirCoord.y * 2654435761u;
-		h ^= h >> 16u;
-		h *= 0x7feb352du;
-		h ^= h >> 15u;
-		h *= 0x846ca68bu;
-		h ^= h >> 16u;
-		return frac(float(h & 0x00FFFFFFu) * (1.0 / 16777216.0) + float(frameIndex & 1023u) * 0.61803399);
 	}
 }
 

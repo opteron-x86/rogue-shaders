@@ -70,6 +70,19 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 
 namespace
 {
+	// EnablePhysicalSky bits mirror Common.hlsli. A working sky-view LUT and
+	// physical directional illuminance are independent lighting inputs.
+	constexpr uint32_t kPhysicalSkyLutBit = 1u;
+	constexpr uint32_t kPhysicalSkyDirLightBit = 2u;
+
+	auto MakeCascadeTexture(const D3D11_TEXTURE2D_DESC& a_desc, const char* a_name)
+	{
+		auto tex = eastl::make_unique<Texture2D>(a_desc, a_name);
+		tex->CreateSRV({ .Format = a_desc.Format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = { .MostDetailedMip = 0, .MipLevels = 1 } });
+		tex->CreateUAV({ .Format = a_desc.Format, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D, .Texture2D = { .MipSlice = 0 } });
+		return tex;
+	}
+
 	void ClampFloatSetting(float& a_value, float a_min, float a_max, float a_default)
 	{
 		a_value = std::isfinite(a_value) ? std::clamp(a_value, a_min, a_max) : a_default;
@@ -1016,7 +1029,7 @@ bool RadianceCascadesGI::EnsureCascadeAtlases(uint32_t a_fullW, uint32_t a_fullH
 	}
 	const auto c0Dims = ComputeCascadeDims(0u, a_fullW, a_fullH);
 
-	const bool reduce = (pendingShaders.Pending() || (reduceCascadeCS && mergeReducedCS)) && !DEV_FLAG("rcgi.directMerge");
+	const bool reduce = (pendingShaders.Pending() || (standard.reduce && standard.mergeReduced)) && !DEV_FLAG("rcgi.directMerge");
 	if (texCascadeTrace && texCascadeMerged && texCascadeAux &&
 		texProbeDepth[0] && texProbeDepth[1] && useReducedMerge == reduce &&
 		allocatedAtlasWidth == reqAtlasW && allocatedAtlasHeight == reqAtlasH &&
@@ -1024,6 +1037,7 @@ bool RadianceCascadesGI::EnsureCascadeAtlases(uint32_t a_fullW, uint32_t a_fullH
 		return true;
 	}
 
+	visibility = {};
 	try {
 		D3D11_TEXTURE2D_DESC atlasDesc{
 			.Width = reqAtlasW,
@@ -1037,62 +1051,29 @@ bool RadianceCascadesGI::EnsureCascadeAtlases(uint32_t a_fullW, uint32_t a_fullH
 			.CPUAccessFlags = 0,
 			.MiscFlags = 0
 		};
-		D3D11_SHADER_RESOURCE_VIEW_DESC atlasSrvDesc{
-			.Format = atlasDesc.Format,
-			.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
-			.Texture2D = { .MostDetailedMip = 0, .MipLevels = 1 }
-		};
-		D3D11_UNORDERED_ACCESS_VIEW_DESC atlasUavDesc{
-			.Format = atlasDesc.Format,
-			.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D,
-			.Texture2D = { .MipSlice = 0 }
-		};
-
-		auto newTrace = eastl::make_unique<Texture2D>(atlasDesc, "RadianceCascadesGI::CascadeTrace");
-		newTrace->CreateSRV(atlasSrvDesc);
-		newTrace->CreateUAV(atlasUavDesc);
-
-		auto newMerged = eastl::make_unique<Texture2D>(atlasDesc, "RadianceCascadesGI::CascadeMerged");
-		newMerged->CreateSRV(atlasSrvDesc);
-		newMerged->CreateUAV(atlasUavDesc);
+		auto newTrace = MakeCascadeTexture(atlasDesc, "RadianceCascadesGI::CascadeTrace");
+		auto newMerged = MakeCascadeTexture(atlasDesc, "RadianceCascadesGI::CascadeMerged");
 
 		auto auxDesc = atlasDesc;
 		if (reduce) {
 			auxDesc.Width /= 2u;
 			auxDesc.Height /= 2u;
 		}
-		auto newAux = eastl::make_unique<Texture2D>(auxDesc, "RadianceCascadesGI::CascadeAux");
-		newAux->CreateSRV(atlasSrvDesc);
-		newAux->CreateUAV(atlasUavDesc);
+		auto newAux = MakeCascadeTexture(auxDesc, "RadianceCascadesGI::CascadeAux");
 
 		D3D11_TEXTURE2D_DESC probeDesc = atlasDesc;
 		probeDesc.Width = c0Dims.probeW;
 		probeDesc.Height = c0Dims.probeH;
 		probeDesc.Format = DXGI_FORMAT_R32_FLOAT;
-		D3D11_SHADER_RESOURCE_VIEW_DESC probeSrvDesc = atlasSrvDesc;
-		probeSrvDesc.Format = probeDesc.Format;
-		D3D11_UNORDERED_ACCESS_VIEW_DESC probeUavDesc = atlasUavDesc;
-		probeUavDesc.Format = probeDesc.Format;
-
-		auto newProbeDepth0 = eastl::make_unique<Texture2D>(probeDesc, "RadianceCascadesGI::ProbeDepth[0]");
-		newProbeDepth0->CreateSRV(probeSrvDesc);
-		newProbeDepth0->CreateUAV(probeUavDesc);
-
-		auto newProbeDepth1 = eastl::make_unique<Texture2D>(probeDesc, "RadianceCascadesGI::ProbeDepth[1]");
-		newProbeDepth1->CreateSRV(probeSrvDesc);
-		newProbeDepth1->CreateUAV(probeUavDesc);
+		auto newProbeDepth0 = MakeCascadeTexture(probeDesc, "RadianceCascadesGI::ProbeDepth[0]");
+		auto newProbeDepth1 = MakeCascadeTexture(probeDesc, "RadianceCascadesGI::ProbeDepth[1]");
 
 		// One full precision position and a validity flag per probe. All levels
 		// reuse the same storage, with no history across frames or cascades.
 		eastl::unique_ptr<Texture2D> newOrigins;
 		try {
 			probeDesc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
-			probeSrvDesc.Format = probeDesc.Format;
-			probeUavDesc.Format = probeDesc.Format;
-			auto origins = eastl::make_unique<Texture2D>(probeDesc, "RadianceCascadesGI::ProbeOrigins");
-			origins->CreateSRV(probeSrvDesc);
-			origins->CreateUAV(probeUavDesc);
-			newOrigins = std::move(origins);
+			newOrigins = MakeCascadeTexture(probeDesc, "RadianceCascadesGI::ProbeOrigins");
 		} catch (...) {
 			logger::warn("[RadianceCascadesGI] Probe position buffer unavailable, using per-ray reconstruction");
 		}
@@ -1118,6 +1099,37 @@ bool RadianceCascadesGI::EnsureCascadeAtlases(uint32_t a_fullW, uint32_t a_fullH
 		return true;
 	} catch (...) {
 		logger::error("[RadianceCascadesGI] Failed to allocate cascade atlas textures");
+		return false;
+	}
+}
+
+bool RadianceCascadesGI::EnsureVisibilityAtlases()
+{
+	const bool mergeReady = useReducedMerge ? (separateAo.reduce && separateAo.mergeReduced) : bool(separateAo.merge);
+	if (!mergeReady || !separateAo.trace || !(settings.EnableSpecularGI ? separateAo.resolveGI : separateAo.resolveDiffuse)) {
+		visibility = {};
+		return false;
+	}
+	if (visibility.allocationFailed)
+		return false;
+	if (visibility.trace)
+		return true;
+
+	try {
+		// Match the padded transport extent for ResolveGI's normalized UVs.
+		// The payload is W*H bytes each for trace and merged, plus W*H/4
+		// for reduction or W*H for direct ping-pong.
+		auto full = texCascadeTrace->desc;
+		auto aux = texCascadeAux->desc;
+		full.Format = aux.Format = DXGI_FORMAT_R8_UNORM;
+		visibility.trace = MakeCascadeTexture(full, "RadianceCascadesGI::CascadeTraceAo");
+		visibility.merged = MakeCascadeTexture(full, "RadianceCascadesGI::CascadeMergedAo");
+		visibility.aux = MakeCascadeTexture(aux, "RadianceCascadesGI::CascadeAuxAo");
+		return true;
+	} catch (...) {
+		visibility = {};
+		visibility.allocationFailed = true;
+		logger::warn("[RadianceCascadesGI] Could not allocate screen visibility atlases, disabling world proxies");
 		return false;
 	}
 }
@@ -1317,6 +1329,7 @@ void RadianceCascadesGI::ReleaseWorkingTextures()
 	texCascadeTrace = nullptr;
 	texCascadeMerged = nullptr;
 	texCascadeAux = nullptr;
+	visibility = {};
 	texProbeDepth[0] = nullptr;
 	texProbeDepth[1] = nullptr;
 	texProbeOrigins = nullptr;
@@ -1409,13 +1422,14 @@ void RadianceCascadesGI::ClearShaderCache()
 	queuedResetHistory = true;
 	outputReady = false;
 	interiorAllocationFailed = false;
+	visibility.allocationFailed = false;
 	ReleaseDX12Resources(true);
 	CompileComputeShaders();
 }
 
 void RadianceCascadesGI::CompileComputeShaders()
 {
-	std::vector<std::pair<const char*, const char*>> traceDefines;
+	Util::AsyncShaderSet::Defines traceDefines;
 	if (globals::features::skylighting.loaded)
 		traceDefines.push_back({ "SKYLIGHTING", "" });
 	if (globals::features::physicalSky.loaded)
@@ -1428,36 +1442,47 @@ void RadianceCascadesGI::CompileComputeShaders()
 	pendingShaders.Add(captureInteriorCS, L"Data\\Shaders\\RadianceCascadesGI\\CaptureInterior.cs.hlsl");
 	pendingShaders.Add(interiorEnvironmentCS, L"Data\\Shaders\\RadianceCascadesGI\\InteriorEnvironment.cs.hlsl", traceDefines);
 	pendingShaders.Add(mergeInteriorCS, L"Data\\Shaders\\RadianceCascadesGI\\MergeInterior.cs.hlsl");
-	pendingShaders.Add(traceCascadeCS, L"Data\\Shaders\\RadianceCascadesGI\\TraceCascade.cs.hlsl", traceDefines);
 	pendingShaders.Add(prepareProbesCS, L"Data\\Shaders\\RadianceCascadesGI\\PrepareProbes.cs.hlsl");
-	traceDefines.push_back({ "RCGI_CACHED_ORIGIN", "1" });
-	pendingShaders.Add(traceCachedCS, L"Data\\Shaders\\RadianceCascadesGI\\TraceCascade.cs.hlsl", traceDefines);
-	std::vector<std::pair<const char*, const char*>> mergeDefines;
+	Util::AsyncShaderSet::Defines mergeDefines;
 	if (globals::features::physicalSky.loaded)
 		mergeDefines.push_back({ "PHYSICAL_SKY", "" });
 	if (globals::features::dynamicCubemaps.loaded)
 		mergeDefines.push_back({ "DYNAMIC_CUBEMAPS", "" });
 
-	std::vector<std::pair<const char*, const char*>> mergeReducedDefines = mergeDefines;
-	mergeReducedDefines.push_back({ "RCGI_REDUCED_INPUT", "1" });
-	std::vector<std::pair<const char*, const char*>> mergeEmptyDefines = mergeReducedDefines;
-	mergeEmptyDefines.push_back({ "RCGI_EMPTY_INTERVAL", "1" });
-
-	pendingShaders.Add(mergeCascadeCS, L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl", mergeDefines);
-	pendingShaders.Add(reduceCascadeCS, L"Data\\Shaders\\RadianceCascadesGI\\ReduceCascade.cs.hlsl");
-	pendingShaders.Add(mergeReducedCS, L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl", mergeReducedDefines);
-	pendingShaders.Add(mergeEmptyCS, L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl", mergeEmptyDefines);
 	const auto baseAngularRes = std::to_string(kBaseAngularRes);
-	pendingShaders.Add(resolveDiffuseCS, L"Data\\Shaders\\RadianceCascadesGI\\ResolveGI.cs.hlsl", { { "RCGI_DIFFUSE_ONLY", "1" }, { "RCGI_BASE_ANGULAR_RES", baseAngularRes.c_str() } });
+	for (auto* shaders : { &standard, &separateAo }) {
+		auto trace = traceDefines;
+		auto merge = mergeDefines;
+		Util::AsyncShaderSet::Defines reduce;
+		Util::AsyncShaderSet::Defines resolve{ { "RCGI_BASE_ANGULAR_RES", baseAngularRes.c_str() } };
+		if (shaders == &separateAo) {
+			for (auto* defines : { &trace, &merge, &reduce, &resolve })
+				defines->emplace_back("RCGI_SEPARATE_AO", "1");
+		}
+		pendingShaders.Add(shaders->trace, L"Data\\Shaders\\RadianceCascadesGI\\TraceCascade.cs.hlsl", trace);
+		trace.emplace_back("RCGI_CACHED_ORIGIN", "1");
+		pendingShaders.Add(shaders->traceCached, L"Data\\Shaders\\RadianceCascadesGI\\TraceCascade.cs.hlsl", trace);
+		pendingShaders.Add(shaders->merge, L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl", merge);
+		pendingShaders.Add(shaders->reduce, L"Data\\Shaders\\RadianceCascadesGI\\ReduceCascade.cs.hlsl", reduce);
+		merge.emplace_back("RCGI_REDUCED_INPUT", "1");
+		pendingShaders.Add(shaders->mergeReduced, L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl", merge);
+		if (shaders == &standard) {
+			merge.emplace_back("RCGI_EMPTY_INTERVAL", "1");
+			pendingShaders.Add(mergeEmptyCS, L"Data\\Shaders\\RadianceCascadesGI\\MergeCascade.cs.hlsl", merge);
+		}
+		pendingShaders.Add(shaders->resolveGI, L"Data\\Shaders\\RadianceCascadesGI\\ResolveGI.cs.hlsl", resolve);
+		resolve.emplace_back("RCGI_DIFFUSE_ONLY", "1");
+		pendingShaders.Add(shaders->resolveDiffuse, L"Data\\Shaders\\RadianceCascadesGI\\ResolveGI.cs.hlsl", resolve);
+	}
 	pendingShaders.Add(bilateralDiffuseCS, L"Data\\Shaders\\RadianceCascadesGI\\BilateralFilter.cs.hlsl", { { "RCGI_DIFFUSE_ONLY", "1" } });
-	pendingShaders.Add(resolveGICS, L"Data\\Shaders\\RadianceCascadesGI\\ResolveGI.cs.hlsl", { { "RCGI_BASE_ANGULAR_RES", baseAngularRes.c_str() } });
 	pendingShaders.Add(bilateralFilterCS, L"Data\\Shaders\\RadianceCascadesGI\\BilateralFilter.cs.hlsl");
 }
 
 bool RadianceCascadesGI::ShadersOK() const
 {
-	return !pendingShaders.Pending() && prepareRadianceCS && traceCascadeCS && mergeCascadeCS &&
-	       (settings.EnableSpecularGI ? (resolveGICS && bilateralFilterCS) : (resolveDiffuseCS && bilateralDiffuseCS));
+	// Optional proxy permutations are checked by EnsureVisibilityAtlases.
+	return !pendingShaders.Pending() && prepareRadianceCS && standard.trace && standard.merge &&
+	       (settings.EnableSpecularGI ? (standard.resolveGI && bilateralFilterCS) : (standard.resolveDiffuse && bilateralDiffuseCS));
 }
 
 RadianceCascadesGI::WorldSceneProxyBindings RadianceCascadesGI::QueryWorldSceneProxy()
@@ -1728,6 +1753,7 @@ void RadianceCascadesGI::ClearInactiveOutputs()
 	dx12ActiveThisFrame = false;
 	worldProxyActiveThisFrame = false;
 	worldProxyCountThisFrame = 0u;
+	visibility = {};
 
 	if (texAo[0] && (!settings.Enabled || !pendingShaders.Pending()))
 		ReleaseWorkingTextures();
@@ -1764,6 +1790,7 @@ void RadianceCascadesGI::DrawRadianceCascades()
 
 	if (!IsGIActive() || globals::state->IsFlatWorldMapOpen()) {
 		queuedResetHistory = true;
+		visibility = {};
 		if (!settings.Enabled && texAo[0])
 			ReleaseWorkingTextures();
 		return;
@@ -1813,12 +1840,19 @@ void RadianceCascadesGI::DrawRadianceCascades()
 
 	const bool skylightingReady = settings.UseSkylighting && skylighting.loaded && skylighting.texProbeArray && skylighting.texProbeCoverage && skylighting.texZenithOcclusion;
 	const bool physSkyReady = physSky.loaded && physSky.IsRendering() && physSky.texSvLut;
+	const bool physSkyOwnsDirLight = physSky.loaded && physSky.IsRendering() && physSky.OwnsDirectionalLight() && physSky.settings.overrideDirLight;
 	const bool dynCubeReady = dynamicCubemaps.loaded && dynamicCubemaps.envTexture && dynamicCubemaps.envReflectionsTexture;
 
 	const auto& shared = globals::state->GetSharedData();
 	gridActiveThisFrame = false;
 	const WorldSceneProxyBindings worldProxy = (shared.InInterior || shared.HideSky) ? WorldSceneProxyBindings{} : QueryWorldSceneProxy();
-	worldProxyActiveThisFrame = worldProxy.valid && (worldProxy.terrainHeightSRV || (worldProxy.proxyBoundsSRV && worldProxy.proxyPrimitiveCount > 0u));
+	const bool hasProxy = worldProxy.valid && (worldProxy.terrainHeightSRV || (worldProxy.proxyBoundsSRV && worldProxy.proxyPrimitiveCount > 0u));
+	if (!hasProxy)
+		visibility = {};
+	// Never let proxy opacity enter the single-channel AO path. The proxy
+	// history key also covers changes to the visibility representation.
+	worldProxyActiveThisFrame = hasProxy && EnsureVisibilityAtlases();
+	gridActiveThisFrame = gridActiveThisFrame && worldProxyActiveThisFrame;
 	worldProxyCountThisFrame = worldProxyActiveThisFrame && worldProxy.proxyBoundsSRV ? worldProxy.proxyPrimitiveCount : 0u;
 
 	const uint32_t cascadeCount = std::clamp(settings.CascadeCount, kMinCascades, kMaxCascades);
@@ -1867,7 +1901,8 @@ void RadianceCascadesGI::DrawRadianceCascades()
 		.bounce = settings.MultiBounce,
 		.interiorCache = interiorCacheActiveThisFrame,
 		.interiorCubemap = interiorCacheActiveThisFrame && dynCubeReady,
-		.nrcFallback = settings.EnableNRCFallback && globals::features::neuralRadianceCache.IsActive()
+		.nrcFallback = settings.EnableNRCFallback && globals::features::neuralRadianceCache.IsActive(),
+		.physicalDirLight = worldProxyActiveThisFrame && physSkyOwnsDirLight
 	};
 	const bool discontinuity = history.Advance(frame, key, lightning);
 	const bool resetHistory = queuedResetHistory.exchange(false) || discontinuity || cameraCut || globals::state->ShouldResetHistory();
@@ -1913,7 +1948,7 @@ void RadianceCascadesGI::DrawRadianceCascades()
 	}
 	cbData.EnableSpecularGI = settings.EnableSpecularGI ? 1u : 0u;
 	cbData.EnableSkylighting = skylightingReady ? 1u : 0u;
-	cbData.EnablePhysicalSky = physSkyReady ? 1u : 0u;
+	cbData.EnablePhysicalSky = (physSkyReady ? kPhysicalSkyLutBit : 0u) | (physSkyOwnsDirLight ? kPhysicalSkyDirLightBit : 0u);
 	cbData.EnableDynamicCubemaps = dynCubeReady ? 1u : 0u;
 	cbData.UseWorldSceneProxy = worldProxyActiveThisFrame ? 1u : 0u;
 	cbData.WorldProxyPrimitiveCount = worldProxyCountThisFrame;
@@ -2061,7 +2096,8 @@ void RadianceCascadesGI::DrawRadianceCascades()
 		const uint32_t spatialCount = interiorCacheActiveThisFrame ? nearCascades : cascadeCount;
 		const uint32_t inspectedCascade = static_cast<uint32_t>(std::clamp(debugCascadeIndex, 0, static_cast<int>(spatialCount) - 1));
 		UpdateDebugAtlas((frame - debugViewDrawnFrame.load(std::memory_order_relaxed)) <= 2u);
-		const bool useOrigins = texProbeOrigins && prepareProbesCS && traceCachedCS && !DEV_FLAG("rcgi.directOrigins");
+		const bool useOrigins = texProbeOrigins && prepareProbesCS && standard.traceCached &&
+		                        (!worldProxyActiveThisFrame || separateAo.traceCached) && !DEV_FLAG("rcgi.directOrigins");
 
 		for (int c = static_cast<int>(spatialCount) - 1; c >= 0; --c) {
 			const uint32_t cascadeIdx = static_cast<uint32_t>(c);
@@ -2094,6 +2130,11 @@ void RadianceCascadesGI::DrawRadianceCascades()
 			Texture2D* merged = writeAux ? texCascadeAux.get() : texCascadeMerged.get();
 			Texture2D* farInput = writeAux ? texCascadeMerged.get() : texCascadeAux.get();
 			Texture2D* traceOutputTex = isOutermost ? merged : texCascadeTrace.get();
+			const bool writeAo = worldProxyActiveThisFrame && cascadeIdx < nearCascades;
+			const bool readFarAo = worldProxyActiveThisFrame && cascadeIdx + 1u < nearCascades;
+			const auto& shaders = writeAo ? separateAo : standard;
+			Texture2D* mergedAo = writeAux ? visibility.aux.get() : visibility.merged.get();
+			Texture2D* farAo = writeAux ? visibility.merged.get() : visibility.aux.get();
 			const bool empty = useReducedMerge && mergeEmptyCS && !isOutermost && cascadeIdx >= nearCascades && !worldProxyActiveThisFrame;
 
 			// Try optional DX12 SM 6.6+ compute acceleration hook first; fall back seamlessly to DX11 SM 5.0.
@@ -2155,17 +2196,18 @@ void RadianceCascadesGI::DrawRadianceCascades()
 					context->CSSetUnorderedAccessViews(0, 2, nullUAVs, nullptr);
 				}
 
-				std::array<ID3D11UnorderedAccessView*, 2> traceUAVs = {
+				std::array<ID3D11UnorderedAccessView*, 3> traceUAVs = {
 					traceOutputTex->uav.get(),
-					useOrigins ? nullptr : texProbeDepth[depthWriteIdx]->uav.get()
+					useOrigins ? nullptr : texProbeDepth[depthWriteIdx]->uav.get(),
+					writeAo ? visibility.trace->uav.get() : nullptr
 				};
 
 				context->CSSetShaderResources(0, static_cast<UINT>(traceSRVs.size()), traceSRVs.data());
 				context->CSSetShaderResources(16, static_cast<UINT>(skySRVs.size()), skySRVs.data());
 				context->CSSetShaderResources(21, static_cast<UINT>(skyCoverageSRVs.size()), skyCoverageSRVs.data());
 				context->CSSetShaderResources(25, static_cast<UINT>(proxySRVs.size()), proxySRVs.data());
-				context->CSSetUnorderedAccessViews(0, static_cast<UINT>(traceUAVs.size()), traceUAVs.data(), nullptr);
-				context->CSSetShader(useOrigins ? traceCachedCS.get() : traceCascadeCS.get(), nullptr, 0);
+				context->CSSetUnorderedAccessViews(0, writeAo ? 3u : 2u, traceUAVs.data(), nullptr);
+				context->CSSetShader(useOrigins ? shaders.traceCached.get() : shaders.trace.get(), nullptr, 0);
 
 				if (cbData.TraceProbeTiles)
 					context->Dispatch(currDims.angularRes * currDims.angularRes, tilesX, tilesY);
@@ -2194,23 +2236,26 @@ void RadianceCascadesGI::DrawRadianceCascades()
 				if (useReducedMerge) {
 					// Read the complete far level before overwriting it with the next merged level.
 					globals::profiler->BeginPass(reduceNames[cascadeIdx]);
-					auto* input = texCascadeMerged->srv.get();
-					auto* output = texCascadeAux->uav.get();
-					context->CSSetShaderResources(0, 1, &input);
-					context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
-					context->CSSetShader(reduceCascadeCS.get(), nullptr, 0);
+					ID3D11ShaderResourceView* inputs[] = { texCascadeMerged->srv.get(), readFarAo ? visibility.merged->srv.get() : nullptr };
+					ID3D11UnorderedAccessView* outputs[] = { texCascadeAux->uav.get(), readFarAo ? visibility.aux->uav.get() : nullptr };
+					const UINT views = readFarAo ? 2u : 1u;
+					context->CSSetShaderResources(0, views, inputs);
+					context->CSSetUnorderedAccessViews(0, views, outputs, nullptr);
+					context->CSSetShader(readFarAo ? separateAo.reduce.get() : standard.reduce.get(), nullptr, 0);
 					context->Dispatch((nextDims.atlasW / 2u + 7u) / 8u, (nextDims.atlasH / 2u + 7u) / 8u, 1u);
-					context->CSSetShaderResources(0, 1, nullSRVs);
-					context->CSSetUnorderedAccessViews(0, 1, nullUAVs, nullptr);
+					context->CSSetShaderResources(0, views, nullSRVs);
+					context->CSSetUnorderedAccessViews(0, views, nullUAVs, nullptr);
 					globals::profiler->EndPass();
 				}
 
 				globals::profiler->BeginPass(mergeNames[cascadeIdx]);
-				std::array<ID3D11ShaderResourceView*, 4> mergeSRVs = {
+				std::array<ID3D11ShaderResourceView*, 6> mergeSRVs = {
 					empty ? nullptr : texCascadeTrace->srv.get(),
 					farInput->srv.get(),
 					empty ? depthSRV : texProbeDepth[depthWriteIdx]->srv.get(),
-					texProbeDepth[depthReadIdx]->srv.get()
+					texProbeDepth[depthReadIdx]->srv.get(),
+					writeAo ? visibility.trace->srv.get() : nullptr,
+					readFarAo ? farAo->srv.get() : nullptr
 				};
 				std::array<ID3D11ShaderResourceView*, 2> mergeSkySRVs = {
 					physSkyReady ? physSky.texSvLut->srv.get() : nullptr,                      // t16 PhysSkySvLut
@@ -2218,17 +2263,18 @@ void RadianceCascadesGI::DrawRadianceCascades()
 				};
 				ID3D11UnorderedAccessView* mergeUAVs[] = {
 					merged->uav.get(),
-					empty ? texProbeDepth[depthWriteIdx]->uav.get() : nullptr
+					empty ? texProbeDepth[depthWriteIdx]->uav.get() : nullptr,
+					writeAo ? mergedAo->uav.get() : nullptr
 				};
-				auto* mergeShader = empty ? mergeEmptyCS.get() : (useReducedMerge ? mergeReducedCS.get() : mergeCascadeCS.get());
-				context->CSSetShaderResources(0, static_cast<UINT>(mergeSRVs.size()), mergeSRVs.data());
+				auto* mergeShader = empty ? mergeEmptyCS.get() : (useReducedMerge ? shaders.mergeReduced.get() : shaders.merge.get());
+				context->CSSetShaderResources(0, writeAo ? 6u : 4u, mergeSRVs.data());
 				context->CSSetShaderResources(16, static_cast<UINT>(mergeSkySRVs.size()), mergeSkySRVs.data());
-				context->CSSetUnorderedAccessViews(0, 2, mergeUAVs, nullptr);
+				context->CSSetUnorderedAccessViews(0, writeAo ? 3u : 2u, mergeUAVs, nullptr);
 				context->CSSetShader(mergeShader, nullptr, 0);
 				context->Dispatch((currDims.atlasW + 7u) / 8u, (currDims.atlasH + 7u) / 8u, 1u);
-				context->CSSetShaderResources(0, 4, nullSRVs);
+				context->CSSetShaderResources(0, writeAo ? 6u : 4u, nullSRVs);
 				context->CSSetShaderResources(16, 2, nullSRVs);
-				context->CSSetUnorderedAccessViews(0, 2, nullUAVs, nullptr);
+				context->CSSetUnorderedAccessViews(0, writeAo ? 3u : 2u, nullUAVs, nullptr);
 				globals::profiler->EndPass();
 			}
 
@@ -2261,14 +2307,16 @@ void RadianceCascadesGI::DrawRadianceCascades()
 		cascadeCB->Update(cbData);
 
 		resetViews();
-		std::array<ID3D11ShaderResourceView*, 7> resolveSRVs = {
-			texCascadeMerged->srv.get(),                               // t0 Cascade0Merged
-			texProbeDepth[0]->srv.get(),                               // t1 Cascade0ProbeDepth (Standard-Z depth)
-			depthSRV,                                                  // t2 DepthTexture
-			normalRoughness.SRV,                                       // t3 NormalRoughnessTexture
-			prediction,                                                // t4 PredictedRadiance
-			motionVectors.SRV,                                         // t5 MotionVectorTexture
-			prediction ? texHistory[prevHistIdx]->srv.get() : nullptr  // t6 PrevHistoryTexture
+		const auto& shaders = worldProxyActiveThisFrame ? separateAo : standard;
+		std::array<ID3D11ShaderResourceView*, 8> resolveSRVs = {
+			texCascadeMerged->srv.get(),                                        // t0 Cascade0Merged
+			texProbeDepth[0]->srv.get(),                                        // t1 Cascade0ProbeDepth (Standard-Z depth)
+			depthSRV,                                                           // t2 DepthTexture
+			normalRoughness.SRV,                                                // t3 NormalRoughnessTexture
+			prediction,                                                         // t4 PredictedRadiance
+			prediction ? motionVectors.SRV : nullptr,                           // t5 MotionVectorTexture
+			prediction ? texHistory[prevHistIdx]->srv.get() : nullptr,          // t6 PrevHistoryTexture
+			worldProxyActiveThisFrame ? visibility.merged->srv.get() : nullptr  // t7 Cascade0MergedAo
 		};
 		std::array<ID3D11UnorderedAccessView*, 5> resolveUAVs = {
 			runPostPass ? texAoFiltered->uav.get() : texAo[currHistIdx]->uav.get(),
@@ -2278,9 +2326,9 @@ void RadianceCascadesGI::DrawRadianceCascades()
 			runPostPass ? nullptr : texHistory[currHistIdx]->uav.get()
 		};
 
-		context->CSSetShaderResources(0, prediction ? static_cast<UINT>(resolveSRVs.size()) : 4u, resolveSRVs.data());
+		context->CSSetShaderResources(0, worldProxyActiveThisFrame ? 8u : (prediction ? 7u : 4u), resolveSRVs.data());
 		context->CSSetUnorderedAccessViews(0, static_cast<UINT>(resolveUAVs.size()), resolveUAVs.data(), nullptr);
-		context->CSSetShader(settings.EnableSpecularGI ? resolveGICS.get() : resolveDiffuseCS.get(), nullptr, 0);
+		context->CSSetShader(settings.EnableSpecularGI ? shaders.resolveGI.get() : shaders.resolveDiffuse.get(), nullptr, 0);
 
 		context->Dispatch((activeW + 7u) / 8u, (activeH + 7u) / 8u, 1u);
 		resetViews();

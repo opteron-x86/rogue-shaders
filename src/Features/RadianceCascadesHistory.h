@@ -16,6 +16,7 @@ namespace RCGI
 		float interval = 0, thickness = 0, bias = 0, bounce = 0;
 
 		bool interiorCache = false, interiorCubemap = false, nrcFallback = false;
+		bool physicalDirLight = false;
 
 		bool operator==(const HistoryKey&) const = default;
 	};

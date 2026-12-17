@@ -3,11 +3,10 @@
 // Cascades 0..NearFieldCascades-1 trace screen-space intervals against the shared Hi-Z depth pyramid
 // and prefiltered linear radiance with Reverse-Z & thickness disocclusion handling; the part of a ray
 // that leaves the screen continues against the world-space proxies and terrain.
-// Higher cascades trace world-space intervals against the optional StreamLOD WorldSceneProxy (t25-t27).
+// Higher cascades trace world-space intervals against the optional Dynamic LOD world proxy (t25-t27).
 // Rays still open after the outermost cascade take PhysicalSky / DynamicCubemaps / ambient sky radiance,
-// scaled by Skylighting's directional sky visibility at the probe. Skylighting never feeds transmittance:
-// transmittance becomes RC's AO, and Lighting.hlsl already applies Skylighting to the ambient that AO
-// multiplies, so folding it in here would occlude the sky twice.
+// scaled by Skylighting's directional sky visibility at the probe. Atlas alpha tracks physical
+// transport. Only screen hits affect local AO, since Lighting.hlsl already applies Skylighting.
 
 #include "RadianceCascadesGI/Common.hlsli"
 
@@ -47,7 +46,7 @@ TextureCube<float3> EnvReflectionsTexture : register(t17);
 
 #include "RadianceCascadesGI/InteriorEnvironment.hlsli"
 
-// Optional StreamLOD WorldSceneProxy far-field geometry bindings (gated by UseWorldSceneProxy).
+// Optional Dynamic LOD far-field geometry bindings (gated by UseWorldSceneProxy).
 Texture2D<float> WorldTerrainHeight : register(t25);
 Texture2D<float4> WorldTerrainAlbedo : register(t26);
 StructuredBuffer<WorldProxyPrimitive> WorldProxyPrimitives : register(t27);
@@ -73,6 +72,9 @@ uint ProxyListOffset(float2 midpoint, float length)
 }
 
 RWTexture2D<float4> OutCascadeAtlas : register(u0);  // rgb = linear radiance, a = transmittance
+#ifdef RCGI_SEPARATE_AO
+RWTexture2D<unorm float> OutCascadeAo : register(u2);
+#endif
 #if defined(RCGI_CACHED_ORIGIN)
 Texture2D<float4> ProbeOrigins : register(t6);
 #else
@@ -91,7 +93,7 @@ rc_half3 EvaluateFarEnvironmentRadiance(float3 rayDirWS)
 		const rc_half upMask = RcToHalf(smoothstep(-0.15, 0.15, rayDirWS.z));
 		float3 skyColor = 0.0;
 #if defined(PHYSICAL_SKY)
-		if (EnablePhysicalSky != 0u) {
+		if ((EnablePhysicalSky & RadianceCascades::kPhysicalSkyLutBit) != 0u) {
 			skyColor = RadianceCascades::SamplePhysicalSkyLUT(PhysSkySvLut, SamplerSkyWrapLinear, rayDirWS);
 		} else
 #endif
@@ -251,7 +253,21 @@ void TraceNearFieldInterval(
 	}
 }
 
-// World-space mid/far-field trace over [tStart, tEnd] against the StreamLOD WorldSceneProxy proxies and terrain.
+// Coarse proxies lack atmospheric and local sun visibility. Limit unshadowed
+// directional bounce to half the ambient luminance, preserving emission.
+rc_half3 PhysicalProxyRadiance(float3 albedo, float emissive, float ndotl, float3 sunLinear, float3 ambientFill)
+{
+	const float3 ambient = max(ambientFill, 0.0);
+	float3 direct = max(sunLinear, 0.0) * (ndotl * Math::INV_PI);
+	const float directY = Color::RGBToLuminance(direct);
+	const float budgetY = max(0.5 * Color::RGBToLuminance(ambient), 0.0);
+	direct *= budgetY / max(budgetY + directY, 1e-5);
+	const float3 reflected = saturate(albedo) * (0.5 * ambient + direct);
+	const float3 emitted = max(albedo, 0.0) * max(emissive, 0.0);
+	return RcToHalf3(RadianceCascades::CompressRadiance((reflected + emitted) * WorldProxyWeight * GIStrength));
+}
+
+// World-space mid/far-field trace over [tStart, tEnd] against the Dynamic LOD proxies and terrain.
 void TraceWorldFieldInterval(
 	float3 originWS,
 	float3 dirWS,
@@ -267,10 +283,13 @@ void TraceWorldFieldInterval(
 
 	const bool isInterior = SharedData::InInterior || SharedData::HideSky;
 	const float3 sunDir = RadianceCascades::SafeNormalize(SharedData::DirLightDirection.xyz, float3(0.0, 0.0, 1.0));
-	const rc_half3 sunColorH = RcToHalf3(ColorManagement::SceneToLinear(max(SharedData::DirLightColor.rgb, 0.0)));
-	const rc_half3 ambientFillH = RcToHalf3(ColorManagement::SceneToLinear(Color::Ambient(max(0.0, SharedData::GetAmbient(float3(0.0, 0.0, 1.0))))));
+	const bool physicalLight = (EnablePhysicalSky & RadianceCascades::kPhysicalSkyDirLightBit) != 0u;
+	const float3 sunLinear = ColorManagement::SceneToLinear(max(SharedData::DirLightColor.rgb, 0.0));
+	const float3 ambientFill = ColorManagement::SceneToLinear(Color::Ambient(max(0.0, SharedData::GetAmbient(float3(0.0, 0.0, 1.0)))));
+	const rc_half3 sunColorH = RcToHalf3(sunLinear);
+	const rc_half3 ambientFillH = RcToHalf3(ambientFill);
 
-	// 1. Optional StreamLOD WorldSceneProxy: coarse proxy primitives + terrain heightfield intersection.
+	// Dynamic LOD supplies the coarse primitives and terrain heightfield.
 	[branch] if (UseWorldSceneProxy != 0u && !isInterior)
 	{
 		const float3 originAbs = originWS + FrameBuffer::CameraPosAdjust.xyz;
@@ -376,10 +395,15 @@ void TraceWorldFieldInterval(
 				float normH = WorldTerrainHeight.SampleLevel(SamplerLinearClamp, terrainUV, 0).x;
 				float terrainZ = lerp(TerrainHeightMinMax.x, TerrainHeightMinMax.y, normH);
 				if (sampleAbs.z <= terrainZ) {
-					rc_half3 terrainAlbedoH = RcToHalf3(max(WorldTerrainAlbedo.SampleLevel(SamplerLinearClamp, terrainUV, 0).rgb, 0.0));
-					rc_half sunTerm = RcToHalf(saturate(sunDir.z * 0.7 + 0.3));
-					rc_half3 litTerrainH = terrainAlbedoH * (sunColorH * (sunTerm * rc_half(Math::INV_PI)) + ambientFillH * rc_half(0.5));
-					outRadiance = RcToHalf3(RadianceCascades::CompressRadiance(float3(litTerrainH) * WorldProxyWeight * GIStrength));
+					const float3 albedo = WorldTerrainAlbedo.SampleLevel(SamplerLinearClamp, terrainUV, 0).rgb;
+					if (physicalLight) {
+						outRadiance = PhysicalProxyRadiance(albedo, 0.0, saturate(sunDir.z), sunLinear, ambientFill);
+					} else {
+						rc_half3 terrainAlbedoH = RcToHalf3(max(albedo, 0.0));
+						rc_half sunTerm = RcToHalf(saturate(sunDir.z * 0.7 + 0.3));
+						rc_half3 litTerrainH = terrainAlbedoH * (sunColorH * (sunTerm * rc_half(Math::INV_PI)) + ambientFillH * rc_half(0.5));
+						outRadiance = RcToHalf3(RadianceCascades::CompressRadiance(float3(litTerrainH) * WorldProxyWeight * GIStrength));
+					}
 					outTransmittance = rc_half(0.0);
 					return;
 				}
@@ -390,9 +414,13 @@ void TraceWorldFieldInterval(
 			WorldProxyPrimitive hit = WorldProxyPrimitives[bestIndex];
 			float3 hitPos = originAbs + dirWS * bestT;
 			float3 normal = RadianceCascades::SafeNormalize(hitPos - hit.centerRadius.xyz, float3(0.0, 0.0, 1.0));
-			rc_half ndotl = RcToHalf(saturate(dot(normal, sunDir)));
-			rc_half3 lit = RcToHalf3(hit.albedoEmissive.rgb) * (sunColorH * (ndotl * rc_half(Math::INV_PI)) + ambientFillH * rc_half(0.5) + RcToHalf(hit.albedoEmissive.a));
-			outRadiance = RcToHalf3(RadianceCascades::CompressRadiance(float3(lit) * WorldProxyWeight * GIStrength));
+			if (physicalLight) {
+				outRadiance = PhysicalProxyRadiance(hit.albedoEmissive.rgb, hit.albedoEmissive.a, saturate(dot(normal, sunDir)), sunLinear, ambientFill);
+			} else {
+				rc_half ndotl = RcToHalf(saturate(dot(normal, sunDir)));
+				rc_half3 lit = RcToHalf3(hit.albedoEmissive.rgb) * (sunColorH * (ndotl * rc_half(Math::INV_PI)) + ambientFillH * rc_half(0.5) + RcToHalf(hit.albedoEmissive.a));
+				outRadiance = RcToHalf3(RadianceCascades::CompressRadiance(float3(lit) * WorldProxyWeight * GIStrength));
+			}
 			outTransmittance = rc_half(0.0);
 		}
 	}
@@ -453,6 +481,9 @@ float EvaluateSkyVisibility(float3 originWS, float3 dirWS)
 #endif
 	if (origin.w == 0.0) {
 		OutCascadeAtlas[dtid] = float4(0.0, 0.0, 0.0, 1.0);
+#ifdef RCGI_SEPARATE_AO
+		OutCascadeAo[dtid] = 1.0;
+#endif
 		return;
 	}
 
@@ -467,11 +498,17 @@ float EvaluateSkyVisibility(float3 originWS, float3 dirWS)
 
 	rc_half3 radiance = rc_half3(0.0, 0.0, 0.0);
 	rc_half transmittance = rc_half(1.0);
+#ifdef RCGI_SEPARATE_AO
+	float aoTrans = 1.0;
+#endif
 	const float stepJitter = RadianceCascades::StepJitter(probeCoord, dirCoord, FrameIndex);
 
 	if (CascadeIndex < NearFieldCascades) {
 		float exitT;
 		TraceNearFieldInterval(originWS, dirWS, tStart, tEnd, CascadeIndex, rayStepBudget, stepJitter, radiance, transmittance, exitT);
+#ifdef RCGI_SEPARATE_AO
+		aoTrans = float(transmittance);
+#endif
 		// Continue the off-screen remainder against world proxies and terrain.
 		[branch] if (exitT >= 0.0 && exitT < tEnd && UseWorldSceneProxy != 0u)
 		{
@@ -495,4 +532,7 @@ float EvaluateSkyVisibility(float3 originWS, float3 dirWS)
 	}
 
 	OutCascadeAtlas[dtid] = float4(RadianceCascades::SanitizeFloat3(max(float3(radiance), 0.0)), saturate(RadianceCascades::SanitizeFloat(float(transmittance))));
+#ifdef RCGI_SEPARATE_AO
+	OutCascadeAo[dtid] = saturate(RadianceCascades::SanitizeFloat(aoTrans));
+#endif
 }

@@ -20,6 +20,9 @@ Texture2D<unorm float3> NormalRoughnessTexture : register(t3);
 Texture2D<float4> PredictedRadiance : register(t4);
 Texture2D<float2> MotionVectorTexture : register(t5);
 Texture2D<uint> PrevHistoryTexture : register(t6);
+#ifdef RCGI_SEPARATE_AO
+Texture2D<float> Cascade0MergedAo : register(t7);
+#endif
 
 RWTexture2D<unorm float> OutAo : register(u0);
 RWTexture2D<float4> OutIlY : register(u1);
@@ -260,6 +263,9 @@ float3 ReprojectBounce(uint2 pixel, float2 uv, float3 worldPos, float3 normalWS)
 	float3 diffuseSum = 0.0;
 	float cosineSum = 0.0;
 	float aoVisSum = 0.0;
+#ifdef RCGI_SEPARATE_AO
+	float transportVisSum = 0.0;
+#endif
 	float aoWeightSum = 0.0;
 	float3 specRadSum = 0.0;
 	float specOccSum = 0.0;
@@ -278,40 +284,59 @@ float3 ReprojectBounce(uint2 pixel, float2 uv, float3 worldPos, float3 normalWS)
 				continue;
 
 			const uint2 tileOrigin = uint2(dx, dy) * ProbeGridDim;
+#ifdef RCGI_SEPARATE_AO
+			float aoTrans = 0.0;
+#endif
 #ifdef RCGI_REFERENCE_RESOLVE
 			float4 sampleRT = 0.0;
 			[unroll] for (uint k = 0u; k < 4u; ++k)
 			{
 				if (probeWeights[k] > 1e-5) {
-					sampleRT += Cascade0Merged.Load(int3(tileOrigin + probeCoords[k], 0)) * probeWeights[k];
+					const int3 coord = int3(tileOrigin + probeCoords[k], 0);
+					sampleRT += Cascade0Merged.Load(coord) * probeWeights[k];
+#	ifdef RCGI_SEPARATE_AO
+					aoTrans += Cascade0MergedAo.Load(coord) * probeWeights[k];
+#	endif
 				}
 			}
 #else
-			float4 sampleRT = Cascade0Merged.SampleLevel(SamplerLinearClamp, (float2(tileOrigin) + probeUV) * RcpAtlasTexDim, 0);
+			const float2 atlasUV = (float2(tileOrigin) + probeUV) * RcpAtlasTexDim;
+			float4 sampleRT = Cascade0Merged.SampleLevel(SamplerLinearClamp, atlasUV, 0);
+#	ifdef RCGI_SEPARATE_AO
+			aoTrans = Cascade0MergedAo.SampleLevel(SamplerLinearClamp, atlasUV, 0);
+#	endif
 			[branch] if (cornerW > 1e-5)
 			{
 				const float4 correction = Cascade0Merged.Load(int3(tileOrigin + extraProbe, 0));
 				sampleRT = lerp(sampleRT, correction, cornerW);
+#	ifdef RCGI_SEPARATE_AO
+				aoTrans = lerp(aoTrans, Cascade0MergedAo.Load(int3(tileOrigin + extraProbe, 0)), cornerW);
+#	endif
 			}
 #endif
 
 			const float3 rad = max(sampleRT.rgb, 0.0) * hemiMask;
-			const float trans = saturate(sampleRT.a);
 			const float ndotl = saturate(ndotlRaw);
+#ifdef RCGI_SEPARATE_AO
+			transportVisSum += saturate(sampleRT.a) * ndotl;
+			aoTrans = saturate(aoTrans);
+#else
+			const float aoTrans = saturate(sampleRT.a);
+#endif
 
 			const float3 yCoCg = Color::RGBToYCoCg(rad);
 			shY += SphericalHarmonics::Evaluate(dirWS) * yCoCg.x;
 			diffuseSum += yCoCg * ndotl;
 			cosineSum += hemiMask * ndotl;
 
-			aoVisSum += trans * ndotl;
+			aoVisSum += aoTrans * ndotl;
 			aoWeightSum += ndotl;
 
 			if (RadianceCascades::GlossyEnabled()) {
 				float rdotl = saturate(dot(reflectDirWS, dirWS));
 				float specW = pow(max(rdotl, 1e-5), specExp) * ndotl;
 				specRadSum += rad * specW;
-				specOccSum += (1.0 - trans) * specW;
+				specOccSum += (1.0 - aoTrans) * specW;
 				specWeightSum += specW;
 			}
 		}
@@ -329,7 +354,12 @@ float3 ReprojectBounce(uint2 pixel, float2 uv, float3 worldPos, float3 normalWS)
 		const float3 bounce = ReprojectBounce(dtid, viewportUV, worldPos, normalWS);
 		const float shortfall = saturate((bounce.x - diffuse.x) / max(bounce.x, 1e-5));
 		const float environment = (SharedData::InInterior || SharedData::HideSky) ? 1.0 : 0.35;
-		const float3 fill = bounce * (shortfall * (1.0 - rawOcclusion) * environment * saturate(GIStrength) * NRCStrength);
+#ifdef RCGI_SEPARATE_AO
+		const float transportOcc = 1.0 - saturate(transportVisSum / max(aoWeightSum, 1e-4));
+#else
+		const float transportOcc = rawOcclusion;
+#endif
+		const float3 fill = bounce * (shortfall * (1.0 - transportOcc) * environment * saturate(GIStrength) * NRCStrength);
 		diffuse += fill;
 		// An ambient prediction has no preferred direction. Add just the DC
 		// coefficient for half the sphere before normalizing the SH lobe.

@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -186,7 +187,7 @@ namespace
 			Constants(12, frame);
 		}
 
-		Shader Compile(const wchar_t* name, std::initializer_list<const char*> options = {})
+		Shader Compile(const wchar_t* name, const std::vector<const char*>& options = {}, UINT extraFlags = 0)
 		{
 			std::vector<D3D_SHADER_MACRO> macros{
 				{ "COMPUTESHADER", "1" }, { "WINPC", "1" }, { "DX11", "1" }, { "ENABLE_LL", "1" }, { "ENABLE_ACESCG", "1" }
@@ -207,10 +208,21 @@ namespace
 			Includes includes;
 			ComPtr<ID3DBlob> code, errors;
 			auto hr = D3DCompileFromFile(path.c_str(), macros.data(), &includes, "main", "cs_5_0",
-				D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors);
+				D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3 | extraFlags, 0, &code, &errors);
 			if (errors)
 				std::fprintf(stderr, "%s\n", static_cast<const char*>(errors->GetBufferPointer()));
 			Require(hr);
+			if (!std::wcscmp(name, L"TraceCascade")) {
+				// Check the production optimizer context too. Disassembly can print
+				// integer literals in decimal or hex, so check their raw DWORDs.
+				const auto* words = static_cast<const unsigned*>(code->GetBufferPointer());
+				const auto* end = words + code->GetBufferSize() / sizeof(unsigned);
+				for (auto value : { 0x7FEB352Du, 0x846CA68Bu })
+					Check(std::find(words, end, value) != end, "TraceCascade lost the spatial jitter hash");
+				ComPtr<ID3DBlob> assembly;
+				Require(D3DDisassemble(code->GetBufferPointer(), code->GetBufferSize(), 0, nullptr, &assembly));
+				Check(std::strstr(static_cast<const char*>(assembly->GetBufferPointer()), "xor ") != nullptr, "frame-only trace jitter");
+			}
 			ComPtr<ID3D11ShaderReflection> reflection;
 			Require(D3DReflect(code->GetBufferPointer(), code->GetBufferSize(), IID_ID3D11ShaderReflection, &reflection));
 			D3D11_SHADER_BUFFER_DESC constants{};
@@ -461,19 +473,87 @@ namespace
 			std::printf("Temporal %.4f stable. Passed motion, depth, normal, light change, sky and first-person tests\n", stable);
 		}
 
-		Shader CompileSource(const char* source)
+		Shader CompileSource(const char* source, UINT extraFlags = 0)
 		{
 			Includes includes;
 			ComPtr<ID3DBlob> code, errors;
-			const D3D_SHADER_MACRO defs[] = { { "COMPUTESHADER", "1" }, { "ENABLE_LL", "1" }, { "ENABLE_ACESCG", "1" }, {} };
+			const D3D_SHADER_MACRO defs[] = { { "COMPUTESHADER", "1" }, { "WINPC", "1" }, { "DX11", "1" }, { "ENABLE_LL", "1" }, { "ENABLE_ACESCG", "1" }, {} };
 			auto hr = D3DCompile(source, std::strlen(source), "TestHarness", defs, &includes, "main", "cs_5_0",
-				D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors);
+				D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3 | extraFlags, 0, &code, &errors);
 			if (errors)
 				std::fprintf(stderr, "%s\n", static_cast<const char*>(errors->GetBufferPointer()));
 			Require(hr);
 			Shader shader;
 			Require(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader));
 			return shader;
+		}
+
+		void StepJitterGPU()
+		{
+			const char* source = R"(
+#include "RadianceCascadesGI/Common.hlsli"
+RWTexture2D<float> OutJitter : register(u0);
+[numthreads(8,8,1)] void main(uint2 p : SV_DispatchThreadID) {
+	uint2 dir = p / ProbeGridDim;
+	uint2 probe = p - dir * ProbeGridDim;
+	OutJitter[p] = RadianceCascades::StepJitter(probe, dir, FrameIndex);
+})";
+			cb = {};
+			cb.w = cb.h = 64;
+			const unsigned size = cb.w * cb.angular;
+			auto output = Texture(size, size, DXGI_FORMAT_R32_FLOAT);
+			for (UINT flags : { 0u, UINT(D3DCOMPILE_SKIP_VALIDATION) }) {
+				const auto shader = CompileSource(source, flags);
+				for (unsigned frame : { 0u, 23u, 1023u, 1024u, UINT32_MAX }) {
+					cb.hiz[3] = frame;
+					Run(shader, size, size, {}, { &output });
+					const auto bits = Read<unsigned>(output);
+					for (unsigned y = 0; y < size; ++y)
+						for (unsigned x = 0; x < size; ++x) {
+							unsigned h = (x % cb.w * 73856093u) ^ (y % cb.h * 19349663u) ^ (x / cb.w * 83492791u) ^ (y / cb.h * 2654435761u);
+							h = (h ^ (h >> 16)) * 0x7FEB352Du;
+							h = (h ^ (h >> 15)) * 0x846CA68Bu;
+							h ^= h >> 16;
+							const unsigned phase = (h + (frame & 1023u) * 0x009E377Au) & 0x00FFFFFFu;
+							Check(bits[y * size + x] == std::bit_cast<unsigned>(float(phase) / 16777216.f), "GPU step jitter bits");
+						}
+				}
+				constexpr const char* options[] = { "RCGI_CACHED_ORIGIN", "PHYSICAL_SKY", "REVERSE_Z", "RCGI_SCALAR_GRID", "RCGI_SEPARATE_AO" };
+				for (unsigned mask = 0; mask < (1u << std::size(options)); ++mask) {
+					std::vector<const char*> defs;
+					for (unsigned bit = 0; bit < std::size(options); ++bit)
+						if (mask & (1u << bit))
+							defs.push_back(options[bit]);
+					Compile(L"TraceCascade", defs, flags);
+				}
+			}
+			// Every probe sees the same ray and depth. Only the first jittered
+			// step can land in the thin hit window, so a frame-only march would
+			// give the same answer everywhere even if unused hash code survived.
+			cb = {};
+			cb.Size(256, 256);
+			cb.angular = 1;
+			cb.steps = 4;
+			cb.thickness = 4;
+			cb.hiz[3] = 23;
+			std::array<Vec4, 45> frame{};
+			for (unsigned i = 0; i < 4; ++i)
+				frame[i][i] = 1;
+			frame[6] = { 0, 0, .001f, .8f };
+			frame[7][3] = 1;
+			Constants(12, frame);
+			const auto depth = Solid(256, 256, DXGI_FORMAT_R32_FLOAT, .9f);
+			const auto normals = Solid(256, 256, DXGI_FORMAT_R8G8B8A8_UNORM, 0xff008080u);
+			const auto radiance = Solid(1, 1, rgba, Half(1, 1, 1, 1));
+			const auto origins = Solid(cb.w, cb.h, DXGI_FORMAT_R32G32B32A32_FLOAT, Vec4{ 0, 0, 100, 1 });
+			const auto atlas = Texture(cb.w, cb.h, rgba);
+			const auto trace = Compile(L"TraceCascade", { "RCGI_CACHED_ORIGIN" }, D3DCOMPILE_SKIP_VALIDATION);
+			Run(trace, cb.w, cb.h, { &depth, &normals, nullptr, &radiance, nullptr, nullptr, &origins }, { &atlas });
+			const auto hits = Read<Half4>(atlas);
+			const auto blocked = std::count_if(hits.begin(), hits.end(), [](Half4 v) { return !v[3]; });
+			Check(blocked > 100 && blocked < 900, "production march lost spatial jitter");
+			SetReferenceFrame();
+			std::puts("Step jitter CPU/GPU bits and optimized production trace hashes passed");
 		}
 
 		// Use the production SH decoder so the check includes the final material-facing response.
@@ -706,6 +786,314 @@ RWTexture2D<float4> output : register(u0);
 			std::puts("Proxy grid and terrain ordering passed at three scales, fallback distance and indoors");
 		}
 
+		void WorldProxyTransportAndAO()
+		{
+			SetReferenceFrame();
+			std::array<Vec4, 512> features;
+			features.fill(Vec4{ 1, 1, 1, 1 });
+			Constants(6, features);
+			std::array<Vec4, 256> shared{};
+			shared[25][2] = 1;
+			shared[26][1] = 3.14159265f;
+			shared[33] = { 10000, 10, 9990, 100000 };
+			shared[40][0] = 3.5449077f;  // Blue sky, red sphere, green terrain.
+			Constants(5, shared);
+			cb = {};
+			cb.Size(8, 8);
+			cb.useProxy = 1;
+			cb.sky = 4;
+			cb.angular = 1;  // One ray along +Z.
+			const auto trace = Compile(L"TraceCascade", { "RCGI_SEPARATE_AO", "RCGI_CACHED_ORIGIN", "PHYSICAL_SKY" });
+			auto depth = Solid(8, 8, DXGI_FORMAT_R32_FLOAT, .9f);
+			auto n = Solid(8, 8, DXGI_FORMAT_R8G8B8A8_UNORM, 0xff008080u);
+			auto color = Solid(8, 8, rgba, Half(0, 1, 0, 1));
+			auto origin = Solid(1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, Vec4{ 0, 0, 0, 1 });
+			auto terrain = Solid(1, 1, DXGI_FORMAT_R32_FLOAT, 1.f);
+			auto albedo = Solid(1, 1, rgba, Half(0, 1, 0, 1));
+			auto bounds = Structured(std::vector<Proxy>{
+				{ { 0, 0, 2000, 16 }, { 1, 0, 0, .5f } },
+				{ { 0, 0, 24, 4 }, { 1, 0, 0, .5f } } });
+			ID3D11ShaderResourceView* resources[] = { terrain.srv.Get(), albedo.srv.Get(), bounds.srv.Get() };
+			context->CSSetShaderResources(25, 3, resources);
+			auto transport = Texture(1, 1, rgba);
+			auto visibility = Texture(1, 1, DXGI_FORMAT_R8_UNORM);
+			struct Ray
+			{
+				Half4 rt;
+				unsigned char ao;
+			};
+			auto checkRay = [&](Vec4 expected, float ao) {
+				Run(trace, 1, 1, { &depth, &n, nullptr, &color, nullptr, nullptr, &origin }, { &transport, nullptr, &visibility });
+				Ray ray{ Read<Half4>(transport)[0], Read<unsigned char>(visibility)[0] };
+				for (unsigned i = 0; i < 4; ++i)
+					Check(std::abs(XMConvertHalfToFloat(ray.rt[i]) - expected[i]) < .003f, "ray transport or sky leakage");
+				Check(std::abs(ray.ao / 255.f - ao) < .005f, "screen visibility after continuation");
+				return ray;
+			};
+			cb.level = 3;
+			cb.physical = 2;  // Directional ownership alone must not sample the unbound LUT.
+			const auto sky = checkRay({ 0, 0, 4, 1 }, 1);
+			cb.physical = 0;
+			cb.primitives = 2;
+			const auto sphere = checkRay({ .5f, 0, 0, 0 }, 1);
+			cb.proxy = 0;
+			const auto black = checkRay({ 0, 0, 0, 0 }, 1);
+			cb.proxy = 1;
+			cb.heights[1] = 5000;
+			cb.terrain[2] = cb.terrain[3] = 1;
+			const auto hill = checkRay({ 0, 1, 0, 0 }, 1);
+			cb.terrain[2] = cb.terrain[3] = 0;
+			cb.level = 0;
+			// SetReferenceFrame puts the interval behind the near plane.
+			const auto exit = checkRay({ .5f, 0, 0, 0 }, 1);
+			cb.primitives = 0;
+			const auto clear = checkRay({ 0, 0, 0, 1 }, 1);
+			// Project onto a constant opaque surface, then into the 50% edge fade.
+			std::array<Vec4, 45> frame{};
+			for (unsigned i = 0; i < 4; ++i)
+				frame[i][i] = frame[28 + i][i] = frame[32 + i][i] = 1;
+			frame[2][3] = 100;
+			frame[6][3] = .91f;
+			frame[7][3] = 1;
+			Constants(12, frame);
+			const auto screen = checkRay({ 0, 1, 0, 0 }, 0);
+			frame[4][3] = -.95f;
+			Constants(12, frame);
+			const auto partial = checkRay({ 0, .5f, 0, .5f }, .5f);
+
+			const auto direct = Compile(L"MergeCascade"), reduce = Compile(L"ReduceCascade");
+			const auto reduced = Compile(L"MergeCascade", { "RCGI_REDUCED_INPUT" });
+			const auto directAo = Compile(L"MergeCascade", { "RCGI_SEPARATE_AO" });
+			const auto reduceAo = Compile(L"ReduceCascade", { "RCGI_SEPARATE_AO" });
+			const auto reducedAo = Compile(L"MergeCascade", { "RCGI_SEPARATE_AO", "RCGI_REDUCED_INPUT" });
+			const auto resolve = Compile(L"ResolveGI", { "RCGI_SEPARATE_AO", "RCGI_DIFFUSE_ONLY" });
+			const auto decode = Decode();
+			auto probe = Solid(1, 1, DXGI_FORMAT_R32_FLOAT, .9f);
+			auto farProbe = Solid(1, 1, DXGI_FORMAT_R32_FLOAT, .95f);
+			auto skyProbe = Solid(1, 1, DXGI_FORMAT_R32_FLOAT, 1.f);
+			auto ao = Texture(8, 8, DXGI_FORMAT_R8_UNORM);
+			auto sh = Texture(8, 8, rgba), co = Texture(8, 8, DXGI_FORMAT_R16G16_FLOAT);
+			auto decoded = Texture(8, 8, DXGI_FORMAT_R32G32B32A32_FLOAT);
+			// Replicate the measured ray across directions so the resolved
+			// cosine integral and the material-facing RGB have known values.
+			for (bool useReduction : { false, true }) {
+				for (unsigned count : { 4u, 5u, 6u }) {
+					cb.count = count;
+					const unsigned dim = cb.baseAngular << (count - 1);
+					cb.atlas[2] = cb.atlas[3] = 1.f / dim;
+					const unsigned aux = useReduction ? dim / 2 : dim;
+					Image rt[] = { Texture(dim, dim, rgba), Texture(aux, aux, rgba) };
+					Image vis[] = { Texture(dim, dim, DXGI_FORMAT_R8_UNORM), Texture(aux, aux, DXGI_FORMAT_R8_UNORM) };
+					auto chain = [&](Ray terminal, Ray first, Ray second, Vec4 expected, float occlusion, const Image& coarseDepth) {
+						const unsigned outer = useReduction ? 0 : (count - 1) % 2;
+						std::vector<Half4> data(dim * dim, terminal.rt);
+						context->UpdateSubresource(rt[outer].texture.Get(), 0, nullptr, data.data(), dim * sizeof(Half4), 0);
+						for (int c = int(count) - 2; c >= 0; --c) {
+							cb.level = c;
+							cb.Size(8, 8);
+							const bool local = cb.level < cb.nearCount;
+							const bool farLocal = cb.level + 1 < cb.nearCount;
+							const unsigned dst = useReduction ? 0 : c % 2, src = dst ^ 1;
+							const auto ray = c == 0 ? first : (c == 1 ? second : clear);
+							const auto size = cb.angular;
+							auto interval = Solid(size, size, rgba, ray.rt);
+							auto localAo = Solid(size, size, DXGI_FORMAT_R8_UNORM, ray.ao);
+							if (useReduction)
+								Run(farLocal ? reduceAo : reduce, size, size, { &rt[0], farLocal ? &vis[0] : nullptr }, { &rt[1], farLocal ? &vis[1] : nullptr });
+							const auto& shader = useReduction ? (local ? reducedAo : reduced) : (local ? directAo : direct);
+							Run(shader, size, size, { &interval, &rt[src], &probe, c == 0 ? &coarseDepth : &probe, local ? &localAo : nullptr, farLocal ? &vis[src] : nullptr },
+								{ &rt[dst], nullptr, local ? &vis[dst] : nullptr });
+						}
+						const auto merged = Read<Half4>(rt[0]);
+						for (unsigned y = 0; y < 4; ++y)
+							for (unsigned x = 0; x < 4; ++x)
+								for (unsigned j = 0; j < 4; ++j)
+									Check(std::abs(XMConvertHalfToFloat(merged[y * dim + x][j]) - expected[j]) < .003f, "merged transport");
+						Run(resolve, 8, 8, { &rt[0], &probe, &depth, &n, nullptr, nullptr, nullptr, &vis[0] }, { &ao, &sh, &co });
+						Run(decode, 8, 8, { &sh, &co, &n }, { &decoded });
+						for (auto a : Read<unsigned char>(ao))
+							Check(std::abs(a / 255.f - occlusion) < .005f, "merged screen-only AO");
+						for (auto pixel : Read<Vec4>(decoded))
+							for (unsigned j = 0; j < 3; ++j)
+								Check(std::abs(pixel[j] - expected[j]) < .005f, "resolved proxy or sky color");
+					};
+					for (unsigned nearCount : { 1u, 2u, 3u }) {
+						cb.nearCount = nearCount;
+						chain(sky, clear, clear, { 0, 0, 4, 1 }, 0, probe);
+						chain(sphere, clear, clear, { .5f, 0, 0, 0 }, 0, probe);
+						chain(hill, clear, clear, { 0, 1, 0, 0 }, 0, probe);
+						chain(black, clear, clear, {}, 0, probe);
+						chain(sky, screen, clear, { 0, 1, 0, 0 }, 1, probe);
+						chain(sphere, partial, clear, { .25f, .5f, 0, 0 }, .5f, probe);
+						chain(sky, exit, clear, { .5f, 0, 0, 0 }, 0, probe);
+						chain(sky, exit, clear, { .5f, 0, 0, 0 }, 0, skyProbe);
+						if (cb.nearCount > 1) {
+							chain(sky, exit, screen, { .5f, 0, 0, 0 }, 1, probe);
+							const float relative = (10000 - .9f * 9990) / (10000 - .95f * 9990) - 1;
+							chain(sky, exit, screen, { .5f, 0, 0, 0 }, std::exp(-relative * 1.5f), farProbe);
+						}
+					}
+				}
+			}
+			SetReferenceFrame();
+			std::puts("World, screen and continuation rays passed both merge layouts and final resolve");
+		}
+
+		void PhysicalProxyEnergy()
+		{
+			// One terrain sample, two upward sphere normals and a sideways emitter.
+			const char* source = R"(
+#define main TraceEntry
+#include "RadianceCascadesGI/TraceCascade.cs.hlsl"
+#undef main
+[numthreads(8,8,1)] void main(uint2 p : SV_DispatchThreadID) {
+	if (p.y || p.x >= 5) return;
+	if (p.x == 4) {
+		// Trace clamps SH before the ambient multiplier. Exercise negative fill directly.
+		float3 fill = SharedData::GetAmbient(float3(0, 0, 1));
+		OutCascadeAtlas[p] = float4(PhysicalProxyRadiance(float3(.5, .5, .5), .75, 1, float3(10, 10, 10), fill), 0);
+		return;
+	}
+	float3 origin = float3(p.x * 1000, 0, 500);
+	float3 dir = float3(0, 0, -1);
+	if (p.x == 3) {
+		origin = float3(2900, 0, 400);
+		dir = float3(1, 0, 0);
+	}
+	rc_half3 light;
+	rc_half trans;
+	TraceWorldFieldInterval(origin, dir, 0, 300, 8, 0.5, light, trans);
+	OutCascadeAtlas[p] = float4(light, trans);
+})";
+			SetReferenceFrame();
+			cb = {};
+			cb.useProxy = 1;
+			cb.primitives = 3;
+			cb.terrain[0] = cb.terrain[1] = -64;
+			cb.terrain[2] = cb.terrain[3] = 1.f / 128;
+			cb.heights[1] = 600;
+			const float reflectance[] = { .5f, .25f, 1.25f, .5f };
+			std::vector<Proxy> spheres;
+			for (unsigned i = 1; i < 4; ++i) {
+				float a = reflectance[i];
+				spheres.push_back({ { i * 1000.f, 0, 400, 20 }, { a, a, a, i == 3 ? .75f : 0.f } });
+			}
+			auto bounds = Structured(spheres);
+			auto terrain = Solid(1, 1, DXGI_FORMAT_R32_FLOAT, .5f);
+			auto albedo = Solid(1, 1, rgba, Half(.5f, .5f, .5f, 1));
+			ID3D11ShaderResourceView* resources[] = { terrain.srv.Get(), albedo.srv.Get(), bounds.srv.Get() };
+			context->CSSetShaderResources(25, 3, resources);
+			auto output = Texture(5, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+			std::array<Vec4, 512> features;
+			features.fill(Vec4{ 1, 1, 1, 1 });
+			Constants(6, features);
+			std::array<Vec4, 256> shared{};
+			shared[38][0] = shared[39][0] = shared[40][0] = 3.5449077f;
+			for (bool linear : { false, true }) {
+				const auto shader = CompileSource(((linear ? std::string{} : std::string("#undef ENABLE_LL\n#undef ENABLE_ACESCG\n")) + source).c_str());
+				for (float sun : { 0.f, 1.f, 10.f, 102.5f, 1000.f }) {
+					shared[26] = { sun, sun, sun, 0 };
+					const float sunLinear = linear ? sun : std::pow(sun, 1.6f);
+					for (bool horizon : { false, true }) {
+						shared[25] = horizon ? Vec4{ -1, 0, 0, 0 } : Vec4{ 0, 0, 1, 0 };
+						for (unsigned flags : { 0u, 1u, 2u, 3u }) {
+							cb.physical = flags;
+							const bool physical = (flags & 2) != 0;
+							for (float weight : { 0.f, .15f, 1.f, 2.f }) {
+								cb.proxy = weight;
+								cb.strength = weight == .15f ? 1.5f : .75f;
+								auto run = [&](float exposure) {
+									shared[42] = { exposure, 1 / exposure, exposure, 1 };
+									Constants(5, shared);
+									Run(shader, 5, 1, {}, { &output });
+									return Read<Vec4>(output);
+								};
+								if (physical) {
+									const float savedAmbient = shared[38][0];
+									for (float ambient : { 0.f, -savedAmbient }) {
+										shared[38][0] = shared[39][0] = shared[40][0] = ambient;
+										const auto values = run(1);
+										for (unsigned i = 0; i < 5; ++i) {
+											const float emitted = reflectance[3] * .75f;
+											for (unsigned c = 0; c < 3; ++c) {
+												const float v = values[i][c];
+												Check(std::isfinite(v) && v >= 0, "invalid radiance without ambient");
+												Check(i >= 3 ? std::abs(v - emitted * weight * cb.strength) < .002f : v == 0, "nonpositive ambient changed proxy energy");
+											}
+										}
+									}
+									shared[38][0] = shared[39][0] = shared[40][0] = savedAmbient;
+								}
+								const auto values = run(1);
+								Check(run(.03125f) == values, "proxy energy depends on exposure");
+								for (unsigned i = 0; i < 4; ++i) {
+									Check(values[i][3] == 0, "proxy light changed opacity");
+									float cosine = (i == 3) == horizon ? 1.f : 0.f;
+									if (!i && !physical && horizon)
+										cosine = .3f;
+									float direct = cosine * sunLinear / 3.14159265f;
+									if (physical)
+										direct *= .5f / (.5f + direct);
+									const float a = reflectance[i];
+									const float emission = i == 3 ? a * .75f : 0.f;
+									float expected = ((physical ? std::min(a, 1.f) : a) * (.5f + direct) + emission) * weight * cb.strength;
+									if (expected > 8)
+										expected = 8 + 2 * std::log2(expected / 8);
+									for (unsigned c = 0; c < 3; ++c) {
+										float v = values[i][c];
+										Check(std::isfinite(v) && v >= 0 && (weight > 0 || v == 0), "invalid proxy radiance");
+										Check(std::abs(v - expected) < .004f * std::max(1.f, expected), "directional bounce or emission changed");
+										if (physical)
+											Check(v <= (1 + emission) * weight * cb.strength + .002f, "physical proxy exceeded ambient budget");
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+			SetReferenceFrame();
+			std::puts("Physical and legacy proxy energy, emission and exposure passed");
+		}
+
+		void NRCBlockedTransport()
+		{
+			SetReferenceFrame();
+			cb = {};
+			cb.useProxy = 1;
+			cb.Size(8, 8);
+			cb.atlas[2] = cb.atlas[3] = .25f;
+			auto depth = Solid(8, 8, DXGI_FORMAT_R32_FLOAT, .9f);
+			auto n = Solid(8, 8, DXGI_FORMAT_R8G8B8A8_UNORM, 0xffe08080u);
+			auto probe = Solid(1, 1, DXGI_FORMAT_R32_FLOAT, .9f);
+			auto motion = Solid(8, 8, DXGI_FORMAT_R32G32_FLOAT, Vec2{});
+			auto cache = Solid(8, 8, rgba, Half(60000, 60000, 60000, 1));
+			auto visible = Solid(4, 4, DXGI_FORMAT_R8_UNORM, static_cast<unsigned char>(255));
+			auto ao = Texture(8, 8, DXGI_FORMAT_R8_UNORM);
+			auto sh = Texture(8, 8, rgba), spec = Texture(8, 8, rgba);
+			auto co = Texture(8, 8, DXGI_FORMAT_R16G16_FLOAT);
+			auto state = Texture(8, 8, DXGI_FORMAT_R32_UINT);
+			auto output = Texture(8, 8, DXGI_FORMAT_R32G32B32A32_FLOAT);
+			const auto decoder = Decode();
+			const auto shader = Compile(L"ResolveGI", { "RCGI_SEPARATE_AO" });
+			cb.glossy = cb.writeHistory = 1;
+			auto blocked = Solid(4, 4, rgba, Half(0, 0, 0, 0));
+			auto open = Solid(4, 4, rgba, Half(0, 0, 0, 1));
+			Run(shader, 8, 8, { &blocked, &probe, &depth, &n, nullptr, nullptr, nullptr, &visible }, { &ao, &sh, &co, &spec, &state });
+			cb.writeHistory = 0;
+			cb.nrcStrength = 1;
+			for (const auto* atlas : { &blocked, &open }) {
+				Run(shader, 8, 8, { atlas, &probe, &depth, &n, &cache, &motion, &state, &visible }, { &ao, &sh, &co, &spec });
+				Run(decoder, 8, 8, { &sh, &co, &n }, { &output });
+				for (auto a : Read<unsigned char>(ao))
+					Check(!a, "proxy-only NRC ray changed local AO");
+				for (auto v : Read<Half4>(spec))
+					Check(!v[3], "world blocker darkened glossy visibility");
+				for (auto v : Read<Vec4>(output))
+					Check(std::abs(v[3] - (atlas == &blocked ? 0.f : .35f * .35f)) < .002f, "NRC transport gate");
+			}
+		}
+
 		void Prepare()
 		{
 			auto shader = Compile(L"PrepareRadiance");
@@ -903,6 +1291,69 @@ RWTexture2D<float4> output : register(u0);
 			Require(device->CreateShaderResourceView(tex.Get(), nullptr, &out.srv));
 			return out;
 		}
+		void ProxyGridCoverage()
+		{
+			SetReferenceFrame();
+			const char* source = R"(
+#define main OtherTraceEntry
+#include "RadianceCascadesGI/TraceCascade.cs.hlsl"
+#undef main
+[numthreads(1,1,1)] void main() {
+	rc_half3 light;
+	rc_half trans;
+	TraceWorldFieldInterval(float3(2048,2048,500), float3(0,0,-1), 0, 900, 8, 0.5, light, trans);
+	OutCascadeAtlas[uint2(0,0)] = float4(light, trans);
+})";
+			const auto scalar = CompileSource((std::string("#define RCGI_SCALAR_GRID 1\n") + source).c_str());
+			const auto batched = CompileSource(source);
+			auto output = Texture(1, 1, rgba);
+			cb = {};
+			cb.level = cb.nearCount;
+			cb.useProxy = 1;
+			using Grid = RCGI::ProxyGrid;
+			std::vector<Proxy> scene(Grid::kCapacity, { { 3000, 2048, 300, 64 }, { 0, 1, 0, 1 } });
+			scene[0] = { { 2048, 2048, 300, 48 }, { 0, 1, 0, 1 } };
+			scene[1] = { { 2048, 2048, 400, 16 }, { 1, 0, 0, 1 } };
+			scene[2] = { { 2048, 2048, 400, 16 }, { 0, 0, 1, 1 } };
+			for (bool overflow : { false, true }) {
+				// The small closest sphere loses the projected-area ranking in a full tile.
+				if (overflow)
+					scene.push_back({ { 2048, 2048, 490, 1 }, { 1, 1, 1, 1 } });
+				cb.primitives = unsigned(scene.size());
+				Grid grid;
+				grid.Build(std::span<const Proxy>(scene), 0, 0);
+				auto nearest = [&](const auto& index, unsigned count) {
+					float best = 901;
+					unsigned hit = UINT32_MAX;
+					for (unsigned i = 0; i < count; ++i) {
+						const auto& s = scene[index(i)].centerRadius;
+						const float x = s.x - 2048, y = s.y - 2048;
+						const float disc = s.w * s.w - x * x - y * y;
+						if (disc < 0)
+							continue;
+						const float t = 500 - s.z - std::sqrt(disc);
+						if (t > 0 && t < best) {
+							best = t;
+							hit = index(i);
+						}
+					}
+					return hit;
+				};
+				const unsigned start = Grid::kHeader + (16 * 32 + 16) * Grid::kStride;
+				const auto ranked = nearest([&](unsigned i) { return grid.words[start + 1 + i]; }, grid.words[start]);
+				const auto exhaustive = nearest([](unsigned i) { return i; }, cb.primitives);
+				Check(ranked == 1 && exhaustive == (overflow ? Grid::kCapacity : ranked), "unexpected proxy ranking loss");
+				auto indices = Structured(grid.words), masks = Structured(grid.BuildMasks(std::span<const Proxy>(scene)));
+				auto bounds = Structured(scene);
+				context->CSSetShaderResources(27, 1, bounds.srv.GetAddressOf());
+				for (unsigned mode : { 0u, 1u, 2u }) {
+					cb.grid = mode == 2 ? 2 : 1;
+					Run(mode ? batched : scalar, 1, 1, { nullptr, nullptr, nullptr, nullptr, &indices, &masks }, { &output }, 1);
+					Check(Read<Half4>(output)[0] == Half(1, 0, 0, 0), "ranked traversal lost nearest hit or tie order");
+				}
+			}
+		}
+
 		void GridListLengths()
 		{
 			// Every possible list length. Only the last populated entry can hit.
@@ -1082,13 +1533,20 @@ RWTexture2D<float4> output : register(u0);
 			const auto skylight = Volume<Half4>(256, 256, 128, rgba, std::vector<Half4>(256 * 256 * 128, Half(1.25f, .13f, .09f, .24f)));
 
 			// Both shaders see the same ranked lists, terrain and sample phases.
-			const Shader scalar = reverse ? Compile(L"TraceCascade", { "SKYLIGHTING", "DYNAMIC_CUBEMAPS", "REVERSE_Z", "RCGI_SCALAR_GRID" }) :
-			                                Compile(L"TraceCascade", { "SKYLIGHTING", "DYNAMIC_CUBEMAPS", "RCGI_SCALAR_GRID" });
-			const Shader batched = reverse ? Compile(L"TraceCascade", { "SKYLIGHTING", "DYNAMIC_CUBEMAPS", "REVERSE_Z" }) :
-			                                 Compile(L"TraceCascade", { "SKYLIGHTING", "DYNAMIC_CUBEMAPS" });
 			const Shader prepare = reverse ? Compile(L"PrepareProbes", { "REVERSE_Z" }) : Compile(L"PrepareProbes");
-			const Shader cached = reverse ? Compile(L"TraceCascade", { "SKYLIGHTING", "DYNAMIC_CUBEMAPS", "REVERSE_Z", "RCGI_CACHED_ORIGIN" }) :
-			                                Compile(L"TraceCascade", { "SKYLIGHTING", "DYNAMIC_CUBEMAPS", "RCGI_CACHED_ORIGIN" });
+			auto trace = [&](bool ao, const char* option = nullptr) {
+				std::vector<const char*> defs{ "SKYLIGHTING", "DYNAMIC_CUBEMAPS" };
+				if (reverse)
+					defs.push_back("REVERSE_Z");
+				if (ao)
+					defs.push_back("RCGI_SEPARATE_AO");
+				if (option)
+					defs.push_back(option);
+				return Compile(L"TraceCascade", defs);
+			};
+			const Shader scalar[] = { trace(false, "RCGI_SCALAR_GRID"), trace(true, "RCGI_SCALAR_GRID") };
+			const Shader batched[] = { trace(false), trace(true) };
+			const Shader cached[] = { trace(false, "RCGI_CACHED_ORIGIN"), trace(true, "RCGI_CACHED_ORIGIN") };
 			unsigned pixels = 0;
 			unsigned red = 0, blue = 0;
 			for (unsigned level : { 0u, 1u, 2u, 3u }) {
@@ -1097,7 +1555,11 @@ RWTexture2D<float4> output : register(u0);
 				const unsigned aw = cb.w * cb.angular, ah = cb.h * cb.angular;
 				auto atlas = Texture(aw, ah, rgba), probes = Texture(cb.w, cb.h, DXGI_FORMAT_R32_FLOAT);
 				auto origins = Texture(cb.w, cb.h, DXGI_FORMAT_R32G32B32A32_FLOAT);
+				const bool local = level < cb.nearCount;
+				auto visibility = local ? Texture(aw, ah, DXGI_FORMAT_R8_UNORM) : Image{};
 				auto run = [&](bool grouped, bool reuse = false, bool tiled = false) {
+					const bool separate = local && cb.useProxy;
+					const Image* ao = separate ? &visibility : nullptr;
 					cb.traceProbeTiles = tiled;
 					cb.grid = grouped ? 2u : 1u;
 					if (reuse) {
@@ -1105,16 +1567,17 @@ RWTexture2D<float4> output : register(u0);
 						const unsigned groupsX = tiled ? cb.angular * cb.angular : (aw + 7) / 8;
 						const unsigned groupsY = tiled ? (cb.w + 7) / 8 : (ah + 7) / 8;
 						const unsigned groupsZ = tiled ? (cb.h + 7) / 8 : 1;
-						Run(cached, groupsX * 8, groupsY * 8, { &depth, &normals, &hiz, &radiance, &indices, &masks, &origins, nullptr, &skylight },
-							{ &atlas }, 8, groupsZ);
+						Run(cached[separate], groupsX * 8, groupsY * 8, { &depth, &normals, &hiz, &radiance, &indices, &masks, &origins, nullptr, &skylight },
+							{ &atlas, nullptr, ao }, 8, groupsZ);
 						return;
 					}
-					Run(grouped ? batched : scalar, aw, ah, { &depth, &normals, &hiz, &radiance, &indices, grouped ? &masks : nullptr, nullptr, nullptr, &skylight }, { &atlas, &probes });
+					Run(grouped ? batched[separate] : scalar[separate], aw, ah, { &depth, &normals, &hiz, &radiance, &indices, grouped ? &masks : nullptr, nullptr, nullptr, &skylight }, { &atlas, &probes, ao });
 				};
 				for (unsigned k = 0; k < (benchmark ? 1u : 4u); ++k) {
 					cb.hiz[3] = k * 47 + 23;
 					run(false);
 					const auto expected = Read<Half4>(atlas);
+					const auto expectedAo = local ? Read<unsigned char>(visibility) : std::vector<unsigned char>{};
 					if (level >= cb.nearCount) {
 						for (const auto& v : expected) {
 							red += v[0] > 0 && v[1] == 0 && v[2] == 0;
@@ -1126,14 +1589,27 @@ RWTexture2D<float4> output : register(u0);
 					Check(blocked > 0 && static_cast<size_t>(blocked) < expected.size(), "missing occlusion or open rays in exterior trace");
 					run(true);
 					Check(Read<Half4>(atlas) == expected, "batched trace changed radiance or visibility");
+					Check(!local || Read<unsigned char>(visibility) == expectedAo, "batched changed screen visibility");
 					Check(Read<float>(probes) == probeValues, "batched trace changed probe depth");
 					run(true, true);
 					Check(Read<Half4>(atlas) == expected, "reused origins changed radiance or visibility");
+					Check(!local || Read<unsigned char>(visibility) == expectedAo, "reused origins changed screen visibility");
 					Check(Read<float>(probes) == probeValues, "reused origins changed probe depth");
 					const float untouched[4]{ -1.0f, -1.0f, -1.0f, -1.0f };
 					context->ClearUnorderedAccessViewFloat(atlas.uav.Get(), untouched);
 					run(true, true, true);
 					Check(Read<Half4>(atlas) == expected, "tiled trace changed radiance or visibility");
+					Check(!local || Read<unsigned char>(visibility) == expectedAo, "tiled changed screen visibility");
+					if (local) {
+						cb.useProxy = 0;
+						run(false);
+						const auto screenOnly = Read<Half4>(atlas);
+						for (size_t p = 0; p < screenOnly.size(); ++p)
+							Check(std::abs(expectedAo[p] / 255.f - XMConvertHalfToFloat(screenOnly[p][3])) < .0026f, "continuation changed screen visibility");
+						run(true, true, true);
+						Check(Read<Half4>(atlas) == screenOnly, "proxy-disabled tiled origin parity");
+						cb.useProxy = 1;
+					}
 					pixels += aw * ah;
 				}
 				if (benchmark) {
@@ -1625,6 +2101,13 @@ RWTexture2D<float4> output : register(u0);
 			// after undoing each shift, including when the camera reverses.
 			constexpr unsigned w = 224, h = 96;
 			const auto trace = Compile(L"TraceCascade");
+			Shader traceAo, reduceAo, mergeAo, resolveAo;
+			if (exterior) {
+				traceAo = Compile(L"TraceCascade", { "RCGI_SEPARATE_AO" });
+				reduceAo = Compile(L"ReduceCascade", { "RCGI_SEPARATE_AO" });
+				mergeAo = Compile(L"MergeCascade", { "RCGI_REDUCED_INPUT", "RCGI_SEPARATE_AO" });
+				resolveAo = Compile(L"ResolveGI", { "RCGI_DIFFUSE_ONLY", "RCGI_SEPARATE_AO" });
+			}
 			Image cache, table, color;
 			Shader capture, environment, mergeInterior;
 			if (cacheEnabled) {
@@ -1654,12 +2137,14 @@ RWTexture2D<float4> output : register(u0);
 			Constants(6, features);
 			const auto normals = Solid(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, 0xff008080u);
 			const auto radiance = Solid(w / 2, h / 2, rgba, Half(0.2f, 0.15f, 0.1f, 1));
-			Image history[2], ao[3], sh[3], co[3];
-			for (unsigned i = 0; i < 3; ++i) {
+			// Slots 0/1 and 2/3 maintain independent histories for the two
+			// lighting paths. Slot 4 holds the current unfiltered resolve.
+			Image history[4], ao[5], sh[5], co[5];
+			for (unsigned i = 0; i < 5; ++i) {
 				ao[i] = Texture(w, h, DXGI_FORMAT_R8_UNORM);
 				sh[i] = Texture(w, h, rgba);
 				co[i] = Texture(w, h, DXGI_FORMAT_R16G16_FLOAT);
-				if (i < 2)
+				if (i < 4)
 					history[i] = Texture(w, h, DXGI_FORMAT_R32_UINT);
 			}
 			const auto decoded = Texture(w, h, DXGI_FORMAT_R32G32B32A32_FLOAT);
@@ -1685,7 +2170,6 @@ RWTexture2D<float4> output : register(u0);
 				cb.sigma = 12;
 				cb.normalPower = 16;
 				cb.ao = spacing == 4 ? 1.0f : 0.24f;
-				cb.useProxy = cb.grid = exterior;
 				cb.primitives = static_cast<unsigned>(proxies.size());
 				cb.terrain[0] = cb.terrain[1] = -4096;
 				cb.terrain[2] = cb.terrain[3] = 1.f / 8192;
@@ -1713,11 +2197,17 @@ RWTexture2D<float4> output : register(u0);
 				const auto interval = Texture(aw, ah, rgba);
 				const auto merged = Texture(aw, ah, rgba);
 				const auto reduced = Texture(aw / 2, ah / 2, rgba);
+				Image intervalAo, mergedAo, reducedAo;
+				if (exterior) {
+					intervalAo = Texture(aw, ah, DXGI_FORMAT_R8_UNORM);
+					mergedAo = Texture(aw, ah, DXGI_FORMAT_R8_UNORM);
+					reducedAo = Texture(aw / 2, ah / 2, DXGI_FORMAT_R8_UNORM);
+				}
 				const Image probes[2] = { Texture(cb.w, cb.h, DXGI_FORMAT_R32_FLOAT), Texture(cb.w, cb.h, DXGI_FORMAT_R32_FLOAT) };
 				for (int speed : { 0, 3, 8 }) {
 					int previousShift = 0;
 					std::vector<Vec2> prior;
-					double diffA = 0, diffY = 0, totalA = 0, totalY = 0;
+					double diffA = 0, diffY = 0, totalA = 0, totalY = 0, referenceError = 0;
 					unsigned samples = 0;
 					for (unsigned i = 0; i < 36; ++i) {
 						const int shift = speed * (std::abs(int(i % 16) - 8) - 4);
@@ -1769,36 +2259,49 @@ RWTexture2D<float4> output : register(u0);
 							Run(capture, 64, 64, { &color, &depth, &normals, &motion }, { &cache }, 4, 8);
 							Run(environment, 64, 64, {}, { &table });
 						}
-						for (int c = cacheEnabled ? 1 : 3; c >= 0; --c) {
-							cb.level = c;
-							cb.Size(w, h);
-							const auto width = cb.w * cb.angular, height = cb.h * cb.angular;
-							const auto* current = &probes[c & 1];
-							const auto* farProbes = &probes[1 - (c & 1)];
-							const bool skip = !exterior && c == 2;
-							if (!skip)
-								Run(trace, width, height, { &depth, &normals, nullptr, &radiance, exterior ? &indices : nullptr }, { c == 3 ? &merged : &interval, current });
-							if (c == 3)
-								continue;
-							if (cacheEnabled && c == 1) {
-								Run(mergeInterior, width, height, { &interval, current, &normals, &depth, &cache, &table }, { &merged });
-								continue;
+						// Hold camera, inputs, phase and filter settings fixed. The
+						// reference uses ordinary atlas alpha with proxies disabled.
+						const unsigned curr = i & 1;
+						for (unsigned pass = 0; pass <= unsigned(exterior); ++pass) {
+							const bool proxy = exterior && pass == 0;
+							cb.useProxy = cb.grid = proxy;
+							for (int c = cacheEnabled ? 1 : 3; c >= 0; --c) {
+								cb.level = c;
+								cb.Size(w, h);
+								const auto width = cb.w * cb.angular, height = cb.h * cb.angular;
+								const auto* current = &probes[c & 1];
+								const auto* farProbes = &probes[1 - (c & 1)];
+								const bool skip = !proxy && c == 2;
+								const bool local = proxy && cb.level < cb.nearCount;
+								const bool farLocal = proxy && cb.level + 1 < cb.nearCount;
+								if (!skip)
+									Run(local ? traceAo : trace, width, height, { &depth, &normals, nullptr, &radiance, proxy ? &indices : nullptr },
+										{ c == 3 ? &merged : &interval, current, local ? &intervalAo : nullptr });
+								if (c == 3)
+									continue;
+								if (cacheEnabled && c == 1) {
+									Run(mergeInterior, width, height, { &interval, current, &normals, &depth, &cache, &table }, { &merged });
+									continue;
+								}
+								Run(farLocal ? reduceAo : reduce, cb.farW * cb.angular, cb.farH * cb.angular,
+									{ &merged, farLocal ? &mergedAo : nullptr }, { &reduced, farLocal ? &reducedAo : nullptr });
+								if (skip)
+									Run(empty, width, height, { nullptr, &reduced, &depth, farProbes }, { &merged, current });
+								else
+									Run(local ? mergeAo : merge, width, height, { &interval, &reduced, current, farProbes, local ? &intervalAo : nullptr, farLocal ? &reducedAo : nullptr },
+										{ &merged, nullptr, local ? &mergedAo : nullptr });
 							}
-							Run(reduce, cb.farW * cb.angular, cb.farH * cb.angular, { &merged }, { &reduced });
-							if (skip)
-								Run(empty, width, height, { nullptr, &reduced, &depth, farProbes }, { &merged, current });
-							else
-								Run(merge, width, height, { &interval, &reduced, current, farProbes }, { &merged });
+							Run(proxy ? resolveAo : resolve, w, h, { &merged, &probes[0], &depth, &normals, nullptr, nullptr, nullptr, proxy ? &mergedAo : nullptr }, { &ao[4], &sh[4], &co[4] });
+							const unsigned dst = curr + pass * 2, prev = dst ^ 1;
+							Run(filter, w, h, { &depth, &normals, &ao[4], &sh[4], &co[4], nullptr, &motion, &ao[prev], &sh[prev], &co[prev], nullptr, &history[prev] },
+								{ &ao[dst], &sh[dst], &co[dst], nullptr, &history[dst] });
 						}
-						Run(resolve, w, h, { &merged, &probes[0], &depth, &normals }, { &ao[2], &sh[2], &co[2] });
-						unsigned curr = i & 1, prev = curr ^ 1;
-						Run(filter, w, h, { &depth, &normals, &ao[2], &sh[2], &co[2], nullptr, &motion, &ao[prev], &sh[prev], &co[prev], nullptr, &history[prev] },
-							{ &ao[curr], &sh[curr], &co[curr], nullptr, &history[curr] });
 						if (i < 7)
 							continue;
 						Run(decode, w, h, { &sh[curr], &co[curr], &normals }, { &decoded });
 						auto light = Read<Vec4>(decoded);
 						auto shadow = Read<unsigned char>(ao[curr]);
+						const auto reference = exterior ? Read<unsigned char>(ao[curr + 2]) : std::vector<unsigned char>{};
 						std::vector<Vec2> current;
 						for (int y = 24; y < 72; y += 2)
 							for (int x = -54; x < 48; ++x) {
@@ -1809,6 +2312,8 @@ RWTexture2D<float4> output : register(u0);
 									auto old = prior[current.size()];
 									diffA += std::abs(old[0] - sample[0]);
 									diffY += std::abs(old[1] - sample[1]);
+									if (exterior)
+										referenceError += std::abs(sample[0] - reference[p] / 255.f);
 									totalA += sample[0];
 									totalY += sample[1];
 									++samples;
@@ -1819,13 +2324,14 @@ RWTexture2D<float4> output : register(u0);
 					}
 					const char* name = cacheEnabled ? "Cached door" : (exterior ? "Exterior" : "Door");
 					std::printf("%s pan %u px, %u steps, speed %d. Mean AO %.6f Y %.6f, delta AO %.6f Y %.6f\n", name, spacing, cb.steps, speed, totalA / samples, totalY / samples, diffA / samples, diffY / samples);
+					if (exterior)
+						Check(referenceError / samples < 1.0 / 255, "exterior AO diverged from same-phase screen-only reference");
 					if (spacing == 4) {
-						const double expectedAO = exterior ? 0.72 : 0.12;
 						const double expectedY = exterior ? 0.106 : 0.24;
-						Check(std::abs(totalA / samples - expectedAO) < 0.025 && std::abs(totalY / samples - expectedY) < 0.02, "lighting contrast lost at 4 px");
+						Check((exterior || std::abs(totalA / samples - .12) < 0.025) && std::abs(totalY / samples - expectedY) < 0.02, "lighting contrast lost at 4 px");
 						Check(diffA / samples < (exterior ? 0.003 : 0.011) && diffY / samples < 0.003, "unstable pan at 4 px");
 					} else if (exterior) {
-						Check(totalA / samples > 0.23 && totalA / samples < 0.29 && totalY / samples > 0.08 && totalY / samples < 0.13, "exterior contrast lost");
+						Check(totalY / samples > 0.08 && totalY / samples < 0.13, "exterior contrast lost");
 						Check(diffA / samples < 0.003 && diffY / samples < 0.002, "unstable exterior pan");
 					} else {
 						Check(totalA / samples > 0.017 && totalA / samples < 0.049 && totalY / samples > 0.28 && totalY / samples < 0.34, "door contrast lost");
@@ -1835,15 +2341,20 @@ RWTexture2D<float4> output : register(u0);
 			}
 		}
 
-		void Interpolation()
+		void Interpolation(bool separateAo)
 		{
 			std::array<Vec4, 45> frame{};
 			for (unsigned k = 0; k < 4; ++k) frame[28 + k][k] = frame[32 + k][k] = 1;
 			Constants(12, frame);
-			const auto regular = Compile(L"ResolveGI", { "RCGI_DIFFUSE_ONLY" });
-			const auto reference = Compile(L"ResolveGI", { "RCGI_DIFFUSE_ONLY", "RCGI_REFERENCE_RESOLVE" });
-			const auto glossy = Compile(L"ResolveGI");
-			const auto glossyRef = Compile(L"ResolveGI", { "RCGI_REFERENCE_RESOLVE" });
+			auto compileResolve = [&](std::vector<const char*> defs) {
+				if (separateAo)
+					defs.push_back("RCGI_SEPARATE_AO");
+				return Compile(L"ResolveGI", defs);
+			};
+			const auto regular = compileResolve({ "RCGI_DIFFUSE_ONLY" });
+			const auto reference = compileResolve({ "RCGI_DIFFUSE_ONLY", "RCGI_REFERENCE_RESOLVE" });
+			const auto glossy = compileResolve({});
+			const auto glossyRef = compileResolve({ "RCGI_REFERENCE_RESOLVE" });
 			const auto decode = Decode();
 			constexpr unsigned w = 131, h = 91;
 			std::mt19937 rng(42);
@@ -1871,6 +2382,15 @@ RWTexture2D<float4> output : register(u0);
 				std::vector<unsigned> normals(w * h);
 				for (auto& n : normals) n = 0xff000000u | (rng() & 0xffffffu);
 				const auto n = Input(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, normals);
+				Image visibility;
+				if (separateAo) {
+					std::vector<unsigned char> values;
+					for (auto& sample : samples) {
+						values.push_back(static_cast<unsigned char>(std::round(XMConvertHalfToFloat(sample[3]) * 255)));
+						sample[3] = 0;
+					}
+					visibility = Input(aw, ah, DXGI_FORMAT_R8_UNORM, values);
+				}
 				const auto atlas = Input(aw, ah, rgba, samples);
 				for (int mode = 0; mode < 3; ++mode) {
 					auto depth = Solid(w, h, DXGI_FORMAT_R32_FLOAT, 0.95f);
@@ -1885,7 +2405,7 @@ RWTexture2D<float4> output : register(u0);
 					for (unsigned spec : { 0u, 1u }) {
 						cb.glossy = spec;
 						auto run = [&](const Shader& shader) {
-							Run(shader, w, h, { &atlas, &probes, &depth, &n }, { &shadow, &light, &chroma, spec ? &extra : nullptr });
+							Run(shader, w, h, { &atlas, &probes, &depth, &n, nullptr, nullptr, nullptr, separateAo ? &visibility : nullptr }, { &shadow, &light, &chroma, spec ? &extra : nullptr });
 							Run(decode, w, h, { &light, &chroma, &n }, { &output });
 						};
 						run(spec ? glossyRef : reference);
@@ -2223,6 +2743,7 @@ int main(int argc, char** argv)
 	if (argc == 2 && (std::strcmp(argv[1], "--exterior") == 0 || std::strcmp(argv[1], "--exterior-benchmark") == 0)) {
 		const bool measure = std::strcmp(argv[1], "--exterior-benchmark") == 0;
 		test.SetReferenceFrame();
+		test.ProxyGridCoverage();
 		test.GridListLengths();
 		test.ExteriorTrace(measure, false, 4096, false);
 		test.ExteriorTrace(measure, true, 52, true);
@@ -2233,14 +2754,19 @@ int main(int argc, char** argv)
 	if (argc == 2 && std::strcmp(argv[1], "--interior") == 0)
 		return 0;
 	test.SetReferenceFrame();
+	test.StepJitterGPU();
 	test.Merge();
 	test.Temporal();
 	test.Resolve();
+	test.WorldProxyTransportAndAO();
+	test.PhysicalProxyEnergy();
+	test.NRCBlockedTransport();
 	test.Proxies();
 	test.Prepare();
 	test.Terminal();
 	test.ScreenExit();
-	test.Interpolation();
+	test.Interpolation(false);
+	test.Interpolation(true);
 	test.MovingHistory();
 	test.FilterTiles();
 	test.DoorPan(false);
