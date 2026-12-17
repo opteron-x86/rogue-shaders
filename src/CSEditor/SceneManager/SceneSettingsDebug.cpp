@@ -48,7 +48,7 @@ SceneSettingsManager::DebugSnapshot SceneSettingsManager::GetDebugSnapshot() con
 	snapshot.lastCellId = lastResolvedCellId;
 	snapshot.lastLocationId = lastResolvedLocationId;
 	snapshot.lastHour = lastResolvedHour;
-	snapshot.lastWeather = { lastResolvedCurrentWeatherId, lastResolvedPreviousWeatherId, lastResolvedWeatherLerp };
+	snapshot.lastWeather = { lastResolvedCurrentWeatherId, lastResolvedPreviousWeatherId, lastResolvedWeatherLerp, lastResolvedWeatherRawLerp };
 	snapshot.blendFactors = blendSnapshot.timeOfDayFactors;
 
 	snapshot.menuOpen = globals::state && globals::state->IsMainOrLoadingMenuOpen();
@@ -93,6 +93,24 @@ SceneSettingsManager::DebugSnapshot SceneSettingsManager::GetDebugSnapshot() con
 	};
 	describeWeather(scene.weather.currentWeatherId, snapshot.currentKey, snapshot.currentFamily, snapshot.currentEffectWeather);
 	describeWeather(scene.weather.previousWeatherId, snapshot.previousKey, snapshot.previousFamily, snapshot.previousEffectWeather);
+	// The Weather table renders these two fields as multiline, unformatted text inside DebugSection.
+	if (const auto& state = WeatherContext::GetState(); state.valid) {
+		if (state.currentFamily != GetWeatherFamilyName(scene.weather.currentWeatherId) || state.usedFallback)
+			snapshot.currentFamily = state.currentFamily;
+		if (state.previousFamily != GetWeatherFamilyName(scene.weather.previousWeatherId))
+			snapshot.previousFamily = state.previousFamily;
+		if (snapshot.currentFamily.empty())
+			snapshot.currentFamily = T("cs_editor.debug.weather_unmapped", "Unmapped");
+		if (state.usedFallback)
+			snapshot.currentFamily += std::format(" {}", T("cs_editor.debug.weather_fallback", "(fallback)"));
+		snapshot.currentFamily += std::format("\n{} {}   {} {:.1f}",
+			T("cs_editor.debug.weather_biome", "Biome"), state.activeBiome.empty() ? T("cs_editor.debug.weather_no_biome", "None") : state.activeBiome,
+			T("cs_editor.debug.weather_altitude_m", "Altitude (m)"), state.altitudeMeters);
+		// Use the pack's channel identifiers so authors can match them to Families.json.
+		for (std::size_t i = 0; i < state.channelWeights.size(); ++i)
+			snapshot.currentFamily += std::format("{}{}={:.2f}", i % 3 == 0 ? "\n" : "  ",
+				WeatherContext::kChannelNames[i], state.channelWeights[i]);
+	}
 	snapshot.currentWeatherName = FormatDebugFormName(snapshot.weather.currentWeatherId);
 	snapshot.previousWeatherName = FormatDebugFormName(snapshot.weather.previousWeatherId);
 
@@ -169,8 +187,7 @@ SceneSettingsManager::DebugSnapshot SceneSettingsManager::GetDebugSnapshot() con
 	};
 	// Each group build is revision-gated, but they are loop-invariant, so hoist the lookups too.
 	const auto& timeOfDayValues = BuildTimeOfDayValueGroups();
-	const auto& currentWeatherValues = BuildWeatherValueGroups(appliedWeather.currentWeatherId);
-	const auto& previousWeatherValues = BuildWeatherValueGroups(appliedWeather.previousWeatherId);
+	const auto weatherLayers = GetWeatherLayers(appliedWeather);
 	for (const auto& [address, value] : appliedSettings) {
 		DebugResolvedSetting resolvedSetting{
 			.feature = address.featureShortName,
@@ -182,8 +199,8 @@ SceneSettingsManager::DebugSnapshot SceneSettingsManager::GetDebugSnapshot() con
 		if (auto baselineIt = baselineSettings.find(address); baselineIt != baselineSettings.end())
 			resolvedSetting.baseline = FormatDebugValue(baselineIt->second);
 		resolvedSetting.timeOfDayValues = periodValuesFor(timeOfDayValues, address);
-		resolvedSetting.currentWeatherValues = periodValuesFor(currentWeatherValues, address);
-		resolvedSetting.previousWeatherValues = periodValuesFor(previousWeatherValues, address);
+		resolvedSetting.currentWeatherValues = periodValuesFor(weatherLayers.current.values, address);
+		resolvedSetting.previousWeatherValues = periodValuesFor(weatherLayers.previous.values, address);
 		snapshot.resolvedSettings.push_back(std::move(resolvedSetting));
 	}
 

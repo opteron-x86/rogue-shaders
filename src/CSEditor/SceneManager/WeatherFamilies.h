@@ -41,6 +41,43 @@ namespace WeatherFamilies
 		return found ? std::optional{ true } : std::nullopt;
 	}
 
+	/// Periodic v3 profiles own the preset timeline even when the exact folder ships flat defaults.
+	template <class Entry>
+	bool FamilyPeriodMode(const std::vector<Entry>& entries, std::optional<bool> exactMode, bool periodic, bool v3)
+	{
+		if (v3 && periodic)
+			return true;
+		if (exactMode.has_value())
+			return *exactMode;
+		return InferPeriodMode(entries, decltype(Entry::source)::Overwrite, decltype(Entry::period)::Count).value_or(periodic);
+	}
+
+	/// Visit saved entries in increasing priority, expanding flat values only in the resolver's cache.
+	template <class Entry, class Path, class Visit>
+	void ForEachPeriodEntry(const std::vector<Entry>& entries, bool periodic, const Path* periodicFamilySource, Visit visit)
+	{
+		using Source = decltype(Entry::source);
+		constexpr int count = static_cast<int>(decltype(Entry::period)::Count);
+		const auto layer = [&](Source source, bool flat, auto matches) {
+			for (const auto& entry : entries) {
+				const int slot = static_cast<int>(entry.period);
+				if (entry.source == source && slot >= 0 && slot <= count && (slot == count) == flat && matches(entry))
+					visit(entry, flat ? 0 : slot, flat ? count : slot + 1);
+			}
+		};
+		const auto all = [](const Entry&) { return true; };
+		if (periodic && periodicFamilySource) {
+			const auto family = [&](const Entry& entry) { return entry.sourcePath == *periodicFamilySource; };
+			const auto exact = std::not_fn(family);
+			layer(Source::Overwrite, false, family);
+			layer(Source::Overwrite, true, exact);
+			layer(Source::Overwrite, false, exact);
+		} else {
+			layer(Source::Overwrite, !periodic, all);
+		}
+		layer(Source::User, !periodic, all);
+	}
+
 	using Address = std::vector<std::string>;
 
 	enum class FallbackClass : std::uint8_t
@@ -240,7 +277,10 @@ namespace WeatherFamilies
 	/// Keep the last applied altitude until movement reaches the deadband in either direction.
 	inline float QuantizeAltitude(float rawAltitude, float lastAppliedAltitude, float deadband, bool hasLast)
 	{
-		if (!hasLast || deadband <= 0.f || std::abs(rawAltitude - lastAppliedAltitude) >= deadband)
+		if (!std::isfinite(rawAltitude))
+			return hasLast && std::isfinite(lastAppliedAltitude) ? lastAppliedAltitude : 0.f;
+		if (!hasLast || !std::isfinite(lastAppliedAltitude) || deadband <= 0.f ||
+			std::abs(rawAltitude - lastAppliedAltitude) >= deadband)
 			return rawAltitude;
 		return lastAppliedAltitude;
 	}
@@ -321,6 +361,7 @@ namespace WeatherFamilies
 		inline void ReadChannels(const Json& channels, Plan& plan)
 		{
 			Check(channels.is_object(), "Expected named channels");
+			std::set<Address> assigned;
 			for (const auto& [name, row] : channels.items()) {
 				Check(!name.empty(), "Empty channel name");
 				CheckKeys(row, { "rise", "fall", "prefixes" }, "channel " + name);
@@ -330,8 +371,11 @@ namespace WeatherFamilies
 				channel.fall = ReadWindow(row, "fall");
 				if (auto prefixes = row.find("prefixes"); prefixes != row.end()) {
 					Check(prefixes->is_array(), "Expected channel prefixes for " + name);
-					for (const auto& prefix : *prefixes)
-						channel.prefixes.push_back(ReadAddress(prefix, name, 1));
+					for (const auto& prefix : *prefixes) {
+						auto address = ReadAddress(prefix, name, 1);
+						Check(assigned.insert(address).second, "Duplicate channel prefix in " + name);
+						channel.prefixes.push_back(std::move(address));
+					}
 				}
 			}
 		}
@@ -371,6 +415,8 @@ namespace WeatherFamilies
 				optics.absorption[0], optics.absorption[1], optics.absorption[2], optics.phaseG };
 			for (std::size_t i = 0; i < coefficients.size(); ++i) {
 				Check(std::isfinite(coefficients[i]), "Non-finite aerosol coefficient");
+				if (i < coefficients.size() - 1)  // Phase G is signed.
+					Check(coefficients[i] >= 0.f, "Negative aerosol coefficient");
 				values[OpticsKey(i)] = coefficients[i];
 			}
 		}
@@ -440,6 +486,7 @@ namespace WeatherFamilies
 				if (control->second.kind == ControlKind::Scalar) {
 					result.emplace(control->second.path, Mod{ mul, add });
 				} else {
+					Check(mul >= 0.f, "Negative opacAerosol " + mulKey);
 					Check(!row.contains(addKey) || row.at(addKey) == 0, "opacAerosol does not support " + addKey);
 					// Particle loading scales both RGB triplets. Phase G stays unchanged.
 					for (const auto& address : kOpticsAddresses)
@@ -613,8 +660,9 @@ namespace WeatherFamilies
 			family.exterior = ReadProfile(group.at("exterior"), names, plan, evaluateAerosol);
 			if (group.contains("window"))
 				family.window = ReadProfile(group.at("window"), names, plan, evaluateAerosol);
+			const bool isFallback = std::find(plan.fallbacks.begin(), plan.fallbacks.end(), name) != plan.fallbacks.end();
 			const auto& forms = group.at("forms");
-			Check(forms.is_object() && !forms.empty(), "Expected weather forms in " + name);
+			Check(forms.is_object() && (!forms.empty() || isFallback), "Expected weather forms in " + name);
 			for (const auto& [key, peer] : forms.items()) {
 				const Id exterior = resolveWeather(key);
 				if (exterior) {
@@ -632,7 +680,7 @@ namespace WeatherFamilies
 				}
 			}
 			// Fallback profiles remain usable even if all their explicit forms are absent.
-			if (!family.targets.empty() || std::find(plan.fallbacks.begin(), plan.fallbacks.end(), name) != plan.fallbacks.end())
+			if (!family.targets.empty() || isFallback)
 				plan.families.push_back(std::move(family));
 		}
 		return plan;

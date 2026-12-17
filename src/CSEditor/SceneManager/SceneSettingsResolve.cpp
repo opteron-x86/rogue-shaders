@@ -1,6 +1,10 @@
 #include "SceneSettingsManager.h"
 
 #include "Feature.h"
+#include "Features/CloudShadows.h"
+#include "Features/ExponentialHeightFog.h"
+#include "Features/PhysicalSky.h"
+#include "Features/TreeWind.h"
 #include "Globals.h"
 #include "SceneSettingsInternal.h"
 #include "State.h"
@@ -53,6 +57,40 @@ static json ClampToControlRange(const SceneSettingsManager::SettingEntry& entry)
 	return value;
 }
 
+// After apply, the feature members hold the resolved values or their restored baselines.
+// Reading them directly avoids serializing four features just to sample a handful of floats.
+void SceneSettingsManager::PublishWeatherState(const WeatherLayers& layers) const
+{
+	using namespace globals::features;
+	// GetState overlays live sun transmission. Never use it as the next publication's fallback.
+	WeatherContext::State state{};
+	state.valid = true;
+	if (layers.current.family)
+		state.currentFamily = layers.current.family->name;
+	if (layers.previous.family)
+		state.previousFamily = layers.previous.family->name;
+	state.usedFallback = layers.current.fallback;
+	if (activeWeatherPlan && activeWeatherPlan->biome)
+		state.activeBiome = activeWeatherPlan->plan.biomes[*activeWeatherPlan->biome].name;
+	state.channelWeights = lastChannelWeights;
+	if (exponentialHeightFog.loaded)
+		state.fogDensity = exponentialHeightFog.settings.fogDensity;
+	if (treeWind.loaded)
+		state.windSpeed = treeWind.settings.WindSpeedGain;
+	if (cloudShadows.loaded)
+		state.cloudCover = std::clamp(cloudShadows.settings.Opacity, 0.f, 1.f);
+	if (physicalSky.loaded) {
+		const auto& scatter = physicalSky.settings.aerosolScatter;
+		// Relative to Physical Sky's neutral RGB scatter. Mixture and humidity also affect this proxy.
+		state.aerosolLoading = std::max(0.f, (scatter.x + scatter.y + scatter.z) / (3.f * 39.96f));
+		state.stormIntensity = std::clamp(physicalSky.settings.lightningIntensity / 4.f, 0.f, 1.f);
+	}
+	const auto& optics = WeatherContext::GetOptics();
+	state.precipitation = optics.rain;
+	state.humidity = optics.wetness;
+	WeatherContext::PublishState(std::move(state));
+}
+
 void SceneSettingsManager::ResolveAndApply(bool force, bool allowLocationTransitions)
 {
 	if (resolverSuspended || sceneLayerSuspendDepth > 0)
@@ -68,35 +106,25 @@ void SceneSettingsManager::ResolveAndApply(bool force, bool allowLocationTransit
 		TryEnsureLocationDataLoaded();
 	if (!weatherDataLoaded)
 		TryEnsureWeatherDataLoaded();
-	if (!HasActiveSceneEntriesCached()) {
-		applyFailures.clear();
-		// The committed context freezes while nothing is active, so the resolve that follows the
-		// next entry must not mistake the stale cell for the player having walked.
-		suppressLocationTransitionUntilContextResolved = true;
-		if (!appliedSettings.empty())
-			RestoreAppliedSettings();
-		else
-			ClearLocationTransitions();
-		resolverDirty = !appliedSettings.empty();
+	// The map can temporarily replace both weather endpoints. Keep the last applied scene and state.
+	if (globals::state && globals::state->isMapMenuOpen) {
+		mapWasOpen = true;
 		return;
 	}
-
-	if (globals::state && globals::state->IsMainOrLoadingMenuOpen()) {
-		RestoreAppliedSettings();
-		resolverDirty = true;
-		return;
-	}
-
-	// The map has no weather of its own: keep the pre-map scene settings applied while it is open.
-	if (globals::state && globals::state->isMapMenuOpen)
-		return;
 
 	auto* player = RE::PlayerCharacter::GetSingleton();
-	auto* cell = player ? player->GetParentCell() : nullptr;
-	if (!player || !cell) {
+	if ((globals::state && globals::state->IsMainOrLoadingMenuOpen()) || !player || !player->GetParentCell()) {
 		RestoreAppliedSettings();
+		WeatherContext::Reset();
+		suppressLocationTransitionUntilContextResolved = true;
 		resolverDirty = true;
 		return;
+	}
+
+	const bool hasEntries = HasActiveSceneEntriesCached();
+	if (!hasEntries && (!appliedSettings.empty() || resolverDirty)) {
+		applyFailures.clear();
+		RestoreAppliedSettings();
 	}
 
 	const auto& scene = WeatherContext::Get();
@@ -105,33 +133,66 @@ void SceneSettingsManager::ResolveAndApply(bool force, bool allowLocationTransit
 	const auto locationId = scene.location;
 	const auto cellId = scene.cell;
 	const auto worldspaceId = scene.worldspace;
-	const auto regionId = GetActiveRegionId(cell);
+	const auto regionId = scene.region;
 	const bool cellChanged = cellId != lastResolvedCellId;
+	// Console teleports can cross several exterior cells without opening a loading screen.
+	std::optional<std::array<float, 2>> exteriorXY;
+	bool teleported = false;
+	if (!interior && !scene.interiorCell) {
+		const auto position = player->GetPosition();
+		exteriorXY = { position.x, position.y };
+		if (lastResolvedExteriorXY) {
+			constexpr float twoCells = 8192.f;
+			const float dx = position.x - (*lastResolvedExteriorXY)[0];
+			const float dy = position.y - (*lastResolvedExteriorXY)[1];
+			teleported = dx * dx + dy * dy > twoCells * twoCells;
+		}
+	}
+	const bool snap = teleported || !allowLocationTransitions || suppressLocationTransitionUntilContextResolved ||
+	                  interior != lastResolvedInterior || worldspaceId != lastResolvedWorldspaceId ||
+	                  (mapWasOpen && (cellChanged || regionId != lastResolvedRegionId));
+	mapWasOpen = false;
 	// Regions overlap within a cell, so region-scoped settings can go stale without the cell changing.
-	const bool locationContextChanged = locationId != lastResolvedLocationId || cellChanged ||
+	const bool locationContextChanged = teleported || locationId != lastResolvedLocationId || cellChanged ||
 	                                    regionId != lastResolvedRegionId || worldspaceId != lastResolvedWorldspaceId;
 	// Only walking into another exterior cell or region of one worldspace eases; anything behind a
 	// loading screen has to be in place by the time the player sees it.
-	const bool walkedBetweenWorldspaceCells = allowLocationTransitions &&
+	const bool walkedBetweenWorldspaceCells = !snap &&
 	                                          (cellChanged || regionId != lastResolvedRegionId) &&
-	                                          !suppressLocationTransitionUntilContextResolved &&
-	                                          !interior && !lastResolvedInterior &&
-	                                          lastResolvedCellId != 0 &&
-	                                          worldspaceId != 0 && worldspaceId == lastResolvedWorldspaceId;
+	                                          !interior && lastResolvedCellId != 0 && worldspaceId != 0;
 
-	RefreshBlendSnapshot();
+	if (hasEntries)
+		RefreshBlendSnapshot();
+	else
+		blendSnapshot.weather = GetSceneWeather();
 	const auto& weather = blendSnapshot.weather;
 
 	const auto transitionTime = GetPauseAwareTime();
-	const bool usesGameHour = !interior || weather.currentWeatherId || weather.previousWeatherId || !cachedLocationPeriodValues.empty();
+	std::optional<float> altitude;
+	bool altitudeChanged = false;
+	bool biomeAdvancing = false;
+	if (activeWeatherPlan && !interior) {
+		const auto& live = *activeWeatherPlan;
+		if (live.plan.altitude.enabled && !scene.interiorCell) {
+			altitude = WeatherFamilies::QuantizeAltitude(scene.altitude, live.lastResolvedAltitude.value_or(0.f),
+				live.plan.altitude.deadband, !snap && live.lastResolvedAltitude.has_value());
+			altitudeChanged = altitude != live.lastResolvedAltitude;
+		}
+		biomeAdvancing = live.biomeDuration > 0.f && transitionTime != live.lastBiomeTick;
+	}
+	const bool usesGameHour = hasEntries && (!interior || weather.currentWeatherId || weather.previousWeatherId || !cachedLocationPeriodValues.empty());
 	const bool blendAdvanced = std::abs(weather.lerp - lastResolvedWeatherLerp) >= kBlendEpsilon ||
+	                           std::abs(weather.rawLerp - lastResolvedWeatherRawLerp) >= kBlendEpsilon ||
+	                           altitudeChanged || biomeAdvancing ||
 	                           (usesGameHour && (lastResolvedHour < 0.0f || std::abs(hour - lastResolvedHour) >= kHourUpdateThreshold));
 	// Continuous blends reload every blended feature per resolve, so they share the transition tick rate.
 	// The wall clock paces it: the editor moves the hour while the game, and the game timer, is paused.
 	const auto now = std::chrono::steady_clock::now();
 	const bool blendResolveDue = blendAdvanced &&
 	                             now - lastBlendResolveTime >= std::chrono::duration<float>(kLocationTransitionTickInterval);
-	const bool contextChanged = interior != lastResolvedInterior ||
+	const bool flagsChanged = activeWeatherPlan && !activeWeatherPlan->fallbacks.empty() &&
+	                          (scene.currentFlags != lastCurrentFlags || scene.previousFlags != lastPreviousFlags);
+	const bool contextChanged = interior != lastResolvedInterior || flagsChanged ||
 	                            locationContextChanged ||
 	                            weather.currentWeatherId != lastResolvedCurrentWeatherId ||
 	                            weather.previousWeatherId != lastResolvedPreviousWeatherId ||
@@ -139,37 +200,107 @@ void SceneSettingsManager::ResolveAndApply(bool force, bool allowLocationTransit
 	const bool applyRetryDue = std::any_of(applyFailures.begin(), applyFailures.end(),
 		[&](const auto& item) { return now >= item.second.retryAfter; });
 	if (!force && !resolverDirty && !contextChanged && !applyRetryDue) {
-		AdvanceLocationTransitions(transitionTime);
+		if (AdvanceLocationTransitions(transitionTime))
+			PublishWeatherState(GetWeatherLayers(weather));
 		return;
 	}
 
 	resolverDirty = false;
-	const bool reconcileLocationTransitions = locationContextChanged || locationOverridesDirty;
-	auto& resolved = BuildResolvedSettings(reconcileLocationTransitions, interior);
-	RefreshLocationTransitionEndpoints(resolved);
-	if (reconcileLocationTransitions) {
-		// Editing a value in place snaps to it, as does arriving from a loading screen.
-		StartLocationTransitions(resolved, transitionTime, walkedBetweenWorldspaceCells);
-		locationOverridesDirty = false;
+	const auto layers = GetWeatherLayers(weather);
+	lastChannelWeights.fill(layers.transitioning ? weather.lerp : 1.f);
+	if (hasEntries) {
+		if (activeWeatherPlan)
+			UpdateWeatherModifiers(scene, transitionTime, walkedBetweenWorldspaceCells, snap, altitude);
+		const bool reconcileLocationTransitions = locationContextChanged || locationOverridesDirty;
+		auto& resolved = BuildResolvedSettings(reconcileLocationTransitions, interior, layers);
+		RefreshLocationTransitionEndpoints(resolved);
+		if (reconcileLocationTransitions) {
+			// Editing a value in place snaps to it, as does arriving from a loading screen.
+			StartLocationTransitions(resolved, transitionTime, walkedBetweenWorldspaceCells);
+			locationOverridesDirty = false;
+		}
+		if (!activeLocationTransitions.empty())
+			lastLocationTransitionTick = transitionTime;
+		for (const auto& [address, transition] : activeLocationTransitions)
+			resolved[address] = EaseLocationTransition(transition, transitionTime);
+		HoldSketchedValues(resolved);
+		ApplyResolvedSettings(resolved, force);
+		RetireFinishedLocationTransitions(transitionTime);
+	} else {
+		resolverDirty = !appliedSettings.empty();
 	}
-	for (const auto& [address, transition] : activeLocationTransitions)
-		resolved[address] = EaseLocationTransition(transition, transitionTime);
-	HoldSketchedValues(resolved);
-	ApplyResolvedSettings(resolved, force);
-	RetireFinishedLocationTransitions(transitionTime);
+	PublishWeatherState(layers);
 
-	// Committed, so the context is trustworthy again and the next cell change is a real walk.
-	suppressLocationTransitionUntilContextResolved = false;
+	// After a period with no active entries, the first resolve must snap to the new scene.
+	suppressLocationTransitionUntilContextResolved = !hasEntries;
 	lastResolvedInterior = interior;
 	lastResolvedLocationId = locationId;
 	lastResolvedCellId = cellId;
 	lastResolvedWorldspaceId = worldspaceId;
 	lastResolvedRegionId = regionId;
+	lastResolvedExteriorXY = exteriorXY;
 	lastResolvedHour = hour;
 	lastResolvedCurrentWeatherId = weather.currentWeatherId;
 	lastResolvedPreviousWeatherId = weather.previousWeatherId;
 	lastResolvedWeatherLerp = weather.lerp;
+	lastResolvedWeatherRawLerp = weather.rawLerp;
+	lastCurrentFlags = scene.currentFlags;
+	lastPreviousFlags = scene.previousFlags;
 	lastBlendResolveTime = now;
+}
+
+void SceneSettingsManager::UpdateWeatherModifiers(const WeatherContext::Snapshot& scene, float now, bool walked,
+	bool snap, std::optional<float> altitude)
+{
+	auto& live = *activeWeatherPlan;
+	const auto& plan = live.plan;
+	std::optional<std::size_t> biome;
+	if (!scene.interior)
+		if (auto it = live.regionToBiomeIndex.find(scene.region); it != live.regionToBiomeIndex.end())
+			biome = it->second;
+
+	// Sample the old curve before retargeting. Crossing another border mid-fade starts
+	// from the current modifier, even if the new region has no authored biome.
+	if (live.biomeDuration > 0.f) {
+		const float elapsed = now - live.biomeStartTime;
+		const bool done = snap || elapsed < 0.f || elapsed >= live.biomeDuration;
+		const float weight = done ? 1.f : EaseTransition(elapsed / live.biomeDuration);
+		for (auto& [_, mod] : live.modifiers)
+			mod.biome = done ? mod.target : WeatherFamilies::BlendModifier(mod.start, mod.target, weight);
+		if (done)
+			live.biomeDuration = 0.f;
+	}
+	if (biome != live.biome) {
+		live.biome = biome;
+		live.biomeStartTime = now;
+		live.biomeDuration = walked ? GetTransitionControl(TransitionControl::LocationSeconds) : 0.f;
+		for (auto& [_, mod] : live.modifiers) {
+			mod.start = mod.biome;
+			mod.target = {};
+		}
+		if (biome)
+			for (const auto& [parts, target] : plan.biomes[*biome].addressMods)
+				live.modifiers.at({ parts.front(), { parts.begin() + 1, parts.end() - 1 }, parts.back() }).target = target;
+		if (live.biomeDuration <= 0.f || std::ranges::all_of(live.modifiers, [](const auto& item) {
+				const auto& mod = item.second;
+				return mod.start.mul == mod.target.mul && mod.start.add == mod.target.add;
+			})) {
+			live.biomeDuration = 0.f;
+			for (auto& [_, mod] : live.modifiers)
+				mod.biome = mod.target;
+		}
+	}
+	live.lastBiomeTick = now;
+
+	if (altitude != live.lastResolvedAltitude) {
+		live.lastResolvedAltitude = altitude;
+		// WeatherContext already subtracts the active world's zBottom when Physical Sky is
+		// loaded. Otherwise altitude is raw world Z and the pack supplies the reference.
+		const float base = globals::features::physicalSky.loaded ? 0.f : plan.altitude.seaLevel;
+		const float factor = altitude ? WeatherFamilies::ComputeAltitudeFactor(*altitude, base, plan.altitude.range) : 0.f;
+		for (auto& [_, mod] : live.modifiers)
+			mod.altitude = WeatherFamilies::BlendModifier({}, { mod.top.mulAtTop, mod.top.addAtTop }, factor);
+	}
 }
 
 float SceneSettingsManager::GetPauseAwareTime() const
@@ -292,10 +423,21 @@ void SceneSettingsManager::StartLocationTransitions(
 void SceneSettingsManager::RefreshLocationTransitionEndpoints(const ResolvedSettingMap& resolved)
 {
 	for (auto& [address, transition] : activeLocationTransitions) {
-		// A restoring transition eases back to a captured baseline, which never drifts.
+		const auto resolvedIt = resolved.find(address);
+		// A location can fade out just as a baseline-only biome or altitude modifier
+		// appears or reaches identity. Follow that lower layer for the entire fade.
+		if (activeWeatherPlan && activeWeatherPlan->modifiers.contains(address)) {
+			const bool restore = resolvedIt == resolved.end();
+			const auto baseline = baselineSettings.find(address);
+			if (restore != transition.restoreAtEnd && baseline != baselineSettings.end()) {
+				transition.restoreAtEnd = restore;
+				locationTransitionBatchesDirty = true;
+				if (restore)
+					transition.targetValue = baseline->second;
+			}
+		}
 		if (transition.restoreAtEnd)
 			continue;
-		const auto resolvedIt = resolved.find(address);
 		if (resolvedIt == resolved.end() || !SceneBlend::IsBlendable(resolvedIt->second) ||
 			resolvedIt->second.is_number() != transition.targetValue.is_number())
 			continue;
@@ -504,6 +646,7 @@ bool SceneSettingsManager::HasActiveSceneEntriesCached()
 	};
 
 	hasActiveSceneEntries =
+		activeWeatherPlan.has_value() || !weatherFamilies.empty() ||
 		std::any_of(entries.begin(), entries.end(),
 			[&](const auto& item) { return hasResolvable(item.second, item.first); }) ||
 		std::any_of(weatherSceneConfigs.begin(), weatherSceneConfigs.end(),
@@ -516,7 +659,7 @@ bool SceneSettingsManager::HasActiveSceneEntriesCached()
 }
 
 SceneSettingsManager::ResolvedSettingMap& SceneSettingsManager::BuildResolvedSettings(
-	bool collectLocationTransitionDurations, bool interior)
+	bool collectLocationTransitionDurations, bool interior, const WeatherLayers& layers)
 {
 	// Reuse the map's nodes across frames; null marks a slot the current resolve did not fill.
 	auto& resolved = resolvedSettingsScratch;
@@ -544,9 +687,13 @@ SceneSettingsManager::ResolvedSettingMap& SceneSettingsManager::BuildResolvedSet
 		timeOfDayValues = &BuildTimeOfDayValueGroups();
 		collectGroupedBaselines(*timeOfDayValues);
 	}
-	for (auto weatherId : { weather.currentWeatherId, weather.previousWeatherId })
-		if (weatherId != 0)
-			collectGroupedBaselines(BuildWeatherValueGroups(weatherId));
+	collectGroupedBaselines(layers.current.values);
+	collectGroupedBaselines(layers.previous.values);
+	if (!interior && activeWeatherPlan) {
+		for (const auto& [address, mod] : activeWeatherPlan->modifiers)
+			if (mod.Active() && !baselineSettings.contains(address))
+				requiredBaselines.push_back(address);
+	}
 
 	const auto& locationTargets = GetCurrentLocationTargetKeys();
 	const bool rebuildLocationOverrides = collectLocationTransitionDurations || !cachedLocationOverridesValid;
@@ -572,11 +719,11 @@ SceneSettingsManager::ResolvedSettingMap& SceneSettingsManager::BuildResolvedSet
 		// Only explicitly mapped sky-lit interiors reach this point with a weather. Never import outdoor periods.
 		if (weather.currentWeatherId || weather.previousWeatherId) {
 			static const PeriodSettingMap noExteriorPeriods;
-			ResolveWeatherSettings(resolved, noExteriorPeriods);
+			ResolveWeatherSettings(resolved, noExteriorPeriods, layers, &lastChannelWeights);
 		}
 	} else {
 		ResolveTimeOfDaySettings(resolved, *timeOfDayValues);
-		ResolveWeatherSettings(resolved, *timeOfDayValues);
+		ResolveWeatherSettings(resolved, *timeOfDayValues, layers, &lastChannelWeights);
 	}
 
 	if (rebuildLocationOverrides) {
@@ -766,36 +913,32 @@ void SceneSettingsManager::ResolveInteriorSettings(ResolvedSettingMap& resolved)
 
 void SceneSettingsManager::CollectPeriodValueGroups(
 	const std::vector<SettingEntry>& sourceEntries, bool timeOfDayEnabled, SceneType type,
-	PeriodSettingMap& values) const
+	PeriodSettingMap& values, const std::filesystem::path* periodicFamilySource) const
 {
-	// Shipped overwrites are the layer's defaults; the user's own entry for the same address wins.
-	for (auto source : { EntrySource::Overwrite, EntrySource::User }) {
-		for (const auto& entry : sourceEntries) {
-			const bool flat = entry.period == TimeOfDayPeriod::Count;
-			const auto periodIndex = static_cast<int>(entry.period);
-			if (entry.source != source || flat == timeOfDayEnabled || periodIndex < 0 ||
-				periodIndex > kPeriodCount || !IsEntryActive(entry))
-				continue;
-			// A flat entry stands for every period at once.
-			const int firstPeriod = flat ? 0 : periodIndex;
-			const int lastPeriod = flat ? kPeriodCount : periodIndex + 1;
-			// A tombstone clears its periods rather than filling them, so the layer beneath shows through.
+	WeatherFamilies::ForEachPeriodEntry(sourceEntries, timeOfDayEnabled, periodicFamilySource,
+		[&](const SettingEntry& entry, int firstPeriod, int lastPeriod) {
+			if (!IsEntryActive(entry))
+				return;
+			// A tombstone clears its periods so the layer beneath shows through.
 			if (entry.deleted) {
 				if (auto valuesIt = values.find(GetEntryAddress(entry)); valuesIt != values.end())
-					for (int slot = firstPeriod; slot < lastPeriod; ++slot)
+					for (int slot = firstPeriod; slot < lastPeriod; ++slot) {
 						valuesIt->second[slot].reset();
-				continue;
+						valuesIt->second.user.reset(slot);
+					}
+				return;
 			}
 			if (!IsResolvableEntry(entry, type))
-				continue;
+				return;
 			const auto value = ClampToControlRange(entry);
 			if (!SceneBlend::IsBlendable(value))
-				continue;
+				return;
 			auto& periodValues = values[GetEntryAddress(entry)];
-			for (int slot = firstPeriod; slot < lastPeriod; ++slot)
+			for (int slot = firstPeriod; slot < lastPeriod; ++slot) {
 				periodValues[slot].emplace(value);
-		}
-	}
+				periodValues.user.set(slot, entry.source == EntrySource::User);
+			}
+		});
 }
 
 const SceneSettingsManager::PeriodSettingMap& SceneSettingsManager::BuildTimeOfDayValueGroups() const
@@ -815,11 +958,36 @@ const SceneSettingsManager::PeriodSettingMap& SceneSettingsManager::BuildWeather
 	if (cached.revision == sceneValueRevision)
 		return cached.values;
 	cached.values.clear();
-	if (auto configIt = weatherSceneConfigs.find(weatherId); configIt != weatherSceneConfigs.end())
+	if (auto configIt = weatherSceneConfigs.find(weatherId); configIt != weatherSceneConfigs.end()) {
+		const auto family = weatherFamilies.find(weatherId);
+		const bool periodicV3 = activeWeatherPlan && family != weatherFamilies.end() && family->second.periodic;
 		CollectPeriodValueGroups(configIt->second.entries, configIt->second.timeOfDayEnabled, SceneType::TimeOfDay,
-			cached.values);
+			cached.values, periodicV3 ? &weatherFamilySource : nullptr);
+	}
 	cached.revision = sceneValueRevision;
 	return cached.values;
+}
+
+SceneSettingsManager::WeatherLayers SceneSettingsManager::GetWeatherLayers(const WeatherBlend& weather) const
+{
+	const auto& scene = WeatherContext::Get();
+	const auto endpoint = [&](RE::FormID id, std::uint8_t flags) -> WeatherEndpoint {
+		static const PeriodSettingMap empty;
+		if (!id)
+			return { empty };
+		if (const auto family = weatherFamilies.find(id); family != weatherFamilies.end())
+			return { BuildWeatherValueGroups(id), &family->second };
+		if (const auto config = weatherSceneConfigs.find(id); config != weatherSceneConfigs.end() && !config->second.entries.empty())
+			return { BuildWeatherValueGroups(id) };
+		if (!scene.interior)
+			if (const auto* profile = FindFallback(flags))
+				return { profile->values, &profile->family, true };
+		return { empty };
+	};
+	// Either endpoint can be absent during a blend, including the first observation
+	// after loading and a window weather fading to or from the interior layer.
+	return { endpoint(weather.currentWeatherId, scene.currentFlags), endpoint(weather.previousWeatherId, scene.previousFlags),
+		(weather.lerp < 1.f || weather.rawLerp < 1.f) && (weather.currentWeatherId || weather.previousWeatherId) };
 }
 
 void SceneSettingsManager::ResolveTimeOfDaySettings(
@@ -837,59 +1005,143 @@ void SceneSettingsManager::ResolveTimeOfDaySettings(
 	}
 }
 
+json SceneSettingsManager::WeatherModifier::Apply(const SettingAddress& address, const json& value,
+	const Contributions& from, const Contributions& to, float weight) const
+{
+	const float userWeight = std::lerp(from.userWeight, to.userWeight, weight);
+	if (userWeight >= 1.f)
+		return value;
+	// Each offset applies only to the inherited share. Keep the original constant-preserving
+	// blend when no edit contributes, and clamp only after adding the pinned share back.
+	const float inherited = userWeight > 0.f ? std::lerp(from.inherited, to.inherited, weight) : value.get<float>();
+	const float inheritedWeight = 1.f - userWeight;
+	const float local = inherited * biome.mul + biome.add * inheritedWeight;
+	float result = local * altitude.mul + altitude.add * inheritedWeight + std::lerp(from.pinned, to.pinned, weight);
+	if (!std::isfinite(result))
+		return value;
+	if (address.featureShortName == "PhysicalSky" && !address.settingPath.empty() &&
+		(address.settingPath.front() == "aerosolScatter" || address.settingPath.front() == "aerosolAbsorption"))
+		result = std::max(0.f, result);
+	json bounded = result;
+	if (const auto* setting = FindAllowedCatalogSetting(address.featureShortName, address.settingPath, address.settingKey, true))
+		ClampCatalogNumericValue(*setting, bounded);
+	return bounded;
+}
+
 void SceneSettingsManager::ResolveWeatherSettings(
-	ResolvedSettingMap& resolved, const PeriodSettingMap& timeOfDayValues) const
+	ResolvedSettingMap& resolved, const PeriodSettingMap& timeOfDayValues,
+	const WeatherLayers& layers, ChannelWeights* weights) const
 {
 	const auto& weather = blendSnapshot.weather;
-	if (!weather.currentWeatherId && !weather.previousWeatherId)
-		return;
-
+	const auto& scene = WeatherContext::Get();
 	const auto& factors = blendSnapshot.timeOfDayFactors;
-	const auto& currentValues = BuildWeatherValueGroups(weather.currentWeatherId);
-	const auto& previousValues = BuildWeatherValueGroups(weather.previousWeatherId);
-
-	const auto resolveWeather = [&](const SettingAddress& address, const PeriodSettingMap& weatherValues,
-									const json& baseline) -> std::optional<json> {
-		auto weatherIt = weatherValues.find(address);
-		if (weatherIt == weatherValues.end())
-			return std::nullopt;
-		auto timeOfDayIt = timeOfDayValues.find(address);
-		json result = BlendScenePeriods(baseline, factors, [&](int periodIndex) {
-			const auto lower = timeOfDayIt != timeOfDayValues.end() ?
-			                       timeOfDayIt->second[periodIndex].value_or(baseline) :
-			                       baseline;
-			return weatherIt->second[periodIndex].value_or(lower);
-		});
-		return std::optional<json>{ std::in_place, std::move(result) };
+	const auto& [current, previous, transitioning] = layers;
+	const auto* plan = activeWeatherPlan ? &activeWeatherPlan->plan : nullptr;
+	const auto channelWeight = [&](const WeatherFamilies::ChannelSpec& channel,
+								   std::optional<float> from = {}, std::optional<float> to = {}) {
+		// History reports rawLerp = 1 until an outgoing form is known. A filtered or
+		// unconfigured outgoing form still has valid raw progress in the original snapshot.
+		if (!scene.weather.previousWeatherId && weather.lerp < 1.f)
+			return weather.lerp;
+		const bool rising = WeatherFamilies::IsRisingTransition(
+			previous.family ? std::optional{ previous.family->severity } : std::nullopt,
+			current.family ? std::optional{ current.family->severity } : std::nullopt, from, to);
+		return EaseTransition(WeatherFamilies::EvaluateChannelProgress(rising ? channel.rise : channel.fall, weather.rawLerp));
 	};
+	// Channels with no authored addresses still have a useful progress for consumers.
+	if (weights && transitioning && plan)
+		for (const auto& [name, channel] : plan->channels)
+			if (const auto slot = WeatherContext::ParseChannel(name))
+				(*weights)[static_cast<std::size_t>(*slot)] = channelWeight(channel);
 
+	const auto periods = [](const PeriodSettingMap& values, const SettingAddress& address) -> const PeriodValues* {
+		const auto it = values.find(address);
+		return it != values.end() ? &it->second : nullptr;
+	};
+	std::bitset<WeatherContext::kChannelCount> sampled;
+	WeatherFamilies::Address parts;
 	const auto blendAddress = [&](const SettingAddress& address) {
 		auto baselineIt = baselineSettings.find(address);
 		if (baselineIt == baselineSettings.end() || !SceneBlend::IsBlendable(baselineIt->second))
 			return;
-		const auto baseline = baselineIt->second;
-		// Where the time-of-day layer left this address is what an unconfigured weather blends from.
-		json lowerValue = baseline;
-		if (auto resolvedIt = resolved.find(address);
-			resolvedIt != resolved.end() && SceneBlend::IsBlendable(resolvedIt->second))
-			lowerValue = resolvedIt->second;
+		const auto& baseline = baselineIt->second;
+		const auto lower = resolved.find(address);
+		const auto& lowerValue = lower != resolved.end() && SceneBlend::IsBlendable(lower->second) ? lower->second : baseline;
+		const auto* tod = periods(timeOfDayValues, address);
+		const auto* incoming = periods(current.values, address);
+		const auto* outgoing = periods(previous.values, address);
 
-		// Missing periods use the original time-of-day value outdoors and the indoor layer in a windowed cell.
-		const auto& periodBase = timeOfDayValues.contains(address) ? baseline : lowerValue;
-		const auto currentValue = resolveWeather(address, currentValues, periodBase);
-		const auto previousValue = resolveWeather(address, previousValues, periodBase);
-		if (!currentValue && !previousValue)
+		const WeatherModifier* mod = nullptr;
+		if (activeWeatherPlan && !scene.interior) {
+			const auto it = activeWeatherPlan->modifiers.find(address);
+			if (it != activeWeatherPlan->modifiers.end() && it->second.Active() && baseline.is_number())
+				mod = &it->second;
+		}
+		if (!incoming && !outgoing && !mod)
 			return;
-		const auto from = previousValue.value_or(lowerValue);
-		const auto to = currentValue.value_or(lowerValue);
-		resolved[address] = SceneBlend::Interpolate(from, to, weather.lerp);
+
+		const auto endpoint = [&](const PeriodValues* values, WeatherModifier::Contributions& contributions) -> json {
+			if (!values && !mod)
+				return lowerValue;
+			// An unset period inherits TOD outdoors and the interior layer behind a window.
+			const auto& base = tod ? baseline : lowerValue;
+			return BlendScenePeriods(base, factors, [&](int index) {
+				const auto* source = values && (*values)[index] ? values : tod;
+				const auto& value = source && (*source)[index] ? *(*source)[index] : base;
+				if (mod) {
+					const float share = value.get<float>() * factors[index];
+					if (source && source->user[index]) {
+						contributions.userWeight += factors[index];
+						contributions.pinned += share;
+					} else {
+						contributions.inherited += share;
+					}
+				}
+				return value;
+			});
+		};
+
+		WeatherModifier::Contributions fromParts, toParts;
+		const auto from = endpoint(outgoing, fromParts);
+		const auto to = endpoint(incoming, toParts);
+		float weight = weather.lerp;
+		if (plan && !plan->channels.empty() && transitioning && (incoming || outgoing)) {
+			parts.clear();
+			parts.push_back(address.featureShortName);
+			parts.insert(parts.end(), address.settingPath.begin(), address.settingPath.end());
+			parts.push_back(address.settingKey);
+			if (auto name = WeatherFamilies::ResolveChannelForAddress(*plan, parts)) {
+				const auto& channel = plan->channels.at(std::string(*name));
+				weight = channelWeight(channel, from.is_number() ? std::optional{ from.get<float>() } : std::nullopt,
+					to.is_number() ? std::optional{ to.get<float>() } : std::nullopt);
+				// On severity ties scalars can travel in opposite directions. Report the first
+				// changing address in stable map order, ignoring constant controls.
+				if (weights && from != to) {
+					if (const auto slot = WeatherContext::ParseChannel(*name)) {
+						const auto index = static_cast<std::size_t>(*slot);
+						if (!sampled.test(index))
+							(*weights)[index] = weight;
+						sampled.set(index);
+					}
+				}
+			}
+		}
+
+		auto value = SceneBlend::Interpolate(from, to, weight);
+		resolved[address] = mod ? mod->Apply(address, value, fromParts, toParts, weight) : std::move(value);
 	};
 
-	for (const auto& [address, _] : currentValues)
+	for (const auto& [address, _] : current.values)
 		blendAddress(address);
-	for (const auto& [address, _] : previousValues)
-		if (!currentValues.contains(address))
+	for (const auto& [address, _] : previous.values)
+		if (!current.values.contains(address))
 			blendAddress(address);
+	// A modifier can own a baseline-only setting. Drop its scratch slot at identity so
+	// ApplyResolvedSettings restores the captured value without a float round trip.
+	if (activeWeatherPlan && !scene.interior)
+		for (const auto& [address, mod] : activeWeatherPlan->modifiers)
+			if (mod.Active() && !current.values.contains(address) && !previous.values.contains(address))
+				blendAddress(address);
 }
 
 void SceneSettingsManager::ResolveLocationSettings(ResolvedSettingMap& resolved, PeriodSettingMap& periodValues,
