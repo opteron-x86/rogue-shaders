@@ -82,7 +82,7 @@ Unreleased = True
 - `Unreleased` is independent of the stage: it only hides the feature until its `.ini` is installed, and is only ever set or cleared by hand.
 - Flag lines must start the line. `Alpha`/`Beta` are parsed by both `CMakeLists.txt` and `tools/feature_version_audit.py`; **keep these two regexes in sync**. `Unreleased` is parsed by CMake only.
 - `GetReleaseStage()` is not cached: resolve it once and pass it around.
-- `IsDisabledByDefault()` is true only for CORE features at a non-Release stage. Do not add a redundant `IsDisabledByDefault` override on a feature that already carries a stage flag.
+- `IsDisabledByDefault()` defaults to true only for CORE features at a non-Release stage, unless an opt-in feature explicitly overrides it (e.g. `SoftBody`). Do not add a redundant `IsDisabledByDefault` override on a feature that already carries a stage flag.
 
 Versioning (enforced by `tools/feature_version_audit.py`):
 
