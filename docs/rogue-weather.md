@@ -20,7 +20,7 @@ In **Presets → Post-Processing Looks**, select a Rogue Look and click **Apply 
 
 ## Author weather profiles
 
-Make a copy of `SKSE/Plugins/CommunityShaders/Presets/Rogue Weather` and edit its `Weather/Families.json`. Each family has a daytime `exterior.base` and partial overrides for Dawn, Sunrise, Sunset, Dusk and Night. Its RGB `windowTransmission` scales window light when live sky transmission is unavailable.
+Make a copy of `SKSE/Plugins/CommunityShaders/Presets/Rogue Weather` and edit its `Weather/Families.json`. Each family has a daytime `exterior.base` and partial overrides for Dawn, Sunrise, Sunset, Dusk and Night. With Physical Sky active, the family’s RGB `windowTransmission` multiplies live zenith sky transmission to scale window light. With Physical Sky inactive, `windowTransmission` scales window light on its own.
 
 The weather profiles and `InteriorOnly` leave the look’s grade alone. The separate `Locations/Rooms.json` matches Rogue Native exactly. Its 17 profiles override temperature (`exposureTemperatureTint.y`) and saturation (`oklchSaturation.x`) in 515 cells. Other look settings still apply there.
 
@@ -47,5 +47,7 @@ python3 tools/rogue_agent_bench.py --runtime-json "/path/to/Skyrim/Data/SKSE/Plu
   weather-matrix --manifest "package/SKSE/Plugins/CommunityShaders/Presets/Rogue Weather/Weather/Families.json" \
   --out build/weather-matrix/filmic --label "Rogue Weather / Filmic" --settle-seconds 4
 ```
+
+If MO2 puts the runtime file in its overwrite folder or Proton reports an absolute Windows screenshot path, pass `--screenshot-dir <path>` after `weather-matrix`. Point it to the existing screenshot directory as seen by the host. This override bypasses the `SkyrimSE.exe` check.
 
 The command samples one weather per family at six hours. Open `index.html` or, with Pillow installed, `contact_sheet.png` in the output folder. Use a different output folder and label for each look. The manifest selects the weather records. It does not activate a preset.

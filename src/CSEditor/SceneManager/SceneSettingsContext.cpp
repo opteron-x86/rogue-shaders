@@ -118,18 +118,14 @@ SceneSettingsManager::SettingProvenance SceneSettingsManager::GetSettingProvenan
 	if (!IsValidSceneContext(context))
 		return provenance;
 
-	for (const auto& entry : GetContextEntries(context)) {
-		if (!IsEntryActive(entry) || !IsSameSetting(entry, featureShortName, settingPath, settingKey) ||
-			!EntryBelongsToContext(entry, context))
-			continue;
-		if (entry.source == EntrySource::Overwrite) {
-			// Discovery order is the entry order, and the last file discovered wins.
+	ForEachSelectedLayer(context, [&](const SettingEntry& entry) {
+		if (!IsSameSetting(entry, featureShortName, settingPath, settingKey))
+			return;
+		if (entry.source == EntrySource::Overwrite)
 			provenance.layer = SettingLayer::Overwrite;
-			continue;
-		}
-		// A user entry outranks every overwrite, so it settles the layer outright.
-		provenance.layer = entry.deleted ? SettingLayer::Deleted : SettingLayer::User;
-	}
+		else
+			provenance.layer = entry.deleted ? SettingLayer::Deleted : SettingLayer::User;
+	});
 	return provenance;
 }
 

@@ -42,7 +42,6 @@ namespace
 
 	constexpr int kPeriodCount = SceneSettingsManager::kPeriodCount;
 	using TimeOfDayPeriod = SceneSettingsManager::TimeOfDayPeriod;
-	using SceneSettingsContextRules::EntryBelongsToContext;
 
 	/// Reads and writes one ImGui scalar through a double. A zero size means the type is not one
 	/// the scalar widgets accept, which the binding treats as an unresolvable control.
@@ -237,22 +236,15 @@ namespace
 		using EntrySource = SceneSettingsManager::EntrySource;
 		auto* manager = SceneSettingsManager::GetSingleton();
 
-		for (const auto source : { EntrySource::Overwrite, EntrySource::User }) {
-			for (const auto& entry : manager->GetContextEntries(a_context)) {
-				if (entry.source != source || entry.paused || entry.featureShortName != a_feature ||
-					!IsInContextSet(entry, a_context))
-					continue;
-				auto layer = source == EntrySource::Overwrite ? SettingLayer::Overwrite : SettingLayer::User;
-				if (entry.deleted)
-					layer = SettingLayer::Deleted;
-
-				auto& row = a_index[{ entry.featureShortName, entry.settingPath, entry.settingKey }];
-				if (const auto period = static_cast<size_t>(entry.period); period < static_cast<size_t>(kPeriodCount))
-					row[period] = layer;
-				else
-					row.fill(layer);
-			}
-		}
+		manager->ForEachContextLayer(a_context, [&](const auto& entry, int first, int last) {
+			if (entry.featureShortName != a_feature)
+				return;
+			auto layer = entry.source == EntrySource::Overwrite ? SettingLayer::Overwrite : SettingLayer::User;
+			if (entry.deleted)
+				layer = SettingLayer::Deleted;
+			auto& row = a_index[{ entry.featureShortName, entry.settingPath, entry.settingKey }];
+			std::fill(row.begin() + first, row.begin() + last, layer);
+		});
 	}
 
 	/// Layers supplying one feature's addresses in one context. Every control on a page asks this of
@@ -407,18 +399,15 @@ namespace
 	const SceneSettingsManager::SettingEntry* FindSupplyingEntry(const SceneContextId& a_context,
 		const SceneSettingsManager::SettingIdentity& a_setting, PeriodMask a_periods)
 	{
-		using EntrySource = SceneSettingsManager::EntrySource;
 		const SceneSettingsManager::SettingEntry* supplier = nullptr;
-		for (const auto& entry : SceneSettingsManager::GetSingleton()->GetContextEntries(a_context)) {
-			const auto period = static_cast<size_t>(entry.period);
-			if (entry.paused || !IsInContextSet(entry, a_context) ||
-				(period < static_cast<size_t>(kPeriodCount) && !(a_periods & static_cast<PeriodMask>(1u << period))) ||
-				entry.featureShortName != a_setting.featureShortName || entry.settingPath != a_setting.settingPath ||
+		SceneSettingsManager::GetSingleton()->ForEachContextLayer(a_context, [&](const auto& entry, int first, int last) {
+			if (entry.featureShortName != a_setting.featureShortName || entry.settingPath != a_setting.settingPath ||
 				entry.settingKey != a_setting.settingKey)
-				continue;
-			if (!supplier || entry.source == EntrySource::User || supplier->source != EntrySource::User)
-				supplier = &entry;
-		}
+				return;
+			for (int slot = first; slot < last; ++slot)
+				if (a_periods & (1u << slot))
+					supplier = &entry;
+		});
 		return supplier;
 	}
 
@@ -861,19 +850,16 @@ std::optional<size_t> SceneWidgetBinding::Guard::DisplayEntry(const Component& a
 	if (const auto owned = PrimaryEntry(a_component))
 		return owned;
 
-	// No user entry, so an overwrite in this context is what the page would apply. The last one
-	// discovered wins, exactly as GetSettingProvenance folds them.
+	// Display the same overwrite that a user edit would revert to.
 	std::optional<size_t> overwrite;
-	const auto entries = SceneSettingsManager::GetSingleton()->GetContextEntries(contextId);
-	for (size_t index = 0; index < entries.size(); ++index) {
-		const auto& entry = entries[index];
-		if (entry.source != SceneSettingsManager::EntrySource::Overwrite || entry.paused || entry.deleted ||
-			entry.featureShortName != identity.featureShortName ||
-			entry.settingPath != identity.settingPath || entry.settingKey != a_component.settingKey ||
-			!EntryBelongsToContext(entry, contextId))
-			continue;
-		overwrite = index;
-	}
+	const auto* manager = SceneSettingsManager::GetSingleton();
+	const auto entries = manager->GetContextEntries(contextId);
+	manager->ForEachSelectedLayer(contextId, [&](const auto& entry) {
+		if (entry.source == SceneSettingsManager::EntrySource::Overwrite && !entry.deleted &&
+			entry.featureShortName == identity.featureShortName &&
+			entry.settingPath == identity.settingPath && entry.settingKey == a_component.settingKey)
+			overwrite = static_cast<size_t>(&entry - entries.data());
+	});
 	return overwrite;
 }
 

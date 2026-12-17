@@ -530,7 +530,10 @@ bool UnifiedPresetCatalog::UsePackPipeline(PostProcessingMode::Mode mode, bool a
 	if (!applied) {
 		// A disabled feature only becomes available on restart. Keep the
 		// chosen mode even if the user saves while its fallback is running.
-		PostProcessingMode::Load(json::object());
+		json general = json::object();
+		if (const auto& preset = PostProcessingMode::RequestedPreset())
+			general[PostProcessingMode::Selection::kPreset] = *preset;
+		PostProcessingMode::Load(general);
 		PostProcessingMode::ApplyPending();
 	}
 	return true;

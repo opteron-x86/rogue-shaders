@@ -21,9 +21,11 @@ on:
             - "tools/package_rogue_native.py"
             - "tools/fetch_fsr_sdk.py"
             - "tools/build_rogue_local.py"
+            - "tools/rogue_agent_bench.py"
             - "tools/rs_trace.py"
             - "cmake/VerifyNativePackage.cmake"
             - "docs/rogue-native.md"
+            - "docs/rogue-weather.md"
             - "docs/native-*.md"
             - "docs/texture-streaming-compatibility.md"
             - "COPYING.txt"
@@ -57,6 +59,8 @@ jobs:
               run: |
                   python -m unittest discover -s tests -p 'test_scene_settings_*.py'
                   python -m unittest discover -s tests -p 'test_rogue_native.py'
+                  python -m unittest discover -s tests -p 'test_rogue_weather.py'
+                  python -m unittest discover -s tests -p 'test_agent_bench.py'
                   python -m unittest discover -s tests -p 'test_rs_trace.py'
                   python -m unittest discover -s tests -p 'test_package_rogue_native.py'
                   python -m unittest discover -s tests -p 'test_texture_streaming_tiled.py'
@@ -88,7 +92,7 @@ jobs:
                   run_host_test NativeWeather "$packs/Rogue Native"
                   "$RUNNER_TEMP/NativeWeather" "$packs/Rogue Native - Darker Interiors"
                   "$RUNNER_TEMP/NativeWeather" "$packs/Rogue Lux"
-                  run_host_test WeatherFamilies "$packs/Lumina Lighting/Weather/Families.json" "$packs/Lumina Weather/Weather/Families.json"
+                  run_host_test WeatherFamilies "$packs/Lumina Lighting/Weather/Families.json" "$packs/Lumina Weather/Weather/Families.json" "$packs/Rogue Weather/Weather/Families.json"
                   run_host_test WeatherContextState
                   run_host_test BaselineSlotOrder
 

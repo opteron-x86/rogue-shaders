@@ -8,7 +8,6 @@
 #include "Globals.h"
 #include "SceneSettingsInternal.h"
 #include "State.h"
-#include "Utils/Game.h"
 #include "Utils/UI.h"
 
 #include <algorithm>
@@ -959,10 +958,8 @@ const SceneSettingsManager::PeriodSettingMap& SceneSettingsManager::BuildWeather
 		return cached.values;
 	cached.values.clear();
 	if (auto configIt = weatherSceneConfigs.find(weatherId); configIt != weatherSceneConfigs.end()) {
-		const auto family = weatherFamilies.find(weatherId);
-		const bool periodicV3 = activeWeatherPlan && family != weatherFamilies.end() && family->second.periodic;
 		CollectPeriodValueGroups(configIt->second.entries, configIt->second.timeOfDayEnabled, SceneType::TimeOfDay,
-			cached.values, periodicV3 ? &weatherFamilySource : nullptr);
+			cached.values, PeriodicWeatherSource(weatherId));
 	}
 	cached.revision = sceneValueRevision;
 	return cached.values;

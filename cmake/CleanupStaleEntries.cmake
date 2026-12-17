@@ -67,6 +67,7 @@ if(MODE STREQUAL "AIO")
                 "Rogue Native"
                 "Rogue Native - Darker Interiors"
                 "Rogue Lux"
+                "Rogue Weather"
         )
             list(
                 APPEND _current_aio_rels
@@ -83,7 +84,7 @@ if(MODE STREQUAL "AIO")
         # Own these shipped trees inside the build staging area only. Keep
         # skipping binaries, generated files and unrelated SKSE plugin data.
         if(
-            _rel MATCHES "^SKSE/Plugins/CommunityShaders/(AreaLights|Presets/Rogue (Native|Native - Darker Interiors|Lux))/"
+            _rel MATCHES "^SKSE/Plugins/CommunityShaders/(AreaLights|Presets/Rogue (Native|Native - Darker Interiors|Lux|Weather|Look - (Filmic|Nordic|True HDR)))/"
             OR (NOT _rel MATCHES "^SKSE/Plugins/" AND NOT _rel MATCHES "^Shaders/")
         )
             list(FIND _current_aio_rels "${_rel}" _idx)

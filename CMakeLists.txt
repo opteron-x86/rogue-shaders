@@ -677,11 +677,16 @@ set(CS_NATIVE_PRESETS
     "SKSE/Plugins/CommunityShaders/Presets/Rogue Lux"
     "SKSE/Plugins/CommunityShaders/Presets/Rogue Weather"
 )
+set(CS_LOOK_PRESETS
+    "SKSE/Plugins/CommunityShaders/Presets/Rogue Look - Filmic"
+    "SKSE/Plugins/CommunityShaders/Presets/Rogue Look - Nordic"
+    "SKSE/Plugins/CommunityShaders/Presets/Rogue Look - True HDR"
+)
 set(CS_HEARTHS_PRESET
     "${CMAKE_SOURCE_DIR}/features/Sparse Volumetrics/Presets/Hearths.json"
 )
 set(CS_NATIVE_ASSET_GLOBS "${CS_CATALOG_SOURCE}/*")
-foreach(_preset IN LISTS CS_NATIVE_PRESETS)
+foreach(_preset IN LISTS CS_NATIVE_PRESETS CS_LOOK_PRESETS)
     list(APPEND CS_NATIVE_ASSET_GLOBS "${CMAKE_SOURCE_DIR}/package/${_preset}/*")
 endforeach()
 if(EXISTS "${CS_HEARTHS_PRESET}")
@@ -1525,9 +1530,11 @@ set(_core_clean_dirs
     "${FEATURE_PATH}/${CS_CATALOG_DEST}"
     "${FEATURE_PATH}/AreaLights"
 )
+foreach(_preset IN LISTS CS_NATIVE_PRESETS CS_LOOK_PRESETS)
+    list(APPEND _core_clean_dirs "${FEATURE_PATH}/${_preset}")
+endforeach()
 set(_core_hearths_cmds)
 foreach(_preset IN LISTS CS_NATIVE_PRESETS)
-    list(APPEND _core_clean_dirs "${FEATURE_PATH}/${_preset}")
     if(EXISTS "${CS_HEARTHS_PRESET}")
         list(
             APPEND _core_hearths_cmds

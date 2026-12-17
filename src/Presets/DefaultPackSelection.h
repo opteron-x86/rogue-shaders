@@ -17,12 +17,13 @@ namespace DefaultPackSelection
 	inline constexpr std::string_view kNativePack = "Rogue Native";
 	inline constexpr std::string_view kDarkInteriors = "Rogue Native - Darker Interiors";
 	inline constexpr std::string_view kLuxPack = "Rogue Lux";
+	inline constexpr std::string_view kWeatherPack = "Rogue Weather";
 	constexpr bool IsNativePack(std::string_view id)
 	{
-		return id == kNativePack || id == kDarkInteriors || id == kLuxPack;
+		return id == kNativePack || id == kDarkInteriors || id == kLuxPack || id == kWeatherPack;
 	}
 
-	// Darker interiors and the Lux integration are explicit choices only.
+	// Darker Interiors, Lux and Weather are explicit choices only.
 	inline constexpr std::array<std::string_view, 3> kDefaultPackIds{
 		kNativePack, "Default Physical Sky", "Default Post Processing"
 	};

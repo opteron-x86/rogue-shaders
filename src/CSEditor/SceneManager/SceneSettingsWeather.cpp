@@ -8,6 +8,12 @@
 
 using namespace SceneSettingsInternal;
 
+const std::filesystem::path* SceneSettingsManager::PeriodicWeatherSource(RE::FormID weatherId) const
+{
+	const auto family = weatherFamilies.find(weatherId);
+	return activeWeatherPlan && family != weatherFamilies.end() && family->second.periodic ? &weatherFamilySource : nullptr;
+}
+
 bool SceneSettingsManager::IsWindowWeather(RE::FormID id) const
 {
 	auto it = weatherFamilies.find(id);
@@ -81,18 +87,12 @@ std::optional<json> SceneSettingsManager::ResolveWeatherLowerValue(RE::FormID we
 	if (selectedSource != EntrySource::User)
 		return std::optional<json>{ std::in_place, std::move(lowerValue) };
 
-	auto configIt = weatherSceneConfigs.find(weatherId);
-	if (configIt == weatherSceneConfigs.end())
-		return std::optional<json>{ std::in_place, std::move(lowerValue) };
-	for (const auto& entry : configIt->second.entries) {
-		if (entry.source != EntrySource::Overwrite || entry.period != period || !IsEntryActive(entry) ||
-			!SceneBlend::IsBlendable(entry.value) ||
-			!IsSameSetting(entry, address.featureShortName, address.settingPath, address.settingKey))
-			continue;
-		const auto& value = entry.value;
-		if (SceneBlend::IsBlendable(value))
-			lowerValue = value;
-	}
+	ForEachSelectedLayer({ .type = SceneContextType::Weather, .period = period, .weatherId = weatherId },
+		[&](const SettingEntry& entry) {
+			if (entry.source == EntrySource::Overwrite && SceneBlend::IsBlendable(entry.value) &&
+				IsSameSetting(entry, address.featureShortName, address.settingPath, address.settingKey))
+				lowerValue = entry.value;
+		});
 	return std::optional<json>{ std::in_place, std::move(lowerValue) };
 }
 

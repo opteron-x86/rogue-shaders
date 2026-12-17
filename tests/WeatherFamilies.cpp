@@ -116,9 +116,11 @@ namespace
 			{ Overwrite, Day, family, "fog", 0.0018f },
 			{ Overwrite, Day, family, "cloudMap", 0.1f },
 		};
-		const auto collect = [&](bool periodic, bool v3) {
+		const auto collect = [&](bool periodic, bool v3, bool overwriteOnly = false) {
 			std::map<std::string_view, std::array<Json, Count>> slots;
 			ForEachPeriodEntry(entries, periodic, v3 ? &family : nullptr, [&](const Entry& entry, int first, int last) {
+				if (overwriteOnly && entry.source != Overwrite)
+					return;
 				for (int i = first; i < last; ++i)
 					slots[entry.key][i] = entry.value;
 			});
@@ -147,6 +149,10 @@ namespace
 		entries.push_back({ User, Dawn, {}, "cloudMap", nullptr });  // Tombstone
 		const auto edited = collect(true, true).at("cloudMap");
 		assert(edited[Day] == 0.8f && edited[Dawn].is_null() && edited[Night] == 0.6f);
+		// Revert sees the exact periodic value at Day and the inherited flat seed at Dawn.
+		const auto inherited = collect(true, true, true).at("cloudMap");
+		assert(inherited[Day] == 0.4f && inherited[Dawn] == 0.6f);
+		assert(collect(true, false, true).at("cloudMap")[Dawn].is_null());
 		const auto flat = collect(false, true);
 		assert(flat.at("cloudMap")[Day] == 0.6f && flat.at("fog")[Dawn] == 0.0018f);
 		entries.push_back({ User, Count, {}, "cloudMap", 0.9f });
@@ -424,6 +430,25 @@ namespace
 		}
 	}
 
+	void TestRogueWeather(const Json& doc)
+	{
+		std::map<std::string, Id> weather, region;
+		const auto lookup = [](auto& ids, const auto& key) {
+			return ids.try_emplace(key, static_cast<Id>(ids.size() + 1)).first->second;
+		};
+		const auto resolveWeather = [&](const auto& key) { return lookup(weather, key); };
+		const auto resolveRegion = [&](const auto& key) { return lookup(region, key); };
+		// Stand in for the game's OPAC evaluator while exercising the compiler's scalar expansion.
+		const auto evaluate = [](const AerosolSpec& spec) {
+			return AerosolOptics{ { spec.loading, 3.f, 4.f }, { 5.f, 6.f, spec.humidity }, 0.75f };
+		};
+		const auto plan = Compile(doc, names, [](const auto&) { return true; }, resolveWeather, resolveRegion, evaluate);
+		assert(plan.families.size() == 11 && plan.controls.size() == 41);
+		assert(weather.size() == 61 && region.size() == 20 && plan.biomes.size() == 7);
+		for (const auto& family : plan.families)
+			assert(family.exterior.periodic);
+	}
+
 	void TestPack(const Json& doc)
 	{
 		std::set<std::string> mods{ "NAT-ENB.esp", "NAT-CS.esp" };
@@ -600,7 +625,11 @@ int main(int argc, char** argv)
 	for (int i = 1; i < argc; ++i) {
 		std::ifstream file(argv[i]);
 		assert(file);
-		TestPack(nlohmann::json::parse(file));
+		const auto doc = nlohmann::json::parse(file);
+		if (doc.at("version") == 3)
+			TestRogueWeather(doc);
+		else
+			TestPack(doc);
 	}
 	std::cout << "Weather transitions, interior routing, plugin guards and family expansion passed.\n";
 }

@@ -68,6 +68,7 @@ namespace
 					fs::copy(source, native, fs::copy_options::recursive);
 					fs::copy(source.parent_path() / kDarkInteriors, packs / kDarkInteriors, fs::copy_options::recursive);
 					fs::copy(source.parent_path() / kLuxPack, packs / kLuxPack, fs::copy_options::recursive);
+					fs::copy(source.parent_path() / kWeatherPack, packs / kWeatherPack, fs::copy_options::recursive);
 				} else {
 					fs::create_directories(packs / id / "Baseline");
 					fs::copy_file(source / (std::string(id) + ".json"), packs / id / (std::string(id) + ".json"));
@@ -147,6 +148,13 @@ namespace
 		assert(luxManifest.at("requiredPlugins") == nlohmann::json::array({ "Lux.esp" }));
 		assert(NativeAssetIssue(kLuxPack, luxManifest, lux, data, Read).empty());
 		assert(!Choose(true, [](const std::string& id) { return id == kLuxPack; }));
+
+		static_assert(IsNativePack(kWeatherPack));
+		const auto weather = packs / kWeatherPack;
+		const auto weatherManifest = Read(weather / "Rogue Weather.json").value();
+		assert(weatherManifest.at("backends").at("effects11") == false);
+		assert(NativeAssetIssue(kWeatherPack, weatherManifest, weather, data, Read).empty());
+		assert(!Choose(true, [](const std::string& id) { return id == kWeatherPack; }));
 
 		const auto removeAndRestore = [&](const fs::path& path) {
 			fs::rename(path, root / "hidden");

@@ -1,5 +1,6 @@
 // Standalone C++20 test with src, nlohmann and magic_enum on the include path.
 #include "PostProcessingSelection.h"
+#include "Presets/DefaultPackSelection.h"
 
 #include <cassert>
 #include <iostream>
@@ -35,9 +36,20 @@ int main()
 		json next = empty;
 		saved.Write(next, 29);
 		assert(next == settings);
-		auto newer = Selection::Read(next, Mode::PostProcessing, 30, "");
-		assert(newer.mode == Mode::PostProcessing && newer.preset == id);
-		newer = Selection::Read(next, Mode::Effects11, 30, "pack:New");
+
+		// Apply Weather while Post Processing is disabled, save during fallback and restart.
+		const bool weatherNative = DefaultPackSelection::IsNativePack("Rogue Weather");
+		assert(weatherNative);
+		const auto weatherPreset = weatherNative ? "" : "pack:Rogue Weather";
+		const auto deferred = Selection::Read(next, Mode::PostProcessing, 30, weatherPreset);
+		assert(deferred.mode == Mode::PostProcessing && deferred.preset == id);
+		assert(deferred.Resolve(false, true, id) == Mode::Effects11);
+		json restart = empty;
+		deferred.Write(restart, 30);
+		const auto restored = Selection::Read(restart, Mode::PostProcessing, 30, weatherPreset);
+		assert(restored.Resolve(true, true, id) == Mode::PostProcessing && restored.preset == id);
+
+		const auto newer = Selection::Read(next, Mode::Effects11, 30, "pack:New");
 		assert(newer.mode == Mode::Effects11 && newer.preset == "pack:New");
 		const auto same = Selection::Read(next, Mode::Effects11, 29, "pack:New");
 		assert(same.preset == id);

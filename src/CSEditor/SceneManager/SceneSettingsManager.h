@@ -755,6 +755,32 @@ public:
 	/// Entries stored for one context, unfiltered by period. Empty when the context holds none.
 	std::span<const SettingEntry> GetContextEntries(const SceneContextId& context) const;
 
+	/// Visit active layers in resolver order, including inherited flat seeds for periodic v3 weather.
+	template <class Visit>
+	void ForEachContextLayer(const SceneContextId& context, Visit visit) const
+	{
+		const auto* entries = GetCopyContextEntries(context);
+		if (!entries)
+			return;
+		const auto* family = context.type == SceneContextType::Weather ? PeriodicWeatherSource(context.weatherId) : nullptr;
+		WeatherFamilies::ForEachPeriodEntry(*entries, context.period != TimeOfDayPeriod::Count, family,
+			[&](const SettingEntry& entry, int first, int last) {
+				if (IsEntryActive(entry))
+					visit(entry, first, last);
+			});
+	}
+
+	/// Restrict the layer walk to the period selected in the editor.
+	template <class Visit>
+	void ForEachSelectedLayer(const SceneContextId& context, Visit visit) const
+	{
+		const int slot = context.period == TimeOfDayPeriod::Count ? 0 : static_cast<int>(context.period);
+		ForEachContextLayer(context, [&](const SettingEntry& entry, int first, int last) {
+			if (first <= slot && slot < last)
+				visit(entry);
+		});
+	}
+
 	/** @brief The feature's own value at an address the scene layer is applied over, or null when the
 	 *  layer leaves it alone and the live member already holds it. */
 	const json* FindAppliedBaseline(const SettingIdentity& setting) const;
@@ -1449,6 +1475,8 @@ private:
 	/** @brief The winning entry per setting in one context; exports retain tombstones. */
 	static EffectiveContextEntries BuildEffectiveContextEntries(
 		const std::vector<SettingEntry>& contextEntries, const SceneContextId& context, bool includeDeleted = false);
+	const std::filesystem::path* PeriodicWeatherSource(RE::FormID weatherId) const;
+
 	/** @brief The entry list backing a context, null when it has none. */
 	const std::vector<SettingEntry>* GetCopyContextEntries(const SceneContextId& context) const;
 	/** @brief Mutable GetCopyContextEntries, loading weather or location data first. */
