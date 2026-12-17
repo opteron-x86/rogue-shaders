@@ -4,11 +4,13 @@ import json
 import math
 import unittest
 
-from test_scene_settings_policy import (
-    GENERATOR, POLICY_PATH, ROOT, catalog_address, extract_paths, is_prefix, normalize_path,
-)
+if __package__:
+    from . import test_scene_settings_policy as policy
+else:
+    import test_scene_settings_policy as policy
 
 
+ROOT = policy.ROOT
 PACK = ROOT / "package/SKSE/Plugins/CommunityShaders/Presets/Rogue Native"
 DARK = PACK.with_name("Rogue Native - Darker Interiors")
 LUX = PACK.with_name("Rogue Lux")
@@ -29,34 +31,45 @@ def leaves(document, prefix=()):
             yield path, value
 
 
-class RogueNativeTests(unittest.TestCase):
+class SceneSettingChecks(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        policy = POLICY_PATH.read_text(encoding="utf-8")
+        source = policy.POLICY_PATH.read_text(encoding="utf-8")
 
         def rules(name):
-            return [normalize_path(path) for path in extract_paths(policy, name)]
+            return [policy.normalize_path(path) for path in policy.extract_paths(source, name)]
 
         cls.blacklist = rules("kSettingBlacklist")
         cls.locations = rules("kLocationFeatureWhitelist")
         cls.weathers = rules("kTimeOfDayFeatureWhitelist")
-        cls.catalog = {normalize_path(catalog_address(entry)): entry
-                       for entry in GENERATOR.build_entries(ROOT)
-                       if entry["addressable"] and "SceneControllable" in entry["flags"]}
+        cls.catalog = {
+            (entry["feature"], *policy.decode_catalog_path(entry["path"]), entry["key"]): entry
+            for entry in policy.GENERATOR.build_entries(ROOT) if entry["addressable"]
+        }
 
-    def check_setting(self, raw, value, policy):
-        address = normalize_path(tuple(key for key in raw if key != "settings"))
-        self.assertIn(address, self.catalog.keys(), msg=f"Unregistered setting {raw}")
-        self.assertTrue(any(is_prefix(path, address) for path in policy), raw)
-        self.assertFalse(any(is_prefix(path, address) for path in self.blacklist), raw)
+    def check_control(self, raw, whitelist):
+        self.assertIn(tuple(raw), self.catalog.keys(), msg=f"Unregistered setting {raw}")
+        entry = self.catalog[tuple(raw)]
+        address = policy.normalize_path(policy.catalog_address(entry))
+        self.assertTrue(any(policy.is_prefix(path, address) for path in whitelist), raw)
+        self.assertFalse(any(policy.is_prefix(path, address) for path in self.blacklist), raw)
+        self.assertIn("SceneControllable", entry["flags"], raw)
+        self.assertIn("Transitionable", entry["flags"], raw)
+
+    def check_setting(self, raw, value, whitelist):
+        self.check_control(raw, whitelist)
+        self.check_number(raw, value)
+
+    def check_number(self, raw, value):
         self.assertIn(type(value), (int, float))
         self.assertTrue(math.isfinite(value))
-        entry = self.catalog[address]
-        self.assertIn("Transitionable", entry["flags"], raw)
+        entry = self.catalog[tuple(raw)]
         if entry["hasNumericBounds"] and entry["editorSemantic"] == "Numeric":
             self.assertLessEqual(entry["minimum"], value, raw)
             self.assertGreaterEqual(entry["maximum"], value, raw)
 
+
+class RogueNativeTests(SceneSettingChecks):
     def test_reviewed_placed_lights(self):
         path = ROOT / "features/Light Limit Fix/AreaLights/rogue-rooms.json"
         groups = json.loads(path.read_text(encoding="utf-8"))["placed_lights"]

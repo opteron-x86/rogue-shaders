@@ -1,0 +1,12 @@
+{
+    "EnableWetnessEffects": 1,
+    "MaxRainWetness": 0.96,
+    "MaxPuddleWetness": 1.25,
+    "MaxShoreWetness": 0.95,
+    "MinRainWetness": 0.62,
+    "SkinWetness": 0.68,
+    "EnableRaindropFx": 1,
+    "EnableSplashes": 1,
+    "EnableRipples": 1,
+    "EnableVanillaRipples": 0
+}

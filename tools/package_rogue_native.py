@@ -20,17 +20,20 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 if __package__:
     from . import fetch_fsr_sdk as fsr
     from . import fetch_xess_sdk as xess_sdk
-    from .build_rogue_local import ROGUE_PACK_NAMES, _classify_feature_release_gate
+    from .build_rogue_local import ROGUE_LOOK_PACK_NAMES, ROGUE_PACK_NAMES, _classify_feature_release_gate
 else:
     import fetch_fsr_sdk as fsr
     import fetch_xess_sdk as xess_sdk
-    from build_rogue_local import ROGUE_PACK_NAMES, _classify_feature_release_gate
+    from build_rogue_local import ROGUE_LOOK_PACK_NAMES, ROGUE_PACK_NAMES, _classify_feature_release_gate
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = "SKSE/Plugins/CommunityShaders"
 LUX_PACK = "Rogue Lux"
+WEATHER_PACK = "Rogue Weather"
+HDR_LOOK = "Rogue Look - True HDR"
 PACK_NAMES = ROGUE_PACK_NAMES
 PACKS = {f"{PLUGIN}/Presets/{name}": name for name in PACK_NAMES}
+LOOK_PACKS = {f"{PLUGIN}/Presets/{name}": name for name in ROGUE_LOOK_PACK_NAMES}
 PACK = f"{PLUGIN}/Presets/{PACK_NAMES[0]}"
 FFX = "Shaders/Upscaling/FidelityFX"
 XESS = "Shaders/Upscaling/XeSS"
@@ -41,8 +44,9 @@ STREAMLINE = ("nvngx_dlss.dll", "sl.common.dll", "sl.dlss.dll", "sl.interposer.d
 VENDOR_DLLS = {f"{FFX}/{n}" for n in BUNDLED_FFX} | {f"Shaders/Upscaling/Streamline/{n}" for n in STREAMLINE}
 RUNTIME = {p.casefold(): p for p in ("Interface", "Shaders", "SKSE", "meshes", "ParticleLights", "Textures")}
 PRESETS = {"default physical sky", "default post processing",
-           *(name.casefold() for name in PACK_NAMES)}
-DOCS = ("rogue-native.md", "rogue-lux.md", "switch-post-processing.md", "native-lighting.md", "native-rcgi.md", "native-post-processing.md",
+           *(name.casefold() for name in (*PACK_NAMES, *ROGUE_LOOK_PACK_NAMES))}
+DOCS = ("rogue-native.md", "rogue-lux.md", "rogue-weather.md", "switch-post-processing.md",
+        "native-lighting.md", "native-rcgi.md", "native-post-processing.md",
         "texture-streaming-compatibility.md")
 NOTICES = {
     "TRADEMARKS.md": "TRADEMARKS.md",
@@ -289,11 +293,20 @@ def validate_files(files: Files) -> None:
         required += [f"{pack}/{n}" for n in (f"{title}.json", "Locations/Rooms.json", "Weather/Families.json", "cover.png")]
         required += [f"{pack}/Baseline/{n}.json" for n in baselines if n != "SceneManager"]
         required += [f"{pack}/InteriorOnly/{title}_{n}.json" for n in ("LinearLighting", "PostProcessing", "RadianceCascadesGI")]
+        if title == WEATHER_PACK:
+            required += [f"{pack}/Baseline/{n}.json" for n in (
+                "CapsuleShadows", "RainRefraction", "TreeWind", "ProceduralAurora", "ProceduralLightning")]
+    for pack, title in LOOK_PACKS.items():
+        required += [f"{pack}/{title}.json", f"{pack}/Baseline/PostProcessing.json"]
+        if title == HDR_LOOK:
+            required.append(f"{pack}/Baseline/HDRDisplay.json")
     for name in required:
         if name not in files:
             raise ValueError(f"Missing native asset {name}")
     for pack, title in PACKS.items():
         validate_pack(files, pack, title)
+    for pack, title in LOOK_PACKS.items():
+        validate_look(files, pack, title)
     for name, path in files.items():
         if name.startswith(f"{PLUGIN}/AreaLights/"):
             catalog = read_object(path)
@@ -326,6 +339,42 @@ def validate_placed_lights(groups: object) -> None:
             seen.add(ref)
 
 
+def validate_look(files: Files, pack: str, title: str) -> None:
+    manifest = read_object(files[f"{pack}/{title}.json"])
+    if manifest.get("name") != title or manifest.get("type") != "Baseline" or manifest.get("slot") != "look":
+        raise ValueError(f"Invalid look manifest for {title}")
+    baseline = f"{pack}/Baseline/"
+    allowed = {baseline + "PostProcessing.json"}
+    if title == HDR_LOOK:
+        allowed.add(baseline + "HDRDisplay.json")
+    if {name for name in files if name.startswith(baseline)} != allowed:
+        raise ValueError(f"Unexpected baseline files for {title}")
+    post = read_object(files[baseline + "PostProcessing.json"])
+    grade = post.get("Color Grading and Tone Mapping")
+    if (not isinstance(grade, dict) or grade.get("enabled") is not True
+            or not isinstance(grade.get("settings"), dict) or grade["settings"].get("useOpenDrt") is not True
+            or post.keys() - {"Color Grading and Tone Mapping", "Camera", "Vignette", "LUT", "Physical Glare",
+                              "Physical Lens", "Depth of Field", "Motion Blur"}):
+        raise ValueError(f"Invalid look settings for {title}")
+    if title == HDR_LOOK and read_object(files[f"{pack}/Baseline/HDRDisplay.json"]).get("enableHDR") is not True:
+        raise ValueError(f"Missing HDR output for {title}")
+
+
+def validate_weather(files: Files, pack: str, data: dict) -> None:
+    families = data["families"]
+    if (data.get("version") != 3 or len(families) != 11
+            or not all(isinstance(row, dict) and isinstance(row.get("forms"), dict) and row["forms"]
+                       for row in families.values())):
+        raise ValueError("Invalid Rogue Weather families")
+    forms = [key for row in families.values() for key in row["forms"]]
+    expected = {f"{pack}/Weather/{key}/{WEATHER_PACK}_PhysicalSky.json" for key in forms}
+    actual = {name for name in files if name.startswith(f"{pack}/Weather/") and name != f"{pack}/Weather/Families.json"}
+    if len(forms) != 61 or len(expected) != 61:
+        raise ValueError("Expected 61 distinct Rogue Weather records")
+    if actual != expected:
+        raise ValueError(f"Missing or unexpected Rogue Weather cloud files: {sorted(expected ^ actual)}")
+
+
 def validate_pack(files: Files, pack: str, title: str) -> None:
     manifest = read_object(files[f"{pack}/{title}.json"])
     features = manifest.get("requiredFeatures")
@@ -337,6 +386,9 @@ def validate_pack(files: Files, pack: str, title: str) -> None:
             or not isinstance(backends, dict) or backends.get("effects11") is not False
             or manifest.get("requiredPlugins", []) != (["Lux.esp"] if title == LUX_PACK else [])):
         raise ValueError(f"Invalid preset manifest for {title}")
+    if title == WEATHER_PACK and (manifest.get("type") != "CS" or
+                                  not {"PhysicalSky", "ExponentialHeightFog"}.issubset(features)):
+        raise ValueError(f"Invalid atmosphere requirements for {title}")
     lighting = read_object(files[f"{pack}/Baseline/LightLimitFix.json"])
     if lighting.get("PreservePlacedLighting", False) is not (title == LUX_PACK):
         raise ValueError(f"Incorrect light ownership for {title}")
@@ -351,6 +403,14 @@ def validate_pack(files: Files, pack: str, title: str) -> None:
             for suffix, key in (("Locations/Rooms.json", "profiles"), ("Weather/Families.json", "families")):
                 if name.endswith(suffix) and (not isinstance(data.get(key), dict) or not data[key]):
                     raise ValueError(f"No {key} in {name}")
+            if title == WEATHER_PACK and name == f"{pack}/Weather/Families.json":
+                validate_weather(files, pack, data)
+            elif title == WEATHER_PACK and name.startswith(f"{pack}/Weather/"):
+                keys = data.keys() - {"_feature", "_metadata"}
+                if (data.get("_feature") != "PhysicalSky" or not isinstance(data.get("_metadata"), dict)
+                        or not keys or keys - {"cloudLayer", "cloudMap", "supercellStorms"}
+                        or any(not isinstance(data[key], dict) or not data[key] for key in keys)):
+                    raise ValueError(f"Invalid cloud overwrite in {name}")
 
 
 def install_guide(source: Path) -> bytes:

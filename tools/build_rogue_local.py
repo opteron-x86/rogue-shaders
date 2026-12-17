@@ -25,7 +25,9 @@ CS203_AIO_7Z = Path(os.environ.get(
     "/home/hackdirt/.gemini/antigravity/brain/81661117-31df-4970-b9b7-2c5047c4a416/scratch/cs203/CommunityShaders_AIO-2026-12-04T10-32Z.7z",
 ))
 DEFAULT_MO2_MOD = Path(os.environ.get("RS_MO2_MOD", "/mnt/mods/Amaranth/mods/Rogue Shaders"))
-ROGUE_PACK_NAMES = ("Rogue Native", "Rogue Native - Darker Interiors", "Rogue Lux")
+# package/ deploys both groups. Only CS packs receive the shared hearth baseline.
+ROGUE_PACK_NAMES = ("Rogue Native", "Rogue Native - Darker Interiors", "Rogue Lux", "Rogue Weather")
+ROGUE_LOOK_PACK_NAMES = ("Rogue Look - Filmic", "Rogue Look - Nordic", "Rogue Look - True HDR")
 
 _TRUTHY_INI_VALUES = {"true", "1", "yes", "on"}
 _ALPHA_RE = re.compile(r"(?:^|[\r\n])[ \t]*[Aa]lpha[ \t]*=[ \t]*([A-Za-z0-9]+)")

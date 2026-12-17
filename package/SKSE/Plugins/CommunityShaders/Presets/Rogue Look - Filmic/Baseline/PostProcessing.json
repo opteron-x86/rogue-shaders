@@ -1,0 +1,32 @@
+{
+    "Camera": {
+        "enabled": true,
+        "settings": {
+            "EnableDithering": true,
+            "GrainIntensity": 0.0,
+            "LensDistortion": 0.0,
+            "ChromaticAberration": [0.0, 0.0, 0.0],
+            "BlurStrength": 0.0,
+            "BlurRadius": 0.0,
+            "SharpenEnabled": false,
+            "EnableLensRaindrops": false
+        }
+    },
+    "Vignette": {
+        "enabled": false
+    },
+    "Color Grading and Tone Mapping": {
+        "enabled": true,
+        "settings": {
+            "enableTonemap": true,
+            "useOpenDrt": true,
+            "contrast": [1.025, 1.025, 1.025, 0.0],
+            "skinProtection": 0.22,
+            "oklchSaturation": [1.02, 1.0, 0.0, 0.0],
+            "exposureTemperatureTint": [1.0, 65.0, 0.0, 0.0],
+            "shadowsGain": [0.987, 1.0, 1.025, 0.0],
+            "midtonesGain": [1.008, 1.0, 0.994, 0.0],
+            "highlightsGain": [1.012, 1.003, 0.983, 0.0]
+        }
+    }
+}
