@@ -332,8 +332,7 @@ void SkySync::Sky_Update::thunk(RE::Sky* sky, float deltaTime)
 	if (sky && sky->sun)
 		globals::features::linearLighting.ClearSunlightColor(sky->sun->light.get());
 	skySync.PreparePendingTransitions();
-	if (skySync.Update(sky))
-		Util::CompleteCelestialTransition();
+	skySync.Update(sky);
 }
 
 void SkySync::PreparePendingTransitions()
@@ -353,7 +352,7 @@ void SkySync::PreparePendingTransitions()
 	immediateTransitionReady = true;
 }
 
-bool SkySync::Update(const RE::Sky* sky)
+void SkySync::Update(const RE::Sky* sky)
 {
 	std::fill(std::begin(rawDirections), std::end(rawDirections), RE::NiPoint3{});
 	active = false;
@@ -361,17 +360,19 @@ bool SkySync::Update(const RE::Sky* sky)
 
 	if (!settings.Enabled) {
 		ResetSkyRotation(sky);
-		return std::exchange(immediateTransitionReady, false);
+		if (std::exchange(immediateTransitionReady, false))
+			Util::CompleteTimeJumpTransition();
+		return;
 	}
 
 	if (!sky)
-		return false;
+		return;
 
 	const auto sun = sky->sun;
 	const auto climate = sky->currentClimate;
 	const auto player = RE::PlayerCharacter::GetSingleton();
 	if (!sun || !climate || !player)
-		return false;
+		return;
 
 	const auto cell = player->GetParentCell();
 	bool resetTransition = false;
@@ -395,11 +396,13 @@ bool SkySync::Update(const RE::Sky* sky)
 	// Exterior worldspaces run unless listed as disabled; interior cells require the sunlight-shadows flag.
 	if (worldspaceDisabled) {
 		// Vanilla drives the sun in a disabled worldspace, so a pending transition has nothing to wait for
-		return std::exchange(immediateTransitionReady, false);
+		if (std::exchange(immediateTransitionReady, false))
+			Util::CompleteTimeJumpTransition();
+		return;
 	}
 	active = !cell || !cell->IsInteriorCell() || cell->cellFlags.all(static_cast<RE::TESObjectCELL::Flag>(CellFlagExt::kSunlightShadows));
 	if (!active && !interiorCelestialsRequested.load(std::memory_order_relaxed))
-		return false;
+		return;
 
 	const float hour = sky->currentGameHour;
 
@@ -414,7 +417,7 @@ bool SkySync::Update(const RE::Sky* sky)
 	ProcessMoon(sky, Caster::Secunda, directions, intensities);
 	std::copy(std::begin(directions), std::end(directions), std::begin(rawDirections));
 	if (!active || !sun->light)
-		return false;
+		return;
 
 	sunBelowHorizon = sunHeight < 0.0f;
 	// A sun below the horizon never casts, so skip the search
@@ -447,7 +450,10 @@ bool SkySync::Update(const RE::Sky* sky)
 	currentDim = sunBelowHorizon ? moonlightFade * GetHorizonDim(GetHeightAboveHorizon(shadowFader.dimDir)) : GetHorizonDim(sunHeight);
 	ApplyLightColor(sky);
 
-	return transitionCompleted || casterSettled;
+	if (transitionCompleted)
+		Util::CompleteTimeJumpTransition();
+	else if (casterSettled)
+		Util::CompleteCelestialTransition();
 }
 
 void SkySync::ApplyLightColor(const RE::Sky* sky) const

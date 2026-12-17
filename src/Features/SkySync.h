@@ -227,7 +227,7 @@ private:
 	bool worldspaceDisabled = false;  // currentCellWorldspace is in DisabledWorldspaces
 	// Physical Sky can request body positions without taking control of the scene light.
 	std::atomic<bool> interiorCelestialsRequested{ false };
-	bool active = false;              // the last Update steered the light, so the colour hooks may apply its state
+	bool active = false;  // the last Update steered the light, so the colour hooks may apply its state
 	float sunAngle = 90.0f;
 	float currentSkyRotation = D3D11_FLOAT32_MAX;
 	bool skyRotationApplied = false;  // survives the game-load cache reset until the root is restored
@@ -250,7 +250,8 @@ private:
 
 	void PreparePendingTransitions();
 
-	bool Update(const RE::Sky* sky);
+	/** @brief Updates celestial lighting and publishes completed jumps and caster swaps. */
+	void Update(const RE::Sky* sky);
 
 	/** @brief Scale on the directional light and VL from the caster swap, the zenith fade and, when dimmed, the horizon dim. */
 	float GetLightFactor(bool dimmed) const { return shadowFader.intensityFactor * shadowFader.casterFade * (dimmed ? currentDim : 1.0f); }

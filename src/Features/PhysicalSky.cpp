@@ -2436,7 +2436,7 @@ bool PhysicalSky::SetLocalCloudState(const LocalNdfState& state)
 
 void PhysicalSky::CheckCelestialTransition()
 {
-	const auto generation = Util::GetCompletedCelestialTransitionGeneration();
+	const auto generation = Util::GetCompletedTimeJumpGeneration();
 	if (celestialGeneration && *celestialGeneration != generation) {
 		volMainHistoryValid = false;
 		cloudAmbientValid = false;
@@ -2761,8 +2761,6 @@ void PhysicalSky::ClearVolumetricToNeutral()
 
 void PhysicalSky::Prepass()
 {
-	// A transition may complete between Reset and the first cloud dispatch.
-	CheckCelestialTransition();
 	const bool resetHistory = globals::state->ShouldResetHistory();
 	if (resetHistory)
 		volCloudKeysValid = false;
