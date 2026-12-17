@@ -173,6 +173,27 @@ class SceneSettingsPolicyTests(unittest.TestCase):
                 self.assertTrue(any(is_prefix(prefix, address)
                                     for address in self.addresses))
 
+    def test_weather_effects_only_expose_blendable_appearance_controls(self):
+        expected = {
+            "TreeWind": {"Amplitude", "BaseSpeed", "WindSpeedGain", "Flutter",
+                         "GustStrengthCalm", "GustRarityCalm", "GustStrengthStorm", "GustRarityStorm"},
+            "SnowCover": {"SnowHeightOffset", "RooftopSnow", "RooftopHeight", "RooftopExposure"},
+            "RainRefraction": {"MotionStretch", "MotionTransparency"},
+            "ProceduralLightning": {"Intensity", "CloudGlow", "FogAbsorption", "Duration"},
+        }
+        entries = {(e["feature"], e["path"], e["key"]): e for e in self.entries}
+        for feature, keys in expected.items():
+            self.assertEqual({path for path in self.time_paths if path[0] == feature},
+                             {(feature, key) for key in keys})
+            for key in keys:
+                with self.subTest(feature=feature, key=key):
+                    entry = entries[feature, "", key]
+                    self.assertEqual(entry["type"], "Float")
+                    self.assertIn("SceneControllable", entry["flags"])
+                    self.assertIn("Transitionable", entry["flags"])
+                    address = normalize_path((feature, key))
+                    self.assertFalse(any(is_prefix(normalize_path(p), address) for p in self.blacklist))
+
     def test_literal_debug_sections_are_blacklisted(self):
         blacklist = [normalize_path(path) for path in self.blacklist]
         debug_entries = [
