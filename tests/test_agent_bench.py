@@ -1,7 +1,12 @@
-"""Check room changes without launching Skyrim or moving a live character."""
+"""Check scene changes and weather contact sheets without launching Skyrim or moving a live character."""
 
 import argparse
+import io
+import json
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, call, patch
 
 from tools import rogue_agent_bench as bench
@@ -75,3 +80,221 @@ class CaptureSceneTests(unittest.TestCase):
         self.client.call_tool.side_effect = None
         with self.assertRaisesRegex(bench.RogueClientError, "invalid fov"):
             bench._apply_capture_scene(self.client, {"fov": 777})
+
+
+class WeatherMatrixTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.out = Path(temp.name)
+        self.argv = ["weather-matrix", "--dry-run", "--out", temp.name, "--settle-seconds", "0"]
+
+    def test_hours(self):
+        args = bench.build_parser().parse_args(self.argv + ["--hours", "Dawn=5.5,12.0, Midnight=0"])
+        self.assertEqual(args.hours, {"Dawn": 5.5, "12": 12, "Midnight": 0})
+        for value in ("", "12,", "=1", "Day=", "Day=noon", "-1", "24", "nan", "inf", "Day=1,day=2"):
+            with self.subTest(value=value), self.assertRaises(argparse.ArgumentTypeError):
+                bench._parse_hours(value)
+
+    def test_native_manifest_and_filter(self):
+        manifest = (Path(__file__).resolve().parents[1] / "package/SKSE/Plugins/CommunityShaders/Presets"
+                    / "Rogue Native/Weather/Families.json")
+        families = bench._load_weather_families(manifest, None)
+        self.assertEqual(families, bench._load_weather_families(None, None))
+        self.assertEqual(list(families), list(json.loads(manifest.read_text(encoding="utf-8"))["families"]))
+        self.assertEqual(bench._load_weather_families(manifest, "Clear, Rain,Ash storm"), {
+            "Clear": "0x10A230~Skyrim.esm", "Rain": "0x10A231~Skyrim.esm", "Ash storm": "0x32336~Dragonborn.esm",
+        })
+        self.assertEqual(bench._weather_spec(families["Ash storm"]), "0x04032336")
+        with self.assertRaisesRegex(ValueError, "Unknown family"):
+            bench._load_weather_families(None, "Imaginary")
+
+    def test_dry_run_profile_and_restore(self):
+        original = bench.RogueClient.call_tool
+        with patch.object(bench.RogueClient, "call_tool", autospec=True, side_effect=original) as tools:
+            self.assertEqual(bench.main(self.argv + [
+                "--families", "Clear,Rain", "--hours", "Day=12,Night=1", "--profile-frames", "2",
+                "--label", "film", "--tile-width", "160",
+            ]), 0)
+        self.assertEqual([c.args[1:] for c in tools.call_args_list[-2:]], [
+            ("rogue.scene", {"action": "set", "release": True}),
+            ("rogue.scene", {"action": "set", "gameHour": 9.5, "weather": "0x0000081A", "override": False}),
+        ])
+        matrix = json.loads((self.out / "matrix.json").read_text())
+        self.assertEqual(matrix["label"], "film")
+        self.assertTrue(matrix["timestamp"])
+        gallery = (self.out / "index.html").read_text()
+        self.assertEqual(gallery.count("7.50 ms GPU"), 4)
+        self.assertEqual([cell["image"] for cell in matrix["cells"]], [
+            "frames/clear__day.png", "frames/clear__night.png", "frames/rain__day.png", "frames/rain__night.png",
+        ])
+        for cell in matrix["cells"]:
+            self.assertNotIn("error", cell)
+            self.assertEqual(cell["framesSampled"], 2)
+            self.assertEqual((cell["gpu_ms"], cell["cpu_ms"], cell["fps"]), (7.5, 3, 100))
+            self.assertGreaterEqual(cell["elapsed_s"], 0)
+            self.assertIn(f'href="{cell["image"]}"', gallery)
+            self.assertEqual(bench._read_png_stdlib(self.out / cell["image"]).width, 16)
+        sheet = self.out / "contact_sheet.png"
+        try:
+            from PIL import Image
+        except ImportError:
+            self.assertFalse(sheet.exists())
+        else:
+            with Image.open(sheet) as image:
+                self.assertGreater(image.width, 320)
+                image.verify()
+
+    def test_one_bad_capture_without_restore_or_pillow(self):
+        original = bench.RogueClient.call_tool
+        requests = []
+
+        stale = self.out / "frames/clear__6.png"
+        stale.parent.mkdir()
+        stale.touch()
+        (self.out / "contact_sheet.png").touch()
+
+        def fail_first(client, name, arguments):
+            requests.append((name, arguments))
+            if name == "communityshaders.capture" and requests.count((name, arguments)) == 1:
+                return {"error": "busy <retry>"}
+            return original(client, name, arguments)
+
+        with patch.object(bench.RogueClient, "call_tool", fail_first), patch.dict(sys.modules, {"PIL": None}):
+            self.assertEqual(bench.main(self.argv + ["--families", "Clear", "--hours", "6,12", "--no-restore"]), 0)
+        self.assertEqual([args["action"] for name, args in requests if name == "rogue.scene"], ["set", "set"])
+        first, second = json.loads((self.out / "matrix.json").read_text())["cells"]
+        self.assertIn("busy", first["error"])
+        self.assertNotIn("image", first)
+        self.assertFalse(stale.exists())
+        self.assertNotIn("error", second)
+        self.assertTrue((self.out / second["image"]).is_file())
+        self.assertFalse((self.out / "contact_sheet.png").exists())
+        gallery = (self.out / "index.html").read_text()
+        self.assertIn("busy &lt;retry&gt;", gallery)
+        self.assertIn(second["image"], gallery)
+
+    def test_custom_manifest_html_escaping(self):
+        manifest = self.out / "Families.json"
+        forms = {"0x81A~Skyrim.esm": None, "0x10A230~Skyrim.esm": None}
+        manifest.write_text(json.dumps({"families": {"<Clear> & rain": {"forms": forms}}}))
+        self.assertEqual(bench.main(self.argv + [
+            "--manifest", str(manifest), "--hours", "<Day>=12", "--label", 'Sun & "sky" <script>',
+        ]), 0)
+        self.assertEqual(json.loads((self.out / "matrix.json").read_text())["cells"][0]["weather"], "0x0000081A")
+        gallery = (self.out / "index.html").read_text()
+        self.assertIn("Sun &amp; &quot;sky&quot; &lt;script&gt;", gallery)
+        self.assertIn("&lt;Clear&gt; &amp; rain", gallery)
+        self.assertIn("&lt;Day&gt;", gallery)
+        self.assertNotIn("<script>", gallery)
+
+    def test_unknown_load_index_does_not_block_other_families(self):
+        manifest = self.out / "Families.json"
+        manifest.write_text(json.dumps({"families": {
+            "Custom": {"forms": {"0x123~Custom.esp": None}},
+            "Clear": {"forms": {"0x123~Custom.esp": None, "SkyrimClear": None, "Other": None}},
+        }}))
+        self.assertEqual(bench.main(self.argv + ["--manifest", str(manifest), "--hours", "12"]), 0)
+        first, second = json.loads((self.out / "matrix.json").read_text())["cells"]
+        self.assertIn("Custom.esp", first["error"])
+        self.assertEqual(second["weather"], "SkyrimClear")
+        self.assertTrue((self.out / second["image"]).is_file())
+
+    def test_existing_override_and_midnight_restored_after_failure(self):
+        client = Mock(spec=bench.RogueClient)
+        client.call_tool.side_effect = [
+            {"time": {"gameHour": 0}, "weather": {
+                "current": {"formId": "0x0000081A"}, "override": {"formId": "0x000C8220"},
+            }},
+            {"weather": {"error": "weather unavailable"}},
+            {"scene": {}},
+        ]
+        args = bench.build_parser().parse_args(self.argv + ["--hours", "12"])
+        matrix = {"families": {"Clear": "SkyrimClear"}, "cells": []}
+        bench._capture_matrix(client, args, self.out, matrix)
+        self.assertIn("weather unavailable", matrix["cells"][0]["error"])
+        client.call_tool.assert_called_with("rogue.scene", {
+            "action": "set", "gameHour": 0, "weather": "0x000C8220", "override": True,
+        })
+
+    def test_mo2_runtime_needs_game_directory_or_explicit_screenshots(self):
+        runtime = self.out / "overwrite/SKSE/Plugins/RogueShaders/remote_runtime.json"
+        runtime.parent.mkdir(parents=True)
+        runtime.write_text('{"port": 17842}')
+        argv = ["--runtime-json", str(runtime), "weather-matrix", "--out", str(self.out),
+                "--families", "Clear", "--hours", "12", "--settle-seconds", "0", "--no-restore"]
+        with patch.object(Path, "cwd", return_value=self.out), patch.object(bench, "RogueClient") as client:
+            for flags in ([], ["--screenshot-dir", str(runtime)]):
+                with patch.object(sys, "stderr", new_callable=io.StringIO) as stderr:
+                    self.assertEqual(bench.main(argv + flags), 2)
+                    self.assertIn("--screenshot-dir", stderr.getvalue())
+                client.return_value.call_tool.assert_not_called()
+            with patch.object(bench, "_capture_matrix", side_effect=KeyboardInterrupt) as capture:
+                with self.assertRaises(KeyboardInterrupt):
+                    bench.main(argv + ["--screenshot-dir", str(runtime.parent)])
+                self.assertEqual(capture.call_args.args[2], runtime.parent)
+                client.return_value.call_tool.assert_not_called()
+
+    @patch.object(sys, "platform", "linux")
+    def test_windows_screenshot_path_requires_host_override(self):
+        (self.out / "SkyrimSE.exe").touch()
+        client = Mock()
+        for path in (r"C:\Games\Shots", "D:/Shots", r"\\server\share\Shots"):
+            client.call_tool.return_value = {"ScreenshotPath": path}
+            with self.assertRaisesRegex(ValueError, "--screenshot-dir"):
+                bench._matrix_screenshot_dir(client, self.out, None)
+        client.call_tool.return_value = {"ScreenshotPath": r"Shots\PNG"}
+        self.assertEqual(bench._matrix_screenshot_dir(client, self.out, None), self.out / "Shots/PNG")
+
+    def test_late_screenshot_ignored_to_millisecond_precision(self):
+        client = Mock(timeout=1)
+        target = self.out / "result.png"
+        old = self.out / "CS_2026-01-01_12-00-00_123.png"
+        new = self.out / "CS_2026-01-01_12-00-00_124.png"
+
+        def queue(*args):
+            bench.save_png_rgb(old, 1, 1, b"old")
+            return {"queued": True}
+
+        client.call_tool.side_effect = queue
+        with patch.object(bench, "datetime") as clock, patch.object(bench.time, "sleep") as sleep:
+            clock.now.return_value.strftime.return_value = "CS_2026-01-01_12-00-00_124999"
+            sleep.side_effect = lambda _: bench.save_png_rgb(new, 1, 1, b"new")
+            bench._capture_matrix_png(client, self.out, target)
+        self.assertEqual(target.read_bytes(), new.read_bytes())
+
+    def test_snapshot_failure_and_empty_profile(self):
+        with patch.object(bench, "_matrix_restore_params", side_effect=bench.RogueClientError("no snapshot")), \
+                patch.object(bench, "collect_pass_timings_over_frames", return_value={"framesSampled": 1, "passes": []}), \
+                patch.object(sys, "stderr", new_callable=io.StringIO) as stderr:
+            self.assertEqual(bench.main(self.argv + ["--families", "Clear", "--hours", "12", "--profile-frames", "3"]), 0)
+            self.assertIn("without scene restore", stderr.getvalue())
+        cell, = json.loads((self.out / "matrix.json").read_text())["cells"]
+        self.assertEqual(cell["framesSampled"], 1)
+        self.assertFalse({"gpu_ms", "cpu_ms", "fps"}.intersection(cell))
+        self.assertTrue((self.out / cell["image"]).exists())
+
+    def test_interruption_preserves_cells_and_restores_after_release_failure(self):
+        client = Mock()
+        report = self.out / "matrix.json"
+        scene = {"time": {"gameHour": 0}, "weather": {"current": {"editorId": "SkyrimClear"}}}
+        client.call_tool.side_effect = [scene, {"error": "first failed"}, KeyboardInterrupt,
+                                        {"error": "release failed"}, {"scene": {}}]
+        args = bench.build_parser().parse_args(self.argv + ["--hours", "12,13"])
+        matrix = {"families": {"Clear": "SkyrimClear"}, "cells": []}
+        with patch.object(bench, "_write_matrix_json", wraps=bench._write_matrix_json) as write:
+            with self.assertRaises(KeyboardInterrupt):
+                bench._capture_matrix(client, args, self.out, matrix)
+            self.assertEqual(write.call_count, 2)
+        saved = json.loads(report.read_text())
+        self.assertEqual(len(saved["cells"]), 1)
+        self.assertIn("release failed", saved["restore_error"])
+        client.call_tool.assert_called_with("rogue.scene", {
+            "action": "set", "gameHour": 0, "weather": "SkyrimClear", "override": False,
+        })
+
+    def test_dry_run_rejects_unconverted_spid(self):
+        with patch.object(bench, "_weather_spec", return_value="0x81A~Skyrim.esm"):
+            self.assertEqual(bench.main(self.argv + ["--families", "Clear", "--hours", "12"]), 1)
+        cell, = json.loads((self.out / "matrix.json").read_text())["cells"]
+        self.assertIn("FormID or EditorID", cell["error"])

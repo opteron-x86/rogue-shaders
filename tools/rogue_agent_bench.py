@@ -14,8 +14,11 @@ and perceptual PSNR/SSIM image diffing for automated VLM lookdev loops.
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import math
+import re
+import shutil
 import statistics
 import struct
 import sys
@@ -28,7 +31,8 @@ import urllib.request
 import zlib
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
+from datetime import datetime
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 DEFAULT_HOST = "127.0.0.1"
@@ -748,6 +752,8 @@ def collect_pass_timings_over_frames(
 
     # Prime profiler on first query.
     snap = client.call_tool("communityshaders.inspect", {"kind": "profiler", "filter": pass_filter})
+    if isinstance(snap, dict) and snap.get("error"):
+        raise RogueClientError(str(snap["error"]))
     if isinstance(snap, dict) and not snap.get("passes"):
         client.wait_frames(4)
         snap = client.call_tool("communityshaders.inspect", {"kind": "profiler", "filter": pass_filter})
@@ -767,6 +773,8 @@ def collect_pass_timings_over_frames(
 
     def ingest_snapshot(data: dict[str, Any], is_final_history_backfill: bool = False) -> bool:
         nonlocal seen_frame, collected_frames, vram_budget_mb
+        if data.get("error"):
+            raise RogueClientError(str(data["error"]))
         fc = int(data.get("frame_count", seen_frame + 1))
         if fc == seen_frame and not is_final_history_backfill:
             return False
@@ -884,6 +892,7 @@ def collect_pass_timings_over_frames(
             "meanMs": gpu_total_stats["meanMs"],
         },
         "totalCpu": {
+            "meanMs": cpu_total_stats["meanMs"],
             "p50Ms": cpu_total_stats["medianMs"],
             "p95Ms": cpu_total_stats["p95Ms"],
         },
@@ -1800,6 +1809,406 @@ def cmd_benchmark(client: RogueClient, args: argparse.Namespace) -> int:
     return 0
 
 
+# ---------------------------------------------------------------------------
+# Weather contact sheets
+# ---------------------------------------------------------------------------
+
+# First forms in Rogue Native/Weather/Families.json, in manifest order.
+DEFAULT_WEATHER_FAMILIES = {
+    "Clear": "0x10A230~Skyrim.esm",
+    "Alpine sun": "0x10A23B~Skyrim.esm",
+    "Broken clouds": "0x10A233~Skyrim.esm",
+    "Alpine cloud": "0x10A23F~Skyrim.esm",
+    "Valley mist": "0x10A232~Skyrim.esm",
+    "Rain": "0x10A231~Skyrim.esm",
+    "Thunder": "0x10A23C~Skyrim.esm",
+    "Snowfall": "0x4D7FB~Skyrim.esm",
+    "Whiteout": "0xC8221~Skyrim.esm",
+    "Solstheim haze": "0x18471~Dragonborn.esm",
+    "Ash storm": "0x32336~Dragonborn.esm",
+}
+
+
+def _weather_spec(key: str) -> str:
+    # rogue.scene accepts EditorIDs and runtime FormIDs, not plugin-local SPIDs.
+    local, sep, plugin = key.partition("~")
+    if not key.strip():
+        raise ValueError("Empty weather form key")
+    if not sep:
+        return key
+    masters = ("skyrim.esm", "update.esm", "dawnguard.esm", "hearthfires.esm", "dragonborn.esm")
+    if plugin.lower() not in masters:
+        raise ValueError(f"Unknown load index for {plugin}. Use a runtime hex FormID or EditorID for {key}")
+    if not re.fullmatch(r"(?:0[xX])?[a-fA-F0-9]{1,6}", local):
+        raise ValueError(f"Invalid local weather FormID: {key}")
+    return f"0x{masters.index(plugin.lower()):02X}{int(local, 16):06X}"
+
+
+def _matrix_slug(name: str) -> str:
+    return re.sub(r"[\W_]+", "-", name.lower()).strip("-") or "unnamed"
+
+
+def _parse_hours(value: str) -> dict[str, float]:
+    hours: dict[str, float] = {}
+    for item in value.split(","):
+        label, _, raw = item.rpartition("=")
+        try:
+            hour = float(raw)
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError(f"Invalid game hour: {item!r}") from exc
+        label = label.strip() if "=" in item else f"{hour:g}"
+        if not label or not 0 <= hour < 24:
+            raise argparse.ArgumentTypeError(f"Expected [label=]hour in [0,24): {item!r}")
+        if _matrix_slug(label) in map(_matrix_slug, hours):
+            raise argparse.ArgumentTypeError(f"Duplicate hour label: {label}")
+        hours[label] = hour
+    return hours
+
+
+def _load_weather_families(manifest: Path | None, selection: str | None) -> dict[str, str]:
+    keys = DEFAULT_WEATHER_FAMILIES
+    if manifest is not None:
+        data = json.loads(manifest.read_text(encoding="utf-8-sig"))
+        groups = data.get("families") if isinstance(data, dict) else None
+        if not isinstance(groups, dict) or not groups:
+            raise ValueError(f"Expected a non-empty families object in {manifest}")
+        keys = {}
+        for name, group in groups.items():
+            forms = group.get("forms") if isinstance(group, dict) else None
+            if not name.strip() or not isinstance(forms, dict) or not forms:
+                raise ValueError(f"Expected a named family with forms in {manifest}: {name!r}")
+            keys[name] = next(iter(forms))  # Preserve a per-cell error if none resolve.
+            for key in forms:
+                try:
+                    _weather_spec(key)
+                except ValueError:
+                    continue
+                keys[name] = key
+                break
+    names = list(keys) if selection is None else [item.strip() for item in selection.split(",")]
+    families = {}
+    for name in names:
+        if name not in keys:
+            raise ValueError(f"Unknown family {name!r}. Available: {', '.join(keys)}")
+        if _matrix_slug(name) in map(_matrix_slug, families):
+            raise ValueError(f"Duplicate family filename: {name}")
+        families[name] = keys[name]
+    return families
+
+
+def _capture_matrix_png(client: RogueClient, directory: Path, target: Path) -> None:
+    """ScreenshotFeature queues an asynchronous write and returns only its directory."""
+    existing = set(directory.glob("CS_*"))
+    # BuildScreenshotPath uses local time with millisecond precision, before async encoding.
+    requested = datetime.now().strftime("CS_%Y-%m-%d_%H-%M-%S_%f")[:-3]
+    reply = client.call_tool("communityshaders.capture", {"kind": "screenshot"})
+    if not isinstance(reply, dict) or not reply.get("queued"):
+        raise RogueClientError(f"Screenshot request failed: {reply!r}")
+    deadline = time.monotonic() + client.timeout
+    while time.monotonic() < deadline:
+        for path in directory.glob("CS_*"):
+            if path in existing:
+                continue
+            if re.fullmatch(r"CS_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_\d{3}", path.stem) and path.stem < requested:
+                continue
+            if path.suffix.lower() in (".bmp", ".avif"):
+                raise RogueClientError("Select PNG in the Screenshot feature before capturing a matrix")
+            if path.suffix.lower() != ".png" or path.stat().st_size < 33:
+                continue
+            try:
+                with path.open("rb") as stream:
+                    if stream.read(8) != b"\x89PNG\r\n\x1a\n":
+                        continue
+                    stream.seek(-12, 2)
+                    if stream.read() != b"\0\0\0\0IEND\xaeB\x60\x82":
+                        continue
+                shutil.copyfile(path, target)
+                return
+            except PermissionError:
+                continue  # Windows may still hold an exclusive write handle.
+        time.sleep(0.05)
+    raise RogueClientError(f"Timed out waiting for a new PNG in {directory}")
+
+
+def _matrix_restore_params(client: RogueClient) -> dict[str, Any]:
+    scene = client.call_tool("rogue.scene", {"action": "get"})
+    if not isinstance(scene, dict) or scene.get("error"):
+        raise RogueClientError(f"Cannot read original scene: {scene!r}")
+    clock, weather = scene.get("time"), scene.get("weather")
+    if not isinstance(clock, dict) or not isinstance(weather, dict) or clock.get("error") or weather.get("error"):
+        raise RogueClientError(f"Cannot read original weather and hour: {scene!r}")
+    hour = clock.get("gameHour")
+    original = weather.get("override") or weather.get("current")
+    spec = (original.get("formId") or original.get("editorId")) if isinstance(original, dict) else None
+    if not spec or not isinstance(hour, (int, float)) or not 0 <= hour < 24:
+        raise RogueClientError(f"Cannot snapshot original weather and hour: {scene!r}")
+    return {"gameHour": hour, "weather": spec, "override": bool(weather.get("override"))}
+
+
+def _matrix_screenshot_dir(client: RogueClient, game_dir: Path, override: Path | None) -> Path:
+    if override is not None:
+        try:
+            next(override.iterdir(), None)
+        except OSError as exc:
+            raise ValueError(f"Cannot read --screenshot-dir {override}: {exc}") from exc
+        return override
+    if not (game_dir / "SkyrimSE.exe").is_file():
+        raise ValueError(f"SkyrimSE.exe missing in {game_dir}. Specify --screenshot-dir or run from the game directory.")
+    settings = client.call_tool("communityshaders.feature", {"action": "get", "shortName": "Screenshot", "effective": True})
+    if not isinstance(settings, dict) or not isinstance(settings.get("ScreenshotPath"), str):
+        raise RogueClientError(f"Cannot read Screenshot settings: {settings!r}")
+    path = settings["ScreenshotPath"]
+    if sys.platform != "win32" and PureWindowsPath(path).is_absolute():
+        raise ValueError(f"Windows ScreenshotPath {path!r} requires a host path via --screenshot-dir")
+    return game_dir / path.replace("\\", "/")
+
+
+def _write_matrix_json(out: Path, matrix: dict[str, Any]) -> None:
+    temp = out / "matrix.json.tmp"
+    temp.write_text(json.dumps(matrix, indent=2), encoding="utf-8")
+    temp.replace(out / "matrix.json")
+
+
+def _capture_matrix(client: RogueClient, args: argparse.Namespace, directory: Path, matrix: dict[str, Any]) -> None:
+    (args.out / "frames").mkdir(parents=True, exist_ok=True)
+    (args.out / "contact_sheet.png").unlink(missing_ok=True)
+    restore = None
+    if args.restore:
+        try:
+            restore = _matrix_restore_params(client)
+        except (RogueClientError, OSError, ValueError) as exc:
+            print(f"Warning: continuing without scene restore: {exc}", file=sys.stderr)
+    try:
+        for name, key in matrix["families"].items():
+            for label, hour in args.hours.items():
+                started = time.monotonic()
+                image = f"frames/{_matrix_slug(name)}__{_matrix_slug(label)}.png"
+                cell = {"family": name, "weather": key, "hour_label": label, "hour": hour}
+                try:
+                    (args.out / image).unlink(missing_ok=True)
+                    cell["weather"] = _weather_spec(key)
+                    _apply_capture_scene(client, {"gameHour": hour, "weather": cell["weather"], "override": True})
+                    if args.settle_seconds:
+                        time.sleep(args.settle_seconds)
+                    if args.profile_frames:
+                        stats = collect_pass_timings_over_frames(client, num_frames=args.profile_frames)
+                        cell["framesSampled"] = stats["framesSampled"]
+                        if stats["passes"]:
+                            cell.update(gpu_ms=stats["totalGpu"]["meanMs"], cpu_ms=stats["totalCpu"]["meanMs"],
+                                        fps=stats["frame"]["fpsP50"])
+                    _capture_matrix_png(client, directory, args.out / image)
+                    cell["image"] = image
+                except (RogueClientError, OSError, ValueError) as exc:
+                    cell["error"] = str(exc)
+                    print(f"{name} / {label}: {exc}", file=sys.stderr)
+                cell["elapsed_s"] = round(time.monotonic() - started, 4)
+                matrix["cells"].append(cell)
+                _write_matrix_json(args.out, matrix)
+    finally:
+        if restore:
+            steps = [restore] if restore["override"] else [{"release": True}, restore]
+            errors = []
+            for params in steps:
+                try:
+                    _apply_capture_scene(client, params)
+                except (RogueClientError, OSError, ValueError) as exc:
+                    errors.append(str(exc))
+                    print(f"Could not restore scene: {exc}", file=sys.stderr)
+            if errors:
+                matrix["restore_error"] = "; ".join(errors)
+        _write_matrix_json(args.out, matrix)
+
+
+def _matrix_headers(hours: dict[str, float]) -> list[str]:
+    return [f"{label} ({hour:g})" if label != f"{hour:g}" else f"{hour:g} h" for label, hour in hours.items()]
+
+
+def _write_matrix_html(out: Path, matrix: dict[str, Any]) -> None:
+    title = html.escape(matrix["label"])
+    lines = [f"""<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<style>
+body {{background:#10141b;color:#e8edf6;font:15px system-ui;margin:24px}}
+h1 {{font-size:22px}} table {{border-spacing:5px;width:100%}}
+th {{background:#1d2633;padding:12px;white-space:nowrap;position:sticky;z-index:1}}
+thead th {{top:0}} tbody th {{left:0;text-align:left}}
+td {{position:relative;min-width:220px;padding:0;background:#251c22;color:#ffb4ac;text-align:center}}
+img {{width:100%;display:block}} a:focus img,a:hover img {{outline:2px solid #80e2ce}}
+span {{position:absolute;right:6px;bottom:6px;background:#091016da;color:#80e2ce;
+       padding:4px 7px;border-radius:4px;pointer-events:none;font-variant-numeric:tabular-nums}}
+</style>
+<h1>{title}</h1><table><thead><tr><th>Weather</th>"""]
+    for header in _matrix_headers(matrix["hours"]):
+        lines.append(f'<th scope="col">{html.escape(header)}</th>')
+    lines.append("</tr></thead><tbody>")
+    cells = iter(matrix["cells"])
+    for family in matrix["families"]:
+        lines.append(f'<tr><th scope="row">{html.escape(family)}</th>')
+        for label in matrix["hours"]:
+            cell = next(cells)
+            if "error" in cell:
+                lines.append(f'<td>{html.escape(cell["error"])}</td>')
+                continue
+            src = html.escape(cell["image"])
+            alt = html.escape(f"{family} / {label}")
+            badge = f'<span>{cell["gpu_ms"]:.2f} ms GPU</span>' if "gpu_ms" in cell else ""
+            lines.append(f'<td><a href="{src}"><img src="{src}" alt="{alt}"></a>{badge}</td>')
+        lines.append("</tr>")
+    lines.append("</tbody></table></html>")
+    (out / "index.html").write_text("\n".join(lines), encoding="utf-8")
+
+
+def _write_matrix_png(out: Path, matrix: dict[str, Any], width: int) -> None:
+    try:
+        from PIL import Image, ImageDraw, ImageFont, ImageOps
+    except ImportError:
+        print("Pillow unavailable, skipping contact_sheet.png. Open index.html instead.", file=sys.stderr)
+        return
+
+    try:
+        font = ImageFont.truetype("DejaVuSans.ttf", 16)
+    except OSError:
+        font = ImageFont.load_default()
+
+    def text_width(text: str) -> int:
+        if hasattr(font, "getlength"):
+            return math.ceil(font.getlength(text))
+        return font.getsize(text)[0]
+
+    height = max(1, round(width * 9 / 16))
+    for cell in matrix["cells"]:
+        if "error" not in cell:
+            with Image.open(out / cell["image"]) as frame:
+                height = max(1, round(width * frame.height / frame.width))
+            break
+    headers = _matrix_headers(matrix["hours"])
+    families = matrix["families"]
+    left = max(140, max(text_width(name) for name in families) + 28)
+    stride = max(width + 4, max(text_width(text) for text in headers) + 14)
+    size = (max(left + stride * len(headers), text_width(matrix["label"]) + 32),
+            84 + (height + 4) * len(families))
+    sheet = Image.new("RGB", size, "#10141b")
+    draw = ImageDraw.Draw(sheet)
+    draw.rectangle((0, 0, size[0], 42), fill="#1d2633")
+    draw.text((14, 11), matrix["label"], font=font, fill="#80e2ce")
+    for col, header in enumerate(headers):
+        draw.text((left + col * stride, 52), header, font=font, fill="white")
+    cells = iter(matrix["cells"])
+    for row, family in enumerate(families):
+        y = 84 + row * (height + 4)
+        draw.text((14, y + height // 2 - 9), family, font=font, fill="white")
+        for col in range(len(headers)):
+            x = left + col * stride
+            cell = next(cells)
+            if "error" in cell:
+                draw.text((x, y), "Capture failed", font=font, fill="#ffb4ac")
+                continue
+            with Image.open(out / cell["image"]) as frame:
+                sheet.paste(ImageOps.contain(frame.convert("RGB"), (width, height)), (x, y))
+            if "gpu_ms" in cell:
+                badge = f'{cell["gpu_ms"]:.2f} ms GPU'
+                draw.rectangle((x, y, x + text_width(badge) + 14, y + 26), fill="#10141b")
+                draw.text((x + 6, y + 3), badge, font=font, fill="#80e2ce")
+    sheet.save(out / "contact_sheet.png")
+
+
+def _run_matrix_dry_run(args: argparse.Namespace, matrix: dict[str, Any]) -> None:
+    """Exercise the REST tools, including screenshot discovery, without Skyrim."""
+    scene = {"time": {"gameHour": 9.5}, "weather": {"current": {"formId": "0x0000081A"}, "override": None}}
+    frame = 0
+
+    def respond(path: str, body: dict[str, Any]) -> dict[str, Any]:
+        nonlocal frame
+        frame += 1
+        if path == "/tools/rogue.scene":
+            if body["action"] == "get":
+                return scene
+            if body["action"] == "set":
+                if body.get("release"):
+                    scene["weather"]["override"] = None
+                if "weather" in body:
+                    if not re.fullmatch(r"(?:0[xX])?[0-9a-fA-F]{1,8}|[A-Za-z_][A-Za-z_0-9]*", body["weather"]):
+                        return {"weather": {"error": "Expected a hex FormID or EditorID"}}
+                    current = {"formId": body["weather"]}
+                    scene["weather"].update(current=current, override=current if body["override"] else None)
+                if "gameHour" in body:
+                    scene["time"]["gameHour"] = body["gameHour"]
+                return {"scene": scene}
+        if path == "/tools/communityshaders.inspect" and body["kind"] == "profiler":
+            return {"frame_count": frame, "frame": {"ms": 10}, "totalGpuMs": 7 + frame % 2,
+                    "totalCpuMs": 3, "passes": [{"name": "Sky", "gpuMs": 1}]}
+        if path == "/tools/communityshaders.capture" and body["kind"] == "screenshot":
+            seed = zlib.crc32(scene["weather"]["current"]["formId"].encode())
+            light = int(200 - 14 * abs(12 - scene["time"]["gameHour"]))
+            pixels = b"".join(bytes((seed % 128, light, 80 + y * 10)) * 16 for y in range(9))
+            save_png_rgb(game_dir / f"CS_{frame}.png", 16, 9, pixels)
+            return {"queued": True, "screenshotDir": "Screenshots"}
+        return {"error": f"Unexpected mock request {path} {body}"}
+
+    class MockMatrixHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *a: Any) -> None:  # noqa: A002
+            return
+
+        def do_POST(self) -> None:
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            raw = json.dumps(respond(self.path, body)).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        game_dir = Path(tmp)
+        try:
+            server = ThreadingHTTPServer((DEFAULT_HOST, 0), MockMatrixHandler)
+        except PermissionError:
+            # Sandboxed runners can forbid even local sockets. Keep the same REST dispatch.
+            class InMemoryClient(RogueClient):
+                def _http_json(self, method: str, path: str, payload: dict[str, Any] | None = None) -> Any:
+                    return respond(path, payload or {})
+
+            _capture_matrix(InMemoryClient(), args, game_dir, matrix)
+            return
+        with server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                _capture_matrix(RogueClient(port=server.server_address[1]), args, game_dir, matrix)
+            finally:
+                server.shutdown()
+
+
+def cmd_weather_matrix(args: argparse.Namespace) -> int:
+    if not math.isfinite(args.settle_seconds) or args.settle_seconds < 0:
+        raise ValueError("--settle-seconds must be finite and non-negative")
+    if args.tile_width <= 0 or args.profile_frames < 0:
+        raise ValueError("--tile-width must be positive and --profile-frames must be non-negative")
+    matrix = {
+        "label": args.label,
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "families": _load_weather_families(args.manifest, args.families),
+        "hours": args.hours,
+        "cells": [],
+    }
+    if args.dry_run:
+        _run_matrix_dry_run(args, matrix)
+    else:
+        host, port, runtime = resolve_endpoint(args.host, args.port, args.runtime_json)
+        client = RogueClient(host=host, port=port, transport=args.transport, timeout=args.timeout)
+        game_dir = Path.cwd()
+        if runtime and runtime.resolve().as_posix().lower().endswith("/" + DEFAULT_RUNTIME_RELPATH.as_posix().lower()):
+            game_dir = runtime.resolve().parents[len(DEFAULT_RUNTIME_RELPATH.parts) - 1]
+        directory = _matrix_screenshot_dir(client, game_dir, args.screenshot_dir)
+        _capture_matrix(client, args, directory, matrix)
+
+    _write_matrix_html(args.out, matrix)
+    _write_matrix_png(args.out, matrix, args.tile_width)
+    failures = sum("error" in cell for cell in matrix["cells"])
+    print(json.dumps(matrix, indent=2) if args.json else f"Weather matrix -> {args.out / 'index.html'} ({failures} failed)")
+    return 1 if failures == len(matrix["cells"]) or "restore_error" in matrix else 0
+
+
 def cmd_self_test(_args: argparse.Namespace) -> int:
     """Verify REST + MCP clients and pure-stdlib PNG/PFM/PSNR/SSIM math offline."""
     mock_tools = [
@@ -1954,6 +2363,26 @@ def build_parser() -> argparse.ArgumentParser:
     p_cap.add_argument("--free-camera", type=lambda s: s.lower() in ("1", "true", "yes", "on"), default=None)
     p_cap.add_argument("--settle-frames", type=int, default=8, help="Frames to settle after scene edits")
 
+    p_matrix = sub.add_parser("weather-matrix", help="Capture weather families across game hours",
+                              description="Use SDR PNG screenshots. Run from the SkyrimSE.exe directory, supply "
+                                          "--runtime-json under the game's Data/SKSE/Plugins/RogueShaders, "
+                                          "or specify --screenshot-dir.")
+    p_matrix.add_argument("--screenshot-dir", type=Path, help="Existing host screenshot directory for live captures "
+                          "(use for MO2 overwrite or Windows paths on Proton). Overrides ScreenshotPath.")
+    p_matrix.add_argument("--out", type=Path, default=Path("build/weather-matrix"), help="Gallery output directory")
+    p_matrix.add_argument("--label", default="Weather matrix", help="Gallery and contact sheet title")
+    p_matrix.add_argument("--manifest", type=Path, help="Families.json to sample instead of Rogue Native defaults")
+    p_matrix.add_argument("--families", help="Comma-separated family names (default: all)")
+    p_matrix.add_argument("--hours", type=_parse_hours, default="Dawn=5.5,Sunrise=7.0,Day=12.0,Sunset=18.5,Dusk=20.0,Night=1.0",
+                          help="Comma-separated hours in [0,24), e.g. Dawn=5.5,12,Night=1")
+    p_matrix.add_argument("--settle-seconds", type=float, default=1.5, help="Wait after each scene change (default: 1.5)")
+    p_matrix.add_argument("--tile-width", type=int, default=480, help="PNG tile width in pixels (default: 480)")
+    p_matrix.add_argument("--profile-frames", type=int, default=0, help="Profiler samples per cell (0 disables)")
+    p_matrix.add_argument("--restore", action=argparse.BooleanOptionalAction, default=True,
+                          help="Restore the original hour and weather after capture (default: enabled)")
+    p_matrix.add_argument("--dry-run", action="store_true", default=argparse.SUPPRESS,
+                          help="Use a mock LoopbackServer and tiny PNGs")
+
     p_ab = sub.add_parser("ab-diff", help="Compute perceptual PSNR/SSIM diff (offline pair or live A/B feature test)")
     p_ab.add_argument("--baseline", type=Path, default=None, help="Baseline image path (offline mode)")
     p_ab.add_argument("--candidate", type=Path, default=None, help="Candidate image path (offline mode)")
@@ -1995,13 +2424,20 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
     if not args.command:
-        parser.error("Specify a subcommand (status, tools, profile, capture, ab-diff, benchmark, self-test) or --profile-passes")
+        parser.error("Specify a subcommand (status, tools, profile, capture, ab-diff, benchmark, weather-matrix, self-test) or --profile-passes")
 
     if args.command == "self-test":
         return cmd_self_test(args)
 
     if args.command == "ab-diff" and args.baseline and args.candidate:
         return cmd_ab_diff(None, args)
+
+    if args.command == "weather-matrix":
+        try:
+            return cmd_weather_matrix(args)
+        except (RogueClientError, OSError, ValueError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
 
     host, port, _ = resolve_endpoint(args.host, args.port, args.runtime_json)
     client = RogueClient(host=host, port=port, transport=args.transport, timeout=args.timeout)
