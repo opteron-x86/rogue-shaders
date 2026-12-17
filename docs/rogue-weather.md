@@ -8,6 +8,8 @@ Rogue Weather uses Physical Sky for the sun, moons and volumetric clouds, with h
 2. Open **End → Presets → Rogue Weather → Apply Preset**. Choose **Use Preset Values** if you want to replace conflicting personal edits.
 3. Restart Skyrim once when prompted so Physical Sky can load. Let shader compilation finish. Returning to Rogue Native disables Physical Sky at boot and can prompt another restart. Clouds start at **Medium**. Try **Low** in Physical Sky if outdoor frame times rise.
 
+The baseline limits nighttime exposure with a histogram `AdaptationRange` of `[-2.7, 6.0]` EV100. Radiance Cascades GI starts with `EnableNRCFallback` set to `false` to save GPU time.
+
 Rogue Weather uses Scene Manager v3 for OPAC aerosols, region modifiers, altitude scaling and flat cloud overrides alongside period settings.
 
 ## Choose a look
@@ -20,7 +22,7 @@ In **Presets → Post-Processing Looks**, select a Rogue Look and click **Apply 
 
 ## Author weather profiles
 
-Make a copy of `SKSE/Plugins/CommunityShaders/Presets/Rogue Weather` and edit its `Weather/Families.json`. Each family has a daytime `exterior.base` and partial overrides for Dawn, Sunrise, Sunset, Dusk and Night. With Physical Sky active, the family’s RGB `windowTransmission` multiplies live zenith sky transmission to scale window light. With Physical Sky inactive, `windowTransmission` scales window light on its own.
+Make a copy of `SKSE/Plugins/CommunityShaders/Presets/Rogue Weather` and edit its `Weather/Families.json`. Each family has an `exterior.base` shared by all periods. Dawn, Sunrise, Day, Sunset, Dusk and Night can override individual settings. For example, Clear and Broken clouds reduce daytime haze, and Snowfall lowers aerosol loading at sunset. With Physical Sky active, the family’s RGB `windowTransmission` multiplies live zenith sky transmission to scale window light. With Physical Sky inactive, `windowTransmission` scales window light on its own.
 
 The weather profiles and `InteriorOnly` leave the look’s grade alone. The separate `Locations/Rooms.json` matches Rogue Native exactly. Its 17 profiles override temperature (`exposureTemperatureTint.y`) and saturation (`oklchSaturation.x`) in 515 cells. Other look settings still apply there.
 
@@ -50,4 +52,8 @@ python3 tools/rogue_agent_bench.py --runtime-json "/path/to/Skyrim/Data/SKSE/Plu
 
 If MO2 puts the runtime file in its overwrite folder or Proton reports an absolute Windows screenshot path, pass `--screenshot-dir <path>` after `weather-matrix`. Point it to the existing screenshot directory as seen by the host. This override bypasses the `SkyrimSE.exe` check.
 
-The command samples one weather per family at six hours. Open `index.html` or, with Pillow installed, `contact_sheet.png` in the output folder. Use a different output folder and label for each look. The manifest selects the weather records. It does not activate a preset.
+The command samples one weather per family at six hours. The defaults `Dawn=7.5` and `Sunrise=8.0` capture early light and low sun in Physical Sky. Use `--hours` to choose other times.
+
+After the settling delay, the command waits up to eight seconds for the calendar and sky clocks to agree within 0.05 game hours across three advancing frames. Each cell in `matrix.json` records both clocks, time scale, weather transition progress, metered luminance and frame count. Capture continues with `clock_synced` set to `false` if the check times out or the required readings are unavailable.
+
+Open `index.html` or, with Pillow installed, `contact_sheet.png` in the output folder. Use a different output folder and label for each look. The manifest selects the weather records. It does not activate a preset.

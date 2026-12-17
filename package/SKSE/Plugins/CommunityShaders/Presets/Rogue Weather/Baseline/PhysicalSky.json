@@ -379,7 +379,7 @@
     },
     "lightningIntensity": 0.0,
     "marchStepScale": 0.8,
-    "masserColor": [0.10000000149011612, 0.06000000238418579, 0.06000000238418579],
+    "masserColor": [0.075, 0.07, 0.08],
     "masserDiscMatchLight": true,
     "masserDiskRad": 0.13962633907794952,
     "overrideDirLight": true,
