@@ -1,5 +1,8 @@
 #pragma once
 
+#include <array>
+#include <optional>
+
 #include "Utils/AsyncShaderSet.h"
 #include "Utils/TexturePreview.h"
 
@@ -49,6 +52,12 @@ struct PhysicalSky final : public Feature
 	bool IsActive() const;
 	/** @brief Whether Physical Sky rendered this frame. */
 	bool IsRendering() const { return loaded && cbData.enabled; }
+	/// Atmospheric transmission to the sun in linear sRGB, when the rendered sky has a valid observer.
+	std::optional<std::array<float, 3>> GetSunTransmittance() const;
+	/// Linear sRGB transmission straight up, independent of sun angle and disc visibility.
+	std::optional<std::array<float, 3>> GetZenithTransmittance() const;
+	/// Sea level in game units for the active worldspace, including the configured fallback.
+	float GetActiveWorldspaceZBottom() const;
 	/** @brief Whether Physical Sky rendered this frame and Sky Sync steers the directional light, not the scene's own. */
 	bool OwnsDirectionalLight() const { return IsRendering() && cbData.directionalLightEnabled; }
 	/** @brief Whether volumetric clouds are enabled and their screen targets have not failed to allocate. */
@@ -875,4 +884,9 @@ struct PhysicalSky final : public Feature
 			stl::write_vfunc<0x3, BSWaterShader_RestoreTechnique>(RE::VTABLE_BSWaterShader[0]);
 		}
 	};
+
+private:
+	std::pair<float, bool> GetWorldspaceZBottom(const std::string& worldspaceID) const;
+	std::optional<double> GetObserverRadiusKm() const;
+	std::optional<std::array<float, 3>> IntegrateTransmittance(double radius, double mu, double visibility) const;
 };

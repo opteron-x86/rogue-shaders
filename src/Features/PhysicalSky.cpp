@@ -711,6 +711,113 @@ bool PhysicalSky::IsActive() const
 	       (settings.forceEnableAllInteriorCells || !IsCurrentCellInterior());
 }
 
+float PhysicalSky::GetActiveWorldspaceZBottom() const
+{
+	return GetWorldspaceZBottom(GetCurrentWorldspaceEditorID()).first;
+}
+
+std::pair<float, bool> PhysicalSky::GetWorldspaceZBottom(const std::string& worldspaceID) const
+{
+	const auto it = settings.worldspaceWhitelist.find(worldspaceID);
+	const bool enabled = it != settings.worldspaceWhitelist.end();
+	const float bottom = enabled ? it->second.zBottom : settings.fallbackZBottom;
+	return { std::isfinite(bottom) ? bottom : 0.f, enabled };
+}
+
+std::optional<double> PhysicalSky::GetObserverRadiusKm() const
+{
+	if (!IsRendering())
+		return std::nullopt;
+
+	const double planet = settings.planetRadius;
+	const double atmosphere = settings.atmosphereRadius;
+	if (!(planet > 0 && atmosphere > planet && cbData.zCameraPlanet > 0) ||
+		!std::isfinite(atmosphere) || !std::isfinite(cbData.zCameraPlanet) || !std::isfinite(cbData.rPlanet))
+		return std::nullopt;
+
+	const double altitude = (static_cast<double>(cbData.zCameraPlanet) - static_cast<double>(cbData.rPlanet)) * Util::Units::GAME_UNIT_TO_KM;
+	return std::clamp(planet + altitude, planet, atmosphere);
+}
+
+std::optional<std::array<float, 3>> PhysicalSky::GetZenithTransmittance() const
+{
+	const auto radius = GetObserverRadiusKm();
+	if (!radius)
+		return std::nullopt;
+	return IntegrateTransmittance(*radius, 1.0, 1.0);
+}
+
+std::optional<std::array<float, 3>> PhysicalSky::GetSunTransmittance() const
+{
+	const auto observer = GetObserverRadiusKm();
+	if (!observer)
+		return std::nullopt;
+	const float length = cbData.sunDir.Length();
+	if (!(length > 0) || !std::isfinite(length) || !std::isfinite(cbData.diskAngularRadius.x))
+		return std::nullopt;
+
+	// Mirror SampleAtmosphereLightTr's disc fade and trace only unoccluded paths.
+	const double planet = settings.planetRadius;
+	const double radius = *observer;
+	const double mu = cbData.sunDir.z / length;
+	const double horizon = -std::sqrt((radius - planet) * (radius + planet)) / radius;
+	const double width = std::max(1e-6, std::sin(cbData.diskAngularRadius.x) * planet / radius);
+	const double visible = std::clamp(0.5 + (mu - horizon) / (2 * width), 0.0, 1.0);
+	const double visibility = visible * visible * (3 - 2 * visible);
+	return IntegrateTransmittance(radius, std::max(mu, horizon), visibility);
+}
+
+std::optional<std::array<float, 3>> PhysicalSky::IntegrateTransmittance(double radius, double mu, double visibility) const
+{
+	if (!std::isfinite(cbData.trMix))
+		return std::nullopt;
+	const float mix = std::clamp(cbData.trMix, 0.f, 1.f);
+	if (mix < 1e-8f || visibility == 0) {
+		const float value = mix < 1e-8f ? 1.f : 1.f - mix;
+		return std::array{ value, value, value };
+	}
+	if (!std::isfinite(settings.rayleighFalloff) || !std::isfinite(settings.aerosolFalloff) ||
+		!std::isfinite(settings.ozoneAltitude) || !std::isfinite(settings.ozoneThickness))
+		return std::nullopt;
+	const double planet = settings.planetRadius;
+	const double atmosphere = settings.atmosphereRadius;
+
+	// LutGen.cs.hlsl concentrates midpoint samples around the ray's lowest point. Integrate
+	// the three density profiles in km once, then apply Beer-Lambert per sRGB band. Native
+	// daylight uses the sRGB spectral coefficients even when the GPU generates an AP1 LUT.
+	const double projection = radius * mu;
+	const double distance = std::sqrt(projection * projection + (atmosphere - radius) * (atmosphere + radius)) - projection;
+	const double closest = std::max(0.0, -projection);
+	const auto rayDistance = [=](double u) {
+		if (closest == 0)
+			return distance * u * u;
+		const double v = 2 * u - 1;
+		return v < 0 ? closest * (1 - v * v) : closest + (distance - closest) * v * v;
+	};
+	constexpr int steps = 16;
+	double rayleigh = 0, aerosol = 0, ozone = 0, start = 0;
+	for (int i = 1; i <= steps; ++i) {
+		const double end = rayDistance(static_cast<double>(i) / steps);
+		const double t = (start + end) * 0.5;
+		const double height = std::max(0.0, std::sqrt(radius * radius + t * (2 * projection + t)) - planet);
+		rayleigh += (end - start) * std::exp(-height * settings.rayleighFalloff);
+		aerosol += (end - start) * std::exp(-height * settings.aerosolFalloff);
+		if (settings.ozoneThickness > 0)
+			ozone += (end - start) * std::max(0.0, 1 - 2 * std::abs(height - settings.ozoneAltitude) / settings.ozoneThickness);
+		start = end;
+	}
+	const float3 depth = settings.rayleighScatter * static_cast<float>(rayleigh * 1e-3) +
+	                     (settings.aerosolScatter + settings.aerosolAbsorption) * static_cast<float>(aerosol * 1e-3) +
+	                     settings.ozoneAbsorption * static_cast<float>(ozone * 1e-3);
+	std::array<float, 3> transmission{ depth.x, depth.y, depth.z };
+	for (auto& value : transmission) {
+		if (!std::isfinite(value) || value < 0)
+			return std::nullopt;
+		value = std::lerp(1.f, static_cast<float>(visibility * std::exp(-value)), mix);
+	}
+	return transmission;
+}
+
 void PhysicalSky::DrawSettings()
 {
 	if (!IsRendering() && ImGui::CollapsingHeader(T(TKEY("vanilla_sky_sun_disc"), "Vanilla Sky Sun Disc"))) {
@@ -2220,29 +2327,9 @@ void PhysicalSky::Reset()
 	bool allGood = IsActive() && ShadersOK() && skySync.settings.Enabled;
 
 	// check worldspace
-	bool worldspaceEnabled = false;
-	bool inInterior = false;
-	bool menuArtOpen = globals::state->IsMainLoadingOrFlatMapOpen();
-
-	std::map<std::string, WorldspaceInfo>::const_iterator worldspaceIt = settings.worldspaceWhitelist.end();
-	float zBottom = settings.fallbackZBottom;
-	auto* tes = globals::game::tes ? globals::game::tes : RE::TES::GetSingleton();
-	auto* player = RE::PlayerCharacter::GetSingleton();
-	auto* cell = player ? player->GetParentCell() : nullptr;
-	inInterior = cell && cell->IsInteriorCell();
-	if (tes) {
-		auto* worldspace = tes->GetRuntimeData2().worldSpace;
-		if (!worldspace && cell)
-			worldspace = cell->GetRuntimeData().worldSpace;
-
-		if (worldspace) {
-			std::string worldspaceName = worldspace->GetFormEditorID();
-			worldspaceIt = settings.worldspaceWhitelist.find(worldspaceName);
-			worldspaceEnabled = worldspaceIt != settings.worldspaceWhitelist.end();
-			if (worldspaceEnabled)
-				zBottom = worldspaceIt->second.zBottom;
-		}
-	}
+	const auto [zBottom, worldspaceEnabled] = GetWorldspaceZBottom(worldspaceID);
+	const bool inInterior = IsCurrentCellInterior();
+	const bool menuArtOpen = globals::state->IsMainLoadingOrFlatMapOpen();
 	allGood &= (inInterior || worldspaceEnabled || settings.enableAllExteriorCells) && !menuArtOpen;
 	skySync.interiorCelestialsRequested.store(allGood && inInterior, std::memory_order_relaxed);
 
