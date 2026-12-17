@@ -121,6 +121,207 @@ namespace
 		assert(resolve().currentWeatherId == outside && resolve().previousWeatherId == 0);
 	}
 
+	void TestWeatherMath()
+	{
+		assert(!ClassifyWeatherFlags(0) && !ClassifyWeatherFlags(0x30));
+		assert(ClassifyWeatherFlags(0x31) == FallbackClass::Pleasant);
+		assert(ClassifyWeatherFlags(3) == FallbackClass::Cloudy);
+		assert(ClassifyWeatherFlags(7) == FallbackClass::Rainy);
+		assert(ClassifyWeatherFlags(15) == FallbackClass::Snow);
+
+		const ChannelWindow window{ 0.25f, 0.75f };
+		assert(EvaluateChannelProgress(window, 0.f) == 0.f);
+		assert(EvaluateChannelProgress(window, 0.25f) == 0.f);
+		assert(EvaluateChannelProgress(window, 0.375f) == 0.25f);
+		assert(EvaluateChannelProgress(window, 0.75f) == 1.f);
+		assert(EvaluateChannelProgress(window, 1.f) == 1.f);
+		assert(EvaluateChannelProgress({ 0.5f, 0.5f }, 0.49f) == 0.f);
+		assert(EvaluateChannelProgress({ 0.5f, 0.5f }, 0.5f) == 1.f);
+		assert(IsRisingTransition(1, 2, 3.f, 1.f));
+		assert(!IsRisingTransition(2, 1, 1.f, 3.f));
+		assert(!IsRisingTransition(1, 1, 3.f, 1.f));
+		assert(!IsRisingTransition({}, 2, 3.f, 1.f));
+		assert(IsRisingTransition(1, {}, 2.f, 2.f));
+		assert(IsRisingTransition({}, {}, {}, 0.f));
+
+		assert(QuantizeAltitude(110.f, 100.f, 20.f, false) == 110.f);
+		assert(QuantizeAltitude(110.f, 100.f, 0.f, true) == 110.f);
+		assert(QuantizeAltitude(119.f, 100.f, 20.f, true) == 100.f);
+		assert(QuantizeAltitude(120.f, 100.f, 20.f, true) == 120.f);
+		assert(QuantizeAltitude(81.f, 100.f, 20.f, true) == 100.f);
+		assert(QuantizeAltitude(80.f, 100.f, 20.f, true) == 80.f);
+		assert(ComputeAltitudeFactor(-200.f, -100.f, 400.f) == 0.f);
+		assert(ComputeAltitudeFactor(100.f, -100.f, 400.f) == 0.5f);
+		assert(ComputeAltitudeFactor(400.f, -100.f, 400.f) == 1.f);
+		assert(ComputeAltitudeFactor(100.f, 0.f, 0.f) == 0.f);
+		assert(ComputeAltitudeFactor(100.f, 0.f, std::numeric_limits<float>::quiet_NaN()) == 0.f);
+
+		const auto midway = BlendModifier({}, { 3.f, -2.f }, 0.5f);
+		assert(midway.mul == 2.f && midway.add == -1.f);
+		assert(ApplyModifier(4.f, midway) == 7.f);
+		assert(ApplyModifier(4.f, {}) == 4.f);
+	}
+
+	void TestV3()
+	{
+		const auto doc = Json::parse(R"({
+			"version": 3,
+			"channels": {
+				"sky": {"prefixes": [["PhysicalSky"]]},
+				"clouds": {"prefixes": [["PhysicalSky", "cloudLayer"]]},
+				"front": {"rise": [0.1, 0.5], "fall": [0.5, 0.9]}
+			},
+			"controls": {
+				"Haze": {"kind": "opacAerosol", "channel": "front"},
+				"Cloud": {"path": ["PhysicalSky", "cloudLayer", "low", "densityScale"], "channel": "front"},
+				"Sway": ["TreeWind", "Amplitude"]
+			},
+			"fallbacks": {"rainy": "Storm", "snow": "Storm"},
+			"biomes": {"Coast": {
+				"regions": ["shore", "optional"],
+				"mods": {"Sway": {"mul": 2, "add": 1}, "Haze": {"mul": 0.5}}
+			}},
+			"altitude": {
+				"seaLevel": -500, "range": 10000, "deadband": 125,
+				"mods": {"Sway": {"addAtTop": 2}, "Haze": {"mulAtTop": 0.25}}
+			},
+			"families": {"Storm": {
+				"severity": 4, "forms": {"rain": "indoor"}, "windowTransmission": [1, 1, 1],
+				"exterior": {
+					"base": {"Haze": {"type": "maritime_clean", "loading": 2, "humidity": 85}, "Cloud": 1, "Sway": 10},
+					"Day": {"Haze": {"type": "continental_clean"}},
+					"Night": {"Sway": 5}
+				},
+				"window": {"base": {"Haze": {"type": "urban"}}}
+			}}
+		})");
+		const auto loaded = [](const std::string&) { return true; };
+		const auto weather = [](const std::string& key) { return key == "rain" ? 1u : 2u; };
+		const auto region = [](const std::string& key) { return key == "optional" ? 0u : 42u; };
+		std::vector<AerosolSpec> seen;
+		const auto evaluate = [&](const AerosolSpec& spec) {
+			seen.push_back(spec);
+			return AerosolOptics{ { spec.loading, 3.f, 4.f }, { 5.f, 6.f, spec.humidity }, 0.75f };
+		};
+		const auto compile = [&](const Json& data) { return Compile(data, names, loaded, weather, region, evaluate); };
+		const auto plan = compile(doc);
+		assert(seen.size() == 3 && seen[0].type == "maritime" && seen[1].type == "continental" && seen[2].type == "urban");
+		assert(seen[1].loading == 1.f && seen[1].humidity == 50.f);
+		assert(plan.controlSpecs.size() == 3 && plan.controls.size() == 9);
+		assert(plan.controlSpecs.at("Haze").kind == ControlKind::OpacAerosol);
+		assert(plan.controlSpecs.at("Sway").kind == ControlKind::Scalar);
+		assert(plan.fallbacks[static_cast<std::size_t>(FallbackClass::Rainy)] == "Storm");
+		assert(plan.fallbacks[static_cast<std::size_t>(FallbackClass::Snow)] == "Storm");
+		assert(plan.fallbacks[static_cast<std::size_t>(FallbackClass::Pleasant)].empty());
+		assert(plan.families.size() == 1);
+		const auto& family = plan.families.front();
+		assert(family.severity == 4 && family.targets.size() == 2 && family.windowTransmission);
+		assert(family.window.base.size() == 7 && family.exterior.base.size() == 9);
+		const auto& periods = family.exterior.periods;
+		assert(periods.size() == names.size() && periods[0] == family.exterior.base);
+		const auto docs = plan.Documents(family.exterior.base);
+		assert(docs.size() == 2 && docs.at("TreeWind").at("Amplitude") == 10);
+		const auto& sky = docs.at("PhysicalSky");
+		assert(sky.at("_feature") == "PhysicalSky" && sky.at("cloudLayer").at("low").at("densityScale") == 1);
+		assert(sky.at("aerosolScatter") == Json::parse(R"({"x":2,"y":3,"z":4})"));
+		assert(sky.at("aerosolAbsorption") == Json::parse(R"({"x":5,"y":6,"z":85})"));
+		assert(sky.at("aerosolPhaseG") == 0.75f);
+		assert(periods[2].size() == 9 && plan.Documents(periods[2]).at("PhysicalSky").at("aerosolScatter").at("x") == 1);
+		assert(periods[5].size() == 9 && plan.Documents(periods[5]).at("PhysicalSky") == sky);
+
+		assert(plan.channels.at("front").rise.start == 0.1f && plan.channels.at("front").fall.end == 0.9f);
+		assert(plan.addressChannels.size() == 8);
+		assert(ResolveChannelForAddress(plan, { "PhysicalSky", "cloudLayer", "low", "densityScale" }) == "front");
+		assert(ResolveChannelForAddress(plan, { "PhysicalSky", "cloudLayer", "low", "altitude" }) == "clouds");
+		assert(ResolveChannelForAddress(plan, { "PhysicalSky", "trMix" }) == "sky");
+		const Address sway{ "TreeWind", "Amplitude" };
+		assert(!ResolveChannelForAddress(plan, sway));
+		assert(plan.biomes.size() == 1 && plan.biomes[0].name == "Coast" && plan.biomes[0].regions == std::vector<Id>{ 42 });
+		const auto& mods = plan.biomes[0].addressMods;
+		const auto& altitude = plan.altitude;
+		assert(altitude.enabled && altitude.seaLevel == -500 && altitude.range == 10000 && altitude.deadband == 125);
+		assert(mods.size() == 7 && altitude.addressMods.size() == 7);
+		assert(ApplyModifier(10, mods.at(sway)) == 21);
+		assert(altitude.addressMods.at(sway).mulAtTop == 1 && altitude.addressMods.at(sway).addAtTop == 2);
+		for (const auto* group : { "aerosolScatter", "aerosolAbsorption" }) {
+			for (const auto* axis : { "x", "y", "z" }) {
+				const Address address{ "PhysicalSky", group, axis };
+				assert(plan.addressChannels.at(address) == "front");
+				assert(mods.at(address).mul == 0.5f && altitude.addressMods.at(address).mulAtTop == 0.25f);
+			}
+		}
+		const Address phase{ "PhysicalSky", "aerosolPhaseG" };
+		assert(plan.addressChannels.at(phase) == "front" && !mods.contains(phase) && !altitude.addressMods.contains(phase));
+
+		const auto invalid = [&](const char* pointer, const Json& value) {
+			auto bad = doc;
+			bad[Json::json_pointer(pointer)] = value;
+			try {
+				compile(bad);
+			} catch (const std::invalid_argument&) {
+				return;
+			}
+			assert(false && "Bad v3 manifest accepted");
+		};
+		invalid("/unexpected", true);
+		invalid("/controls/Cloud/channel", "missing");
+		invalid("/channels/front/rise", { 0.8, 0.2 });
+		invalid("/channels/front/fall", { -0.1, 1 });
+		invalid("/channels/front/rise", { 0, 1.01 });
+		invalid("/channels/front/fall/1", std::numeric_limits<double>::quiet_NaN());
+		invalid("/channels/sky/prefixes/0", Json::array());
+		invalid("/channels/sky/prefixes/0/0", "_private");
+		invalid("/channels/sky/prefixes/0/0", "A/B");
+		invalid("/families/Storm/severity", 1.5);
+		invalid("/families/Storm/severity", std::numeric_limits<std::uint64_t>::max());
+		invalid("/families/Storm/exterior/base/_opac0", 1);
+		invalid("/families/Storm/exterior/base/Haze/type", "custom");
+		invalid("/families/Storm/exterior/base/Haze/loading", 11);
+		invalid("/families/Storm/exterior/base/Haze/loading", -0.1);
+		invalid("/families/Storm/exterior/Day/Haze/humidity", 99.000001);
+		invalid("/families/Storm/exterior/Day/Haze/humidity", 100);
+		invalid("/families/Storm/window/base/Haze/loading", std::numeric_limits<double>::infinity());
+		invalid("/controls/Other", { "PhysicalSky", "aerosolScatter", "z" });
+		invalid("/controls/Other", { "PhysicalSky", "aerosolAbsorption" });
+		invalid("/controls/Other", phase);
+		invalid("/biomes/Coast/mods/Haze/add", -1);
+		invalid("/biomes/Coast/mods/Unknown", { { "mul", 2 } });
+		invalid("/biomes/Other", Json::parse(R"({"regions":["alias"],"mods":{}})"));
+		invalid("/fallbacks/cloudy", "Missing");
+		invalid("/fallbacks/aurora", "Storm");
+		invalid("/fallbacks/Rainy", "Storm");
+		invalid("/altitude/range", 0);
+		invalid("/altitude/deadband", -1);
+		invalid("/altitude/mods/Haze/addAtTop", 1);
+		invalid("/altitude/mods/Sway/mulAtTop", std::numeric_limits<double>::max());
+
+		auto simple = doc;
+		simple.erase("biomes");
+		try {
+			Compile(simple, names, loaded, weather);
+			assert(false && "Missing aerosol callback");
+		} catch (const std::invalid_argument& e) {
+			assert(std::string_view(e.what()).find("evaluateAerosol") != std::string_view::npos);
+		}
+		simple["controls"].erase("Haze");
+		simple["altitude"]["mods"].erase("Haze");
+		auto& storm = simple["families"]["Storm"];
+		storm.erase("severity");
+		storm["exterior"]["base"].erase("Haze");
+		storm["exterior"].erase("Day");
+		storm["window"]["base"] = { { "Sway", 2 } };
+		const auto scalar = Compile(simple, names, loaded, weather);
+		assert(scalar.families.at(0).severity == 0 && scalar.families.at(0).exterior.base.size() == 2);
+
+		// A fallback can still supply a profile when none of its optional forms resolve.
+		simple["fallbacks"] = { { "Pleasant", "Storm" } };
+		simple["altitude"] = { { "mods", Json::object() } };
+		const auto fallback = Compile(simple, names, loaded, [](const auto&) { return 0u; });
+		assert(fallback.families.size() == 1 && fallback.families.front().targets.empty());
+		assert(fallback.fallbacks[0] == "Storm");
+		assert(fallback.altitude.seaLevel == -14500 && fallback.altitude.range == 45000 && fallback.altitude.deadband == 250);
+	}
+
 	void TestPack(const Json& doc)
 	{
 		std::set<std::string> mods{ "NAT-ENB.esp", "NAT-CS.esp" };
@@ -291,6 +492,8 @@ int main(int argc, char** argv)
 	TestModePrecedence();
 	TestInteriors();
 	TestFog();
+	TestWeatherMath();
+	TestV3();
 	for (int i = 1; i < argc; ++i) {
 		std::ifstream file(argv[i]);
 		assert(file);
