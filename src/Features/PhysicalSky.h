@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <optional>
 
 #include "Utils/AsyncShaderSet.h"
@@ -688,8 +689,10 @@ struct PhysicalSky final : public Feature
 	CloudWindState volHistoryWind;
 	float4x4 volHistoryViewProj = {};
 	float3 volHistoryCamera = {};
-	std::string volCloudSettingsKey;
-	std::string volCloudHistoryKey;
+	std::uint64_t volCloudSettingsHash = 0;
+	std::uint64_t volCloudHistoryHash = 0;
+	bool volCloudKeysValid = false;
+	bool sunDirectionJumped = false;
 
 	// Static low-cloud cross-section shown on the Clouds page.
 	static constexpr uint32_t kCloudCrossSectionW = 512;
@@ -886,6 +889,8 @@ struct PhysicalSky final : public Feature
 	};
 
 private:
+	std::optional<std::uint32_t> celestialGeneration;
+	void CheckCelestialTransition();
 	std::pair<float, bool> GetWorldspaceZBottom(const std::string& worldspaceID) const;
 	std::optional<double> GetObserverRadiusKm() const;
 	std::optional<std::array<float, 3>> IntegrateTransmittance(double radius, double mu, double visibility) const;

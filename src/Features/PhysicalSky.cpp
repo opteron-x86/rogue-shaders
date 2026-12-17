@@ -1,11 +1,14 @@
 #include "PhysicalSky.h"
 
 #include <algorithm>
+#include <bit>
 #include <cctype>
 #include <cfloat>
 #include <cmath>
 #include <imgui_stdlib.h>
 #include <set>
+#include <string_view>
+#include <type_traits>
 
 #include "CSEditor/EditorWindow.h"
 #include "CSEditor/SceneManager/SceneSettingsContextRules.h"
@@ -279,6 +282,160 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 
 namespace
 {
+	// FNV-1a over individual values, never struct padding or string storage.
+	struct CloudHash
+	{
+		std::uint64_t value = 14695981039346656037ULL;
+
+		void Byte(std::uint8_t byte)
+		{
+			value = (value ^ byte) * 1099511628211ULL;
+		}
+
+		template <class T>
+			requires(std::is_integral_v<T> || std::is_enum_v<T>)
+		void Add(T v)
+		{
+			auto bits = static_cast<std::uint64_t>(v);
+			for (size_t i = 0; i < sizeof(T); ++i) {
+				Byte(static_cast<std::uint8_t>(bits));
+				bits >>= 8;
+			}
+		}
+
+		// Normalize signed zero and NaN payloads even under fast floating-point modes.
+		void Add(float v)
+		{
+			const auto bits = std::bit_cast<std::uint32_t>(v);
+			const auto magnitude = bits & 0x7fffffffU;
+			const auto normalized = magnitude == 0 ? 0U : bits;
+			Add(magnitude > 0x7f800000U ? 0x7fc00000U : normalized);
+		}
+
+		void Add(double v)
+		{
+			const auto bits = std::bit_cast<std::uint64_t>(v);
+			const auto magnitude = bits & 0x7fffffffffffffffULL;
+			const auto normalized = magnitude == 0 ? 0ULL : bits;
+			Add(magnitude > 0x7ff0000000000000ULL ? 0x7ff8000000000000ULL : normalized);
+		}
+
+		void Add(std::string_view text)
+		{
+			Add(text.size());
+			for (char byte : text)
+				Byte(static_cast<std::uint8_t>(byte));
+		}
+
+		template <class... T>
+		void Fields(const T&... fields)
+		{
+			(Add(fields), ...);
+		}
+
+		void Add(const float2& v) { Fields(v.x, v.y); }
+		void Add(const float4& v) { Fields(v.x, v.y, v.z, v.w); }
+
+		// SceneBlend already owns JSON. Walk it in place, including unknown endpoint fields.
+		void Weather(const nlohmann::json& node)
+		{
+			using Type = nlohmann::json::value_t;
+			Add(node.type());
+			switch (node.type()) {
+			case Type::object:
+			case Type::array:
+				Add(node.size());
+				for (auto it = node.begin(); it != node.end(); ++it) {
+					if (node.is_object())
+						Add(it.key());
+					Weather(*it);
+				}
+				break;
+			case Type::string:
+				Add(node.get_ref<const std::string&>());
+				break;
+			case Type::binary:
+				{
+					const auto& bin = node.get_ref<const nlohmann::json::binary_t&>();
+					Add(bin.has_subtype());
+					if (bin.has_subtype())
+						Add(bin.subtype());
+					Add(bin.size());
+					for (auto byte : bin)
+						Byte(byte);
+					break;
+				}
+			case Type::boolean:
+				Add(node.get<bool>());
+				break;
+			case Type::number_integer:
+				Add(node.get<std::int64_t>());
+				break;
+			case Type::number_unsigned:
+				Add(node.get<std::uint64_t>());
+				break;
+			case Type::number_float:
+				Add(node.get<double>());
+				break;
+			default:
+				break;
+			}
+		}
+	};
+
+	// Both keys depend on the source and noise topology. Only the weather key
+	// includes continuous appearance controls. Keep in sync with the serializers above.
+	CloudHash CloudTopology(const PhysicalSky::Settings& settings, std::uint64_t stormRevision, bool froxel, float bottom)
+	{
+		CloudHash hash;
+		const auto& map = settings.cloudMap;
+		hash.Fields(map.type, map.texture.heightPath, map.texture.modelingPath, map.procedural.noise.size());
+		for (const auto& input : map.procedural.noise) {
+			const auto& n = input.parameters;
+			hash.Fields(input.texturePath, n.type, n.seed, n.frequency, n.octaves, n.lacunarity, n.repetitions);
+		}
+		hash.Fields(settings.cloudNoise.skipShapeNoise, settings.cloudNoise.useVoxelNoise,
+			stormRevision, froxel, settings.planetRadius, bottom);
+		return hash;
+	}
+
+	std::uint64_t CloudSettingsHash(CloudHash hash, const PhysicalSky::Settings& settings)
+	{
+		// localCloud is managed separately. Procedural local textures still affect the map.
+		const auto& proc = settings.cloudMap.procedural;
+		hash.Fields(settings.cloudMap.localTexelSize, proc.local.heightPath, proc.local.modelingPath, proc.localMaskPath);
+		for (const auto& input : proc.noise) {
+			const auto& n = input.parameters;
+			hash.Fields(n.persistence, n.contrast, n.bias, n.responseExponent);
+		}
+		const auto& p = proc.parameters;
+		for (const auto* layer : { &p.primary, &p.secondary, &p.coverageGain, &p.modeling, &p.modelingGain, &p.heightVariation })
+			hash.Fields(layer->noise, layer->frequency, layer->exponent, layer->offset, layer->range);
+		hash.Fields(p.heightAuxiliaryRange, p.bottomTypeRange, p.baseHeight, p.bottomTypeExponent, p.heightFromCoverage,
+			p.localBlendMode, p.localModelingWeight, p.localHeightWeight, p.localWindScale, p.windOffset);
+
+		const auto& low = settings.cloudLayer.low;
+		hash.Fields(low.ndfAltitudeOffset, low.ndfAltitudeScale, low.curvatureRadius, low.ndfScale,
+			low.bottomSpreadScale, low.bottomSpreadHeight, low.bottomSoftness, low.bottomSoftnessHeight,
+			low.topExpansionScale, low.densityScale);
+		const auto& mid = settings.cloudLayer.middle;
+		const auto& bands = mid.bands;
+		hash.Fields(mid.enabled, mid.altitude, mid.thickness, mid.densityScale, mid.uvSize, mid.edgeSoftness,
+			mid.cellFrequency, mid.cellStrength, mid.stratusCellStrength, mid.warpStrength, mid.detailScale,
+			mid.detailMode, mid.heightPower, bands.direction, bands.wavelength, bands.warp, bands.coverage,
+			bands.thickness, bands.displacement);
+		hash.Weather(mid.weather.states);
+		const auto& cirrus = settings.cloudLayer.cirrus;
+		hash.Fields(cirrus.enabled, cirrus.altitude, cirrus.uvSize, cirrus.densityScale);
+		hash.Weather(cirrus.weather.states);
+		const auto& light = settings.cloudLayer.lighting;
+		hash.Fields(light.brightness, light.sunExtinction, light.viewExtinction, light.dropletDiameter,
+			light.phaseForwardG, light.phaseBackwardG, light.msAlbedo, light.msStrength, light.msBoundaryWidth,
+			light.ambientStrength, light.scatterDensityThreshold, light.scatterDensityPower, light.cirrusLightThickness,
+			settings.rayMarchRange, settings.marchStepScale);
+		return hash.value;
+	}
+
 	RE::TESWorldSpace* GetCurrentWorldspace()
 	{
 		auto* tes = globals::game::tes ? globals::game::tes : RE::TES::GetSingleton();
@@ -2040,6 +2197,7 @@ void PhysicalSky::SetupResources()
 	// A vanilla-sun-only preset needs the feature buffer and sky hooks, but no LUTs or clouds.
 	if (!settings.enabled || !globals::features::skySync.loaded)
 		return;
+	volCloudKeysValid = false;
 	auto device = globals::d3d::device;
 
 	logger::debug("Creating samplers...");
@@ -2276,8 +2434,21 @@ bool PhysicalSky::SetLocalCloudState(const LocalNdfState& state)
 	return true;
 }
 
+void PhysicalSky::CheckCelestialTransition()
+{
+	const auto generation = Util::GetCompletedCelestialTransitionGeneration();
+	if (celestialGeneration && *celestialGeneration != generation) {
+		volMainHistoryValid = false;
+		cloudAmbientValid = false;
+	}
+	celestialGeneration = generation;
+}
+
 void PhysicalSky::Reset()
 {
+	// Reset runs every frame, before State advances the frame counter.
+	CheckCelestialTransition();
+	sunDirectionJumped = false;
 	if (!texTrLut) {
 		if (!IsActive())
 			return;
@@ -2345,6 +2516,13 @@ void PhysicalSky::Reset()
 		cloudAmbientValid = false;
 		return;
 	}
+
+	// Console hour edits can bypass transition requests. Compare astronomical
+	// directions (not the switching light caster) before replacing last frame's data.
+	const float3 currentSun{ sunDir.x, sunDir.y, sunDir.z };
+	const float lengths = cbData.sunDir.Length() * currentSun.Length();
+	if (std::isfinite(lengths) && lengths > FLT_EPSILON)
+		sunDirectionJumped = cbData.sunDir.Dot(currentSun) < 0.999f * lengths;  // ~2.56 degrees per frame
 
 	// resolution
 	float2 res{ (float)globals::game::graphicsState->screenWidth, (float)globals::game::graphicsState->screenHeight };
@@ -2583,6 +2761,16 @@ void PhysicalSky::ClearVolumetricToNeutral()
 
 void PhysicalSky::Prepass()
 {
+	// A transition may complete between Reset and the first cloud dispatch.
+	CheckCelestialTransition();
+	const bool resetHistory = globals::state->ShouldResetHistory();
+	if (resetHistory)
+		volCloudKeysValid = false;
+	if (sunDirectionJumped || resetHistory) {
+		volMainHistoryValid = false;
+		cloudAmbientValid = false;
+	}
+
 	if (IsActive() && VolumetricCloudsEnabled() && cloudProfileLutSrv && importedAdjustmentLutSrv) {
 		const bool generatedShape = settings.cloudNoise.procedural || !importedShapeNoiseSrv;
 		const bool generatedAdjustment = settings.cloudNoise.procedural;
@@ -2613,29 +2801,14 @@ void PhysicalSky::Prepass()
 			if (cameraDx * cameraDx + cameraDy * cameraDy > 32.f * 32.f)
 				cloudCrossSectionDirty = true;
 
-			auto historyCloudMap = nlohmann::json(settings.cloudMap);
-			historyCloudMap.erase("localCloud");
-			const auto cloudSettingsKey = nlohmann::json{
-				{ "map", historyCloudMap },
-				{ "skipShapeNoise", settings.cloudNoise.skipShapeNoise },
-				{ "useVoxelNoise", settings.cloudNoise.useVoxelNoise },
-				{ "low", settings.cloudLayer.low },
-				{ "middle", settings.cloudLayer.middle },
-				{ "cirrus", settings.cloudLayer.cirrus },
-				{ "lighting", settings.cloudLayer.lighting },
-				{ "stormRevision", cloudStormManager.Revision() },
-				{ "range", settings.rayMarchRange },
-				{ "step", settings.marchStepScale },
-				{ "froxel", globals::features::viewAtmosphere.HasAerialPerspective() },
-				{ "planet", settings.planetRadius },
-				{ "bottom", cbData.zBottom }
-			}.dump();
-			cloudWeatherChanged = cloudSettingsKey != volCloudSettingsKey;
+			auto topology = CloudTopology(settings, cloudStormManager.Revision(), globals::features::viewAtmosphere.HasAerialPerspective(), cbData.zBottom);
+			const auto settingsHash = CloudSettingsHash(topology, settings);
+			cloudWeatherChanged = !volCloudKeysValid || settingsHash != volCloudSettingsHash;
 			if (cloudWeatherChanged) {
 				// A continuous weather blend changes values every frame. Keep the
 				// accumulated image and transport solution, but refresh weather bounds.
 				cloudHeightBoundsDirty = true;
-				volCloudSettingsKey = cloudSettingsKey;
+				volCloudSettingsHash = settingsHash;
 				cloudCrossSectionDirty = true;
 			}
 			if (ndfManager.UpdateNdf(settings.cloudMap, ndfTexManager)) {
@@ -2649,35 +2822,17 @@ void PhysicalSky::Prepass()
 
 			// Resource/layer switches and reference-frame changes still invalidate
 			// history. Map regeneration and continuous appearance changes do not.
-			auto noiseTopology = nlohmann::json::array();
-			for (const auto& input : settings.cloudMap.procedural.noise) {
-				const auto& noise = input.parameters;
-				noiseTopology.push_back({ input.texturePath, noise.type, noise.seed,
-					noise.frequency, noise.octaves, noise.lacunarity, noise.repetitions });
-			}
-			const auto historyKey = nlohmann::json{
-				{ "ndfSource", { settings.cloudMap.type, settings.cloudMap.texture } },
-				{ "noiseTopology", noiseTopology },
-				{ "textures", ndfTexManager.revision },
-				{ "skipShapeNoise", settings.cloudNoise.skipShapeNoise },
-				{ "useVoxelNoise", settings.cloudNoise.useVoxelNoise },
-				{ "cloudAmbientSHOnly", settings.cloudAmbientSHOnly },
-				{ "cloudHalfResTrace", settings.cloudHalfResTrace },
-				{ "cloudFastReconstruction", settings.cloudFastReconstruction },
-				{ "middleEnabled", settings.cloudLayer.middle.enabled },
-				{ "middleDetailMode", settings.cloudLayer.middle.detailMode },
-				{ "cirrusEnabled", settings.cloudLayer.cirrus.enabled },
-				{ "stormRevision", cloudStormManager.Revision() },
-				{ "froxel", globals::features::viewAtmosphere.HasAerialPerspective() },
-				{ "planet", settings.planetRadius },
-				{ "bottom", cbData.zBottom },
-				{ "worldspace", GetCurrentWorldspaceEditorID() }
-			}.dump();
-			if (historyKey != volCloudHistoryKey) {
+			// Texture updates above can advance the revision. Reuse the worldspace
+			// captured by Reset for this frame's cloud simulation.
+			topology.Fields(ndfTexManager.revision, settings.cloudAmbientSHOnly, settings.cloudHalfResTrace,
+				settings.cloudFastReconstruction, settings.cloudLayer.middle.enabled, settings.cloudLayer.middle.detailMode,
+				settings.cloudLayer.cirrus.enabled, cloudAmbientWorldspace);
+			if (!volCloudKeysValid || topology.value != volCloudHistoryHash) {
 				volMainHistoryValid = false;
 				cloudAmbientValid = false;
-				volCloudHistoryKey = historyKey;
+				volCloudHistoryHash = topology.value;
 			}
+			volCloudKeysValid = true;
 			if (cloudCrossSectionDirty)
 				RenderCloudCrossSection();
 			RenderVolumetricClouds(VolumetricCloudPass::kShadowVolume);
