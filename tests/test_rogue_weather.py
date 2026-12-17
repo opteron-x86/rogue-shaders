@@ -70,7 +70,9 @@ class RogueWeatherTests(SceneSettingChecks):
         self.assertEqual(manifest["weatherTransitionScale"], 1.35)
         sky = read(WEATHER / "Baseline/PhysicalSky.json")
         default = read(SKY / "Baseline/PhysicalSky.json")
-        for key in ("sunlightColor", "masserColor", "secundaColor", "worldspaceWhitelist"):
+        self.assertEqual(sky["masserColor"], [0.075, 0.07, 0.08])
+        self.assertEqual((sky["vanillaMix"], sky["cloudOriginalMix"]), (0.0, 0.5))
+        for key in ("sunlightColor", "secundaColor", "worldspaceWhitelist"):
             self.assertEqual(sky[key], default[key])
         for key in ("enabled", "overrideDirLight", "enableVolumetricClouds", "proceduralSun",
                     "cloudAmbientSHOnly", "cloudFastReconstruction", "cloudCascadeShadows"):
@@ -79,7 +81,8 @@ class RogueWeatherTests(SceneSettingChecks):
         self.assertEqual([sky[k] for k in ("rayMarchRange", "shadowVolumeRange", "marchStepScale", "cloudBlurRadius")],
                          [10.0, 8.0, 0.8, 1])
         post = read(WEATHER / "Baseline/PostProcessing.json")
-        self.assertGreaterEqual(post["Histogram Auto Exposure"]["settings"]["AdaptationRange"][1], 6.0)
+        self.assertEqual(post["Histogram Auto Exposure"]["settings"]["AdaptationRange"], [-2.7, 6.0])
+        self.assertIs(read(WEATHER / "Baseline/RadianceCascadesGI.json")["EnableNRCFallback"], False)
         fog = read(WEATHER / "Baseline/ExponentialHeightFog.json")
         for key in ("enabled", "volumetricFogEnabled", "disableVanillaFog", "useDynamicCubemaps", "useSkyIBL"):
             self.assertEqual(fog[key], 1)
@@ -129,7 +132,10 @@ class RogueWeatherTests(SceneSettingChecks):
         self.assertEqual(len(paths), len(set(paths)))
         for name, family in self.data["families"].items():
             periods = family["exterior"]
-            self.assertEqual(set(periods), {"base", "Dawn", "Sunrise", "Sunset", "Dusk", "Night"})
+            expected = {"base", "Dawn", "Sunrise", "Sunset", "Dusk", "Night"}
+            if name in ("Clear", "Broken clouds"):
+                expected.add("Day")
+            self.assertEqual(set(periods), expected)
             self.assertEqual(set(periods["base"]), set(controls))
             self.assertEqual(periods["base"]["PurkinjeStrength"], 0)
             self.assertTrue(0.18 <= periods["Night"]["PurkinjeStrength"] <= 0.24)
@@ -143,6 +149,15 @@ class RogueWeatherTests(SceneSettingChecks):
                             self.assertTrue(0 <= value["loading"] <= 10 and 0 <= value["humidity"] <= 99)
                         else:
                             self.check_setting(controls[key]["path"], value, self.weathers)
+
+    def test_period_tuning(self):
+        exterior = {name: family["exterior"] for name, family in self.data["families"].items()}
+        for name, ambient in (("Snowfall", 0.80), ("Rain", 0.90), ("Thunder", 0.84)):
+            self.assertEqual(exterior[name]["Night"]["Ambient"], ambient)
+        self.assertEqual(exterior["Snowfall"]["Sunset"]["Aerosol"],
+                         {"type": "continental", "loading": 0.95, "humidity": 85.0})
+        for name, scatter, fog in (("Clear", 0.85, 0.82), ("Broken clouds", 0.92, 0.88)):
+            self.assertEqual(exterior[name]["Day"], {"VolumetricScatter": scatter, "FogInscatterMult": fog})
 
     def test_geography(self):
         biomes = self.data["biomes"]
@@ -193,6 +208,11 @@ class RogueWeatherTests(SceneSettingChecks):
                 self.assertEqual(cloud.pop("_feature"), "PhysicalSky")
                 self.assertEqual(cloud.pop("_metadata")["description"], "Rogue Weather seeded cloud overwrite (Weather)")
                 self.assertTrue(cloud)
+                if key == "0x10A232~Skyrim.esm":
+                    middle = seed["cloudLayer"]["middle"]
+                    middle["densityScale"] = 0.032
+                    state = middle["weather"]["states"][0]["value"]
+                    state["thicknessVariation"]["range"] = [-1.0, 1.0, -0.18, 0.12]
                 self.assertEqual(cloud, {k: seed[k] for k in ("cloudLayer", "cloudMap", "supercellStorms") if k in seed})
                 for path, value in leaves(cloud, ("PhysicalSky",)):
                     if path[-1] == "states":

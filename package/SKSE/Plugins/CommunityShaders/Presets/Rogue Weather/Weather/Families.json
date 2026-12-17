@@ -374,6 +374,10 @@
                     "ExposureCompensation": -0.036,
                     "BloomMix": 0.00448
                 },
+                "Day": {
+                    "VolumetricScatter": 0.85,
+                    "FogInscatterMult": 0.82
+                },
                 "Sunset": {
                     "FogDensity": 0.001728,
                     "SunShafts": 0.077,
@@ -559,6 +563,10 @@
                     "SunShafts": 0.1287,
                     "ExposureCompensation": -0.04,
                     "BloomMix": 0.0047
+                },
+                "Day": {
+                    "VolumetricScatter": 0.92,
+                    "FogInscatterMult": 0.88
                 },
                 "Sunset": {
                     "FogDensity": 0.003264,
@@ -938,7 +946,7 @@
                     "ExposureCompensation": -0.58,
                     "SkyWeight": 0.292,
                     "PurkinjeStrength": 0.23,
-                    "Ambient": 1.0,
+                    "Ambient": 0.90,
                     "SunShafts": 0.011,
                     "BloomMix": 0.004
                 }
@@ -1007,6 +1015,11 @@
                     "BloomMix": 0.00515
                 },
                 "Sunset": {
+                    "Aerosol": {
+                        "type": "continental",
+                        "loading": 0.95,
+                        "humidity": 85.0
+                    },
                     "FogDensity": 0.01824,
                     "SunShafts": 0.0756,
                     "ExposureCompensation": 0.013,
@@ -1023,7 +1036,7 @@
                     "ExposureCompensation": -0.48,
                     "SkyWeight": 0.358,
                     "PurkinjeStrength": 0.19,
-                    "Ambient": 1.02,
+                    "Ambient": 0.80,
                     "SunShafts": 0.0119,
                     "BloomMix": 0.00368
                 }
@@ -1110,7 +1123,7 @@
                     "ExposureCompensation": -0.54,
                     "SkyWeight": 0.248,
                     "PurkinjeStrength": 0.24,
-                    "Ambient": 0.97,
+                    "Ambient": 0.84,
                     "SunShafts": 0.0077,
                     "BloomMix": 0.00424
                 }

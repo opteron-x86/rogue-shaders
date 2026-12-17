@@ -5,7 +5,7 @@
     },
     "cloudLayer": {
         "middle": {
-            "densityScale": 0.05000000074505806,
+            "densityScale": 0.032,
             "weather": {
                 "states": [
                     {
@@ -44,7 +44,7 @@
                                 "frequency": 1.0,
                                 "noise": 0,
                                 "offset": [0.0, 0.0],
-                                "range": [-1.0, 1.0, -0.10999999940395355, 0.05000000074505806]
+                                "range": [-1.0, 1.0, -0.18, 0.12]
                             }
                         },
                         "weight": 1.0

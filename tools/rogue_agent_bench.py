@@ -1945,6 +1945,75 @@ def _matrix_restore_params(client: RogueClient) -> dict[str, Any]:
     return {"gameHour": hour, "weather": spec, "override": bool(weather.get("override"))}
 
 
+def _matrix_clock(client: RogueClient, *, dry_run: bool = False) -> dict[str, Any]:
+    """Keep the last scene sample even if the clocks never converge."""
+    deadline = time.monotonic() + 8.0
+    last_sample = {
+        "game_hour": None, "time_scale": None, "sky_hour": None, "transition_pct": None,
+        "meter_luminance": None, "frame_count": None, "clock_synced": False,
+    }
+    previous = None
+    matches = 0
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return last_sample
+        original = getattr(client, "timeout", None)
+        clamp = isinstance(original, (int, float)) and not isinstance(original, bool)
+        try:
+            if clamp:
+                client.timeout = min(original, remaining)
+            scene = client.call_tool("rogue.scene", {"action": "get"})
+        except TimeoutError:
+            return last_sample
+        except RogueClientError as exc:
+            cause = exc.__cause__
+            if isinstance(cause, urllib.error.URLError):
+                cause = cause.reason
+            if isinstance(cause, TimeoutError):
+                return last_sample
+            raise
+        finally:
+            if clamp:
+                client.timeout = original
+        if not isinstance(scene, dict) or scene.get("error"):
+            raise RogueClientError(f"Cannot read matrix scene: {scene!r}")
+        clock, weather, meter = (
+            section if isinstance(section, dict) else {}
+            for section in (scene.get("time"), scene.get("weather"), scene.get("meter"))
+        )
+        frame = scene.get("frame_count")
+        last_sample = {
+            "game_hour": clock.get("gameHour"), "time_scale": clock.get("timeScale"),
+            "sky_hour": weather.get("currentGameHour"), "transition_pct": weather.get("transitionPct"),
+            "meter_luminance": meter.get("luminance"), "frame_count": frame, "clock_synced": False,
+        }
+        for key, value in last_sample.items():
+            if type(value) is float and not math.isfinite(value):
+                last_sample[key] = None
+        hour, sky = last_sample["game_hour"], last_sample["sky_hour"]
+        if not all(type(h) in (int, float) for h in (hour, sky)) or type(frame) is not int:
+            return last_sample
+        # The dry-run server advances on every request. Avoid spinning on a frozen mock.
+        if dry_run and frame == previous:
+            return last_sample
+        if abs(math.remainder(hour - sky, 24.0)) > 0.05:
+            matches = 0
+        elif previous is None or frame > previous:
+            matches += 1
+        elif frame < previous:
+            matches = 1
+        previous = frame
+        if matches == 3:
+            last_sample["clock_synced"] = True
+            return last_sample
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return last_sample
+        if not dry_run:
+            time.sleep(min(0.05, remaining))
+
+
 def _matrix_screenshot_dir(client: RogueClient, game_dir: Path, override: Path | None) -> Path:
     if override is not None:
         try:
@@ -1990,6 +2059,7 @@ def _capture_matrix(client: RogueClient, args: argparse.Namespace, directory: Pa
                     _apply_capture_scene(client, {"gameHour": hour, "weather": cell["weather"], "override": True})
                     if args.settle_seconds:
                         time.sleep(args.settle_seconds)
+                    cell.update(_matrix_clock(client, dry_run=args.dry_run))
                     if args.profile_frames:
                         stats = collect_pass_timings_over_frames(client, num_frames=args.profile_frames)
                         cell["framesSampled"] = stats["framesSampled"]
@@ -2115,7 +2185,7 @@ def _write_matrix_png(out: Path, matrix: dict[str, Any], width: int) -> None:
 
 def _run_matrix_dry_run(args: argparse.Namespace, matrix: dict[str, Any]) -> None:
     """Exercise the REST tools, including screenshot discovery, without Skyrim."""
-    scene = {"time": {"gameHour": 9.5}, "weather": {"current": {"formId": "0x0000081A"}, "override": None}}
+    scene = {"time": {"gameHour": 9.5, "timeScale": 0}, "weather": {"current": {"formId": "0x0000081A"}, "override": None}}
     frame = 0
 
     def respond(path: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -2123,7 +2193,8 @@ def _run_matrix_dry_run(args: argparse.Namespace, matrix: dict[str, Any]) -> Non
         frame += 1
         if path == "/tools/rogue.scene":
             if body["action"] == "get":
-                return scene
+                scene["weather"].update(currentGameHour=scene["time"]["gameHour"], transitionPct=1.0)
+                return {**scene, "frame_count": frame}
             if body["action"] == "set":
                 if body.get("release"):
                     scene["weather"]["override"] = None
@@ -2373,8 +2444,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_matrix.add_argument("--label", default="Weather matrix", help="Gallery and contact sheet title")
     p_matrix.add_argument("--manifest", type=Path, help="Families.json to sample instead of Rogue Native defaults")
     p_matrix.add_argument("--families", help="Comma-separated family names (default: all)")
-    p_matrix.add_argument("--hours", type=_parse_hours, default="Dawn=5.5,Sunrise=7.0,Day=12.0,Sunset=18.5,Dusk=20.0,Night=1.0",
-                          help="Comma-separated hours in [0,24), e.g. Dawn=5.5,12,Night=1")
+    p_matrix.add_argument("--hours", type=_parse_hours, default="Dawn=7.5,Sunrise=8.0,Day=12.0,Sunset=18.5,Dusk=20.0,Night=1.0",
+                          help="Comma-separated hours in [0,24), e.g. Dawn=7.5,12,Night=1")
     p_matrix.add_argument("--settle-seconds", type=float, default=1.5, help="Wait after each scene change (default: 1.5)")
     p_matrix.add_argument("--tile-width", type=int, default=480, help="PNG tile width in pixels (default: 480)")
     p_matrix.add_argument("--profile-frames", type=int, default=0, help="Profiler samples per cell (0 disables)")

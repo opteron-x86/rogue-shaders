@@ -89,7 +89,92 @@ class WeatherMatrixTests(unittest.TestCase):
         self.out = Path(temp.name)
         self.argv = ["weather-matrix", "--dry-run", "--out", temp.name, "--settle-seconds", "0"]
 
+    def test_clock_requires_three_advancing_matches_across_midnight(self):
+        client = Mock()
+        readings = [(1, 0.01), (2, 1), (3, 0.01), (3, 0.01), (5, 0.02), (6, 0.01)]
+        client.call_tool.side_effect = [
+            {"time": {"gameHour": 23.98}, "weather": {"currentGameHour": sky}, "frame_count": frame}
+            for frame, sky in readings
+        ]
+        with patch.object(bench.time, "sleep"):
+            sample = bench._matrix_clock(client)
+        self.assertIs(sample["clock_synced"], True)
+        self.assertEqual(sample["frame_count"], 6)
+        self.assertEqual(client.call_tool.call_args_list, [call("rogue.scene", {"action": "get"})] * len(readings))
+
+    def test_unavailable_clock_keeps_partial_diagnostics(self):
+        client = Mock()
+        client.call_tool.return_value = {"time": {"gameHour": 7.5}, "weather": None, "frame_count": 12}
+        sample = bench._matrix_clock(client)
+        self.assertIs(sample["clock_synced"], False)
+        self.assertIsNone(sample["sky_hour"])
+        self.assertEqual(sample["game_hour"], 7.5)
+        client.call_tool.assert_called_once_with("rogue.scene", {"action": "get"})
+
+    def test_clock_ignores_malformed_sections(self):
+        client = Mock()
+        client.call_tool.return_value = {"time": "bad", "weather": [1], "meter": 123}
+        sample = bench._matrix_clock(client)
+        self.assertIs(sample["clock_synced"], False)
+        self.assertIsNone(sample["meter_luminance"])
+
+    def test_clock_normalizes_nonfinite_diagnostics(self):
+        client = Mock()
+        client.call_tool.return_value = {
+            "time": {"gameHour": float("nan"), "timeScale": float("inf")},
+            "weather": {"currentGameHour": float("inf"), "transitionPct": float("-inf")},
+            "meter": {"luminance": float("nan")}, "frame_count": 1,
+        }
+        sample = bench._matrix_clock(client)
+        self.assertIs(sample["clock_synced"], False)
+        for key in ("game_hour", "time_scale", "sky_hour", "transition_pct", "meter_luminance"):
+            self.assertIsNone(sample[key])
+        json.dumps(sample, allow_nan=False)
+
+    def test_clock_clamps_and_restores_request_timeout(self):
+        wrapped = bench.RogueClientError("timeout")
+        wrapped.__cause__ = bench.urllib.error.URLError(TimeoutError())
+        for error in (TimeoutError(), wrapped):
+            client = Mock(timeout=12)
+
+            def read_scene(*args):
+                if client.call_tool.call_count == 1:
+                    self.assertEqual(client.timeout, 8)
+                    return {"time": {"gameHour": 8}, "weather": {"currentGameHour": 7}, "frame_count": 4}
+                self.assertAlmostEqual(client.timeout, 0.01)
+                raise error
+
+            client.call_tool.side_effect = read_scene
+            with patch.object(bench.time, "sleep") as sleep, patch.object(
+                bench.time, "monotonic", side_effect=[0, 0, 7.97, 7.99]
+            ):
+                sample = bench._matrix_clock(client)
+            sleep.assert_called_once()
+            self.assertAlmostEqual(sleep.call_args.args[0], 0.03)
+            self.assertEqual(client.timeout, 12)
+            self.assertIs(sample["clock_synced"], False)
+            self.assertEqual(sample["frame_count"], 4)
+
+    def test_clock_timeout_keeps_last_sample_and_captures(self):
+        client = Mock()
+        scene = {"time": {"gameHour": 12, "timeScale": 0}, "weather": {"currentGameHour": 9, "transitionPct": 0.8}}
+        client.call_tool.side_effect = [{"scene": {}}, dict(scene, frame_count=4),
+                                        dict(scene, frame_count=5, meter={"luminance": 0.12})]
+        args = bench.build_parser().parse_args(self.argv + ["--hours", "12", "--no-restore"])
+        args.dry_run = False
+        matrix = {"families": {"Clear": "SkyrimClear"}, "cells": []}
+        with patch.object(bench.time, "sleep"), patch.object(bench.time, "monotonic", side_effect=[0, 0, 0, 1, 2, 8, 9]), \
+                patch.object(bench, "_capture_matrix_png") as capture:
+            bench._capture_matrix(client, args, self.out, matrix)
+        capture.assert_called_once()
+        cell, = json.loads((self.out / "matrix.json").read_text())["cells"]
+        self.assertIs(cell["clock_synced"], False)
+        self.assertEqual((cell["game_hour"], cell["time_scale"], cell["sky_hour"], cell["transition_pct"],
+                          cell["meter_luminance"], cell["frame_count"]), (12, 0, 9, 0.8, 0.12, 5))
+
     def test_hours(self):
+        defaults = bench.build_parser().parse_args(self.argv).hours
+        self.assertEqual((defaults["Dawn"], defaults["Sunrise"]), (7.5, 8.0))
         args = bench.build_parser().parse_args(self.argv + ["--hours", "Dawn=5.5,12.0, Midnight=0"])
         self.assertEqual(args.hours, {"Dawn": 5.5, "12": 12, "Midnight": 0})
         for value in ("", "12,", "=1", "Day=", "Day=noon", "-1", "24", "nan", "inf", "Day=1,day=2"):
@@ -130,6 +215,9 @@ class WeatherMatrixTests(unittest.TestCase):
         ])
         for cell in matrix["cells"]:
             self.assertNotIn("error", cell)
+            self.assertIs(cell["clock_synced"], True)
+            self.assertEqual(cell["game_hour"], cell["hour"])
+            self.assertEqual(cell["sky_hour"], cell["hour"])
             self.assertEqual(cell["framesSampled"], 2)
             self.assertEqual((cell["gpu_ms"], cell["cpu_ms"], cell["fps"]), (7.5, 3, 100))
             self.assertGreaterEqual(cell["elapsed_s"], 0)
@@ -162,7 +250,8 @@ class WeatherMatrixTests(unittest.TestCase):
 
         with patch.object(bench.RogueClient, "call_tool", fail_first), patch.dict(sys.modules, {"PIL": None}):
             self.assertEqual(bench.main(self.argv + ["--families", "Clear", "--hours", "6,12", "--no-restore"]), 0)
-        self.assertEqual([args["action"] for name, args in requests if name == "rogue.scene"], ["set", "set"])
+        self.assertEqual([args["action"] for name, args in requests if name == "rogue.scene"],
+                         ["set", "get", "get", "get"] * 2)
         first, second = json.loads((self.out / "matrix.json").read_text())["cells"]
         self.assertIn("busy", first["error"])
         self.assertNotIn("image", first)

@@ -48,7 +48,7 @@
         "settings": {
             "AdaptArea": [0.65, 0.6],
             "AdaptSpeed": 2.35,
-            "AdaptationRange": [-3.2, 6.0],
+            "AdaptationRange": [-2.7, 6.0],
             "DarkAdaptSpeed": 0.88,
             "ExposureCompensation": 0.0,
             "HighlightStartEV": 2.0,
