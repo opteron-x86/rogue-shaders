@@ -8,7 +8,7 @@ Rogue Weather uses Physical Sky for the sun, moons and volumetric clouds, with h
 2. Open **End → Presets → Rogue Weather → Apply Preset**. Choose **Use Preset Values** if you want to replace conflicting personal edits.
 3. Restart Skyrim once when prompted so Physical Sky can load. Let shader compilation finish. Returning to Rogue Native disables Physical Sky at boot and can prompt another restart. Clouds start at **Medium**. Try **Low** in Physical Sky if outdoor frame times rise.
 
-Use a build with Scene Manager v3 support for OPAC aerosols, regions and flat cloud overrides alongside period settings. A build that logs `opacAerosol requires an evaluateAerosol callback` skips the family profiles.
+Rogue Weather uses Scene Manager v3 for OPAC aerosols, region modifiers, altitude scaling and flat cloud overrides alongside period settings.
 
 ## Choose a look
 

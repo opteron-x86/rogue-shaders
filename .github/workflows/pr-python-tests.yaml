@@ -89,6 +89,8 @@ jobs:
                   "$RUNNER_TEMP/NativeWeather" "$packs/Rogue Native - Darker Interiors"
                   "$RUNNER_TEMP/NativeWeather" "$packs/Rogue Lux"
                   run_host_test WeatherFamilies "$packs/Lumina Lighting/Weather/Families.json" "$packs/Lumina Weather/Weather/Families.json"
+                  run_host_test WeatherContextState
+                  run_host_test BaselineSlotOrder
 
             - name: Check shader prefetch, detail rules and distant geometry
               run: |

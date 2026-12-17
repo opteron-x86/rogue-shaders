@@ -222,7 +222,9 @@ void SceneSettingsManager::DiscoverWeatherFamilies(const std::filesystem::path& 
 			}
 
 			const auto modifierFor = [&](const WeatherFamilies::Address& address) -> WeatherModifier& {
-				return live.modifiers[{ address.front(), { address.begin() + 1, address.end() - 1 }, address.back() }];
+				auto& mod = live.modifiers[{ address.front(), { address.begin() + 1, address.end() - 1 }, address.back() }];
+				mod.nonNegative |= WeatherFamilies::detail::IsAerosolCoefficient(address);
+				return mod;
 			};
 			for (const auto& biome : plan.biomes) {
 				for (const auto id : biome.regions)

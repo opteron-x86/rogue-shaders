@@ -1319,6 +1319,7 @@ private:
 	{
 		WeatherFamilies::ScalarModifier start, target, biome, altitude;
 		WeatherFamilies::AltitudeMod top;
+		bool nonNegative = false;
 
 		bool Active() const
 		{

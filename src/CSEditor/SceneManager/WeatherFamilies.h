@@ -395,6 +395,11 @@ namespace WeatherFamilies
 			return "_opac" + std::to_string(index);
 		}
 
+		inline bool IsAerosolCoefficient(const Address& address)
+		{
+			return std::find(kOpticsAddresses.begin(), kOpticsAddresses.begin() + 6, address) != kOpticsAddresses.begin() + 6;
+		}
+
 		inline void ExpandAerosol(const Json& value, const AerosolEvaluator& evaluateAerosol, Json& values)
 		{
 			CheckKeys(value, { "type", "loading", "humidity" }, "opacAerosol");

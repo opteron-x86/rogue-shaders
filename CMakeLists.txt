@@ -675,6 +675,7 @@ set(CS_NATIVE_PRESETS
     "SKSE/Plugins/CommunityShaders/Presets/Rogue Native"
     "SKSE/Plugins/CommunityShaders/Presets/Rogue Native - Darker Interiors"
     "SKSE/Plugins/CommunityShaders/Presets/Rogue Lux"
+    "SKSE/Plugins/CommunityShaders/Presets/Rogue Weather"
 )
 set(CS_HEARTHS_PRESET
     "${CMAKE_SOURCE_DIR}/features/Sparse Volumetrics/Presets/Hearths.json"

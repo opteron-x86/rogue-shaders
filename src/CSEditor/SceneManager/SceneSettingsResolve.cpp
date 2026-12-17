@@ -1019,8 +1019,7 @@ json SceneSettingsManager::WeatherModifier::Apply(const SettingAddress& address,
 	float result = local * altitude.mul + altitude.add * inheritedWeight + std::lerp(from.pinned, to.pinned, weight);
 	if (!std::isfinite(result))
 		return value;
-	if (address.featureShortName == "PhysicalSky" && !address.settingPath.empty() &&
-		(address.settingPath.front() == "aerosolScatter" || address.settingPath.front() == "aerosolAbsorption"))
+	if (nonNegative)
 		result = std::max(0.f, result);
 	json bounded = result;
 	if (const auto* setting = FindAllowedCatalogSetting(address.featureShortName, address.settingPath, address.settingKey, true))
