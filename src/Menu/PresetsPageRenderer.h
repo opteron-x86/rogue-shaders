@@ -40,9 +40,9 @@ public:
 private:
 	/** @brief Search box and backend filter chips. */
 	static void RenderToolbar();
-	/** @brief The enabled Baseline packs, highest priority first, with arrows to reorder them. Hidden below two packs. */
+	/** @brief The enabled Baseline packs, highest priority first, with arrows to reorder them. Shown for multiple packs or a single missing pack. */
 	static void RenderBaselineOrder();
-	/** @brief The filtered pack list. */
+	/** @brief The filtered pack list, with single-select Baseline slots grouped under separate headings. */
 	static void RenderList(float width);
 	/** @brief The selected pack's artwork, metadata and actions. */
 	static void RenderDetail();

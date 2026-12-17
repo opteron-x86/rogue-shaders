@@ -27,6 +27,7 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <string>
+#include <string_view>
 #include <vector>
 
 std::optional<UnifiedPresetCatalog::PresetType> PresetsPageRenderer::typeFilter;
@@ -93,6 +94,13 @@ namespace
 	bool CanApplyPack(const UnifiedPresetCatalog::PackInfo& pack)
 	{
 		return pack.valid && (pack.hasEffects11 || pack.hasCSPresets || pack.hasBaseline || pack.hasFormEdits);
+	}
+
+	const char* SlotTooltip(std::string_view slot)
+	{
+		return slot == "look" ?
+		           T("menu.presets.look_tooltip", "Applying a look replaces the active look. It stays active when you switch CS or Effects 11 presets.") :
+		           T("menu.presets.slot_tooltip", "Only one preset in this group can be active. Applying another replaces it.");
 	}
 
 	void ApplyPack(const UnifiedPresetCatalog::PackInfo& pack)
@@ -318,6 +326,8 @@ namespace
 		// Each button after the first wraps to a new row when the pane is too narrow to hold it.
 		if (ApplyButton(T("menu.presets.apply", "Apply Preset"), CanApplyPack(pack)))
 			RequestApplyPack(pack);
+		if (const auto slot = pack.BaselineSlot(); !slot.empty())
+			Util::AddTooltip(SlotTooltip(slot));
 		if (FolderButton("##OpenPack", T("menu.presets.open_pack", "Open Preset Folder")))
 			catalog.OpenPackFolder(pack.id);
 
@@ -442,12 +452,13 @@ void PresetsPageRenderer::RenderBaselineOrder()
 {
 	auto& catalog = UnifiedPresetCatalog::GetSingleton();
 	const auto& ids = catalog.GetBaselinePackIds();
-	if (ids.size() < 2)
+	if (ids.empty() || (ids.size() == 1 && catalog.FindPack(ids.front())))
 		return;
 
 	const bool open = ImGui::CollapsingHeader(T("menu.presets.baseline_order", "Baseline Load Order"), ImGuiTreeNodeFlags_DefaultOpen);
-	Util::AddTooltip(T("menu.presets.baseline_order_tooltip",
-		"Enabled Baseline packs, highest priority first. A pack wins any setting it shares with the packs below it; your own edits still win over all of them."));
+	const auto tooltip = std::format("{} {}", T("menu.presets.baseline_order_tooltip", "Enabled Baseline packs, highest priority first. A pack wins any setting it shares with the packs below it; your own edits still win over all of them."),
+		T("menu.presets.baseline_slot_order", "Slotted packs always sit above stackable packs."));
+	Util::AddTooltip(tooltip.c_str());
 	if (!open)
 		return;
 
@@ -455,22 +466,25 @@ void PresetsPageRenderer::RenderBaselineOrder()
 	std::string moveId;
 	bool moveRaise = false;
 	for (size_t row = 0; row < ids.size(); ++row) {
-		const auto& id = ids[ids.size() - 1 - row];
+		const size_t index = ids.size() - 1 - row;
+		const auto& id = ids[index];
 		ImGui::PushID(id.c_str());
 
-		ImGui::BeginDisabled(row == 0);
-		if (ImGui::ArrowButton("##up", ImGuiDir_Up)) {
-			moveId = id;
-			moveRaise = true;
+		{
+			Util::DisableGuard disabled(!catalog.CanMoveBaseline(index, true));
+			if (ImGui::ArrowButton("##up", ImGuiDir_Up)) {
+				moveId = id;
+				moveRaise = true;
+			}
 		}
-		ImGui::EndDisabled();
 		ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
-		ImGui::BeginDisabled(row + 1 == ids.size());
-		if (ImGui::ArrowButton("##down", ImGuiDir_Down)) {
-			moveId = id;
-			moveRaise = false;
+		{
+			Util::DisableGuard disabled(!catalog.CanMoveBaseline(index, false));
+			if (ImGui::ArrowButton("##down", ImGuiDir_Down)) {
+				moveId = id;
+				moveRaise = false;
+			}
 		}
-		ImGui::EndDisabled();
 
 		ImGui::SameLine();
 		const auto* pack = catalog.FindPack(id);
@@ -495,7 +509,14 @@ void PresetsPageRenderer::RenderList(float width)
 	const auto& theme = globals::menu->GetTheme();
 	const float scale = Util::GetUIScale();
 
-	const auto indices = catalog.Query(typeFilter, searchBuffer);
+	auto indices = catalog.Query(typeFilter, searchBuffer);
+	// Group the filtered rows by slot, keeping the catalog's name order within each group.
+	const auto group = [&catalog](size_t index) -> std::string_view {
+		const auto& pack = catalog.GetPacks()[index];
+		return pack.BaselineSlot();
+	};
+	if (!std::ranges::is_sorted(indices, {}, group))
+		std::ranges::stable_sort(indices, {}, group);
 
 	ImGui::BeginChild("##PresetList", ImVec2(width, 0), true);
 	RenderBaselineOrder();
@@ -515,12 +536,24 @@ void PresetsPageRenderer::RenderList(float width)
 	const float rowInset = ThemeManager::Constants::PRESET_ROW_INSET * scale;
 	const float statusGap = ThemeManager::Constants::PRESET_ROW_STATUS_GAP * scale;
 
+	std::string_view currentGroup;
 	for (size_t idx : indices) {
 		const auto& packId = catalog.GetPacks()[idx].id;
 		auto* packPtr = catalog.FindPack(packId);
 		if (!packPtr)
 			continue;
 		auto& pack = *packPtr;
+		if (const auto slot = group(idx); slot != currentGroup) {
+			currentGroup = slot;
+			if (slot == "look")
+				ImGui::SeparatorText(T("menu.presets.looks", "Post-Processing Looks"));
+			else {
+				const auto label = I18n::GetSingleton()->Format("menu.presets.baseline_group",
+					{ { "slot", pack.slot } }, "Baseline group · {slot}");
+				ImGui::SeparatorText(label.c_str());
+			}
+			Util::AddTooltip(SlotTooltip(slot));
+		}
 		const bool selected = selectedPackId == pack.id;
 		const bool isActive = catalog.GetActivePackId() == pack.id || catalog.IsBaselineEnabled(pack.id);
 		const auto& compat = pack.compat;
@@ -629,7 +662,13 @@ void PresetsPageRenderer::RenderDetail()
 
 	auto* pack = catalog.FindPack(selectedPackId);
 	if (!pack) {
-		ImGui::TextDisabled("%s", T("menu.presets.select_prompt", "Select a preset from the list to view details."));
+		if (catalog.IsBaselineEnabled(selectedPackId)) {
+			ImGui::TextUnformatted(selectedPackId.c_str());
+			if (Util::Button(T("menu.presets.remove_baseline", "Remove Baseline")))
+				catalog.RemoveBaseline(selectedPackId);
+		} else {
+			ImGui::TextDisabled("%s", T("menu.presets.select_prompt", "Select a preset from the list to view details."));
+		}
 		ImGui::EndChild();
 		return;
 	}

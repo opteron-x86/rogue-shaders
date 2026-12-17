@@ -2,6 +2,7 @@
 #include "PCH.h"
 
 #include "BaselineManager.h"
+#include "BaselineSlotOrder.h"
 #include "CSEditor/FormEditSources.h"
 #include "CSEditor/SceneManager/SceneManager.h"
 #include "CSEditor/SceneManager/SceneSettingsManager.h"
@@ -179,6 +180,26 @@ namespace
 		return features;
 	}
 
+	void ReadBaselinePayload(UnifiedPresetCatalog::PackInfo& pack, const json& meta)
+	{
+		if (const auto disableAtBoot = meta.find(UnifiedPresetCatalog::kDisableAtBootKey); disableAtBoot != meta.end() && disableAtBoot->is_object()) {
+			for (auto it = disableAtBoot->begin(); it != disableAtBoot->end(); ++it) {
+				if (it.value().is_boolean())
+					pack.disableAtBoot[it.key()] = it.value().get<bool>();
+			}
+			// Legacy vanilla-sun packs need the parent shader even with atmosphere disabled.
+			if (auto sun = pack.disableAtBoot.find("ProceduralSun"); sun != pack.disableAtBoot.end()) {
+				const bool enabled = !sun->second;
+				pack.disableAtBoot.erase(sun);
+				if (enabled)
+					pack.disableAtBoot.try_emplace("PhysicalSky", false);
+			}
+		}
+		pack.baselineFeatures = ListBaselineFeatures(pack.id);
+		pack.hasBaseline = !pack.baselineFeatures.empty() || !pack.disableAtBoot.empty() ||
+		                   pack.type == UnifiedPresetCatalog::PresetType::Baseline;
+	}
+
 	bool IsImageExtension(const std::filesystem::path& path)
 	{
 		static constexpr std::array<std::string_view, 6> kImageExtensions = { ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".dds" };
@@ -273,6 +294,29 @@ namespace
 		if (pack.screenshotPaths.size() > kMaxScreenshots)
 			pack.screenshotPaths.resize(kMaxScreenshots);
 	}
+}
+
+UnifiedPresetCatalog::UnifiedPresetCatalog()
+{
+	LoadActiveState();
+	// State::Load consumes the enabled layers before the browser discovers packs.
+	// Only untyped packs with a slot need payload checks at startup.
+	BaselineSlotOrder::NormalizeBaselineSlotOrder(baselinePackIds, [](const std::string& id) {
+		const auto packRoot = Util::PathHelpers::GetUnifiedPackPath(id);
+		const auto manifest = ReadPackManifest(packRoot);
+		PackInfo pack{ PackManifest::Read(manifest, id) };
+		if (pack.slot.empty())
+			return std::string{};
+		pack.type = ReadPresetType(manifest, id);
+		if (!pack.type) {
+			pack.id = id;
+			ReadBaselinePayload(pack, manifest);
+			pack.hasEffects11 = !ResolveEffects11Root(packRoot, manifest).empty();
+			pack.hasCSPresets = SceneSettingsManager::HasScenePayload(packRoot);
+			pack.hasFormEdits = FormEditSources::HasPackFormFiles(packRoot);
+		}
+		return std::string(pack.BaselineSlot());
+	});
 }
 
 UnifiedPresetCatalog& UnifiedPresetCatalog::GetSingleton()
@@ -396,7 +440,8 @@ void UnifiedPresetCatalog::LoadActiveState()
 			pipelineRevision = revision->get<uint32_t>();
 		if (const auto ids = state->find(kBaselinePackIdsKey); ids != state->end() && ids->is_array()) {
 			for (const auto& id : *ids) {
-				if (id.is_string() && IsPackFolderId(id.get_ref<const std::string&>()) && !IsBaselineEnabled(id.get<std::string>()))
+				// Keep repeats until slot normalization so the last choice wins even for A, B, A.
+				if (id.is_string() && IsPackFolderId(id.get_ref<const std::string&>()))
 					baselinePackIds.push_back(id.get<std::string>());
 			}
 		}
@@ -526,19 +571,7 @@ void UnifiedPresetCatalog::DiscoverUnifiedPacks()
 			}
 		}
 		pack.type = ReadPresetType(meta, packId);
-		if (const auto disableAtBoot = meta.find(kDisableAtBootKey); disableAtBoot != meta.end() && disableAtBoot->is_object()) {
-			for (auto it = disableAtBoot->begin(); it != disableAtBoot->end(); ++it) {
-				if (it.value().is_boolean())
-					pack.disableAtBoot[it.key()] = it.value().get<bool>();
-			}
-			// Legacy vanilla-sun packs need the parent shader even with atmosphere disabled.
-			if (auto sun = pack.disableAtBoot.find("ProceduralSun"); sun != pack.disableAtBoot.end()) {
-				const bool enabled = !sun->second;
-				pack.disableAtBoot.erase(sun);
-				if (enabled)
-					pack.disableAtBoot.try_emplace("PhysicalSky", false);
-			}
-		}
+		ReadBaselinePayload(pack, meta);
 
 		pack.logoPath = ResolveRelative(packRoot, pack.logo);
 		pack.coverPath = ResolveRelative(packRoot, pack.cover);
@@ -552,9 +585,6 @@ void UnifiedPresetCatalog::DiscoverUnifiedPacks()
 		pack.hasEffects11 = !pack.effects11Root.empty();
 		pack.hasCSPresets = SceneSettingsManager::HasScenePayload(packRoot);
 		pack.hasFormEdits = FormEditSources::HasPackFormFiles(packRoot);
-		pack.baselineFeatures = ListBaselineFeatures(packId);
-		pack.hasBaseline = !pack.baselineFeatures.empty() || !pack.disableAtBoot.empty() ||
-		                   (pack.type && *pack.type == PresetType::Baseline);
 
 		if (pack.description.empty())
 			pack.description = InferDescriptionFromReadme(packRoot);
@@ -600,6 +630,8 @@ void UnifiedPresetCatalog::DiscoverEffects11Presets()
 
 void UnifiedPresetCatalog::Discover()
 {
+	const auto oldIds = baselinePackIds;
+	const auto oldOriginals = bootOriginals;
 	ReleaseAllArtwork();
 	packs.clear();
 	Util::FileHelpers::EnsureDirectoryExists(Util::PathHelpers::GetUnifiedPresetsRealPath());
@@ -609,8 +641,20 @@ void UnifiedPresetCatalog::Discover()
 	PostProcessingPresets::MigrateLegacyPresets();
 	DiscoverUnifiedPacks();
 	DiscoverEffects11Presets();
-	// Not persisted here, so a pack hidden for one session (e.g. by MO2) keeps its place until the next save.
-	std::erase_if(baselinePackIds, [this](const std::string& id) { return !FindPack(id); });
+
+	// Use the raw disk order with the new manifests, even if startup already resolved a slot conflict.
+	const auto previous = CollectBootToggles();
+	const auto rawIds = baselinePackIds;
+	BaselineSlotOrder::NormalizeBaselineSlotOrder(baselinePackIds, [this](const std::string& id) { return BaselineSlot(id); });
+	if (baselinePackIds != rawIds && !CommitBootLayer(previous)) {
+		// CommitBootLayer restores the boot flags. Keep the layers and snapshots from before the scan.
+		baselinePackIds = oldIds;
+		bootOriginals = oldOriginals;
+	}
+	if (baselinePackIds != oldIds) {
+		BaselineManager::GetSingleton()->Refresh();
+		globals::state->ReapplySettingsLayers();
+	}
 
 	// With nothing saved, the Legacy install still runs by default; show it as the active pack without persisting.
 	if (activePackId.empty() && !activePipeline && PresetManager::GetSingleton().IsLegacyActive() &&
@@ -795,18 +839,23 @@ bool UnifiedPresetCatalog::ApplyPack(const std::string& id, bool saveEffects11Cu
 	if (replaceActive) {
 		std::erase_if(baselinePackIds, [&](const std::string& layer) {
 			const auto* prior = FindPack(layer);
-			return layer != id && prior && prior->HasReplaceablePayload();
+			return layer != id && (layer == oldPack || (prior && prior->HasReplaceablePayload()));
 		});
 		activePackId = id;
 		using PostProcessingMode::Mode;
 		if (!(pack->IsE11() && effectsSelected && UsePackPipeline(Mode::Effects11, !effectsLoaded)))
 			UsePackPipeline(Mode::PostProcessing, IsNativePack(id));
 	}
+	auto reapplied = pack->disableAtBoot;
 	if (pack->hasBaseline) {
-		std::erase(baselinePackIds, id);
-		baselinePackIds.push_back(id);
+		BaselineSlotOrder::EnableBaselineWithSlot(baselinePackIds, id, [this](const std::string& layer) { return BaselineSlot(layer); });
+		// Applying a lower layer must not reclaim a user's edits to boot flags owned by a higher slot.
+		for (auto it = baselinePackIds.rbegin(); it != baselinePackIds.rend() && *it != id && !reapplied.empty(); ++it) {
+			if (const auto* higher = FindPack(*it))
+				std::erase_if(reapplied, [&](const auto& entry) { return higher->disableAtBoot.contains(entry.first); });
+		}
 	}
-	if (!CommitBootLayer(previous, pack->disableAtBoot)) {
+	if (!CommitBootLayer(previous, reapplied)) {
 		baselinePackIds = oldIds;
 		activePackId = oldPack;
 		activePipeline = oldPipeline;
@@ -909,12 +958,19 @@ std::optional<json> UnifiedPresetCatalog::ApplyDefaultPackIfNew(bool freshInstal
 		}
 	}
 	defaultPacksSeen.push_back(*bestId);
-	baselinePackIds.push_back(*bestId);
+	BaselineSlotOrder::EnableBaselineWithSlot(baselinePackIds, *bestId, [this](const std::string& id) { return BaselineSlot(id); });
 	activePackId = *bestId;
 	activePipeline = PostProcessingMode::Mode::PostProcessing;
 	++pipelineRevision;
 	logger::info("[Presets] Applied default pack '{}'", *bestId);
 	return toggles;
+}
+
+std::string_view UnifiedPresetCatalog::BaselineSlot(const std::string& id) const
+{
+	if (const auto* pack = FindPack(id))
+		return pack->BaselineSlot();
+	return {};
 }
 
 bool UnifiedPresetCatalog::IsBaselineEnabled(const std::string& id) const
@@ -1063,13 +1119,21 @@ bool UnifiedPresetCatalog::CommitBootLayer(const BootToggles& previous, const Bo
 	return true;
 }
 
+bool UnifiedPresetCatalog::CanMoveBaseline(size_t index, bool raise) const
+{
+	if (index >= baselinePackIds.size() || (raise ? index + 1 == baselinePackIds.size() : index == 0))
+		return false;
+	const size_t target = raise ? index + 1 : index - 1;
+	return BaselineSlot(baselinePackIds[index]).empty() == BaselineSlot(baselinePackIds[target]).empty();
+}
+
 bool UnifiedPresetCatalog::MoveBaseline(const std::string& id, bool raise)
 {
 	const auto found = std::ranges::find(baselinePackIds, id);
 	if (found == baselinePackIds.end())
 		return false;
 	const auto index = static_cast<size_t>(found - baselinePackIds.begin());
-	if (raise ? index + 1 >= baselinePackIds.size() : index == 0)
+	if (!CanMoveBaseline(index, raise))
 		return false;
 	const size_t target = raise ? index + 1 : index - 1;
 	const auto previous = CollectBootToggles();
