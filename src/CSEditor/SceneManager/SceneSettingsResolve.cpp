@@ -914,55 +914,36 @@ void SceneSettingsManager::CollectPeriodValueGroups(
 	const std::vector<SettingEntry>& sourceEntries, bool timeOfDayEnabled, SceneType type,
 	PeriodSettingMap& values, const std::filesystem::path* periodicFamilySource) const
 {
-	WeatherFamilies::ForEachPeriodEntry(sourceEntries, timeOfDayEnabled, periodicFamilySource,
-		[&](const SettingEntry& entry, int firstPeriod, int lastPeriod) {
-			if (!IsEntryActive(entry))
-				return;
-			// A tombstone clears its periods so the layer beneath shows through.
-			if (entry.deleted) {
-				if (auto valuesIt = values.find(GetEntryAddress(entry)); valuesIt != values.end())
-					for (int slot = firstPeriod; slot < lastPeriod; ++slot) {
-						valuesIt->second[slot].reset();
-						valuesIt->second.user.reset(slot);
-					}
-				return;
-			}
+	WeatherFamilies::OverlayPeriodValues(sourceEntries, timeOfDayEnabled, periodicFamilySource, values,
+		GetEntryAddress, [&](const SettingEntry& entry) -> json {
 			if (!IsResolvableEntry(entry, type))
-				return;
-			const auto value = ClampToControlRange(entry);
+				return nullptr;
+			auto value = ClampToControlRange(entry);
 			if (!SceneBlend::IsBlendable(value))
-				return;
-			auto& periodValues = values[GetEntryAddress(entry)];
-			for (int slot = firstPeriod; slot < lastPeriod; ++slot) {
-				periodValues[slot].emplace(value);
-				periodValues.user.set(slot, entry.source == EntrySource::User);
-			}
+				return nullptr;
+			return value;
 		});
 }
 
 const SceneSettingsManager::PeriodSettingMap& SceneSettingsManager::BuildTimeOfDayValueGroups() const
 {
-	if (timeOfDayValueGroups.revision == sceneValueRevision)
-		return timeOfDayValueGroups.values;
-	timeOfDayValueGroups.values.clear();
-	CollectPeriodValueGroups(GetEntries(SceneType::TimeOfDay), true, SceneType::TimeOfDay, timeOfDayValueGroups.values);
-	timeOfDayValueGroups.revision = sceneValueRevision;
-	return timeOfDayValueGroups.values;
+	return timeOfDayValueGroups.Get(sceneValueRevision, nullptr, [&](PeriodSettingMap& values) {
+		CollectPeriodValueGroups(GetEntries(SceneType::TimeOfDay), true, SceneType::TimeOfDay, values);
+	});
 }
 
 const SceneSettingsManager::PeriodSettingMap& SceneSettingsManager::BuildWeatherValueGroups(
-	RE::FormID weatherId) const
+	RE::FormID weatherId, const FallbackProfile* fallback) const
 {
-	auto& cached = weatherValueGroups[weatherId];
-	if (cached.revision == sceneValueRevision)
-		return cached.values;
-	cached.values.clear();
-	if (auto configIt = weatherSceneConfigs.find(weatherId); configIt != weatherSceneConfigs.end()) {
-		CollectPeriodValueGroups(configIt->second.entries, configIt->second.timeOfDayEnabled, SceneType::TimeOfDay,
-			cached.values, PeriodicWeatherSource(weatherId));
-	}
-	cached.revision = sceneValueRevision;
-	return cached.values;
+	return weatherValueGroups[weatherId].Get(sceneValueRevision, fallback ? &fallback->values : nullptr, [&](PeriodSettingMap& values) {
+		const auto configIt = weatherSceneConfigs.find(weatherId);
+		if (configIt == weatherSceneConfigs.end())
+			return;
+		// The form's mode selects its edits. A periodic fallback also inherits flat exact seeds
+		// on every period page, even though the form isn't listed in weatherFamilies.
+		const auto* source = fallback && fallback->family.periodic ? &weatherFamilySource : PeriodicWeatherSource(weatherId);
+		CollectPeriodValueGroups(configIt->second.entries, configIt->second.timeOfDayEnabled, SceneType::TimeOfDay, values, source);
+	});
 }
 
 SceneSettingsManager::WeatherLayers SceneSettingsManager::GetWeatherLayers(const WeatherBlend& weather) const
@@ -974,12 +955,12 @@ SceneSettingsManager::WeatherLayers SceneSettingsManager::GetWeatherLayers(const
 			return { empty };
 		if (const auto family = weatherFamilies.find(id); family != weatherFamilies.end())
 			return { BuildWeatherValueGroups(id), &family->second };
-		if (const auto config = weatherSceneConfigs.find(id); config != weatherSceneConfigs.end() && !config->second.entries.empty())
-			return { BuildWeatherValueGroups(id) };
-		if (!scene.interior)
-			if (const auto* profile = FindFallback(flags))
-				return { profile->values, &profile->family, true };
-		return { empty };
+		const auto* profile = scene.interior ? nullptr : FindFallback(flags);
+		const auto config = weatherSceneConfigs.find(id);
+		const bool hasEntries = config != weatherSceneConfigs.end() && !config->second.entries.empty();
+		if (profile)
+			return { hasEntries ? BuildWeatherValueGroups(id, profile) : profile->values, &profile->family, true };
+		return { hasEntries ? BuildWeatherValueGroups(id) : empty };
 	};
 	// Either endpoint can be absent during a blend, including the first observation
 	// after loading and a window weather fading to or from the interior layer.
@@ -1055,7 +1036,6 @@ void SceneSettingsManager::ResolveWeatherSettings(
 		return it != values.end() ? &it->second : nullptr;
 	};
 	std::bitset<WeatherContext::kChannelCount> sampled;
-	WeatherFamilies::Address parts;
 	const auto blendAddress = [&](const SettingAddress& address) {
 		auto baselineIt = baselineSettings.find(address);
 		if (baselineIt == baselineSettings.end() || !SceneBlend::IsBlendable(baselineIt->second))
@@ -1102,18 +1082,15 @@ void SceneSettingsManager::ResolveWeatherSettings(
 		const auto to = endpoint(incoming, toParts);
 		float weight = weather.lerp;
 		if (plan && !plan->channels.empty() && transitioning && (incoming || outgoing)) {
-			parts.clear();
-			parts.push_back(address.featureShortName);
-			parts.insert(parts.end(), address.settingPath.begin(), address.settingPath.end());
-			parts.push_back(address.settingKey);
-			if (auto name = WeatherFamilies::ResolveChannelForAddress(*plan, parts)) {
-				const auto& channel = plan->channels.at(std::string(*name));
+			const auto& channels = activeWeatherPlan->channelsByAddress;
+			if (const auto it = channels.find(address); it != channels.end()) {
+				const auto& channel = *it->second;
 				weight = channelWeight(channel, from.is_number() ? std::optional{ from.get<float>() } : std::nullopt,
 					to.is_number() ? std::optional{ to.get<float>() } : std::nullopt);
 				// On severity ties scalars can travel in opposite directions. Report the first
 				// changing address in stable map order, ignoring constant controls.
 				if (weights && from != to) {
-					if (const auto slot = WeatherContext::ParseChannel(*name)) {
+					if (const auto slot = WeatherContext::ParseChannel(channel.name)) {
 						const auto index = static_cast<std::size_t>(*slot);
 						if (!sampled.test(index))
 							(*weights)[index] = weight;

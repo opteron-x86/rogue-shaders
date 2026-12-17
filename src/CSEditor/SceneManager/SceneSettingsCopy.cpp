@@ -78,18 +78,24 @@ std::vector<SceneSettingsManager::CopyCandidate> SceneSettingsManager::BuildCopy
 	std::set<SettingIdentity> destinationOverwrites;
 	std::map<SettingIdentity, const SettingEntry*> destinationTombstones;
 	for (const auto& entry : *destinationEntries) {
-		if (!EntryBelongsToContext(entry, destination))
+		if (entry.source != EntrySource::User || !EntryBelongsToContext(entry, destination))
 			continue;
-		SettingIdentity identity{ entry.featureShortName, entry.settingPath, entry.settingKey };
-		if (entry.source == EntrySource::Overwrite)
-			destinationOverwrites.insert(std::move(identity));
-		else if (entry.deleted)
-			destinationTombstones.try_emplace(std::move(identity), &entry);
+		if (entry.deleted)
+			destinationTombstones.try_emplace(GetEntryAddress(entry), &entry);
 		else
-			destinationUserSettings.try_emplace(std::move(identity), &entry);
+			destinationUserSettings.try_emplace(GetEntryAddress(entry), &entry);
 	}
 
-	auto effectiveEntries = BuildEffectiveContextEntries(*sourceEntries, source, true);
+	// A period can also suppress a flat exact seed inherited from the weather folder.
+	ForEachSelectedLayer(destination, [&](const SettingEntry& entry) {
+		if (entry.source == EntrySource::Overwrite)
+			destinationOverwrites.insert(GetEntryAddress(entry));
+	});
+
+	EffectiveContextEntries effectiveEntries;
+	ForEachSelectedLayer(source, [&](const SettingEntry& entry) {
+		effectiveEntries[GetEntryAddress(entry)] = &entry;
+	});
 	std::set<SettingIdentity> sourcePaused;
 	// A disabled user entry copies as disabled over an enabled destination one, outranking any mod value beneath it.
 	for (const auto& entry : *sourceEntries) {
@@ -434,9 +440,13 @@ SceneSettingsManager::CopyResult SceneSettingsManager::CopySettingsToContext(con
 		destination.period == TimeOfDayPeriod::Count ? GetCurrentPeriod() : destination.period);
 
 	std::map<SettingIdentity, std::optional<float>> sourceTransitions;
-	if (const auto* sourceEntries = GetCopyContextEntries(source))
-		for (const auto& [identity, entry] : BuildEffectiveContextEntries(*sourceEntries, source))
-			sourceTransitions[identity] = entry->transitionSeconds;
+	if (destination.type == SceneContextType::Location)
+		ForEachSelectedLayer(source, [&](const SettingEntry& entry) {
+			if (entry.deleted)
+				sourceTransitions.erase(GetEntryAddress(entry));
+			else
+				sourceTransitions[GetEntryAddress(entry)] = entry.transitionSeconds;
+		});
 
 	struct PendingCopy
 	{

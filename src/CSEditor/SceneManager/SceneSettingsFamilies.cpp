@@ -58,15 +58,22 @@ const SceneSettingsManager::FallbackProfile* SceneSettingsManager::FindFallback(
 	return nullptr;
 }
 
-std::optional<std::array<float, 3>> SceneSettingsManager::GetWindowTransmission(RE::FormID id) const
+const SceneSettingsManager::WeatherFamily* SceneSettingsManager::FindWeatherFamily(RE::FormID id) const
 {
 	if (const auto it = weatherFamilies.find(id); it != weatherFamilies.end())
-		return it->second.windowTransmission;
-	// Called from WeatherContext::Get itself, including for a retained exterior weather indoors.
+		return &it->second;
 	if (id && activeWeatherPlan && !activeWeatherPlan->fallbacks.empty())
 		if (const auto* weather = RE::TESForm::LookupByID<RE::TESWeather>(id))
 			if (const auto* profile = FindFallback(weather->data.flags.underlying()))
-				return profile->family.windowTransmission;
+				return &profile->family;
+	return nullptr;
+}
+
+std::optional<std::array<float, 3>> SceneSettingsManager::GetWindowTransmission(RE::FormID id) const
+{
+	// Called from WeatherContext::Get itself, including for a retained exterior weather indoors.
+	if (const auto* family = FindWeatherFamily(id))
+		return family->windowTransmission;
 	return std::nullopt;
 }
 
@@ -211,13 +218,30 @@ void SceneSettingsManager::DiscoverWeatherFamilies(const std::filesystem::path& 
 				if (const auto it = addresses.find(source); it != addresses.end())
 					live.plan.addressChannels.emplace(it->second, channel);
 
+			// Prefixes also cover exact seeds and future user edits outside the family's controls.
+			// Channel nodes stay at stable addresses when the completed plan moves into place.
+			if (!live.plan.channels.empty()) {
+				for (const auto& setting : SceneSettingsCatalog::GetSettings()) {
+					if (!IsCatalogSettingAllowedForSceneType(SceneType::TimeOfDay, setting))
+						continue;
+					auto path = SplitCatalogPath(setting.settingPath);
+					WeatherFamilies::Address parts{ std::string(setting.featureShortName) };
+					parts.insert(parts.end(), path.begin(), path.end());
+					parts.emplace_back(setting.settingKey);
+					if (auto name = WeatherFamilies::ResolveChannelForAddress(live.plan, parts)) {
+						SettingAddress address{ parts.front(), std::move(path), parts.back() };
+						live.channelsByAddress.emplace(std::move(address), &live.plan.channels.at(std::string(*name)));
+					}
+				}
+			}
+
 			live.plan.fallbacks = std::move(plan.fallbacks);
 			for (std::size_t i = 0; i < plan.families.size(); ++i) {
 				const auto& family = plan.families[i];
 				if (std::ranges::find(live.plan.fallbacks, family.name) == live.plan.fallbacks.end())
 					continue;
 				auto& profile = live.fallbacks[family.name];
-				profile.family = { family.name, 0, family.windowTransmission, family.severity };
+				profile.family = { family.name, 0, family.windowTransmission, family.severity, family.exterior.periodic };
 				CollectPeriodValueGroups(pending[i].exterior, family.exterior.periodic, SceneType::TimeOfDay, profile.values);
 			}
 
@@ -261,7 +285,7 @@ void SceneSettingsManager::DiscoverWeatherFamilies(const std::filesystem::path& 
 				const auto& profileEntries = peer ? pending[i].window : pending[i].exterior;
 				const bool periodic = peer ? family.window.periodic : family.exterior.periodic;
 				config.overwriteTimeOfDayEnabled = WeatherFamilies::FamilyPeriodMode(
-					config.entries, config.overwriteTimeOfDayEnabled, periodic, activeWeatherPlan.has_value());
+					config.entries, config.overwriteTimeOfDayEnabled, periodic, activeWeatherPlan.has_value(), pinnedWeatherModes.contains(id));
 				const auto addDefault = [&](const SettingEntry& entry) {
 					if (!HasOverwriteEntryForPeriod(config.entries, entry))
 						config.entries.push_back(entry);
