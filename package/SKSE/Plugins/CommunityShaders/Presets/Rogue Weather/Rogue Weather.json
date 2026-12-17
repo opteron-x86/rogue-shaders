@@ -1,0 +1,54 @@
+{
+    "name": "Rogue Weather",
+    "author": "Rogue Shaders",
+    "version": "1.0.0",
+    "csVersion": "2.0.3",
+    "type": "CS",
+    "backends": {
+        "effects11": false
+    },
+    "requiredFeatures": [
+        "LightLimitFix",
+        "LinearLighting",
+        "PostProcessing",
+        "SkySync",
+        "SceneManager",
+        "RadianceCascadesGI",
+        "CloudShadows",
+        "WetnessEffects",
+        "Skylighting",
+        "VolumetricLighting",
+        "PhysicalSky",
+        "ExponentialHeightFog"
+    ],
+    "disableAtBoot": {
+        "LightLimitFix": false,
+        "LinearLighting": false,
+        "PostProcessing": false,
+        "SkySync": false,
+        "SceneManager": false,
+        "RadianceCascadesGI": false,
+        "CloudShadows": false,
+        "WetnessEffects": false,
+        "Skylighting": false,
+        "VolumetricLighting": false,
+        "WaterEffects": false,
+        "Skin": false,
+        "SubsurfaceScattering": false,
+        "RayTracedGI": true,
+        "PhysicalSky": false,
+        "ExponentialHeightFog": false,
+        "RainRefraction": false,
+        "CapsuleShadows": false
+    },
+    "tags": [
+        "Physical sky",
+        "Volumetric clouds",
+        "Native lighting",
+        "OpenDRT",
+        "Radiance Cascades GI"
+    ],
+    "locationTransitionSeconds": 2.5,
+    "description": "Flagship physical atmosphere with volumetric clouds and fog. No weather ESP required. Pairs with Rogue Look presets. Restart once when switching from Rogue Native.",
+    "weatherTransitionScale": 1.35
+}

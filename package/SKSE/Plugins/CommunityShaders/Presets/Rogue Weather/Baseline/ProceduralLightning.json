@@ -1,0 +1,8 @@
+{
+    "Enabled": true,
+    "UseWeatherColor": true,
+    "Intensity": 12.0,
+    "CloudGlow": 1.0,
+    "FogAbsorption": 0.7,
+    "Duration": 1.0
+}

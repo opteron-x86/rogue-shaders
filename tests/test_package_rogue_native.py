@@ -54,7 +54,7 @@ class NativePackageTests(unittest.TestCase):
             if shader.is_file():
                 self.assertEqual(files[shader.relative_to(sparse).as_posix()], shader)
         for prefix, source in (
-            *((prefix, release.ROOT / "package" / prefix) for prefix in release.PACKS),
+            *((prefix, release.ROOT / "package" / prefix) for prefix in (*release.PACKS, *release.LOOK_PACKS)),
             (f"{release.PLUGIN}/AreaLights", release.ROOT / "features/Light Limit Fix/AreaLights"),
         ):
             actual = {n for n in files if n.startswith(prefix + "/")}
@@ -67,7 +67,8 @@ class NativePackageTests(unittest.TestCase):
             self.assertEqual(actual, expected)
         for name in ("TerrainHelper.esp", "Textures/heightmaps/readme.txt", "COPYING.txt", "EXCEPTIONS.md",
                      "THIRDPARTY.txt", "Shaders/DetailMaps/Sets/CREDITS.md", "Shaders/Features/LinearLighting.ini",
-                     f"{release.PLUGIN}/Licenses/THIRD_PARTY.md", f"{release.PLUGIN}/Docs/rogue-native.md"):
+                     f"{release.PLUGIN}/Licenses/THIRD_PARTY.md", f"{release.PLUGIN}/Docs/rogue-native.md",
+                     f"{release.PLUGIN}/Docs/rogue-weather.md"):
             self.assertIn(name, files)
         for source, notice in release.NOTICES.items():
             self.assertEqual(files[f"{release.PLUGIN}/Licenses/{notice}"], release.ROOT / source)
@@ -77,14 +78,19 @@ class NativePackageTests(unittest.TestCase):
     def test_bundled_preset_list_and_descriptions(self):
         files = release.inventory(self.plugin, None)
         prefix = f"{release.PLUGIN}/Presets/"
-        expected = {"Rogue Native", "Rogue Native - Darker Interiors", "Rogue Lux",
-                    "Default Physical Sky", "Default Post Processing"}
+        additions = {"Rogue Weather", "Rogue Look - Filmic", "Rogue Look - Nordic", "Rogue Look - True HDR"}
+        expected = additions | {"Rogue Native", "Rogue Native - Darker Interiors", "Rogue Lux",
+                                "Default Physical Sky", "Default Post Processing"}
+        self.assertEqual(release.PACK_NAMES[0], "Rogue Native")
         self.assertEqual({f[len(prefix):].split("/")[0] for f in files
                           if f.startswith(prefix) and "/" in f[len(prefix):]}, expected)
         for pack in expected:
             manifest = release.read_object(files[f"{prefix}{pack}/{pack}.json"])
             self.assertEqual(manifest["name"], pack)
-            self.assertNotIn("description", manifest)
+            if pack in additions:
+                self.assertTrue(manifest["description"].strip())
+            else:
+                self.assertNotIn("description", manifest)
         for removed in ("Pi-Cho Filmic", "Modern Filmic"):
             self.assertFalse((release.ROOT / "package" / prefix / removed).exists())
             self.assertFalse(release.release_asset(f"{prefix}{removed}/{removed}.json", False))
@@ -213,7 +219,15 @@ class NativePackageTests(unittest.TestCase):
 
     def test_required_files_and_contents(self):
         files = release.inventory(self.plugin, None)
+        presets = f"{release.PLUGIN}/Presets"
+        weather = f"{presets}/Rogue Weather"
+        clouds = [name for name in files if name.startswith(f"{weather}/Weather/0x")]
+        self.assertEqual(len(clouds), 61)
         for name in ("Shaders/Features/SceneManager.ini", f"{release.PACK}/Baseline/VolumetricLighting.json",
+                     clouds[0], f"{weather}/Baseline/RainRefraction.json", f"{weather}/Weather/Families.json",
+                     f"{presets}/Rogue Look - Filmic/Rogue Look - Filmic.json",
+                     f"{presets}/Rogue Look - Nordic/Baseline/PostProcessing.json",
+                     f"{presets}/Rogue Look - True HDR/Baseline/HDRDisplay.json",
                      "Shaders/WaterEffects/WaterOptics.hlsli", f"{release.PACK}/Baseline/WaterEffects.json",
                      "Shaders/SubsurfaceScattering/MillimeterDiffusion.hlsli", "Shaders/Skin/skin_detail_n.dds",
                      f"{release.PACK}/Baseline/Skin.json", f"{release.PACK}/Baseline/SubsurfaceScattering.json",
@@ -223,8 +237,22 @@ class NativePackageTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "Missing"):
                 release.validate_files({k: v for k, v in files.items() if k != name})
         invalid = self.root / "invalid.json"
+        seed = {"_feature": "PhysicalSky", "_metadata": {}}
+        cloud = {**seed, "cloudMap": {"coverage": 1}}
         for name, value in (
             (f"{release.PACK}/Rogue Native.json", {"requiredFeatures": [], "backends": None}),
+            (f"{weather}/Weather/Families.json", {"version": 2, "families": {"Clear": {}}}),
+            (clouds[0], seed),
+            (clouds[0], {"_feature": "PhysicalSky", "cloudMap": cloud["cloudMap"]}),
+            (clouds[0], {**cloud, "_metadata": None}),
+            (clouds[0], {**cloud, "lightningIntensity": 1.0}),
+            (clouds[0], {**seed, "cloudLayer": None}),
+            (clouds[0], {**cloud, "cloudMap": {}}),
+            (clouds[0], {**cloud, "cloudLayer": {}}),
+            (clouds[0], {**cloud, "supercellStorms": [{}]}),
+            (f"{presets}/Rogue Look - Filmic/Rogue Look - Filmic.json", {"type": "CS"}),
+            (f"{presets}/Rogue Look - Nordic/Baseline/PostProcessing.json", {"COD Bloom": {"enabled": True}}),
+            (f"{presets}/Rogue Look - True HDR/Baseline/HDRDisplay.json", {"enableHDR": False}),
             (f"{release.PLUGIN}/Presets/Rogue Lux/Baseline/LightLimitFix.json", {"PreservePlacedLighting": False}),
             (f"{release.PACK} - Darker Interiors/Weather/Families.json", {"families": {}}),
             (f"{release.PACK}/Weather/Families.json", {"families": {}}),
@@ -233,7 +261,7 @@ class NativePackageTests(unittest.TestCase):
             (f"{release.PLUGIN}/AreaLights/native.json", {"emitters": [{"id": "x"}], "native": False}),
         ):
             invalid.write_text(json.dumps(value), encoding="utf-8")
-            with self.subTest(name=name), self.assertRaises(ValueError):
+            with self.subTest(name=name, value=value), self.assertRaises(ValueError):
                 release.validate_files({**files, name: invalid})
 
     def test_personal_files_and_non_native_presets(self):

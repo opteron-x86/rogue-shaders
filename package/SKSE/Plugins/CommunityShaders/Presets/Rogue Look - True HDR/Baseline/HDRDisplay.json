@@ -1,0 +1,6 @@
+{
+    "enableHDR": true,
+    "hdrPaperWhite": 203,
+    "hdrPeakNits": 1000,
+    "hdrUIBrightness": 1.0
+}

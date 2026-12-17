@@ -1,0 +1,51 @@
+# Rogue Weather
+
+Rogue Weather uses Physical Sky for the sun, moons and volumetric clouds, with height fog, native interior lighting and Radiance Cascades GI. Skyrim still selects the weather. The pack adds no weather ESP and needs no Effects 11 preset or external LUT.
+
+## Switch from Rogue Native
+
+1. Install the Rogue Shaders archive with its feature files and presets together. Launch Skyrim through SKSE. A fresh profile starts with [Rogue Native](rogue-native.md).
+2. Open **End → Presets → Rogue Weather → Apply Preset**. Choose **Use Preset Values** if you want to replace conflicting personal edits.
+3. Restart Skyrim once when prompted so Physical Sky can load. Let shader compilation finish. Returning to Rogue Native disables Physical Sky at boot and can prompt another restart. Clouds start at **Medium**. Try **Low** in Physical Sky if outdoor frame times rise.
+
+Use a build with Scene Manager v3 support for OPAC aerosols, regions and flat cloud overrides alongside period settings. A build that logs `opacAerosol requires an evaluateAerosol callback` skips the family profiles.
+
+## Choose a look
+
+In **Presets → Post-Processing Looks**, select a Rogue Look and click **Apply Preset**. The selection replaces the previous look and leaves the weather pack active. **Remove Baseline** on the selected look restores Rogue Weather’s built-in Filmic grade, subject to your own edits.
+
+- **Filmic** uses OpenDRT, warm highlights, slightly cool shadows and dithering without film grain.
+- **Nordic** cools the midtones, reduces saturation and adds fine grain and a faint vignette.
+- **True HDR** requires an HDR-capable monitor, Windows HDR and borderless windowed mode. HDR Display starts at 203 nits paper white, 1,000 nits peak and 1× UI brightness. Match peak brightness to your panel. OpenDRT follows HDR Display automatically. Check HDR on the display itself, since an SDR screenshot cannot show the full highlight range.
+
+## Author weather profiles
+
+Make a copy of `SKSE/Plugins/CommunityShaders/Presets/Rogue Weather` and edit its `Weather/Families.json`. Each family has a daytime `exterior.base` and partial overrides for Dawn, Sunrise, Sunset, Dusk and Night. Its RGB `windowTransmission` scales window light when live sky transmission is unavailable.
+
+The weather profiles and `InteriorOnly` leave the look’s grade alone. The separate `Locations/Rooms.json` matches Rogue Native exactly. Its 17 profiles override temperature (`exposureTemperatureTint.y`) and saturation (`oklchSaturation.x`) in 515 cells. Other look settings still apply there.
+
+| Severity | Families |
+| --- | --- |
+| 0 | Clear, Alpine sun |
+| 1 | Broken clouds, Alpine cloud |
+| 2 | Valley mist, Solstheim haze |
+| 3 | Rain, Snowfall |
+| 4 | Thunder, Whiteout, Ash storm |
+
+The 61 explicit weather records take priority. For unlisted records the first matching flag wins, in order of Snow → Snowfall, Rainy → Rain, Cloudy → Broken clouds and Pleasant → Clear. Clouds and wind build early, lightning comes later, and mist and wetness linger as the sky clears. Thunder uses Physical Sky’s discharge rate and intensity. Procedural Lightning draws bolts for vanilla weather flashes.
+
+The Rift, Falkreath and Hjaalmarch Marsh get more mist. The Reach and Haafingar Coast gain wind and fog. Northern Snow has clearer air and stronger winds, and Solstheim Ashlands has more suspended dust. Whiterun tundra has no regional modifier. Over 45,000 game units above the reference level, density falls to 45%, aerosol loading to 40%, and wind amplitude rises to 135%. A 250-unit deadband filters small height changes.
+
+Keep `Weather/<FormID>~<plugin>/` overrides limited to cloud layers, maps and supercells. Families own atmospheric optics, fog, lighting, wind, rain, wetness, lightning, metering and bloom. A `type: "Baseline"` pack with `slot: "look"` applies after the CS baseline. Reserve grading, camera effects and HDR Display for that layer. Keep Snow Cover under player control.
+
+## Compare weather and time of day
+
+Use a developer build with the loopback server enabled and SDR PNG screenshots. Load a fixed outdoor view, apply the look in game, then run this from the repository root with the path to your game's runtime file.
+
+```bash
+python3 tools/rogue_agent_bench.py --runtime-json "/path/to/Skyrim/Data/SKSE/Plugins/RogueShaders/remote_runtime.json" \
+  weather-matrix --manifest "package/SKSE/Plugins/CommunityShaders/Presets/Rogue Weather/Weather/Families.json" \
+  --out build/weather-matrix/filmic --label "Rogue Weather / Filmic" --settle-seconds 4
+```
+
+The command samples one weather per family at six hours. Open `index.html` or, with Pillow installed, `contact_sheet.png` in the output folder. Use a different output folder and label for each look. The manifest selects the weather records. It does not activate a preset.

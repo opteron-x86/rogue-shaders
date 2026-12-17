@@ -1,0 +1,1290 @@
+{
+    "version": 3,
+    "requires": ["Skyrim.esm"],
+    "controls": {
+        "Aerosol": {
+            "kind": "opacAerosol",
+            "channel": "atmosphere"
+        },
+        "AerosolFalloff": {
+            "path": ["PhysicalSky", "aerosolFalloff"],
+            "channel": "atmosphere"
+        },
+        "FogDensity": {
+            "path": ["ExponentialHeightFog", "fogDensity"],
+            "channel": "fog"
+        },
+        "FogFalloff": {
+            "path": ["ExponentialHeightFog", "fogHeightFalloff"],
+            "channel": "fog"
+        },
+        "FogHeight": {
+            "path": ["ExponentialHeightFog", "fogHeight"],
+            "channel": "fog"
+        },
+        "FogDensity2": {
+            "path": ["ExponentialHeightFog", "fogDensity2"],
+            "channel": "fog"
+        },
+        "FogFalloff2": {
+            "path": ["ExponentialHeightFog", "fogHeightFalloff2"],
+            "channel": "fog"
+        },
+        "VolumetricScatter": {
+            "path": ["ExponentialHeightFog", "volumetricDirectionalScatteringIntensity"],
+            "channel": "fog"
+        },
+        "VolumetricSky": {
+            "path": ["ExponentialHeightFog", "volumetricSkyLightingIntensity"],
+            "channel": "fog"
+        },
+        "VolumetricAnisotropy": {
+            "path": ["ExponentialHeightFog", "volumetricFogScatteringDistribution"],
+            "channel": "fog"
+        },
+        "FogInscatterMult": {
+            "path": ["ExponentialHeightFog", "directionalInscatteringMultiplier"],
+            "channel": "fog"
+        },
+        "FogInscatterAnisotropy": {
+            "path": ["ExponentialHeightFog", "directionalInscatteringAnisotropy"],
+            "channel": "fog"
+        },
+        "CloudShadow": {
+            "path": ["CloudShadows", "Opacity"],
+            "channel": "clouds"
+        },
+        "Sunlight": {
+            "path": ["LinearLighting", "directionalLightMult"],
+            "channel": "lighting"
+        },
+        "Ambient": {
+            "path": ["LinearLighting", "ambientMult"],
+            "channel": "lighting"
+        },
+        "SunShafts": {
+            "path": ["LinearLighting", "volumetricLightMult"],
+            "channel": "lighting"
+        },
+        "GIStrength": {
+            "path": ["RadianceCascadesGI", "GIStrength"],
+            "channel": "lighting"
+        },
+        "GISaturation": {
+            "path": ["RadianceCascadesGI", "GISaturation"],
+            "channel": "lighting"
+        },
+        "SkyRadianceWeight": {
+            "path": ["RadianceCascadesGI", "SkyRadianceWeight"],
+            "channel": "lighting"
+        },
+        "ExposureCompensation": {
+            "path": ["PostProcessing", "Histogram Auto Exposure", "settings", "ExposureCompensation"],
+            "channel": "exposure"
+        },
+        "SkyWeight": {
+            "path": ["PostProcessing", "Histogram Auto Exposure", "settings", "SkyWeight"],
+            "channel": "exposure"
+        },
+        "HighlightSuppression": {
+            "path": ["PostProcessing", "Histogram Auto Exposure", "settings", "HighlightSuppression"],
+            "channel": "exposure"
+        },
+        "PurkinjeStrength": {
+            "path": ["PostProcessing", "Histogram Auto Exposure", "settings", "PurkinjeStrength"],
+            "channel": "exposure"
+        },
+        "BloomMix": {
+            "path": ["PostProcessing", "COD Bloom", "settings", "BlendFactor"],
+            "channel": "exposure"
+        },
+        "BloomThreshold": {
+            "path": ["PostProcessing", "COD Bloom", "settings", "Threshold"],
+            "channel": "exposure"
+        },
+        "WindAmplitude": {
+            "path": ["TreeWind", "Amplitude"],
+            "channel": "wind"
+        },
+        "WindSpeedGain": {
+            "path": ["TreeWind", "WindSpeedGain"],
+            "channel": "wind"
+        },
+        "WindFlutter": {
+            "path": ["TreeWind", "Flutter"],
+            "channel": "wind"
+        },
+        "GustStrengthStorm": {
+            "path": ["TreeWind", "GustStrengthStorm"],
+            "channel": "wind"
+        },
+        "RainStretch": {
+            "path": ["RainRefraction", "MotionStretch"],
+            "channel": "precipitation"
+        },
+        "RainTransparency": {
+            "path": ["RainRefraction", "MotionTransparency"],
+            "channel": "precipitation"
+        },
+        "LightningIntensity": {
+            "path": ["PhysicalSky", "lightningIntensity"],
+            "channel": "lightning"
+        },
+        "LightningRate": {
+            "path": ["PhysicalSky", "lightning", "rate"],
+            "channel": "lightning"
+        },
+        "MaxRainWetness": {
+            "path": ["WetnessEffects", "MaxRainWetness"],
+            "channel": "wetness"
+        },
+        "MaxPuddleWetness": {
+            "path": ["WetnessEffects", "MaxPuddleWetness"],
+            "channel": "wetness"
+        }
+    },
+    "channels": {
+        "clouds": {
+            "rise": [0.0, 0.55],
+            "fall": [0.35, 0.95],
+            "prefixes": [
+                ["PhysicalSky", "cloudLayer"],
+                ["PhysicalSky", "cloudMap"],
+                ["CloudShadows"]
+            ]
+        },
+        "wind": {
+            "rise": [0.0, 0.5],
+            "fall": [0.2, 0.75]
+        },
+        "atmosphere": {
+            "rise": [0.1, 0.7],
+            "fall": [0.4, 1.0]
+        },
+        "fog": {
+            "rise": [0.15, 0.75],
+            "fall": [0.45, 1.0]
+        },
+        "lighting": {
+            "rise": [0.15, 0.8],
+            "fall": [0.25, 0.85]
+        },
+        "exposure": {
+            "rise": [0.2, 0.85],
+            "fall": [0.2, 0.85]
+        },
+        "precipitation": {
+            "rise": [0.35, 0.85],
+            "fall": [0.05, 0.5]
+        },
+        "wetness": {
+            "rise": [0.4, 0.95],
+            "fall": [0.55, 1.0]
+        },
+        "lightning": {
+            "rise": [0.5, 0.9],
+            "fall": [0.0, 0.35],
+            "prefixes": [
+                ["PhysicalSky", "lightning"],
+                ["PhysicalSky", "supercellStorms"]
+            ]
+        }
+    },
+    "fallbacks": {
+        "Pleasant": "Clear",
+        "Cloudy": "Broken clouds",
+        "Rainy": "Rain",
+        "Snow": "Snowfall"
+    },
+    "biomes": {
+        "The Rift": {
+            "regions": ["0xC5857~Skyrim.esm", "0x1046CC~Skyrim.esm", "0x7042E~Skyrim.esm", "0x10FDC5~Skyrim.esm"],
+            "mods": {
+                "FogDensity": {
+                    "mul": 1.35
+                },
+                "FogHeight": {
+                    "add": 400.0
+                },
+                "Aerosol": {
+                    "mul": 1.2
+                }
+            }
+        },
+        "Falkreath": {
+            "regions": ["0x2A72D~Skyrim.esm", "0x10474D~Skyrim.esm"],
+            "mods": {
+                "FogDensity": {
+                    "mul": 1.2
+                },
+                "Aerosol": {
+                    "mul": 1.25
+                }
+            }
+        },
+        "The Reach": {
+            "regions": ["0xC5856~Skyrim.esm", "0x7042F~Skyrim.esm"],
+            "mods": {
+                "FogDensity": {
+                    "mul": 1.15
+                },
+                "WindAmplitude": {
+                    "mul": 1.12
+                }
+            }
+        },
+        "Haafingar Coast": {
+            "regions": ["0xC5852~Skyrim.esm", "0x10FE79~Skyrim.esm", "0x7042A~Skyrim.esm"],
+            "mods": {
+                "FogDensity": {
+                    "mul": 1.25
+                },
+                "Aerosol": {
+                    "mul": 1.2
+                },
+                "WindAmplitude": {
+                    "mul": 1.2
+                }
+            }
+        },
+        "Hjaalmarch Marsh": {
+            "regions": ["0xC5855~Skyrim.esm", "0x1046C8~Skyrim.esm"],
+            "mods": {
+                "FogDensity": {
+                    "mul": 1.45
+                },
+                "FogHeight": {
+                    "add": 250.0
+                },
+                "Aerosol": {
+                    "mul": 1.2
+                }
+            }
+        },
+        "Northern Snow": {
+            "regions": ["0xC5853~Skyrim.esm", "0x1046CA~Skyrim.esm", "0x703C2~Skyrim.esm", "0x10FDC6~Skyrim.esm"],
+            "mods": {
+                "Aerosol": {
+                    "mul": 0.78
+                },
+                "WindAmplitude": {
+                    "mul": 1.22
+                }
+            }
+        },
+        "Solstheim Ashlands": {
+            "regions": ["0x18681~Dragonborn.esm", "0x1EF70~Dragonborn.esm", "0x374BC~Dragonborn.esm"],
+            "mods": {
+                "Aerosol": {
+                    "mul": 1.45
+                },
+                "FogDensity": {
+                    "mul": 1.15
+                }
+            }
+        }
+    },
+    "altitude": {
+        "seaLevel": -14500.0,
+        "range": 45000.0,
+        "deadband": 250.0,
+        "mods": {
+            "FogDensity": {
+                "mulAtTop": 0.45
+            },
+            "Aerosol": {
+                "mulAtTop": 0.4
+            },
+            "WindAmplitude": {
+                "mulAtTop": 1.35
+            }
+        }
+    },
+    "families": {
+        "Clear": {
+            "severity": 0,
+            "windowTransmission": [1.0, 0.99, 0.96],
+            "forms": {
+                "0x10A230~Skyrim.esm": null,
+                "0x10A234~Skyrim.esm": null,
+                "0x10A237~Skyrim.esm": null,
+                "0x10A240~Skyrim.esm": null,
+                "0x10A7A5~Skyrim.esm": null,
+                "0x10E1E4~Skyrim.esm": null,
+                "0x10E1E6~Skyrim.esm": null,
+                "0x10E1E8~Skyrim.esm": null,
+                "0x10E1EA~Skyrim.esm": null,
+                "0x10E1EE~Skyrim.esm": null,
+                "0x10E1F2~Skyrim.esm": null,
+                "0x81A~Skyrim.esm": null
+            },
+            "exterior": {
+                "base": {
+                    "Aerosol": {
+                        "type": "continental",
+                        "loading": 0.9,
+                        "humidity": 35.0
+                    },
+                    "AerosolFalloff": 0.83,
+                    "FogDensity": 0.0018,
+                    "FogFalloff": 0.2,
+                    "FogHeight": 0.0,
+                    "FogDensity2": 0.0,
+                    "FogFalloff2": 0.6,
+                    "VolumetricScatter": 1.0,
+                    "VolumetricSky": 0.85,
+                    "VolumetricAnisotropy": 0.2,
+                    "FogInscatterMult": 1.0,
+                    "FogInscatterAnisotropy": 0.2,
+                    "CloudShadow": 0.5,
+                    "Sunlight": 1.0,
+                    "Ambient": 0.93,
+                    "SunShafts": 0.055,
+                    "GIStrength": 1.0,
+                    "GISaturation": 0.9,
+                    "SkyRadianceWeight": 0.15,
+                    "ExposureCompensation": 0.0,
+                    "SkyWeight": 0.34,
+                    "HighlightSuppression": 0.46,
+                    "PurkinjeStrength": 0.0,
+                    "BloomMix": 0.004,
+                    "BloomThreshold": 1.52,
+                    "WindAmplitude": 32.0,
+                    "WindSpeedGain": 0.6,
+                    "WindFlutter": 0.2,
+                    "GustStrengthStorm": 1.55,
+                    "RainStretch": 1.85,
+                    "RainTransparency": 0.9,
+                    "LightningIntensity": 0.0,
+                    "LightningRate": 0.0,
+                    "MaxRainWetness": 0.96,
+                    "MaxPuddleWetness": 1.25
+                },
+                "Dawn": {
+                    "FogDensity": 0.00297,
+                    "FogDensity2": 0.0008,
+                    "ExposureCompensation": -0.125,
+                    "PurkinjeStrength": 0.09,
+                    "SunShafts": 0.044
+                },
+                "Sunrise": {
+                    "FogDensity": 0.002502,
+                    "FogDensity2": 0.0004,
+                    "SunShafts": 0.0853,
+                    "ExposureCompensation": -0.036,
+                    "BloomMix": 0.00448
+                },
+                "Sunset": {
+                    "FogDensity": 0.001728,
+                    "SunShafts": 0.077,
+                    "ExposureCompensation": -0.029,
+                    "BloomMix": 0.00472
+                },
+                "Dusk": {
+                    "FogDensity": 0.001872,
+                    "ExposureCompensation": -0.11,
+                    "PurkinjeStrength": 0.07,
+                    "SunShafts": 0.0358
+                },
+                "Night": {
+                    "FogDensity": 0.00221,
+                    "ExposureCompensation": -0.24,
+                    "SkyWeight": 0.248,
+                    "PurkinjeStrength": 0.22,
+                    "Ambient": 0.98,
+                    "SunShafts": 0.0121,
+                    "BloomMix": 0.0032
+                }
+            }
+        },
+        "Alpine sun": {
+            "severity": 0,
+            "windowTransmission": [0.89, 0.98, 1.09],
+            "forms": {
+                "0x10A23B~Skyrim.esm": null,
+                "0x10A244~Skyrim.esm": null,
+                "0x10E0F~Dawnguard.esm": null,
+                "0x10E10~Dawnguard.esm": null,
+                "0x10E1EC~Skyrim.esm": null,
+                "0x10E1F0~Skyrim.esm": null
+            },
+            "exterior": {
+                "base": {
+                    "Aerosol": {
+                        "type": "continental",
+                        "loading": 0.62,
+                        "humidity": 22.0
+                    },
+                    "AerosolFalloff": 0.95,
+                    "FogDensity": 0.0011,
+                    "FogFalloff": 0.28,
+                    "FogHeight": -650.0,
+                    "FogDensity2": 0.0,
+                    "FogFalloff2": 0.7,
+                    "VolumetricScatter": 0.88,
+                    "VolumetricSky": 0.82,
+                    "VolumetricAnisotropy": 0.17,
+                    "FogInscatterMult": 0.88,
+                    "FogInscatterAnisotropy": 0.17,
+                    "CloudShadow": 0.44,
+                    "Sunlight": 0.98,
+                    "Ambient": 0.95,
+                    "SunShafts": 0.048,
+                    "GIStrength": 0.98,
+                    "GISaturation": 0.88,
+                    "SkyRadianceWeight": 0.17,
+                    "ExposureCompensation": -0.04,
+                    "SkyWeight": 0.43,
+                    "HighlightSuppression": 0.56,
+                    "PurkinjeStrength": 0.0,
+                    "BloomMix": 0.0037,
+                    "BloomThreshold": 1.68,
+                    "WindAmplitude": 38.0,
+                    "WindSpeedGain": 0.72,
+                    "WindFlutter": 0.23,
+                    "GustStrengthStorm": 1.7,
+                    "RainStretch": 1.85,
+                    "RainTransparency": 0.9,
+                    "LightningIntensity": 0.0,
+                    "LightningRate": 0.0,
+                    "MaxRainWetness": 0.96,
+                    "MaxPuddleWetness": 1.25
+                },
+                "Dawn": {
+                    "FogDensity": 0.00154,
+                    "FogDensity2": 0.0008,
+                    "ExposureCompensation": -0.165,
+                    "PurkinjeStrength": 0.09,
+                    "SunShafts": 0.0384
+                },
+                "Sunrise": {
+                    "FogDensity": 0.001364,
+                    "FogDensity2": 0.0004,
+                    "SunShafts": 0.0744,
+                    "ExposureCompensation": -0.076,
+                    "BloomMix": 0.00414
+                },
+                "Sunset": {
+                    "FogDensity": 0.001056,
+                    "SunShafts": 0.0672,
+                    "ExposureCompensation": -0.069,
+                    "BloomMix": 0.00437
+                },
+                "Dusk": {
+                    "FogDensity": 0.001144,
+                    "ExposureCompensation": -0.15,
+                    "PurkinjeStrength": 0.07,
+                    "SunShafts": 0.0312
+                },
+                "Night": {
+                    "FogDensity": 0.001254,
+                    "ExposureCompensation": -0.28,
+                    "SkyWeight": 0.314,
+                    "PurkinjeStrength": 0.21,
+                    "Ambient": 1.0,
+                    "SunShafts": 0.0106,
+                    "BloomMix": 0.00296
+                }
+            }
+        },
+        "Broken clouds": {
+            "severity": 1,
+            "windowTransmission": [0.78, 0.83, 0.89],
+            "forms": {
+                "0x10A233~Skyrim.esm": null,
+                "0x10A236~Skyrim.esm": null,
+                "0x10A23A~Skyrim.esm": null,
+                "0x10A243~Skyrim.esm": null,
+                "0x10A7A8~Skyrim.esm": null,
+                "0x10E1E3~Skyrim.esm": null,
+                "0x10E1E5~Skyrim.esm": null,
+                "0x10E1E7~Skyrim.esm": null,
+                "0x10E1E9~Skyrim.esm": null,
+                "0x10E1ED~Skyrim.esm": null,
+                "0x10E1F1~Skyrim.esm": null,
+                "0x12F89~Skyrim.esm": null
+            },
+            "exterior": {
+                "base": {
+                    "Aerosol": {
+                        "type": "continental",
+                        "loading": 1.1,
+                        "humidity": 57.0
+                    },
+                    "AerosolFalloff": 0.78,
+                    "FogDensity": 0.0034,
+                    "FogFalloff": 0.21,
+                    "FogHeight": 150.0,
+                    "FogDensity2": 0.00045,
+                    "FogFalloff2": 0.58,
+                    "VolumetricScatter": 1.1,
+                    "VolumetricSky": 0.86,
+                    "VolumetricAnisotropy": 0.27,
+                    "FogInscatterMult": 1.03,
+                    "FogInscatterAnisotropy": 0.24,
+                    "CloudShadow": 0.66,
+                    "Sunlight": 1.0,
+                    "Ambient": 0.95,
+                    "SunShafts": 0.083,
+                    "GIStrength": 1.0,
+                    "GISaturation": 0.89,
+                    "SkyRadianceWeight": 0.14,
+                    "ExposureCompensation": 0.01,
+                    "SkyWeight": 0.37,
+                    "HighlightSuppression": 0.5,
+                    "PurkinjeStrength": 0.0,
+                    "BloomMix": 0.0042,
+                    "BloomThreshold": 1.44,
+                    "WindAmplitude": 40.0,
+                    "WindSpeedGain": 0.7,
+                    "WindFlutter": 0.25,
+                    "GustStrengthStorm": 2.0,
+                    "RainStretch": 1.85,
+                    "RainTransparency": 0.9,
+                    "LightningIntensity": 0.0,
+                    "LightningRate": 0.0,
+                    "MaxRainWetness": 0.96,
+                    "MaxPuddleWetness": 1.25
+                },
+                "Dawn": {
+                    "FogDensity": 0.005032,
+                    "FogDensity2": 0.001362,
+                    "ExposureCompensation": -0.162,
+                    "PurkinjeStrength": 0.09,
+                    "SunShafts": 0.0664
+                },
+                "Sunrise": {
+                    "FogDensity": 0.004379,
+                    "FogDensity2": 0.000904,
+                    "SunShafts": 0.1287,
+                    "ExposureCompensation": -0.04,
+                    "BloomMix": 0.0047
+                },
+                "Sunset": {
+                    "FogDensity": 0.003264,
+                    "SunShafts": 0.1162,
+                    "ExposureCompensation": -0.03,
+                    "BloomMix": 0.00496
+                },
+                "Dusk": {
+                    "FogDensity": 0.003536,
+                    "ExposureCompensation": -0.142,
+                    "PurkinjeStrength": 0.07,
+                    "SunShafts": 0.054
+                },
+                "Night": {
+                    "FogDensity": 0.003971,
+                    "ExposureCompensation": -0.32,
+                    "SkyWeight": 0.27,
+                    "PurkinjeStrength": 0.22,
+                    "Ambient": 0.99,
+                    "SunShafts": 0.0183,
+                    "BloomMix": 0.00336
+                }
+            }
+        },
+        "Alpine cloud": {
+            "severity": 1,
+            "windowTransmission": [0.7, 0.81, 0.93],
+            "forms": {
+                "0x10A23F~Skyrim.esm": null,
+                "0x10A245~Skyrim.esm": null,
+                "0x10E0B~Dawnguard.esm": null,
+                "0x10E0E~Dawnguard.esm": null,
+                "0x10E1EB~Skyrim.esm": null,
+                "0x10E1EF~Skyrim.esm": null
+            },
+            "exterior": {
+                "base": {
+                    "Aerosol": {
+                        "type": "continental",
+                        "loading": 0.95,
+                        "humidity": 60.0
+                    },
+                    "AerosolFalloff": 0.87,
+                    "FogDensity": 0.0026,
+                    "FogFalloff": 0.24,
+                    "FogHeight": -400.0,
+                    "FogDensity2": 0.0003,
+                    "FogFalloff2": 0.68,
+                    "VolumetricScatter": 1.02,
+                    "VolumetricSky": 0.86,
+                    "VolumetricAnisotropy": 0.24,
+                    "FogInscatterMult": 0.94,
+                    "FogInscatterAnisotropy": 0.22,
+                    "CloudShadow": 0.57,
+                    "Sunlight": 0.98,
+                    "Ambient": 0.96,
+                    "SunShafts": 0.072,
+                    "GIStrength": 1.0,
+                    "GISaturation": 0.9,
+                    "SkyRadianceWeight": 0.16,
+                    "ExposureCompensation": -0.015,
+                    "SkyWeight": 0.42,
+                    "HighlightSuppression": 0.55,
+                    "PurkinjeStrength": 0.0,
+                    "BloomMix": 0.0039,
+                    "BloomThreshold": 1.5,
+                    "WindAmplitude": 46.0,
+                    "WindSpeedGain": 0.82,
+                    "WindFlutter": 0.29,
+                    "GustStrengthStorm": 2.2,
+                    "RainStretch": 1.85,
+                    "RainTransparency": 0.9,
+                    "LightningIntensity": 0.0,
+                    "LightningRate": 0.0,
+                    "MaxRainWetness": 0.96,
+                    "MaxPuddleWetness": 1.25
+                },
+                "Dawn": {
+                    "FogDensity": 0.003432,
+                    "FogDensity2": 0.001175,
+                    "ExposureCompensation": -0.189,
+                    "PurkinjeStrength": 0.09,
+                    "SunShafts": 0.0576
+                },
+                "Sunrise": {
+                    "FogDensity": 0.003099,
+                    "FogDensity2": 0.000736,
+                    "SunShafts": 0.1116,
+                    "ExposureCompensation": -0.065,
+                    "BloomMix": 0.00437
+                },
+                "Sunset": {
+                    "FogDensity": 0.002496,
+                    "SunShafts": 0.1008,
+                    "ExposureCompensation": -0.055,
+                    "BloomMix": 0.0046
+                },
+                "Dusk": {
+                    "FogDensity": 0.002704,
+                    "ExposureCompensation": -0.169,
+                    "PurkinjeStrength": 0.07,
+                    "SunShafts": 0.0468
+                },
+                "Night": {
+                    "FogDensity": 0.002891,
+                    "ExposureCompensation": -0.35,
+                    "SkyWeight": 0.307,
+                    "PurkinjeStrength": 0.21,
+                    "Ambient": 1.0,
+                    "SunShafts": 0.0158,
+                    "BloomMix": 0.00312
+                }
+            }
+        },
+        "Valley mist": {
+            "severity": 2,
+            "windowTransmission": [0.61, 0.69, 0.73],
+            "forms": {
+                "0x10A232~Skyrim.esm": null,
+                "0x10A235~Skyrim.esm": null,
+                "0x10A239~Skyrim.esm": null,
+                "0x10A23E~Skyrim.esm": null,
+                "0x10A7A7~Skyrim.esm": null,
+                "0x10FE7E~Skyrim.esm": null,
+                "0xC821E~Skyrim.esm": null
+            },
+            "exterior": {
+                "base": {
+                    "Aerosol": {
+                        "type": "continental",
+                        "loading": 1.25,
+                        "humidity": 95.0
+                    },
+                    "AerosolFalloff": 0.97,
+                    "FogDensity": 0.024,
+                    "FogFalloff": 0.31,
+                    "FogHeight": 1050.0,
+                    "FogDensity2": 0.013,
+                    "FogFalloff2": 0.66,
+                    "VolumetricScatter": 0.88,
+                    "VolumetricSky": 0.83,
+                    "VolumetricAnisotropy": 0.42,
+                    "FogInscatterMult": 0.8,
+                    "FogInscatterAnisotropy": 0.37,
+                    "CloudShadow": 0.29,
+                    "Sunlight": 0.9,
+                    "Ambient": 1.0,
+                    "SunShafts": 0.041,
+                    "GIStrength": 0.97,
+                    "GISaturation": 0.83,
+                    "SkyRadianceWeight": 0.15,
+                    "ExposureCompensation": -0.01,
+                    "SkyWeight": 0.42,
+                    "HighlightSuppression": 0.52,
+                    "PurkinjeStrength": 0.0,
+                    "BloomMix": 0.005,
+                    "BloomThreshold": 1.31,
+                    "WindAmplitude": 24.0,
+                    "WindSpeedGain": 0.47,
+                    "WindFlutter": 0.16,
+                    "GustStrengthStorm": 1.25,
+                    "RainStretch": 1.85,
+                    "RainTransparency": 0.9,
+                    "LightningIntensity": 0.0,
+                    "LightningRate": 0.0,
+                    "MaxRainWetness": 0.96,
+                    "MaxPuddleWetness": 1.25
+                },
+                "Dawn": {
+                    "FogDensity": 0.0372,
+                    "FogDensity2": 0.01705,
+                    "ExposureCompensation": -0.322,
+                    "PurkinjeStrength": 0.09,
+                    "SunShafts": 0.0328
+                },
+                "Sunrise": {
+                    "FogDensity": 0.03192,
+                    "FogDensity2": 0.01496,
+                    "SunShafts": 0.0636,
+                    "ExposureCompensation": -0.1,
+                    "BloomMix": 0.0056
+                },
+                "Sunset": {
+                    "FogDensity": 0.02304,
+                    "SunShafts": 0.0574,
+                    "ExposureCompensation": -0.082,
+                    "BloomMix": 0.0059
+                },
+                "Dusk": {
+                    "FogDensity": 0.02496,
+                    "ExposureCompensation": -0.286,
+                    "PurkinjeStrength": 0.07,
+                    "SunShafts": 0.0267
+                },
+                "Night": {
+                    "FogDensity": 0.02862,
+                    "ExposureCompensation": -0.61,
+                    "SkyWeight": 0.307,
+                    "PurkinjeStrength": 0.23,
+                    "Ambient": 1.02,
+                    "SunShafts": 0.009,
+                    "BloomMix": 0.004
+                }
+            }
+        },
+        "Solstheim haze": {
+            "severity": 2,
+            "windowTransmission": [0.79, 0.64, 0.51],
+            "forms": {
+                "0x18471~Dragonborn.esm": null,
+                "0x1D760~Dragonborn.esm": null,
+                "0x31AC0~Dragonborn.esm": null,
+                "0x374B8~Dragonborn.esm": null,
+                "0x374B9~Dragonborn.esm": null,
+                "0x374BA~Dragonborn.esm": null
+            },
+            "exterior": {
+                "base": {
+                    "Aerosol": {
+                        "type": "desert",
+                        "loading": 0.36,
+                        "humidity": 38.0
+                    },
+                    "AerosolFalloff": 0.7,
+                    "FogDensity": 0.006,
+                    "FogFalloff": 0.18,
+                    "FogHeight": 450.0,
+                    "FogDensity2": 0.001,
+                    "FogFalloff2": 0.45,
+                    "VolumetricScatter": 0.88,
+                    "VolumetricSky": 0.8,
+                    "VolumetricAnisotropy": 0.29,
+                    "FogInscatterMult": 0.86,
+                    "FogInscatterAnisotropy": 0.27,
+                    "CloudShadow": 0.43,
+                    "Sunlight": 0.94,
+                    "Ambient": 0.93,
+                    "SunShafts": 0.062,
+                    "GIStrength": 1.0,
+                    "GISaturation": 0.93,
+                    "SkyRadianceWeight": 0.13,
+                    "ExposureCompensation": -0.035,
+                    "SkyWeight": 0.39,
+                    "HighlightSuppression": 0.52,
+                    "PurkinjeStrength": 0.0,
+                    "BloomMix": 0.0047,
+                    "BloomThreshold": 1.41,
+                    "WindAmplitude": 41.0,
+                    "WindSpeedGain": 0.73,
+                    "WindFlutter": 0.27,
+                    "GustStrengthStorm": 2.0,
+                    "RainStretch": 1.85,
+                    "RainTransparency": 0.9,
+                    "LightningIntensity": 0.0,
+                    "LightningRate": 0.0,
+                    "MaxRainWetness": 0.96,
+                    "MaxPuddleWetness": 1.25
+                },
+                "Dawn": {
+                    "FogDensity": 0.00702,
+                    "FogDensity2": 0.00205,
+                    "ExposureCompensation": -0.22,
+                    "PurkinjeStrength": 0.09,
+                    "SunShafts": 0.0496
+                },
+                "Sunrise": {
+                    "FogDensity": 0.006612,
+                    "FogDensity2": 0.00152,
+                    "SunShafts": 0.0961,
+                    "ExposureCompensation": -0.088,
+                    "BloomMix": 0.00526
+                },
+                "Sunset": {
+                    "FogDensity": 0.00576,
+                    "SunShafts": 0.0868,
+                    "ExposureCompensation": -0.078,
+                    "BloomMix": 0.00555
+                },
+                "Dusk": {
+                    "FogDensity": 0.00624,
+                    "ExposureCompensation": -0.198,
+                    "PurkinjeStrength": 0.07,
+                    "SunShafts": 0.0403
+                },
+                "Night": {
+                    "FogDensity": 0.006357,
+                    "ExposureCompensation": -0.39,
+                    "SkyWeight": 0.285,
+                    "PurkinjeStrength": 0.2,
+                    "Ambient": 0.97,
+                    "SunShafts": 0.0136,
+                    "BloomMix": 0.00376
+                }
+            }
+        },
+        "Rain": {
+            "severity": 3,
+            "windowTransmission": [0.46, 0.55, 0.64],
+            "forms": {
+                "0x10A231~Skyrim.esm": null,
+                "0x10A238~Skyrim.esm": null,
+                "0x10A23D~Skyrim.esm": null,
+                "0x10A242~Skyrim.esm": null,
+                "0x10A7A6~Skyrim.esm": null,
+                "0xC821F~Skyrim.esm": null
+            },
+            "exterior": {
+                "base": {
+                    "Aerosol": {
+                        "type": "maritime",
+                        "loading": 0.55,
+                        "humidity": 90.0
+                    },
+                    "AerosolFalloff": 0.82,
+                    "FogDensity": 0.015,
+                    "FogFalloff": 0.19,
+                    "FogHeight": 600.0,
+                    "FogDensity2": 0.003,
+                    "FogFalloff2": 0.48,
+                    "VolumetricScatter": 0.86,
+                    "VolumetricSky": 0.8,
+                    "VolumetricAnisotropy": 0.34,
+                    "FogInscatterMult": 0.75,
+                    "FogInscatterAnisotropy": 0.3,
+                    "CloudShadow": 0.4,
+                    "Sunlight": 0.86,
+                    "Ambient": 0.95,
+                    "SunShafts": 0.05,
+                    "GIStrength": 1.0,
+                    "GISaturation": 0.91,
+                    "SkyRadianceWeight": 0.12,
+                    "ExposureCompensation": -0.07,
+                    "SkyWeight": 0.4,
+                    "HighlightSuppression": 0.54,
+                    "PurkinjeStrength": 0.0,
+                    "BloomMix": 0.005,
+                    "BloomThreshold": 1.3,
+                    "WindAmplitude": 45.0,
+                    "WindSpeedGain": 0.85,
+                    "WindFlutter": 0.29,
+                    "GustStrengthStorm": 2.15,
+                    "RainStretch": 1.85,
+                    "RainTransparency": 0.9,
+                    "LightningIntensity": 0.0,
+                    "LightningRate": 0.0,
+                    "MaxRainWetness": 0.96,
+                    "MaxPuddleWetness": 1.38
+                },
+                "Dawn": {
+                    "FogDensity": 0.0186,
+                    "FogDensity2": 0.00455,
+                    "ExposureCompensation": -0.335,
+                    "PurkinjeStrength": 0.09,
+                    "SunShafts": 0.04
+                },
+                "Sunrise": {
+                    "FogDensity": 0.01716,
+                    "FogDensity2": 0.00376,
+                    "SunShafts": 0.0775,
+                    "ExposureCompensation": -0.147,
+                    "BloomMix": 0.0056
+                },
+                "Sunset": {
+                    "FogDensity": 0.0144,
+                    "SunShafts": 0.07,
+                    "ExposureCompensation": -0.131,
+                    "BloomMix": 0.0059
+                },
+                "Dusk": {
+                    "FogDensity": 0.0156,
+                    "ExposureCompensation": -0.305,
+                    "PurkinjeStrength": 0.07,
+                    "SunShafts": 0.0325
+                },
+                "Night": {
+                    "FogDensity": 0.01626,
+                    "ExposureCompensation": -0.58,
+                    "SkyWeight": 0.292,
+                    "PurkinjeStrength": 0.23,
+                    "Ambient": 1.0,
+                    "SunShafts": 0.011,
+                    "BloomMix": 0.004
+                }
+            }
+        },
+        "Snowfall": {
+            "severity": 3,
+            "windowTransmission": [0.67, 0.78, 0.91],
+            "forms": {
+                "0x4D7FB~Skyrim.esm": null
+            },
+            "exterior": {
+                "base": {
+                    "Aerosol": {
+                        "type": "continental",
+                        "loading": 1.48,
+                        "humidity": 91.0
+                    },
+                    "AerosolFalloff": 0.72,
+                    "FogDensity": 0.019,
+                    "FogFalloff": 0.17,
+                    "FogHeight": 850.0,
+                    "FogDensity2": 0.003,
+                    "FogFalloff2": 0.44,
+                    "VolumetricScatter": 0.83,
+                    "VolumetricSky": 0.94,
+                    "VolumetricAnisotropy": 0.3,
+                    "FogInscatterMult": 0.78,
+                    "FogInscatterAnisotropy": 0.28,
+                    "CloudShadow": 0.36,
+                    "Sunlight": 0.91,
+                    "Ambient": 1.0,
+                    "SunShafts": 0.054,
+                    "GIStrength": 0.98,
+                    "GISaturation": 0.85,
+                    "SkyRadianceWeight": 0.17,
+                    "ExposureCompensation": 0.08,
+                    "SkyWeight": 0.49,
+                    "HighlightSuppression": 0.58,
+                    "PurkinjeStrength": 0.0,
+                    "BloomMix": 0.0046,
+                    "BloomThreshold": 1.64,
+                    "WindAmplitude": 39.0,
+                    "WindSpeedGain": 0.72,
+                    "WindFlutter": 0.24,
+                    "GustStrengthStorm": 1.9,
+                    "RainStretch": 1.85,
+                    "RainTransparency": 0.9,
+                    "LightningIntensity": 0.0,
+                    "LightningRate": 0.0,
+                    "MaxRainWetness": 0.96,
+                    "MaxPuddleWetness": 1.25
+                },
+                "Dawn": {
+                    "FogDensity": 0.02242,
+                    "FogDensity2": 0.00455,
+                    "ExposureCompensation": -0.211,
+                    "PurkinjeStrength": 0.09,
+                    "SunShafts": 0.0432
+                },
+                "Sunrise": {
+                    "FogDensity": 0.021052,
+                    "FogDensity2": 0.00376,
+                    "SunShafts": 0.0837,
+                    "ExposureCompensation": -0.004,
+                    "BloomMix": 0.00515
+                },
+                "Sunset": {
+                    "FogDensity": 0.01824,
+                    "SunShafts": 0.0756,
+                    "ExposureCompensation": 0.013,
+                    "BloomMix": 0.00543
+                },
+                "Dusk": {
+                    "FogDensity": 0.01976,
+                    "ExposureCompensation": -0.178,
+                    "PurkinjeStrength": 0.07,
+                    "SunShafts": 0.0351
+                },
+                "Night": {
+                    "FogDensity": 0.020197,
+                    "ExposureCompensation": -0.48,
+                    "SkyWeight": 0.358,
+                    "PurkinjeStrength": 0.19,
+                    "Ambient": 1.02,
+                    "SunShafts": 0.0119,
+                    "BloomMix": 0.00368
+                }
+            }
+        },
+        "Thunder": {
+            "severity": 4,
+            "windowTransmission": [0.3, 0.39, 0.5],
+            "forms": {
+                "0x10A23C~Skyrim.esm": null,
+                "0x10A241~Skyrim.esm": null,
+                "0xC8220~Skyrim.esm": null
+            },
+            "exterior": {
+                "base": {
+                    "Aerosol": {
+                        "type": "maritime",
+                        "loading": 0.68,
+                        "humidity": 94.0
+                    },
+                    "AerosolFalloff": 0.75,
+                    "FogDensity": 0.029,
+                    "FogFalloff": 0.16,
+                    "FogHeight": 1050.0,
+                    "FogDensity2": 0.004,
+                    "FogFalloff2": 0.46,
+                    "VolumetricScatter": 0.72,
+                    "VolumetricSky": 0.74,
+                    "VolumetricAnisotropy": 0.36,
+                    "FogInscatterMult": 0.65,
+                    "FogInscatterAnisotropy": 0.33,
+                    "CloudShadow": 0.35,
+                    "Sunlight": 0.78,
+                    "Ambient": 0.91,
+                    "SunShafts": 0.035,
+                    "GIStrength": 1.01,
+                    "GISaturation": 0.9,
+                    "SkyRadianceWeight": 0.1,
+                    "ExposureCompensation": -0.13,
+                    "SkyWeight": 0.34,
+                    "HighlightSuppression": 0.65,
+                    "PurkinjeStrength": 0.0,
+                    "BloomMix": 0.0053,
+                    "BloomThreshold": 1.28,
+                    "WindAmplitude": 54.0,
+                    "WindSpeedGain": 1.0,
+                    "WindFlutter": 0.36,
+                    "GustStrengthStorm": 2.6,
+                    "RainStretch": 2.18,
+                    "RainTransparency": 0.86,
+                    "LightningIntensity": 0.85,
+                    "LightningRate": 10.0,
+                    "MaxRainWetness": 1.1,
+                    "MaxPuddleWetness": 1.6
+                },
+                "Dawn": {
+                    "FogDensity": 0.03248,
+                    "FogDensity2": 0.0058,
+                    "ExposureCompensation": -0.343,
+                    "PurkinjeStrength": 0.09,
+                    "SunShafts": 0.028
+                },
+                "Sunrise": {
+                    "FogDensity": 0.031088,
+                    "FogDensity2": 0.00488,
+                    "SunShafts": 0.0543,
+                    "ExposureCompensation": -0.192,
+                    "BloomMix": 0.00594
+                },
+                "Sunset": {
+                    "FogDensity": 0.02784,
+                    "SunShafts": 0.049,
+                    "ExposureCompensation": -0.179,
+                    "BloomMix": 0.00625
+                },
+                "Dusk": {
+                    "FogDensity": 0.03016,
+                    "ExposureCompensation": -0.319,
+                    "PurkinjeStrength": 0.07,
+                    "SunShafts": 0.0228
+                },
+                "Night": {
+                    "FogDensity": 0.030218,
+                    "ExposureCompensation": -0.54,
+                    "SkyWeight": 0.248,
+                    "PurkinjeStrength": 0.24,
+                    "Ambient": 0.97,
+                    "SunShafts": 0.0077,
+                    "BloomMix": 0.00424
+                }
+            }
+        },
+        "Whiteout": {
+            "severity": 4,
+            "windowTransmission": [0.51, 0.62, 0.73],
+            "forms": {
+                "0xC8221~Skyrim.esm": null
+            },
+            "exterior": {
+                "base": {
+                    "Aerosol": {
+                        "type": "continental",
+                        "loading": 2.0,
+                        "humidity": 97.0
+                    },
+                    "AerosolFalloff": 0.6,
+                    "FogDensity": 0.068,
+                    "FogFalloff": 0.12,
+                    "FogHeight": 1800.0,
+                    "FogDensity2": 0.011,
+                    "FogFalloff2": 0.35,
+                    "VolumetricScatter": 0.69,
+                    "VolumetricSky": 0.97,
+                    "VolumetricAnisotropy": 0.37,
+                    "FogInscatterMult": 0.64,
+                    "FogInscatterAnisotropy": 0.32,
+                    "CloudShadow": 0.25,
+                    "Sunlight": 0.81,
+                    "Ambient": 0.98,
+                    "SunShafts": 0.03,
+                    "GIStrength": 0.96,
+                    "GISaturation": 0.82,
+                    "SkyRadianceWeight": 0.16,
+                    "ExposureCompensation": 0.04,
+                    "SkyWeight": 0.51,
+                    "HighlightSuppression": 0.65,
+                    "PurkinjeStrength": 0.0,
+                    "BloomMix": 0.0042,
+                    "BloomThreshold": 1.68,
+                    "WindAmplitude": 59.0,
+                    "WindSpeedGain": 1.12,
+                    "WindFlutter": 0.39,
+                    "GustStrengthStorm": 2.8,
+                    "RainStretch": 1.85,
+                    "RainTransparency": 0.9,
+                    "LightningIntensity": 0.0,
+                    "LightningRate": 0.0,
+                    "MaxRainWetness": 0.96,
+                    "MaxPuddleWetness": 1.25
+                },
+                "Dawn": {
+                    "FogDensity": 0.0748,
+                    "FogDensity2": 0.01455,
+                    "ExposureCompensation": -0.251,
+                    "PurkinjeStrength": 0.09,
+                    "SunShafts": 0.024
+                },
+                "Sunrise": {
+                    "FogDensity": 0.07208,
+                    "FogDensity2": 0.01272,
+                    "SunShafts": 0.0465,
+                    "ExposureCompensation": -0.044,
+                    "BloomMix": 0.0047
+                },
+                "Sunset": {
+                    "FogDensity": 0.06528,
+                    "SunShafts": 0.042,
+                    "ExposureCompensation": -0.027,
+                    "BloomMix": 0.00496
+                },
+                "Dusk": {
+                    "FogDensity": 0.07072,
+                    "ExposureCompensation": -0.218,
+                    "PurkinjeStrength": 0.07,
+                    "SunShafts": 0.0195
+                },
+                "Night": {
+                    "FogDensity": 0.07038,
+                    "ExposureCompensation": -0.52,
+                    "SkyWeight": 0.372,
+                    "PurkinjeStrength": 0.18,
+                    "Ambient": 1.0,
+                    "SunShafts": 0.0066,
+                    "BloomMix": 0.00336
+                }
+            }
+        },
+        "Ash storm": {
+            "severity": 4,
+            "windowTransmission": [0.45, 0.33, 0.23],
+            "forms": {
+                "0x32336~Dragonborn.esm": null
+            },
+            "exterior": {
+                "base": {
+                    "Aerosol": {
+                        "type": "desert",
+                        "loading": 1.3,
+                        "humidity": 25.0
+                    },
+                    "AerosolFalloff": 0.55,
+                    "FogDensity": 0.047,
+                    "FogFalloff": 0.14,
+                    "FogHeight": 1350.0,
+                    "FogDensity2": 0.008,
+                    "FogFalloff2": 0.38,
+                    "VolumetricScatter": 0.62,
+                    "VolumetricSky": 0.68,
+                    "VolumetricAnisotropy": 0.4,
+                    "FogInscatterMult": 0.6,
+                    "FogInscatterAnisotropy": 0.35,
+                    "CloudShadow": 0.27,
+                    "Sunlight": 0.76,
+                    "Ambient": 0.9,
+                    "SunShafts": 0.031,
+                    "GIStrength": 0.97,
+                    "GISaturation": 0.87,
+                    "SkyRadianceWeight": 0.11,
+                    "ExposureCompensation": -0.09,
+                    "SkyWeight": 0.41,
+                    "HighlightSuppression": 0.6,
+                    "PurkinjeStrength": 0.0,
+                    "BloomMix": 0.005,
+                    "BloomThreshold": 1.42,
+                    "WindAmplitude": 57.0,
+                    "WindSpeedGain": 1.05,
+                    "WindFlutter": 0.38,
+                    "GustStrengthStorm": 2.7,
+                    "RainStretch": 1.85,
+                    "RainTransparency": 0.9,
+                    "LightningIntensity": 0.0,
+                    "LightningRate": 0.0,
+                    "MaxRainWetness": 0.96,
+                    "MaxPuddleWetness": 1.25
+                },
+                "Dawn": {
+                    "FogDensity": 0.05076,
+                    "FogDensity2": 0.0108,
+                    "ExposureCompensation": -0.345,
+                    "PurkinjeStrength": 0.09,
+                    "SunShafts": 0.0248
+                },
+                "Sunrise": {
+                    "FogDensity": 0.049256,
+                    "FogDensity2": 0.00936,
+                    "SunShafts": 0.0481,
+                    "ExposureCompensation": -0.163,
+                    "BloomMix": 0.0056
+                },
+                "Sunset": {
+                    "FogDensity": 0.04512,
+                    "SunShafts": 0.0434,
+                    "ExposureCompensation": -0.149,
+                    "BloomMix": 0.0059
+                },
+                "Dusk": {
+                    "FogDensity": 0.04888,
+                    "ExposureCompensation": -0.315,
+                    "PurkinjeStrength": 0.07,
+                    "SunShafts": 0.0202
+                },
+                "Night": {
+                    "FogDensity": 0.048316,
+                    "ExposureCompensation": -0.58,
+                    "SkyWeight": 0.299,
+                    "PurkinjeStrength": 0.2,
+                    "Ambient": 0.96,
+                    "SunShafts": 0.0068,
+                    "BloomMix": 0.004
+                }
+            }
+        }
+    }
+}
