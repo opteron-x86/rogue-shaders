@@ -3,6 +3,7 @@
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
 #include "I18n/I18n.h"
 #include "Util.h"
+#include "Utils/JsonHash.h"
 #include <DirectXTex.h>
 #include <cmath>
 #include <cstring>
@@ -106,7 +107,7 @@ void VoxelCloudManager::LoadInstances()
 	lightingValid = false;
 	active.clear();
 	bindings.fill(nullptr);
-	key.clear();
+	keyValid = false;
 	error.clear();
 	scanned = true;
 	std::error_code ec;
@@ -170,10 +171,15 @@ void VoxelCloudManager::Update(const SceneBlend& selection, const std::string& w
 {
 	if (!scanned)
 		LoadInstances();
-	const std::string nextKey = worldspace + (enabled ? selection.states.dump() : "disabled");
-	if (key == nextKey)
+	Util::JsonHash hash;
+	hash.Add(enabled);
+	hash.Add(std::string_view{ worldspace });
+	if (enabled)
+		hash.AddJson(selection.states);
+	if (keyValid && keyHash == hash.value)
 		return;
-	key = nextKey;
+	keyHash = hash.value;
+	keyValid = true;
 	active.clear();
 	bindings.fill(nullptr);
 	altitude = {};

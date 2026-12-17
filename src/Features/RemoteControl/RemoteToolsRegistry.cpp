@@ -53,6 +53,17 @@ namespace
 {
 	using json = nlohmann::json;
 
+	// Preserve omitted settings at every level. Arrays and explicit nulls replace the current value.
+	void MergeFeatureSettings(json& current, const json& changes)
+	{
+		if (!current.is_object() || !changes.is_object()) {
+			current = changes;
+			return;
+		}
+		for (const auto& [key, value] : changes.items())
+			MergeFeatureSettings(current[key], value);
+	}
+
 	// Main thread only: the only features toggle may switch back on. One off for any other
 	// reason was never loaded, or turned itself off during boot, and must stay off.
 	std::unordered_set<Feature*> g_toggledOffFeatures;
@@ -238,18 +249,23 @@ namespace
 		if (action == "set") {
 			if (!a_args.contains("settings") || !a_args["settings"].is_object())
 				return json{ { "error", "missing required object parameter 'settings'" } };
-			json blob = a_args["settings"];
-			return RunOnMainThread([blob, shortName]() mutable -> json {
+			return RunOnMainThread([blob = a_args["settings"], shortName]() -> json {
 				auto* feature = Feature::FindFeatureByShortName(shortName);
 				if (!feature)
 					return json{ { "error", "feature not found or not loaded" }, { "shortName", shortName } };
 				SceneSettingsManager::SceneLayerGuard sceneLayerGuard;
+				const char* error = "SaveSettings threw";
 				try {
-					feature->LoadSettings(blob);
+					json merged = json::object();
+					feature->SaveSettings(merged);
+					error = "Settings merge threw";
+					MergeFeatureSettings(merged, blob);
+					error = "LoadSettings threw";
+					feature->LoadSettings(merged);
 					logger::info("RemoteToolsRegistry: feature(set, {}) applied", shortName);
 					return json{ { "action", "set" }, { "shortName", shortName }, { "applied", true } };
 				} catch (const std::exception& e) {
-					return json{ { "error", "LoadSettings threw" }, { "shortName", shortName }, { "detail", e.what() } };
+					return json{ { "error", error }, { "shortName", shortName }, { "detail", e.what() } };
 				}
 			});
 		}

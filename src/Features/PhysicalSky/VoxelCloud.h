@@ -82,7 +82,9 @@ private:
 	bool lightingValid = false;
 	uint32_t capacity = 0;
 	float2 altitude = {};
-	std::string key, error;
+	std::uint64_t keyHash = 0;
+	bool keyValid = false;
+	std::string error;
 	bool scanned = false;
 	Resource& LoadResource(const std::string& id, const VoxelCloudAsset& asset);
 };

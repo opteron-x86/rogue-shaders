@@ -37,6 +37,22 @@ namespace SoftBodyProviders
 		std::vector<Shape> shapes;
 	};
 
+	struct TimingStats
+	{
+		double callbackMs = 0;
+		double callbackEmaMs = 0;
+		double lockMs = 0;
+		double lockEmaMs = 0;
+		double copyMs = 0;
+		double copyEmaMs = 0;
+		uint64_t lastSerial = 0;
+		uint32_t providerCount = 0;
+		uint32_t callbackCount = 0;
+	};
+
+	/** @brief Render-frame totals and the latest accepted publication across providers. */
+	TimingStats GetTimingStats();
+
 	D3D11_SHADER_RESOURCE_VIEW_DESC ViewOfRecords(uint32_t a_count);
 
 	// These are called by the renderer in order on its render thread.

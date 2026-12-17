@@ -427,7 +427,7 @@ private:
 	winrt::com_ptr<ID3D11ComputeShader> shader;
 	winrt::com_ptr<ID3D11SamplerState> sampler;
 	winrt::com_ptr<ID3D11ShaderResourceView> output;
-	std::string key;
+	std::uint64_t keyHash = 0;
 	uint64_t textureRevision = 0, noiseRevision = 0;
 	bool valid = false;
 };
@@ -477,7 +477,7 @@ private:
 	eastl::unique_ptr<ConstantBuffer> generationCb;
 	winrt::com_ptr<ID3D11ComputeShader> weatherProgram;
 	winrt::com_ptr<ID3D11SamplerState> sampler;
-	std::string generatedKey;
+	std::uint64_t generatedKeyHash = 0;
 	float2 generatedWind = {};
 	uint64_t generatedRevision = 0;
 	uint64_t noiseRevision = 0;

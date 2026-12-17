@@ -1450,7 +1450,12 @@ void RadianceCascadesGI::CompileComputeShaders()
 		mergeDefines.push_back({ "DYNAMIC_CUBEMAPS", "" });
 
 	const auto baseAngularRes = std::to_string(kBaseAngularRes);
+	const bool needsSeparateAo = globals::features::streamLOD.loaded || static_cast<bool>(worldSceneProxyProvider);
 	for (auto* shaders : { &standard, &separateAo }) {
+		if (shaders == &separateAo && !needsSeparateAo) {
+			separateAo = {};
+			continue;
+		}
 		auto trace = traceDefines;
 		auto merge = mergeDefines;
 		Util::AsyncShaderSet::Defines reduce;
