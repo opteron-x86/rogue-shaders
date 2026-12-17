@@ -54,6 +54,8 @@ If MO2 puts the runtime file in its overwrite folder or Proton reports an absolu
 
 The command samples one weather per family at six hours. The defaults `Dawn=7.5` and `Sunrise=8.0` capture early light and low sun in Physical Sky. Use `--hours` to choose other times.
 
+`weather-matrix` forces the weather for every capture. In Skyrim, `ForceWeather` (including the `rogue.scene` override) clears `sky->region`, so these captures do not exercise any of the seven biome modifiers. To check them, clear the override and visit the regions above with Skyrim selecting the weather.
+
 After the settling delay, the command waits up to eight seconds for the calendar and sky clocks to agree within 0.05 game hours across three advancing frames. Each cell in `matrix.json` records both clocks, time scale, weather transition progress, metered luminance and frame count. Capture continues with `clock_synced` set to `false` if the check times out or the required readings are unavailable.
 
 Open `index.html` or, with Pillow installed, `contact_sheet.png` in the output folder. Use a different output folder and label for each look. The manifest selects the weather records. It does not activate a preset.

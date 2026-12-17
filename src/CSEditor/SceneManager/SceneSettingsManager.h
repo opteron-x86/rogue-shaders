@@ -762,8 +762,11 @@ public:
 		const auto* entries = GetCopyContextEntries(context);
 		if (!entries)
 			return;
-		const auto* family = context.type == SceneContextType::Weather ? PeriodicWeatherSource(context.weatherId) : nullptr;
-		WeatherFamilies::ForEachPeriodEntry(*entries, context.period != TimeOfDayPeriod::Count, family,
+		const bool periodic = context.period != TimeOfDayPeriod::Count;
+		const auto* family = periodic && context.type == SceneContextType::Weather && activeWeatherPlan ?
+		                         FindWeatherFamily(context.weatherId) :
+		                         nullptr;
+		WeatherFamilies::ForEachPeriodEntry(*entries, periodic, family && family->periodic ? &weatherFamilySource : nullptr,
 			[&](const SettingEntry& entry, int first, int last) {
 				if (IsEntryActive(entry))
 					visit(entry, first, last);
@@ -1193,6 +1196,8 @@ private:
 	/// a resolve that commits again. Until then a cell change cannot be read as the player walking.
 	bool suppressLocationTransitionUntilContextResolved = false;
 	std::map<RE::FormID, WeatherFamily> weatherFamilies;
+	/// Explicit mode choices in the active pack, independent of the user's own pins.
+	std::set<RE::FormID> pinnedWeatherModes;
 	std::filesystem::path weatherFamilySource;
 	std::map<RE::FormID, std::string> roomProfileNames;
 	std::filesystem::path roomProfileSource;
@@ -1363,6 +1368,7 @@ private:
 	struct WeatherRuntime
 	{
 		WeatherFamilies::Plan plan;
+		std::map<SettingAddress, const WeatherFamilies::ChannelSpec*> channelsByAddress;
 		std::map<std::string, FallbackProfile> fallbacks;
 		std::unordered_map<RE::FormID, std::size_t> regionToBiomeIndex;
 		std::map<SettingAddress, WeatherModifier> modifiers;
@@ -1374,14 +1380,11 @@ private:
 	};
 	std::optional<WeatherRuntime> activeWeatherPlan;
 	const FallbackProfile* FindFallback(std::uint8_t flags) const;
+	/// Looks up a form's own family or flag fallback when no live blend snapshot is available.
+	const WeatherFamily* FindWeatherFamily(RE::FormID id) const;
 	void UpdateWeatherModifiers(const WeatherContext::Snapshot& scene, float now, bool walked, bool snap,
 		std::optional<float> altitude);
-	/** @brief Period values valid while revision matches sceneValueRevision. */
-	struct CachedPeriodSettingMap
-	{
-		std::uint64_t revision = std::numeric_limits<std::uint64_t>::max();
-		PeriodSettingMap values;
-	};
+	using CachedPeriodSettingMap = WeatherFamilies::PeriodValueCache<PeriodSettingMap>;
 	/// Bumped whenever an entry's value, pause state or membership changes.
 	std::uint64_t sceneValueRevision = 0;
 	mutable CachedPeriodSettingMap timeOfDayValueGroups;
@@ -1396,8 +1399,8 @@ private:
 		SceneType type, PeriodSettingMap& values, const std::filesystem::path* periodicFamilySource = nullptr) const;
 	/** @brief Time-of-day values grouped by address, cached per scene value revision. */
 	const PeriodSettingMap& BuildTimeOfDayValueGroups() const;
-	/** @brief One weather's values grouped by address, cached per scene value revision. */
-	const PeriodSettingMap& BuildWeatherValueGroups(RE::FormID weatherId) const;
+	/** @brief One weather's values grouped by address, cached per revision and exterior fallback. */
+	const PeriodSettingMap& BuildWeatherValueGroups(RE::FormID weatherId, const FallbackProfile* fallback = nullptr) const;
 
 	// --- Central runtime resolver ---
 	/** @brief Resolves the current scene and pushes it to the features.

@@ -74,7 +74,9 @@ Presets/MyModpack/
 
 ## Default packs
 
-On a new profile, Rogue Shaders tries `Rogue Native` first, then `Default Physical Sky` and `Default Post Processing` if required files are missing. Choose `Rogue Native - Darker Interiors` or `Rogue Lux` in the Presets menu. Existing settings take priority on profiles you’ve already used.
+On a new profile, Rogue Shaders tries `Rogue Native` first, then `Default Physical Sky` and `Default Post Processing` if required files are missing. Choose `Rogue Native - Darker Interiors`, `Rogue Lux` or `Rogue Weather` in the Presets menu. Existing settings take priority on profiles you’ve already used.
+
+Under **Post-Processing Looks**, choose `Rogue Look - Filmic`, `Rogue Look - Nordic` or `Rogue Look - True HDR`. Switching looks leaves your weather pack active.
 
 ## Discovery
 

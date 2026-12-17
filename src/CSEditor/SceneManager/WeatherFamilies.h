@@ -41,12 +41,13 @@ namespace WeatherFamilies
 		return found ? std::optional{ true } : std::nullopt;
 	}
 
-	/// Periodic v3 profiles own the preset timeline even when the exact folder ships flat defaults.
+	/// Flat seeds can carry a legacy false. Only an explicit pin overrides a periodic v3 timeline.
 	template <class Entry>
-	bool FamilyPeriodMode(const std::vector<Entry>& entries, std::optional<bool> exactMode, bool periodic, bool v3)
+	bool FamilyPeriodMode(const std::vector<Entry>& entries, std::optional<bool> exactMode, bool periodic, bool v3,
+		bool pinned = false)
 	{
 		if (v3 && periodic)
-			return true;
+			return !pinned || exactMode.value_or(true);
 		if (exactMode.has_value())
 			return *exactMode;
 		return InferPeriodMode(entries, decltype(Entry::source)::Overwrite, decltype(Entry::period)::Count).value_or(periodic);
@@ -77,6 +78,60 @@ namespace WeatherFamilies
 		}
 		layer(Source::User, !periodic, all);
 	}
+
+	/// Overlay one saved set on any inherited periods. A tombstone exposes the layer below weather.
+	template <class Entry, class Path, class Map, class Key, class Resolve>
+	void OverlayPeriodValues(const std::vector<Entry>& entries, bool periodic, const Path* periodicFamilySource,
+		Map& values, Key key, Resolve resolve)
+	{
+		ForEachPeriodEntry(entries, periodic, periodicFamilySource, [&](const Entry& entry, int first, int last) {
+			if (entry.paused)
+				return;
+			if (entry.deleted) {
+				if (auto it = values.find(std::invoke(key, entry)); it != values.end())
+					for (int slot = first; slot < last; ++slot) {
+						it->second[slot].reset();
+						it->second.user.reset(slot);
+					}
+				return;
+			}
+			const auto& value = std::invoke(resolve, entry);
+			if (value.is_null())
+				return;
+			auto& periods = values[std::invoke(key, entry)];
+			for (int slot = first; slot < last; ++slot) {
+				periods[slot].emplace(value);
+				periods.user.set(slot, entry.source == decltype(Entry::source)::User);
+			}
+		});
+	}
+
+	/// A weather's flags can change its inherited values without changing any saved entry.
+	template <class Map>
+	class PeriodValueCache
+	{
+	public:
+		/// Rebuild only when the saved entries or the selected exterior profile change.
+		template <class Collect>
+		const Map& Get(std::uint64_t revision, const Map* fallback, Collect collect)
+		{
+			if (revision == cachedRevision && fallback == cachedFallback)
+				return values;
+			if (fallback)
+				values = *fallback;
+			else
+				values.clear();
+			collect(values);
+			cachedFallback = fallback;
+			cachedRevision = revision;
+			return values;
+		}
+
+	private:
+		std::uint64_t cachedRevision = std::numeric_limits<std::uint64_t>::max();
+		const Map* cachedFallback = nullptr;
+		Map values;
+	};
 
 	using Address = std::vector<std::string>;
 

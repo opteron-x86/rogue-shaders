@@ -1,10 +1,11 @@
-// Standalone host test. Pass one or more shipped Weather/Families.json paths.
+// Pass Weather/Families.json from Rogue Weather or Lumina. NativeWeather.cpp covers Rogue Native and Rogue Lux.
 #include "CSEditor/SceneManager/WeatherFamilies.h"
 #include "Utils/SceneBlend.h"
 #include "Utils/WeatherContext.h"
 #include "Utils/WeatherFog.h"
 
 #include <array>
+#include <bitset>
 #include <cassert>
 #include <fstream>
 #include <iostream>
@@ -128,6 +129,10 @@ namespace
 		};
 		// Discovery chooses the mode before appending the family entries.
 		const std::vector<Entry> exactEntries(entries.begin(), entries.begin() + 2);
+		assert(FamilyPeriodMode(exactEntries, false, true, true, false));  // Copied flat seed
+		assert(!FamilyPeriodMode(exactEntries, false, true, true, true));  // Exported off switch
+		assert(FamilyPeriodMode(exactEntries, true, true, true, true));
+		assert(FamilyPeriodMode(exactEntries, std::nullopt, true, true, true));
 		for (auto metadata : { std::optional<bool>{}, std::optional{ false } }) {
 			const bool periodic = FamilyPeriodMode(exactEntries, metadata, true, true);
 			assert(periodic && !FamilyPeriodMode(exactEntries, metadata, true, false));
@@ -158,6 +163,81 @@ namespace
 		entries.push_back({ User, Count, {}, "cloudMap", 0.9f });
 		assert(collect(false, true).at("cloudMap")[Day] == 0.9f);
 		assert(collect(true, true).at("cloudMap")[Day] == 0.8f);
+	}
+
+	void TestFallbackOverlay()
+	{
+		enum Source
+		{
+			Overwrite,
+			User
+		};
+		enum Period
+		{
+			Sunset = 3,
+			Count = 6
+		};
+		struct Entry
+		{
+			Source source;
+			Period period;
+			std::string_view sourcePath;
+			std::string_view key;
+			Json value;
+			bool paused = false;
+			bool deleted = false;
+		};
+		struct Values : std::array<std::optional<Json>, Count>
+		{
+			std::bitset<Count> user;
+		};
+		using Map = std::map<std::string_view, Values>;
+		Map fallback;
+		for (int slot = 0; slot < Count; ++slot) {
+			fallback["fog"][slot] = 0.1f * slot;
+			fallback["wind"][slot] = 2.f;
+			fallback["rain"][slot] = 0.5f;
+			fallback["haze"][slot] = 0.4f;
+		}
+		constexpr std::string_view family = "Families.json";
+		std::vector<Entry> entries{
+			{ User, Sunset, {}, "fog", 0.9f },
+			{ User, Sunset, {}, "wind", 4.f, true },
+			{ Overwrite, Count, "clouds.json", "clouds", 0.6f },
+			{ User, Sunset, {}, "rain", 0.f, false, true },
+		};
+		PeriodValueCache<Map> cache;
+		int builds = 0;
+		const auto overlay = [&](const Map* profile, int revision, bool periodic) -> const Map& {
+			return cache.Get(revision, profile, [&](Map& values) {
+				++builds;
+				OverlayPeriodValues(entries, periodic, profile ? &family : nullptr, values, &Entry::key, &Entry::value);
+			});
+		};
+		const auto& values = overlay(&fallback, 1, true);
+		for (int slot = 0; slot < Count; ++slot) {
+			assert(values.at("fog")[slot] == (slot == Sunset ? 0.9f : 0.1f * slot));
+			assert(values.at("fog").user[slot] == (slot == Sunset));
+			assert(values.at("wind")[slot] == 2.f && !values.at("wind").user[slot]);
+			assert(values.at("haze")[slot] == 0.4f);
+			assert(values.at("clouds")[slot] == 0.6f && !values.at("clouds").user[slot]);
+			assert(values.at("rain")[slot].has_value() == (slot != Sunset));
+			assert(!values.at("rain").user[slot]);
+		}
+		assert(!fallback.contains("clouds") && fallback.at("rain")[Sunset] == 0.5f);
+		overlay(&fallback, 1, true);
+		assert(builds == 1);
+		// Same form and revision, but no exterior profile, then a different flag class.
+		assert(!overlay(nullptr, 1, true).contains("haze"));
+		Map snow = fallback;
+		snow.at("haze")[Sunset] = 0.8f;
+		assert(overlay(&snow, 1, true).at("haze")[Sunset] == 0.8f);
+		assert(overlay(&fallback, 1, true).at("haze")[Sunset] == 0.4f);
+		entries.push_back({ User, Count, {}, "wind", 3.f });
+		const auto& flat = overlay(&fallback, 2, false);
+		assert(flat.at("wind").user.all() && flat.at("wind")[Sunset] == 3.f);
+		assert(flat.at("fog")[Sunset] == fallback.at("fog")[Sunset]);
+		assert(flat.at("rain")[Sunset] == 0.5f);
 	}
 
 	void TestHistory()
@@ -618,6 +698,7 @@ int main(int argc, char** argv)
 	TestHistory();
 	TestModePrecedence();
 	TestPeriodicFamilyDefaults();
+	TestFallbackOverlay();
 	TestInteriors();
 	TestFog();
 	TestWeatherMath();
