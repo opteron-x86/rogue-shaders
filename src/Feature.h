@@ -143,10 +143,7 @@ public:
 	bool IsHiddenUnreleased() const { return !installed && IsUnreleased(); }
 
 	/**
-	 * Whether the feature is disabled at boot by default (before any user override).
-	 * Only pre-release CORE features start disabled, since they ship with the base mod
-	 * without the user asking for them. A pre-release addon is installed deliberately,
-	 * so it starts enabled. Users can flip either via the "Disable at Boot" menu.
+	 * Pre-release CORE features start disabled by default, and individual opt-in features may override IsDisabledByDefault().
 	 */
 	virtual bool IsDisabledByDefault() const { return IsCore() && GetReleaseStage() != ReleaseStage::Release; }
 

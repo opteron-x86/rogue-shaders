@@ -4,6 +4,7 @@
 #include "I18n/I18n.h"
 #include "State.h"
 #include "Util.h"
+#include "Utils/JsonHash.h"
 
 #include <DDSTextureLoader.h>
 #include <algorithm>
@@ -817,6 +818,13 @@ bool MidCloudMapManager::Update(const MidCloudSettings& settings, TextureManager
 		valid = false;
 		return false;
 	}
+	Util::JsonHash hash;
+	hash.AddJson(settings.weather.states);
+	hash.Add(settings.heightPower);
+	hash.Add(settings.bands.displacement);
+	if (valid && keyHash == hash.value && textureRevision == textures.revision && noiseRevision == ndf.GetWeatherNoiseRevision())
+		return false;
+
 	std::vector<std::pair<MidCloudWeatherState, float>> states;
 	for (const auto& endpoint : settings.weather.states) {
 		try {
@@ -828,9 +836,6 @@ bool MidCloudMapManager::Update(const MidCloudSettings& settings, TextureManager
 			states.emplace_back(std::move(state), weight);
 		} catch (const nlohmann::json::exception&) {}
 	}
-	const auto nextKey = nlohmann::json{ settings.weather, settings.heightPower, settings.bands.displacement }.dump();
-	if (valid && key == nextKey && textureRevision == textures.revision && noiseRevision == ndf.GetWeatherNoiseRevision())
-		return false;
 	auto* context = globals::d3d::context;
 	winrt::com_ptr<ID3D11SamplerState> previousSampler;
 	context->CSGetSamplers(0, 1, previousSampler.put());
@@ -887,7 +892,7 @@ bool MidCloudMapManager::Update(const MidCloudSettings& settings, TextureManager
 	context->CSSetSamplers(0, 1, &sampling);
 	context->CSSetShader(nullptr, nullptr, 0);
 	output.copy_from(previous);
-	key = nextKey;
+	keyHash = hash.value;
 	textureRevision = textures.revision;
 	noiseRevision = ndf.GetWeatherNoiseRevision();
 	valid = true;
@@ -939,6 +944,16 @@ bool CirrusMapManager::Update(const CirrusSettings& settings, TextureManager& te
 {
 	if (!ShadersReady(settings))
 		return false;
+	const float uvSize = settings.GetUvSize();
+	Util::JsonHash hash;
+	hash.AddJson(settings.weather.states);
+	hash.Add(uvSize);
+	const auto weatherWind = ndf.GetWeatherOffset();
+	const float2 wind = { weatherWind.x / uvSize, weatherWind.y / uvSize };
+	if (generatedValid && generatedKeyHash == hash.value && generatedRevision == textures.revision && noiseRevision == ndf.GetRevision() &&
+		generatedWind.x == wind.x && generatedWind.y == wind.y)
+		return false;
+
 	const std::string patternPath = "Data/Textures/PhysicalSky/cirrus.dds";
 	textures.EnsureLoaded(patternPath);
 	std::vector<CirrusWeatherState> states;
@@ -955,13 +970,6 @@ bool CirrusMapManager::Update(const CirrusSettings& settings, TextureManager& te
 		} catch (const nlohmann::json::exception&) {
 		}
 	}
-	const float uvSize = settings.GetUvSize();
-	const auto key = nlohmann::json{ { "weather", settings.weather.states }, { "uvSize", uvSize } }.dump();
-	const auto weatherWind = ndf.GetWeatherOffset();
-	const float2 wind = { weatherWind.x / uvSize, weatherWind.y / uvSize };
-	if (generatedValid && generatedKey == key && generatedRevision == textures.revision && noiseRevision == ndf.GetRevision() &&
-		generatedWind.x == wind.x && generatedWind.y == wind.y)
-		return false;
 	const bool hadOutputs = bool(outputs);
 	outputs = {};
 	for (auto& resource : outputResources)
@@ -1036,7 +1044,7 @@ bool CirrusMapManager::Update(const CirrusSettings& settings, TextureManager& te
 	outputs = { previous, patterns };
 	outputResources[0].copy_from(outputs.weather);
 	outputResources[1].copy_from(outputs.patterns);
-	generatedKey = key;
+	generatedKeyHash = hash.value;
 	generatedWind = wind;
 	generatedRevision = textures.revision;
 	noiseRevision = ndf.GetRevision();

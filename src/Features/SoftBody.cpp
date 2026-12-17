@@ -151,6 +151,13 @@ void SoftBody::DrawDebugSection()
 		ImGui::Text("%s", T(TKEY("debug_shared_tooltip"), "A layer another mod draws over a shape, such as a body overlay, uses the shape's vertices and is deformed with it. Zero with an overlay on screen means the overlay has vertices of its own and stays undeformed."));
 	}
 
+	const auto stats = SoftBodyProviders::GetTimingStats();
+	ImGui::Text(T(TKEY("debug_providers"), "Registered providers: %u   Callbacks last frame: %u   Last published serial: %llu"),
+		stats.providerCount, stats.callbackCount, static_cast<unsigned long long>(stats.lastSerial));
+	ImGui::Text(T(TKEY("debug_callbacks"), "Provider callbacks: %.3f ms (EMA %.3f ms)"), stats.callbackMs, stats.callbackEmaMs);
+	ImGui::Text(T(TKEY("debug_locks"), "Render thread registry lock wait: %.3f ms (EMA %.3f ms)"), stats.lockMs, stats.lockEmaMs);
+	ImGui::Text(T(TKEY("debug_copy"), "Last publish validation and copy: %.3f ms (EMA %.3f ms)"), stats.copyMs, stats.copyEmaMs);
+
 	const char* views[] = {
 		T(TKEY("debug_view_off"), "Off"),
 		T(TKEY("debug_view_pressure"), "Pressure"),

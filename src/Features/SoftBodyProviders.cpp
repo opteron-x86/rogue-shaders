@@ -2,6 +2,7 @@
 #include "SoftBodyProviders.h"
 #undef CS_VERTEX_DEFORMATION_EXPORT
 
+#include <chrono>
 #include <condition_variable>
 #include <map>
 #include <mutex>
@@ -76,6 +77,7 @@ namespace
 	struct Registry
 	{
 		std::mutex mutex;
+		SoftBodyProviders::TimingStats timings;
 		std::condition_variable callbackDone;
 		std::map<CSVertexDeformationProvider, std::shared_ptr<Provider>> providers;
 		std::vector<RetiredPublication> retired;
@@ -84,12 +86,43 @@ namespace
 		std::optional<uint64_t> lastRenderFrame;
 		CSVertexDeformationProvider nextProvider = 1;
 		bool ready = false;
+		bool disabledNoticePending = false;
 		bool gpuSupported = false;
 		bool singleThreadedDevice = false;
 	};
 
 	Registry registry;
 	thread_local bool inProviderCallback = false;
+
+	using Clock = std::chrono::steady_clock;
+
+	double ElapsedMs(Clock::time_point start)
+	{
+		return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+	}
+
+	// Render thread only, from SetReady through Snapshot. Publish totals under the final lock.
+	double frameLockMs = 0;
+	double frameCallbackMs = 0;
+	uint32_t frameCallbackCount = 0;
+
+	std::unique_lock<std::mutex> LockForRender()
+	{
+		const auto start = Clock::now();
+		std::unique_lock lock(registry.mutex);
+		frameLockMs += ElapsedMs(start);
+		return lock;
+	}
+
+	void FinishFrameTimings()
+	{
+		auto& stats = registry.timings;
+		stats.callbackCount = frameCallbackCount;
+		stats.callbackMs = frameCallbackMs;
+		stats.lockMs = frameLockMs;
+		stats.callbackEmaMs += 0.1 * (stats.callbackMs - stats.callbackEmaMs);
+		stats.lockEmaMs += 0.1 * (stats.lockMs - stats.lockEmaMs);
+	}
 
 	void RetirePublication(Provider& a_provider)
 	{
@@ -197,6 +230,15 @@ namespace
 		return true;
 	}
 
+	// Registration and boot configuration can arrive in either order under registry.mutex.
+	void LogDisabledIfNeeded()
+	{
+		if (registry.disabledNoticePending && !registry.providers.empty() && !registry.ready && !registry.device) {
+			registry.disabledNoticePending = false;
+			logger::info("A provider registered while Soft Body was disabled. Soft Body starts disabled by default. Enable it under 'Disable at Boot' and restart the game.");
+		}
+	}
+
 	CSVertexDeformationResult CS_VERTEX_DEFORMATION_CALL RegisterProvider(const CSVertexDeformationProviderDesc* a_desc, CSVertexDeformationProvider* a_provider) noexcept
 	try {
 		if (!a_desc || a_desc->struct_size < sizeof(*a_desc) || a_desc->reserved || !a_provider)
@@ -210,8 +252,10 @@ namespace
 			return CS_VERTEX_DEFORMATION_ERROR;
 		const auto handle = registry.nextProvider;
 		registry.providers.emplace(handle, std::move(provider));
+		++registry.timings.providerCount;
 		++registry.nextProvider;
 		*a_provider = handle;
+		LogDisabledIfNeeded();
 		return CS_VERTEX_DEFORMATION_OK;
 	} catch (...) {
 		return CS_VERTEX_DEFORMATION_ERROR;
@@ -241,6 +285,7 @@ namespace
 			}
 		}
 
+		const auto copyStart = Clock::now();
 		auto publication = std::make_shared<Publication>();
 		publication->provider = a_provider;
 		publication->serial = a_frame->serial;
@@ -284,6 +329,7 @@ namespace
 			publishedSurfaces = std::move(surfaces);
 		}
 
+		const double copyMs = ElapsedMs(copyStart);
 		std::lock_guard lock(registry.mutex);
 		if (provider->retiring)
 			return CS_VERTEX_DEFORMATION_UNKNOWN_PROVIDER;
@@ -292,6 +338,10 @@ namespace
 		if (publishedViews && (!registry.ready || registry.device.get() != device.get()))
 			return CS_VERTEX_DEFORMATION_NOT_READY;
 		RetirePublication(*provider);
+		auto& stats = registry.timings;
+		stats.lastSerial = publication->serial;
+		stats.copyMs = copyMs;
+		stats.copyEmaMs += 0.1 * (copyMs - stats.copyEmaMs);
 		provider->published = publication->serial;
 		provider->publication = std::move(publication);
 		provider->views = std::move(publishedViews);
@@ -329,6 +379,8 @@ namespace
 		if (it == registry.providers.end())
 			return CS_VERTEX_DEFORMATION_UNKNOWN_PROVIDER;
 		const auto provider = it->second;
+		if (!provider->retiring)
+			--registry.timings.providerCount;
 		provider->retiring = true;
 		registry.callbackDone.wait(lock, [&provider] { return !provider->runningCallback; });
 		RetirePublication(*provider);
@@ -357,11 +409,27 @@ D3D11_SHADER_RESOURCE_VIEW_DESC SoftBodyProviders::ViewOfRecords(uint32_t a_coun
 	return view;
 }
 
+SoftBodyProviders::TimingStats SoftBodyProviders::GetTimingStats()
+{
+	std::lock_guard lock(registry.mutex);
+	return registry.timings;
+}
+
+void SoftBodyProviders::NotifyDisabledAtBoot()
+{
+	std::lock_guard lock(registry.mutex);
+	registry.disabledNoticePending = true;
+	LogDisabledIfNeeded();
+}
+
 void SoftBodyProviders::SetReady(ID3D11Device* a_device, bool a_ready)
 {
 	// GPU references queued by other threads on a single-threaded device are released here.
 	std::vector<RetiredPublication> retired;
-	std::lock_guard lock(registry.mutex);
+	frameLockMs = 0;
+	frameCallbackMs = 0;
+	frameCallbackCount = 0;
+	auto lock = LockForRender();
 	registry.renderThread = std::this_thread::get_id();
 	retired.swap(registry.retired);
 	if (registry.device.get() != a_device) {
@@ -375,13 +443,15 @@ void SoftBodyProviders::SetReady(ID3D11Device* a_device, bool a_ready)
 		registry.lastRenderFrame.reset();
 	}
 	registry.ready = a_ready;
+	if (!a_ready)
+		FinishFrameTimings();
 }
 
 void SoftBodyProviders::RunCallbacks(uint64_t a_renderFrame, ID3D11DeviceContext* a_context)
 {
 	std::vector<std::pair<CSVertexDeformationProvider, std::shared_ptr<Provider>>> callbacks;
 	{
-		std::lock_guard lock(registry.mutex);
+		auto lock = LockForRender();
 		if (!registry.ready || !a_context || registry.lastRenderFrame == a_renderFrame)
 			return;
 		registry.lastRenderFrame = a_renderFrame;
@@ -393,21 +463,24 @@ void SoftBodyProviders::RunCallbacks(uint64_t a_renderFrame, ID3D11DeviceContext
 
 	for (const auto& [id, provider] : callbacks) {
 		{
-			std::lock_guard lock(registry.mutex);
+			auto lock = LockForRender();
 			if (provider->retiring)
 				continue;
 			provider->runningCallback = true;
 		}
 		inProviderCallback = true;
 		bool failed = false;
+		const auto start = Clock::now();
 		try {
 			provider->callback(id, a_renderFrame, a_context, provider->userData);
 		} catch (...) {
 			failed = true;
 		}
+		frameCallbackMs += ElapsedMs(start);
+		++frameCallbackCount;
 		inProviderCallback = false;
 		{
-			std::lock_guard lock(registry.mutex);
+			auto lock = LockForRender();
 			provider->runningCallback = false;
 		}
 		registry.callbackDone.notify_all();
@@ -419,7 +492,8 @@ void SoftBodyProviders::RunCallbacks(uint64_t a_renderFrame, ID3D11DeviceContext
 std::vector<std::shared_ptr<const Publication>> SoftBodyProviders::Snapshot()
 {
 	std::vector<std::shared_ptr<const Publication>> publications;
-	std::lock_guard lock(registry.mutex);
+	auto lock = LockForRender();
+	FinishFrameTimings();
 	if (!registry.ready)
 		return publications;
 	publications.reserve(registry.providers.size());
