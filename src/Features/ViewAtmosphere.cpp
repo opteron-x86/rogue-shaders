@@ -150,7 +150,7 @@ void ViewAtmosphere::InvalidateHistory()
 
 void ViewAtmosphere::CheckCelestialTransition()
 {
-	const auto generation = Util::GetCompletedCelestialTransitionGeneration();
+	const auto generation = Util::GetCompletedTimeJumpGeneration();
 	if (celestialGeneration && *celestialGeneration != generation) {
 		InvalidateHistory();
 		celestialJumpPending = true;
@@ -165,7 +165,6 @@ void ViewAtmosphere::Reset()
 
 bool ViewAtmosphere::Prepare()
 {
-	CheckCelestialTransition();
 	prepared = ready = false;
 	Unbind();
 	auto& sky = globals::features::physicalSky;
@@ -460,7 +459,6 @@ void ViewAtmosphere::Bind(bool compute)
 void ViewAtmosphere::RenderReflection()
 {
 	Unbind();
-	CheckCelestialTransition();
 	auto& sky = globals::features::physicalSky;
 	// Reflections run before Prepare() and PhysicalSky::Prepass(). Leave the jump
 	// pending for Prepare() and skip publishing SH from stale sky LUTs and clouds.
@@ -552,6 +550,8 @@ void ViewAtmosphere::RenderReflection()
 	const bool historyValid = reflectionFrame != UINT32_MAX && frameCount - reflectionFrame <= 1u && !globals::state->ShouldResetHistory() &&
 	                          std::memcmp(&reflectionFlags, &reflection.flags, sizeof(reflection.flags)) == 0;
 	reflection.history = { historyValid ? std::clamp(settings.historyWeight, 0.0f, 0.99f) : 0.0f, 0.0f, 0.0f, 0.0f };
+	if (reflectionFrame == UINT32_MAX)
+		lastFrame = UINT32_MAX;  // Rebuild froxels seeded without cloud transport.
 	reflectionFrame = frameCount;
 	reflectionFlags = reflection.flags;
 	reflectionParameters->Update(&reflection, sizeof(reflection));

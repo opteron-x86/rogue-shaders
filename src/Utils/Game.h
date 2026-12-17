@@ -26,8 +26,12 @@ namespace Util
 	[[nodiscard]] CelestialTransitionRequest ConsumeCelestialTransitionRequest();
 	/** @brief Marks a celestial transition ready for dependent rendering updates. */
 	void CompleteCelestialTransition();
-	/** @brief Returns the latest completed celestial-transition generation. */
+	/** @brief Publishes a time jump or game load to both sky and shadow consumers. */
+	void CompleteTimeJumpTransition();
+	/** @brief Returns the generation for all completed transitions, including caster swaps. */
 	[[nodiscard]] std::uint32_t GetCompletedCelestialTransitionGeneration();
+	/** @brief Returns the generation for completed time jumps and game loads only. */
+	[[nodiscard]] std::uint32_t GetCompletedTimeJumpGeneration();
 
 	float4 TryGetWaterData(float offsetX, float offsetY);
 	float4 GetCameraData();
