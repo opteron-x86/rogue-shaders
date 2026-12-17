@@ -102,6 +102,12 @@ std::vector<std::string> SceneSettingsManager::GetOverwriteModNames()
 		collect(sourceEntries);
 	for (const auto& [weatherId, config] : weatherSceneConfigs)
 		collect(config.entries);
+	// A fallback-only pack has no form entries, but still has an exportable Families.json.
+	if (!weatherFamilySource.empty()) {
+		auto name = Util::PathHelpers::ToUtf8(weatherFamilySource.stem());
+		if (std::ranges::find(names, name) == names.end())
+			names.push_back(std::move(name));
+	}
 	for (const auto& [configKey, config] : locationSceneConfigs)
 		collect(config.entries);
 	return names;
@@ -674,6 +680,7 @@ void SceneSettingsManager::DiscoverLocationOverwritesForTarget(const std::filesy
 void SceneSettingsManager::DiscoverWeatherOverwrites()
 {
 	weatherFamilies.clear();
+	activeWeatherPlan.reset();
 	weatherFamilySource.clear();
 	const auto countWeatherEntries = [this] {
 		return std::accumulate(weatherSceneConfigs.begin(), weatherSceneConfigs.end(), size_t{ 0 },
@@ -703,7 +710,7 @@ void SceneSettingsManager::DiscoverWeatherOverwrites()
 	if (std::filesystem::is_regular_file(families, ec))
 		DiscoverWeatherFamilies(families);
 
-	if (countWeatherEntries() != previousEntryCount)
+	if (countWeatherEntries() != previousEntryCount || !weatherFamilySource.empty())
 		BumpEntryPresentationRevision();
 }
 

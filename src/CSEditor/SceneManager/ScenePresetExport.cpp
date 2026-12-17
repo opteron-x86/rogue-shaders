@@ -309,6 +309,7 @@ namespace
 	/** @brief Fills empty fields from an existing preset and adopts its artwork, dropping any pending picks. */
 	void PrefillFromExisting(const SceneSettingsManager::PresetMetadata& meta)
 	{
+		form.slot = meta.slot;
 		if (form.author.empty())
 			form.author = meta.author;
 		if (form.description.empty())
@@ -341,6 +342,8 @@ namespace
 	/** @brief Prefills from the pack the typed name targets, when one exists on disk. */
 	void PrefillFromName()
 	{
+		// A new target must not inherit the slot of a previously selected pack.
+		form.slot.clear();
 		const auto packId = Util::FileHelpers::SanitizeFileName(form.name);
 		// Re-exporting a pack keeps the base settings it already carries unless the user unticks them.
 		if (const auto* pack = UnifiedPresetCatalog::GetSingleton().FindPack(packId)) {

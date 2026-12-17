@@ -2,6 +2,7 @@
 
 #include <array>
 #include <atomic>
+#include <bitset>
 #include <chrono>
 #include <compare>
 #include <cstddef>
@@ -17,6 +18,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 using json = nlohmann::json;
@@ -27,6 +29,7 @@ using json = nlohmann::json;
 #include "Utils/Form.h"
 #include "Utils/Logging.h"
 #include "Utils/WeatherContext.h"
+#include "WeatherFamilies.h"
 
 /// Manages interior, time-of-day, weather, and location-specific setting overrides.
 /// Applies catalog-backed settings in priority order and avoids redundant feature updates.
@@ -454,7 +457,8 @@ public:
 	// --- Per-Weather Scene Settings ---
 
 	/// Entries split into two saved sets: flat (period Count) and per-period. The time-of-day mode
-	/// selects which set resolves; the other is kept so toggling back restores it.
+	/// selects which set resolves. Periodic v3 weather also inherits flat exact overwrites
+	/// as defaults, without duplicating them in the saved per-period set.
 	struct PeriodicSceneConfig
 	{
 		std::vector<SettingEntry> entries;
@@ -860,6 +864,8 @@ public:
 		std::string name;
 		RE::FormID exteriorPeer = 0;
 		std::optional<std::array<float, 3>> windowTransmission;
+		int severity = 0;
+		bool periodic = false;
 	};
 
 	/// Optional weather-dependent transmission for native window lights, independent of window forms.
@@ -1149,10 +1155,14 @@ private:
 	RE::FormID lastResolvedCellId = 0;
 	RE::FormID lastResolvedWorldspaceId = 0;
 	RE::FormID lastResolvedRegionId = 0;
+	std::optional<std::array<float, 2>> lastResolvedExteriorXY;
 	float lastResolvedHour = -1.0f;
 	RE::FormID lastResolvedCurrentWeatherId = 0;
 	RE::FormID lastResolvedPreviousWeatherId = 0;
 	float lastResolvedWeatherLerp = -1.0f;
+	float lastResolvedWeatherRawLerp = -1.0f;
+	std::uint8_t lastCurrentFlags = 0, lastPreviousFlags = 0;
+	bool mapWasOpen = false;
 	/// Set whenever the committed context goes stale (a load, or no active entries), cleared only by
 	/// a resolve that commits again. Until then a cell change cannot be read as the player walking.
 	bool suppressLocationTransitionUntilContextResolved = false;
@@ -1277,9 +1287,68 @@ private:
 	void RefreshBlendSnapshot();
 	BlendSnapshot blendSnapshot;
 
-	/// Active per-period values for one address, indexed by period.
-	using PeriodValues = std::array<std::optional<json>, kPeriodCount>;
+	/// Remember which periods the user pinned so exterior modifiers only affect inherited values.
+	struct PeriodValues : std::array<std::optional<json>, kPeriodCount>
+	{
+		std::bitset<kPeriodCount> user;
+	};
 	using PeriodSettingMap = std::map<SettingAddress, PeriodValues>;
+
+	/// Immutable, pre-grouped exterior values. Fallbacks never enter the editable per-form configs.
+	struct FallbackProfile
+	{
+		WeatherFamily family;
+		PeriodSettingMap values;
+	};
+	struct WeatherEndpoint
+	{
+		const PeriodSettingMap& values;
+		const WeatherFamily* family = nullptr;
+		bool fallback = false;
+	};
+	struct WeatherLayers
+	{
+		WeatherEndpoint current, previous;
+		bool transitioning = false;
+	};
+	using ChannelWeights = std::array<float, WeatherContext::kChannelCount>;
+	ChannelWeights lastChannelWeights{};
+	WeatherLayers GetWeatherLayers(const WeatherBlend& weather) const;
+	void PublishWeatherState(const WeatherLayers& layers) const;
+	struct WeatherModifier
+	{
+		WeatherFamilies::ScalarModifier start, target, biome, altitude;
+		WeatherFamilies::AltitudeMod top;
+
+		bool Active() const
+		{
+			return biome.mul != 1.f || biome.add != 0.f || altitude.mul != 1.f || altitude.add != 0.f;
+		}
+		struct Contributions
+		{
+			float inherited = 0.f;
+			float pinned = 0.f;
+			float userWeight = 0.f;
+		};
+		json Apply(const SettingAddress& address, const json& value, const Contributions& from,
+			const Contributions& to, float weight) const;
+	};
+	struct WeatherRuntime
+	{
+		WeatherFamilies::Plan plan;
+		std::map<std::string, FallbackProfile> fallbacks;
+		std::unordered_map<RE::FormID, std::size_t> regionToBiomeIndex;
+		std::map<SettingAddress, WeatherModifier> modifiers;
+		std::optional<std::size_t> biome;
+		float biomeStartTime = 0.f;
+		float biomeDuration = 0.f;
+		float lastBiomeTick = 0.f;
+		std::optional<float> lastResolvedAltitude;
+	};
+	std::optional<WeatherRuntime> activeWeatherPlan;
+	const FallbackProfile* FindFallback(std::uint8_t flags) const;
+	void UpdateWeatherModifiers(const WeatherContext::Snapshot& scene, float now, bool walked, bool snap,
+		std::optional<float> altitude);
 	/** @brief Period values valid while revision matches sceneValueRevision. */
 	struct CachedPeriodSettingMap
 	{
@@ -1294,9 +1363,10 @@ private:
 	PeriodSettingMap cachedLocationPeriodValues;
 	/** @brief Groups one saved set's floats by address, dropping anything unresolvable.
 	 *  @param timeOfDayEnabled Selects the per-period set; otherwise each flat entry fills every period.
-	 *  @param type The scene type whose whitelist the entries are judged by. */
+	 *  @param type The scene type whose whitelist the entries are judged by.
+	 *  @param periodicFamilySource For periodic v3 weather, distinguishes family values from exact defaults. */
 	void CollectPeriodValueGroups(const std::vector<SettingEntry>& sourceEntries, bool timeOfDayEnabled,
-		SceneType type, PeriodSettingMap& values) const;
+		SceneType type, PeriodSettingMap& values, const std::filesystem::path* periodicFamilySource = nullptr) const;
 	/** @brief Time-of-day values grouped by address, cached per scene value revision. */
 	const PeriodSettingMap& BuildTimeOfDayValueGroups() const;
 	/** @brief One weather's values grouped by address, cached per scene value revision. */
@@ -1310,7 +1380,7 @@ private:
 	bool HasActiveSceneEntriesCached();
 	/** @brief Layers every scene into the reused scratch map.
 	 *  @param interior Passed down from the caller's resolve, which already sampled it. */
-	ResolvedSettingMap& BuildResolvedSettings(bool collectLocationTransitionDurations, bool interior);
+	ResolvedSettingMap& BuildResolvedSettings(bool collectLocationTransitionDurations, bool interior, const WeatherLayers& layers);
 	/** @brief Pushes changed values to their features and restores addresses the scene no longer drives. */
 	void ApplyResolvedSettings(const ResolvedSettingMap& resolved, bool forceRetry);
 	/** @brief Returns every applied address to its baseline and drops in-flight transitions. */
@@ -1320,7 +1390,13 @@ private:
 	/** @brief Blends the per-period time-of-day values at the snapshot's factors. */
 	void ResolveTimeOfDaySettings(ResolvedSettingMap& resolved, const PeriodSettingMap& values) const;
 	/** @brief Blends current and outgoing weather over the time-of-day values. */
-	void ResolveWeatherSettings(ResolvedSettingMap& resolved, const PeriodSettingMap& timeOfDayValues) const;
+	void ResolveWeatherSettings(ResolvedSettingMap& resolved, const PeriodSettingMap& timeOfDayValues,
+		const WeatherLayers& layers, ChannelWeights* weights = nullptr) const;
+	/// The editor can inspect a lower layer without changing the published blend.
+	void ResolveWeatherSettings(ResolvedSettingMap& resolved, const PeriodSettingMap& timeOfDayValues) const
+	{
+		ResolveWeatherSettings(resolved, timeOfDayValues, GetWeatherLayers(blendSnapshot.weather));
+	}
 	/** @brief Walks the chain into flat overrides and per-period values, narrowest link winning. */
 	void ResolveLocationSettings(ResolvedSettingMap& resolved, PeriodSettingMap& periodValues,
 		const std::vector<LocationTarget>& locationTargets, bool collectTransitionDurations);

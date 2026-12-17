@@ -81,6 +81,79 @@ namespace
 		assert(InferPeriodMode(entries, Overwrite, Flat) == false);
 	}
 
+	void TestPeriodicFamilyDefaults()
+	{
+		enum Source
+		{
+			Overwrite,
+			User
+		};
+		enum Period
+		{
+			Dawn,
+			Sunrise,
+			Day,
+			Sunset,
+			Dusk,
+			Night,
+			Count
+		};
+		struct Entry
+		{
+			Source source;
+			Period period;
+			std::string_view sourcePath;
+			std::string_view key;
+			Json value;
+		};
+		constexpr std::string_view family = "Families.json", exact = "Weather/SPID/clouds.json";
+		const auto cirrus = Json::parse(R"({"states":[{"value":{"cover":0.6},"weight":1.0}]})");
+		std::vector<Entry> entries{
+			{ Overwrite, Count, exact, "cloudLayer", cirrus },
+			{ Overwrite, Count, exact, "cloudMap", 0.6f },
+			{ Overwrite, Count, family, "fog", 0.0018f },
+			{ Overwrite, Dawn, family, "fog", 0.00297f },
+			{ Overwrite, Day, family, "fog", 0.0018f },
+			{ Overwrite, Day, family, "cloudMap", 0.1f },
+		};
+		const auto collect = [&](bool periodic, bool v3) {
+			std::map<std::string_view, std::array<Json, Count>> slots;
+			ForEachPeriodEntry(entries, periodic, v3 ? &family : nullptr, [&](const Entry& entry, int first, int last) {
+				for (int i = first; i < last; ++i)
+					slots[entry.key][i] = entry.value;
+			});
+			return slots;
+		};
+		// Discovery chooses the mode before appending the family entries.
+		const std::vector<Entry> exactEntries(entries.begin(), entries.begin() + 2);
+		for (auto metadata : { std::optional<bool>{}, std::optional{ false } }) {
+			const bool periodic = FamilyPeriodMode(exactEntries, metadata, true, true);
+			assert(periodic && !FamilyPeriodMode(exactEntries, metadata, true, false));
+			assert(!FamilyPeriodMode(exactEntries, metadata, false, true));
+			const auto slots = collect(periodic, true);
+			const auto& fog = slots.at("fog");
+			assert(fog[Dawn] == 0.00297f && fog[Day] == 0.0018f && fog[Night].is_null());
+			assert(std::abs(SceneBlend::Interpolate(fog[Dawn], fog[Day], 0.5f).get<float>() - 0.002385f) < 1e-8f);
+			for (int i = 0; i < Count; ++i) {
+				assert(slots.at("cloudLayer")[i] == cirrus);
+				assert(slots.at("cloudMap")[i] == 0.6f);
+			}
+			assert(entries.size() == 6);
+		}
+		assert(collect(true, false).at("cloudMap")[Day] == 0.1f);
+		entries.push_back({ Overwrite, Day, exact, "cloudMap", 0.4f });
+		assert(collect(true, true).at("cloudMap")[Day] == 0.4f);
+		entries.push_back({ User, Day, {}, "cloudMap", 0.8f });
+		entries.push_back({ User, Dawn, {}, "cloudMap", nullptr });  // Tombstone
+		const auto edited = collect(true, true).at("cloudMap");
+		assert(edited[Day] == 0.8f && edited[Dawn].is_null() && edited[Night] == 0.6f);
+		const auto flat = collect(false, true);
+		assert(flat.at("cloudMap")[Day] == 0.6f && flat.at("fog")[Dawn] == 0.0018f);
+		entries.push_back({ User, Count, {}, "cloudMap", 0.9f });
+		assert(collect(false, true).at("cloudMap")[Day] == 0.9f);
+		assert(collect(true, true).at("cloudMap")[Day] == 0.8f);
+	}
+
 	void TestHistory()
 	{
 		constexpr Id clear = 0x02000800, snow = 0x03000800;
@@ -150,6 +223,11 @@ namespace
 		assert(QuantizeAltitude(120.f, 100.f, 20.f, true) == 120.f);
 		assert(QuantizeAltitude(81.f, 100.f, 20.f, true) == 100.f);
 		assert(QuantizeAltitude(80.f, 100.f, 20.f, true) == 80.f);
+		const auto nan = std::numeric_limits<float>::quiet_NaN();
+		assert(QuantizeAltitude(nan, 100.f, 20.f, false) == 0.f);
+		assert(QuantizeAltitude(nan, 100.f, 20.f, true) == 100.f);
+		assert(QuantizeAltitude(nan, nan, 20.f, true) == 0.f);
+		assert(QuantizeAltitude(10.f, nan, 20.f, true) == 10.f);
 		assert(ComputeAltitudeFactor(-200.f, -100.f, 400.f) == 0.f);
 		assert(ComputeAltitudeFactor(100.f, -100.f, 400.f) == 0.5f);
 		assert(ComputeAltitudeFactor(400.f, -100.f, 400.f) == 1.f);
@@ -272,6 +350,7 @@ namespace
 		invalid("/channels/sky/prefixes/0", Json::array());
 		invalid("/channels/sky/prefixes/0/0", "_private");
 		invalid("/channels/sky/prefixes/0/0", "A/B");
+		invalid("/channels/front/prefixes", Json::array({ Address{ "PhysicalSky", "cloudLayer" } }));
 		invalid("/families/Storm/severity", 1.5);
 		invalid("/families/Storm/severity", std::numeric_limits<std::uint64_t>::max());
 		invalid("/families/Storm/exterior/base/_opac0", 1);
@@ -285,6 +364,7 @@ namespace
 		invalid("/controls/Other", { "PhysicalSky", "aerosolAbsorption" });
 		invalid("/controls/Other", phase);
 		invalid("/biomes/Coast/mods/Haze/add", -1);
+		invalid("/biomes/Coast/mods/Haze/mul", -0.01);
 		invalid("/biomes/Coast/mods/Unknown", { { "mul", 2 } });
 		invalid("/biomes/Other", Json::parse(R"({"regions":["alias"],"mods":{}})"));
 		invalid("/fallbacks/cloudy", "Missing");
@@ -293,7 +373,20 @@ namespace
 		invalid("/altitude/range", 0);
 		invalid("/altitude/deadband", -1);
 		invalid("/altitude/mods/Haze/addAtTop", 1);
+		invalid("/altitude/mods/Haze/mulAtTop", -0.01);
 		invalid("/altitude/mods/Sway/mulAtTop", std::numeric_limits<double>::max());
+
+		for (const auto bad : { -1.f, std::numeric_limits<float>::infinity() }) {
+			for (const auto member : { &AerosolOptics::scatter, &AerosolOptics::absorption }) {
+				AerosolOptics optics;
+				(optics.*member)[2] = bad;
+				try {
+					Compile(doc, names, loaded, weather, region, [&](const auto&) { return optics; });
+					assert(false && "Invalid aerosol coefficient accepted");
+				} catch (const std::invalid_argument&) {
+				}
+			}
+		}
 
 		auto simple = doc;
 		simple.erase("biomes");
@@ -320,6 +413,15 @@ namespace
 		assert(fallback.families.size() == 1 && fallback.families.front().targets.empty());
 		assert(fallback.fallbacks[0] == "Storm");
 		assert(fallback.altitude.seaLevel == -14500 && fallback.altitude.range == 45000 && fallback.altitude.deadband == 250);
+		storm["forms"] = Json::object();
+		const auto only = Compile(simple, names, loaded, weather);
+		assert(only.families.size() == 1 && only.families.front().targets.empty());
+		simple.erase("fallbacks");
+		try {
+			Compile(simple, names, loaded, weather);
+			assert(false && "Empty forms without a fallback accepted");
+		} catch (const std::invalid_argument&) {
+		}
 	}
 
 	void TestPack(const Json& doc)
@@ -490,6 +592,7 @@ int main(int argc, char** argv)
 	assert(argc >= 2);
 	TestHistory();
 	TestModePrecedence();
+	TestPeriodicFamilyDefaults();
 	TestInteriors();
 	TestFog();
 	TestWeatherMath();

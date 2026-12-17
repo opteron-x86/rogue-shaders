@@ -728,6 +728,13 @@ bool SceneSettingsManager::HasAnySceneEntriesForFeature(const std::string& featu
 			collect(config.entries);
 		for (const auto& [_, config] : locationSceneConfigs)
 			collect(config.entries);
+		if (activeWeatherPlan) {
+			for (const auto& [_, profile] : activeWeatherPlan->fallbacks)
+				for (const auto& [address, values] : profile.values)
+					configuredFeatureNamesCache.insert(address.featureShortName);
+			for (const auto& [address, _] : activeWeatherPlan->modifiers)
+				configuredFeatureNamesCache.insert(address.featureShortName);
+		}
 		configuredFeatureNamesRevision = entryPresentationRevision;
 	}
 	return configuredFeatureNamesCache.contains(featureShortName);
