@@ -64,7 +64,8 @@ Presets/MyModpack/
   logo.png / cover.png / gallery/
 ```
 
-- Baseline sits **beneath** the Scene Manager and is independent of the active pack: applying a Baseline-only pack never replaces the active Effects 11 / CS pack, and several Baseline packs can be enabled at once (the one applied last wins conflicts).
+- Baseline sits **beneath** the Scene Manager. Applying a Baseline-only pack leaves the active Effects 11 / CS pack in place. By default, Baseline packs stack and the last one applied wins conflicts.
+- Only Baseline packs use `"slot"`. Add `"slot": "look"` to a Baseline pack's manifest to list it under **Post-Processing Looks**. Applying a pack replaces the previous selection in the same slot. Different slots can coexist. Slotted packs load after all unslotted baselines, so your look still takes priority when you switch CS packs. Slot names ignore surrounding whitespace and ASCII case.
 - It is not limited by the Scene Manager black/whitelists. Any setting a feature saves to `SettingsUser.json` can be set. Only per-feature files are read, so Menu, Advanced (compiler threads, log level, ...) and other global keys cannot be shipped this way; files that name an unknown feature, an unknown setting key or a value of the wrong type are skipped and reported under Feature Issues.
 - Enabled Baseline packs are remembered in the `Presets` section of `SettingsUser.json` and re-applied every launch, so the values win over saved settings until the user changes a setting themselves (their change is kept as a delta; a change back to the pack's own value is not, so removing the pack later takes that setting with it). **Remove Baseline** stops applying the pack right away: the settings it set fall back to the layers beneath, and the user's own changes stay.
 - Per-file `_metadata` holds `version` and `description`; `"enabled": false` keeps the file from loading.

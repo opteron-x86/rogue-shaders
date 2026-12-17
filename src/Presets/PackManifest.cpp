@@ -1,5 +1,10 @@
 #include "PackManifest.h"
 
+#include "BaselineSlotOrder.h"
+
+#include <cassert>
+#include <utility>
+
 using json = nlohmann::json;
 
 namespace
@@ -41,6 +46,7 @@ PackManifest PackManifest::Read(const json& manifest, std::string_view fallbackN
 		.description = ReadString(manifest, kDescriptionKey),
 		.nexusUrl = ReadString(manifest, kNexusUrlKey),
 		.tags = ReadStrings(manifest, kTagsKey),
+		.slot = BaselineSlotOrder::NormalizeSlot(ReadString(manifest, kSlotKey)),
 		.csVersion = ReadString(manifest, kCsVersionKey),
 		.requiredFeatures = ReadStrings(manifest, kRequiredFeaturesKey),
 		.requiredPlugins = ReadStrings(manifest, kRequiredPluginsKey),
@@ -58,6 +64,8 @@ void PackManifest::WriteDetails(json& manifest) const
 	SetOrErase(manifest, kAuthorKey, author);
 	SetOrErase(manifest, kDescriptionKey, description);
 	SetOrErase(manifest, kTagsKey, tags);
+	if (auto value = BaselineSlotOrder::NormalizeSlot(slot); !value.empty())
+		manifest[kSlotKey] = std::move(value);
 	SetOrErase(manifest, kCsVersionKey, csVersion);
 	SetOrErase(manifest, kRequiredFeaturesKey, requiredFeatures);
 	SetOrErase(manifest, kRequiredPluginsKey, requiredPlugins);
