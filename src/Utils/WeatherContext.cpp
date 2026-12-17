@@ -1,6 +1,8 @@
 #include "WeatherContext.h"
 
-#include "CSEditor/SceneManager/SceneSettingsManager.h"
+#include "CSEditor/SceneManager/SceneSettingsInternal.h"
+#include "CSEditor/SceneManager/WeatherTransition.h"
+#include "Features/PhysicalSky.h"
 #include "Features/SkySync.h"
 #include "Features/WetnessEffects.h"
 #include "Globals.h"
@@ -11,6 +13,7 @@
 
 #include <atomic>
 #include <numbers>
+#include <utility>
 
 namespace WeatherContext
 {
@@ -18,6 +21,9 @@ namespace WeatherContext
 	{
 		History history;
 		Snapshot snapshot;
+		State published;
+		Native::Tint publishedSunTransmittance = published.sunTransmittance;
+		std::optional<Native::Tint> liveSunTransmittance;
 		Sun sun;
 		Optics optics;
 		Daylight daylight;
@@ -25,6 +31,14 @@ namespace WeatherContext
 		std::atomic_bool invalidateDaylight = false;
 		std::optional<std::uint32_t> snapshotFrame, sunFrame, opticsFrame, lightningFrame;
 		bool lightning = false;
+
+		void ConsumeInvalidation()
+		{
+			if (invalidateDaylight.exchange(false, std::memory_order_acq_rel)) {
+				conditions = {};
+				Reset();
+			}
+		}
 
 		float Unit(float value)
 		{
@@ -49,7 +63,7 @@ namespace WeatherContext
 					const auto h = Util::Climate::GetDayHours(*sky.currentClimate);
 					climate = { h.nightEnd, h.dayStart, h.dayEnd, h.nightStart };
 				}
-				conditions.Observe({ scene.weather, scene.currentFlags, scene.previousFlags }, climate, now);
+				conditions.Observe({ scene.weather, scene.currentFlags, scene.previousFlags, globals::features::physicalSky.GetZenithTransmittance() }, climate, now);
 			}
 			daylight = conditions.Evaluate(scene.hour, now, outside, [](Id id) -> std::optional<Native::Tint> {
 				if (const auto* manager = SceneSettingsManager::GetSingleton())
@@ -71,9 +85,30 @@ namespace WeatherContext
 		return daylight;
 	}
 
+	void PublishState(State state)
+	{
+		Get();
+		state.Sanitize();
+		publishedSunTransmittance = state.sunTransmittance;
+		published = std::move(state);
+	}
+
+	const State& GetState()
+	{
+		const float altitude = Get().altitude;
+		published.altitudeMeters = std::isfinite(altitude) ? Util::Units::GameUnitsToMeters(altitude) : 0.f;
+		published.hasPhysicalTransmittance = liveSunTransmittance.has_value();
+		published.sunTransmittance = liveSunTransmittance.value_or(publishedSunTransmittance);
+		return published;
+	}
+
 	void Reset()
 	{
+		WeatherTransition::Reset();
 		history = {};
+		published = {};
+		publishedSunTransmittance = published.sunTransmittance;
+		liveSunTransmittance.reset();
 		snapshotFrame.reset();
 		sunFrame.reset();
 		opticsFrame.reset();
@@ -83,10 +118,7 @@ namespace WeatherContext
 	const Snapshot& Get()
 	{
 		const auto frame = globals::state->frameCount;
-		if (invalidateDaylight.exchange(false, std::memory_order_acq_rel)) {
-			conditions = {};
-			Reset();
-		}
+		ConsumeInvalidation();
 		if (snapshotFrame == frame)
 			return snapshot;
 		daylight = {};
@@ -95,11 +127,16 @@ namespace WeatherContext
 			history = {};
 		snapshotFrame = frame;
 		snapshot = {};
+		if (!globals::state->isMapMenuOpen)
+			liveSunTransmittance.reset();
 		snapshot.hour = Util::Climate::GetCurrentGameHour();
 		snapshot.interior = interior;
+		const auto& physicalSky = globals::features::physicalSky;
 		if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+			snapshot.worldZ = player->GetPositionZ();
 			if (auto* cell = player->GetParentCell()) {
 				snapshot.cell = cell->GetFormID();
+				snapshot.region = SceneSettingsInternal::GetActiveRegionId(cell);
 				snapshot.interiorCell = cell->IsInteriorCell();
 				snapshot.skyLitCell = cell->cellFlags.all(RE::TESObjectCELL::Flag::kIsInteriorCell,
 					RE::TESObjectCELL::Flag::kShowSky, RE::TESObjectCELL::Flag::kUseSkyLighting);
@@ -112,6 +149,8 @@ namespace WeatherContext
 				if (auto* world = player->GetWorldspace())
 					snapshot.worldspace = world->GetFormID();
 			}
+			if (!snapshot.interior && !snapshot.interiorCell)
+				snapshot.altitude = snapshot.worldZ - (physicalSky.loaded ? physicalSky.GetActiveWorldspaceZBottom() : 0.f);
 		}
 
 		auto* sky = globals::game::sky;
@@ -124,7 +163,7 @@ namespace WeatherContext
 		// The map can temporarily replace the player's weather. Never retain it as an outgoing scene.
 		auto observed = history;
 		snapshot.weather = observed.Observe(sky->currentWeather ? sky->currentWeather->GetFormID() : 0,
-			sky->lastWeather ? sky->lastWeather->GetFormID() : 0, sky->currentWeatherPct);
+			sky->lastWeather ? sky->lastWeather->GetFormID() : 0, sky->currentWeatherPct, WeatherTransition::GetRawBlend());
 		if (!globals::state->isMapMenuOpen)
 			history = observed;
 		if (const auto* current = sky->currentWeather) {
@@ -138,8 +177,11 @@ namespace WeatherContext
 				}
 			}
 		}
-		if (!globals::state->isMapMenuOpen)
+		if (!globals::state->isMapMenuOpen) {
+			if (!snapshot.interior && !snapshot.interiorCell)
+				liveSunTransmittance = physicalSky.GetSunTransmittance();
 			ObserveDaylight(snapshot, *sky);
+		}
 		return snapshot;
 	}
 

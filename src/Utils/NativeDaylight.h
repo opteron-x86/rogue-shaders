@@ -53,6 +53,8 @@ namespace WeatherContext::Native
 		Blend weather;
 		std::uint8_t currentFlags = 0;
 		std::uint8_t previousFlags = 0;
+		/// Retain zenith transmission so the current hour alone controls the solar tint and ramp.
+		std::optional<Tint> zenithTransmittance = std::nullopt;
 	};
 
 	struct Conditions
@@ -92,6 +94,9 @@ namespace WeatherContext::Native
 				auto tint = fromPack(outside.weather.currentWeatherId, outside.currentFlags);
 				if (const auto prior = outside.weather.previousWeatherId)
 					tint = Mix(fromPack(prior, outside.previousFlags), tint, outside.weather.lerp);
+				if (outside.zenithTransmittance)
+					for (std::size_t i = 0; i < tint.size(); ++i)
+						tint[i] *= (*outside.zenithTransmittance)[i];
 				light = Mix(neutral, tint, keep);
 			}
 			const auto morning = Smooth((hour - hours.nightEnd) / (hours.dayStart - hours.nightEnd));
