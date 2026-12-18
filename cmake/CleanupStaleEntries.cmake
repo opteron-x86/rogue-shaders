@@ -56,6 +56,8 @@ if(MODE STREQUAL "AIO")
                     file(RELATIVE_PATH _rel "${_fpath}" "${_src}")
                     if(_fpath STREQUAL "${SOURCE_DIR}/features/Light Limit Fix")
                         string(REGEX REPLACE "^AreaLights/" "SKSE/Plugins/CommunityShaders/AreaLights/" _rel "${_rel}")
+                    elseif(_fpath STREQUAL "${SOURCE_DIR}/features/Sparse Volumetrics")
+                        string(REGEX REPLACE "^Emitters/" "SKSE/Plugins/CommunityShaders/VolumetricEmitters/" _rel "${_rel}")
                     endif()
                     list(APPEND _current_aio_rels "${_rel}")
                     break()
@@ -88,7 +90,7 @@ if(MODE STREQUAL "AIO")
         # Own these shipped trees inside the build staging area only. Keep
         # skipping binaries, generated files and unrelated SKSE plugin data.
         if(
-            _rel MATCHES "^SKSE/Plugins/CommunityShaders/(AreaLights|Presets/Rogue (Native|Native - Darker Interiors|Lux|Weather|Look - (Filmic|Nordic|True HDR)))/"
+            _rel MATCHES "^SKSE/Plugins/CommunityShaders/(AreaLights|VolumetricEmitters|Presets/Rogue (Native|Native - Darker Interiors|Lux|Weather|Look - (Filmic|Nordic|True HDR)))/"
             OR _rel MATCHES "^SKSE/Plugins/CommunityShaders/Presets/Rogue Quality - (Performance|Balanced|Visuals|Cinematic)/"
             OR (NOT _rel MATCHES "^SKSE/Plugins/" AND NOT _rel MATCHES "^Shaders/")
         )

@@ -20,7 +20,6 @@ on:
             - "CMakeLists.txt"
             - "CMakePresets.json"
             - "vcpkg.json"
-            - "vcpkg-configuration.json"
             - ".gitmodules"
             - "extern/**"
             - "cmake/**"
@@ -50,7 +49,7 @@ jobs:
             # exercised by their own PR's runs (they only take effect on the
             # NEXT PR after merge). Only files read from the PR's checkout
             # (shader-validation configs) genuinely benefit from a rebuild.
-            should-build: ${{ steps.changed-files.outputs.build_any_changed == 'true' || steps.changed-files.outputs.cpp_any_changed == 'true' || steps.changed-files.outputs.build_ci_any_changed == 'true' || steps.changed-files.outcome == 'failure' }}
+            should-build: ${{ steps.changed-files.outputs.build_any_changed == 'true' || steps.changed-files.outputs.cpp_any_changed == 'true' || steps.changed-files.outputs.cmake_any_changed == 'true' || steps.changed-files.outputs.build_ci_any_changed == 'true' || steps.changed-files.outcome == 'failure' }}
             hlsl-should-build: ${{ steps.changed-files.outputs.hlsl_any_changed == 'true' || steps.changed-files.outputs.cmake_any_changed == 'true' || steps.changed-files.outputs.build_ci_any_changed == 'true' || steps.changed-files.outcome == 'failure' }}
         steps:
             - uses: actions/checkout@v6
@@ -81,7 +80,6 @@ jobs:
                         - 'CMakeLists.txt'
                         - 'CMakePresets.json'
                         - 'vcpkg.json'
-                        - 'vcpkg-configuration.json'
                         - '.gitmodules'
                         - 'extern/**'
                       cmake:
@@ -185,12 +183,8 @@ jobs:
               with:
                   name: "Community Shaders ${{ needs.build.outputs.version }} PR #${{ github.event.pull_request.number }}"
                   tag: v${{ needs.build.outputs.version }}-pr${{ github.event.pull_request.number }}
-                  # Anchor the preview tag to the PR head, not the base tip.
-                  # Without this, pull_request_target makes GITHUB_SHA the base
-                  # (dev) commit, so the tag lands in dev's history. A PR that
-                  # bumped CMake VERSION (e.g. a breaking change to 2.0.0) would
-                  # then expose a higher reachable version tag and poison
-                  # semantic-release's floor for every RC cut from dev.
+                  # pull_request_target defaults to the base branch commit.
+                  # Tag the PR head so the preview matches the tested code.
                   commit: ${{ github.event.pull_request.head.sha }}
                   prerelease: true
                   artifacts: "${{ github.workspace }}/dist/CommunityShaders_AIO-*.7z,${{ github.workspace }}/dist/CommunityShaders_AIO-*.zip"
@@ -205,8 +199,7 @@ jobs:
               with:
                   name: "Community Shaders ${{ needs.build.outputs.version }} PR #${{ github.event.pull_request.number }}"
                   tag: v${{ needs.build.outputs.version }}-pr${{ github.event.pull_request.number }}
-                  # Anchor to the PR head, not the base tip — see the custom-notes
-                  # step above for why dev-reachable preview tags break releases.
+                  # Use the same PR head as the custom-notes step.
                   commit: ${{ github.event.pull_request.head.sha }}
                   prerelease: true
                   artifacts: "${{ github.workspace }}/dist/CommunityShaders_AIO-*.7z,${{ github.workspace }}/dist/CommunityShaders_AIO-*.zip"

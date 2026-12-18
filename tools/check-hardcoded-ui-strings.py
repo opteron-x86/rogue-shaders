@@ -6,13 +6,13 @@ Scans .cpp/.h files under src/ for ImGui/Util widget calls whose label (or text)
 bare string literal instead of T("key", "English"). Strings with no real words (format-only
 strings such as "%s", "##id" suffixes, punctuation, acronyms and units) are ignored.
 
-Existing violations are recorded per file in tools/hardcoded-ui-strings-baseline.json, so the
-check ratchets: a file may not gain violations, and fixing some lets you lower its baseline.
+By default --check fails on any violation. An optional local baseline created with
+--write-baseline allows up to the recorded number of violations per file.
 
 Usage:
     python tools/check-hardcoded-ui-strings.py                 # List every violation
-    python tools/check-hardcoded-ui-strings.py --check         # CI mode: exit 1 if a file exceeds its baseline
-    python tools/check-hardcoded-ui-strings.py --write-baseline  # Record current counts (only ever lower them)
+    python tools/check-hardcoded-ui-strings.py --check         # Fail on violations (zero allowed by default)
+    python tools/check-hardcoded-ui-strings.py --write-baseline  # Write an optional local baseline
 
 Suppress a deliberate literal (developer-only output, proper nouns) with a trailing
 `// i18n-ignore` comment on the same line as the call's opening.
@@ -26,6 +26,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC_DIR = ROOT / "src"
+# Optional. No baseline ships with the repository.
 BASELINE_PATH = Path(__file__).resolve().parent / "hardcoded-ui-strings-baseline.json"
 IGNORE_MARKER = "i18n-ignore"
 
@@ -245,7 +246,7 @@ def load_baseline() -> dict[str, int]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--check", action="store_true", help="CI mode: fail if a file exceeds its baseline")
+    parser.add_argument("--check", action="store_true", help="Fail on violations (zero allowed by default)")
     parser.add_argument("--write-baseline", action="store_true", help="Record current per-file counts")
     args = parser.parse_args()
 
