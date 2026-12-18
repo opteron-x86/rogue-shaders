@@ -1574,7 +1574,7 @@ class SceneSettingsCatalogGeneratorTests(unittest.TestCase):
         # so only the per-feature floor can catch each missing control.
         for feature, path, key in (
             ("PostProcessing", "Histogram Auto Exposure/settings", "HighlightSuppression"),
-            ("LightLimitFix", "", "NativeWindowIntensity"),
+            ("LightLimitFix", "", "PlacedLightShadows"),
             ("SparseVolumetrics", "", "ReplaceTorchFlames"),
             ("LinearLighting", "", "ambientSaturation"),
             ("RadianceCascadesGI", "", "InteriorCacheWeight"),
