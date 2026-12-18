@@ -1489,6 +1489,27 @@ class SceneSettingsCatalogGeneratorTests(unittest.TestCase):
         self.assertEqual(binding.numeric_transform, "Log2")
         self.assertEqual((binding.minimum, binding.maximum), (0.0625, 16.0))
 
+    def test_rogue_native_exposure_settings_are_bound(self):
+        pack = REPO_ROOT / "package/SKSE/Plugins/CommunityShaders/Presets/Rogue Native"
+        baseline = json.loads((pack / "Baseline/PostProcessing.json").read_text(encoding="utf-8"))
+        interior = json.loads((pack / "InteriorOnly/Rogue Native_PostProcessing.json").read_text(encoding="utf-8"))
+        self.assertEqual(interior["_feature"], "PostProcessing")
+        meter = "Histogram Auto Exposure"
+        controls = baseline[meter]["settings"]
+        self.assertTrue(controls["UseEVAdaptation"])
+        self.assertGreater(controls["AdaptSpeed"], controls["DarkAdaptSpeed"])
+        self.assertGreater(interior[meter]["settings"]["HighlightSuppression"], controls["HighlightSuppression"])
+        for settings in (controls, interior[meter]["settings"]):
+            for name, value in settings.items():
+                if isinstance(value, list):
+                    value = dict(zip("xyzw", value))
+                components = value.keys() if isinstance(value, dict) else (None,)
+                for component in components:
+                    with self.subTest(setting=name, component=component):
+                        path = f"{meter}/settings" + (f"/{name}" if component else "")
+                        entry = self.entries_by_id[("PostProcessing", path, component or name)]
+                        self.assertIn(CONTROLLABLE_FLAG, entry["flags"])
+
     def test_rcgi_scene_overrides_are_visual_and_blendable(self):
         policy = (REPO_ROOT / "src/CSEditor/SceneManager/SceneSettingsPolicy.h").read_text(encoding="utf-8")
         common = {"GIStrength", "GISaturation", "AOPower", "SpecularStrength"}

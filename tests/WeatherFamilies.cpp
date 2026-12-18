@@ -529,121 +529,71 @@ namespace
 			assert(family.exterior.periodic);
 	}
 
-	void TestPack(const Json& doc)
+	void TestLegacyPack(const Json& doc)
 	{
-		std::set<std::string> mods{ "NAT-ENB.esp", "NAT-CS.esp" };
+		std::set<std::string> mods;
 		const auto loaded = [&](const auto& plugin) { return mods.contains(plugin); };
 		std::map<std::string, Id> ids;
 		const auto lookup = [&](const std::string& key) -> Id {
-			const auto plugin = key.substr(key.find('~') + 1);
-			if (plugin.starts_with("Helios") && !loaded(plugin))
+			if (key.ends_with("~Helios.esp") && !loaded("Helios.esp"))
 				return 0;
 			return ids.try_emplace(key, static_cast<Id>(ids.size() + 1)).first->second;
 		};
 		const auto compile = [&](const Json& data) { return Compile(data, names, loaded, lookup); };
-		const auto count = [](const auto& plan) {
-			std::size_t n = 0;
-			for (const auto& family : plan.families)
-				n += family.targets.size();
-			return n;
-		};
-		mods.erase("NAT-CS.esp");
-		assert(!compile(doc).inactiveReason.empty() && ids.empty());
-		mods.insert("NAT-CS.esp");
-		mods.insert("NAT-CS.ENB.esp");
-		assert(!compile(doc).inactiveReason.empty() && ids.empty());
-		mods.erase("NAT-CS.ENB.esp");
-		assert(count(compile(doc)) == 72);
+		assert(compile(doc).inactiveReason == "requires Weather.esp" && ids.empty());
+		mods.insert("Weather.esp");
+		mods.insert("Conflict.esp");
+		assert(compile(doc).inactiveReason == "excludes Conflict.esp" && ids.empty());
+		mods.erase("Conflict.esp");
+		const auto exteriorOnly = compile(doc);
+		assert(exteriorOnly.families.size() == 2 && ids.size() == 2);
+		for (const auto& family : exteriorOnly.families)
+			assert(family.targets.size() == 1 && !family.targets.front().exteriorPeer);
+
 		mods.insert("Helios.esp");
-		assert(count(compile(doc)) == 73);
-		mods.insert("Helios_NAT III.esp");
 		const auto plan = compile(doc);
-		assert(plan.families.size() == 9 && count(plan) == 91 && ids.size() == 91);
-		const auto profileAt = [&](const std::string& form) -> const Profile& {
-			const auto id = ids.at(form);
-			for (const auto& family : plan.families)
-				for (const auto& target : family.targets)
-					if (target.weather == id)
-						return target.exteriorPeer ? family.window : family.exterior;
-			throw std::runtime_error("Missing form " + form);
-		};
-		const auto& clear = profileAt("0x23667~NAT-ENB.esp").periods.at(2);
-		const auto& storm = profileAt("0x10A23C~Skyrim.esm").periods.at(2);
-		const auto& indoor = profileAt("0x9BD~Helios_NAT III.esp").periods.at(2);
-		const auto checkMidpoint = [](const Json& from, const Json& to, float expected) {
-			assert(SceneBlend::IsBlendable(from) && SceneBlend::IsBlendable(to));
-			assert(SceneBlend::Interpolate(from, to, 0.f) == from);
-			assert(SceneBlend::Interpolate(from, to, 1.f) == to);
-			const auto middle = SceneBlend::Interpolate(from, to, 0.5f).get<float>();
-			assert(std::abs(middle - expected) < 1e-6f);
-			assert(std::abs(SceneBlend::Interpolate(to, from, 0.5f).get<float>() - middle) < 1e-6f);
-		};
-		checkMidpoint(clear.at("ExposureCompensation"), storm.at("ExposureCompensation"), -0.10f);
-		checkMidpoint(clear.at("HighlightSuppression"), storm.at("HighlightSuppression"), 0.425f);
-		checkMidpoint(clear.at("SkyWeight"), storm.at("SkyWeight"), 0.28f);
-		checkMidpoint(indoor.at("ExposureCompensation"), 0.f, 0.02f);
-		const bool lighting = doc.at("version") == 2;
-		if (lighting) {
-			checkMidpoint(clear.at("GIStrength"), storm.at("GIStrength"), 0.95f);
-			checkMidpoint(clear.at("GISaturation"), storm.at("GISaturation"), 0.85f);
-			checkMidpoint(clear.at("SkyRadianceWeight"), storm.at("SkyRadianceWeight"), 0.125f);
-			checkMidpoint(clear.at("FogDistance"), storm.at("FogDistance"), 0.95f);
-			checkMidpoint(clear.at("Sunlight"), storm.at("Sunlight"), 0.93f);
-			checkMidpoint(clear.at("Saturation"), storm.at("Saturation"), 0.97f);
-			checkMidpoint(clear.at("BloomMix"), storm.at("BloomMix"), 0.0055f);
-			assert(plan.controls.size() == 12);
-			for (const auto& a : plan.families)
-				for (const auto& b : plan.families)
-					for (std::size_t i = 0; i < names.size(); ++i)
-						for (const auto& [key, value] : a.exterior.periods[i].items()) {
-							const auto from = value.get<float>(), to = b.exterior.periods[i].at(key).get<float>();
-							for (int step = 0; step <= 20; ++step) {
-								const float weight = step * 0.05f;
-								const auto blended = SceneBlend::Interpolate(from, to, weight).get<float>();
-								assert(std::abs(blended - std::lerp(from, to, weight)) < 1e-5f);
-							}
-						}
-			std::cout << "All 81 weather pairs passed across six periods, 12 controls and 21 blend weights.\n";
-		}
-		std::cout << "Clear to storm at 50% passed (-0.10 EV, 0.425 highlight suppression, 0.28 sky weight).\n";
+		assert(plan.families.size() == 2 && ids.size() == 4);
+		const bool v2 = doc.at("version") == 2;
+		assert(plan.controls.size() == (v2 ? 5u : 0u));
 		for (const auto& family : plan.families) {
 			const auto& group = doc.at("families").at(family.name);
-			assert(family.exterior.periods.size() == names.size());
+			const auto& forms = group.at("forms");
+			const auto exterior = ids.at(forms.begin().key());
+			const auto window = ids.at(forms.begin().value().get<std::string>());
+			assert(family.targets.size() == 2);
+			assert(family.targets[0].weather == exterior && !family.targets[0].exteriorPeer);
+			assert(family.targets[1].weather == window && family.targets[1].exteriorPeer == exterior);
+			assert(family.exterior.periodic && family.window.periodic);
 			for (std::size_t i = 0; i < names.size(); ++i) {
-				const auto& period = family.exterior.periods[i];
-				for (const auto& value : period)
-					assert(SceneBlend::IsBlendable(value));
-				const auto docs = plan.Documents(period);
-				const auto& grouped = docs.at("PostProcessing");
-				assert(grouped.at("_feature") == "PostProcessing");
-				if (lighting) {
-					assert(docs.size() == 3 && period.size() == plan.controls.size());
-					for (const auto& [alias, address] : plan.controls) {
-						const Json* setting = &docs.at(address.front());
-						assert(setting->at("_feature") == address.front());
-						for (std::size_t j = 1; j < address.size(); ++j)
-							setting = &setting->at(address[j]);
-						assert(*setting == period.at(alias));
-					}
-					if (family.window.periodic) {
-						const auto window = plan.Documents(family.window.periods.at(i));
-						assert(window.size() == 2 && !window.contains("LinearLighting"));
-						assert(!window.at("RadianceCascadesGI").contains("SkyRadianceWeight"));
-					}
-				} else {
-					assert(grouped.at("Histogram Auto Exposure").at("settings") == period);
-				}
+				const auto& period = family.exterior.periods.at(i);
 				assert(period.at("SkyWeight") == group.at("exterior").at("base").at("SkyWeight"));
-				if (i == 5)
-					assert(period.at("ExposureCompensation") == group.at("exterior").at("Night").at("ExposureCompensation"));
-			}
-			for (const auto& target : family.targets)
-				if (target.exteriorPeer) {
-					assert(family.window.periods[5].at("ExposureCompensation") == 0);
-					assert(std::any_of(family.targets.begin(), family.targets.end(), [&](const Target& t) {
-						return t.weather == target.exteriorPeer && t.exteriorPeer == 0;
-					}));
+				const auto& other = (family.name == "Clear" ? plan.families.back() : plan.families.front()).exterior.periods.at(i);
+				for (const auto& [key, value] : period.items()) {
+					assert(SceneBlend::IsBlendable(value));
+					const auto from = value.get<float>(), to = other.at(key).get<float>();
+					for (int step = 0; step <= 20; ++step) {
+						const float weight = step * 0.05f;
+						const auto blended = SceneBlend::Interpolate(from, to, weight).get<float>();
+						assert(std::abs(blended - std::lerp(from, to, weight)) < 1e-5f);
+					}
 				}
+				const auto docs = plan.Documents(period);
+				const auto& post = docs.at("PostProcessing");
+				assert(post.at("_feature") == "PostProcessing");
+				const auto& settings = post.at("Histogram Auto Exposure").at("settings");
+				assert(settings.at("SkyWeight") == period.at("SkyWeight"));
+				assert(settings.at("ExposureCompensation") == (i == 5 ? -1 : 0));
+				const auto indoor = plan.Documents(family.window.periods.at(i));
+				assert(indoor.size() == 1);
+				assert(indoor.at("PostProcessing").at("Histogram Auto Exposure").at("settings").at("ExposureCompensation") == (i == 5 ? 0 : 1));
+				if (v2) {
+					assert(docs.at("RadianceCascadesGI").at("GIStrength") == 1);
+					assert(docs.at("RadianceCascadesGI").at("SkyRadianceWeight") == (i == 5 ? 0 : 1));
+					assert(post.at("COD Bloom").at("settings").at("BlendFactor") == 0.01);
+				} else {
+					assert(settings == period);
+				}
+			}
 		}
 
 		const auto invalid = [&](Json bad) {
@@ -655,9 +605,9 @@ namespace
 			assert(false && "Bad family manifest accepted");
 		};
 		Json bad = doc;
-		bad["version"] = lighting ? 1 : 2;
+		bad["version"] = v2 ? 1 : 2;
 		invalid(bad);
-		if (lighting) {
+		if (v2) {
 			for (Json address : std::array<Json, 6>{
 					 Json::array(), Json{ "Feature" }, Json{ "A", "_feature" }, Json{ "A", "B/C" },
 					 Json{ "RadianceCascadesGI", "GIStrength" }, Json{ "PostProcessing", "COD Bloom" } }) {
@@ -681,14 +631,56 @@ namespace
 			invalid(bad);
 		}
 		bad = doc;
-		bad["families"]["Snow"]["forms"][doc.at("families").at("Clear").at("forms").begin().key()] = nullptr;
+		bad["families"]["Snow"]["forms"]["clear"] = nullptr;
 		invalid(bad);
 		bad = doc;
-		bad["families"]["Clear"]["forms"].begin().value() = "0xAA1~Helios.esp";
+		bad["families"]["Clear"]["forms"]["clear"] = "snow~Helios.esp";
 		invalid(bad);
 		bad = doc;
-		bad["families"]["Fog"].erase("window");
+		bad["families"]["Clear"].erase("window");
 		invalid(bad);
+	}
+
+	void TestV1AndV2()
+	{
+		auto doc = Json::parse(R"({
+			"version": 1,
+			"requires": ["Weather.esp"],
+			"excludes": ["Conflict.esp"],
+			"feature": "PostProcessing",
+			"path": ["Histogram Auto Exposure", "settings"],
+			"families": {
+				"Clear": {
+					"forms": {"clear": "clear~Helios.esp"},
+					"exterior": {"base": {"SkyWeight": 0.5, "ExposureCompensation": 0.0}, "Night": {"ExposureCompensation": -1.0}},
+					"window": {"base": {"ExposureCompensation": 1.0}, "Night": {"ExposureCompensation": 0.0}}
+				}
+			}
+		})");
+		auto& families = doc["families"];
+		families["Snow"] = families.at("Clear");
+		families["Snow"]["forms"] = { { "snow", "snow~Helios.esp" } };
+		families["Snow"]["exterior"]["base"]["SkyWeight"] = 0.25;
+		TestLegacyPack(doc);
+
+		doc["version"] = 2;
+		doc.erase("feature");
+		doc.erase("path");
+		doc["controls"] = Json::parse(R"({
+			"SkyWeight": ["PostProcessing", "Histogram Auto Exposure", "settings", "SkyWeight"],
+			"ExposureCompensation": ["PostProcessing", "Histogram Auto Exposure", "settings", "ExposureCompensation"],
+			"GIStrength": ["RadianceCascadesGI", "GIStrength"],
+			"SkyRadianceWeight": ["RadianceCascadesGI", "SkyRadianceWeight"],
+			"Bloom": ["PostProcessing", "COD Bloom", "settings", "BlendFactor"]
+		})");
+		for (auto& family : families) {
+			auto& exterior = family["exterior"];
+			exterior["base"]["GIStrength"] = 1.f;
+			exterior["base"]["SkyRadianceWeight"] = 1.f;
+			exterior["base"]["Bloom"] = 0.01;
+			exterior["Night"]["SkyRadianceWeight"] = 0.f;
+		}
+		TestLegacyPack(doc);
 	}
 }
 
@@ -702,15 +694,13 @@ int main(int argc, char** argv)
 	TestInteriors();
 	TestFog();
 	TestWeatherMath();
+	TestV1AndV2();
 	TestV3();
 	for (int i = 1; i < argc; ++i) {
 		std::ifstream file(argv[i]);
 		assert(file);
 		const auto doc = nlohmann::json::parse(file);
-		if (doc.at("version") == 3)
-			TestRogueWeather(doc);
-		else
-			TestPack(doc);
+		TestRogueWeather(doc);
 	}
 	std::cout << "Weather transitions, interior routing, plugin guards and family expansion passed.\n";
 }
