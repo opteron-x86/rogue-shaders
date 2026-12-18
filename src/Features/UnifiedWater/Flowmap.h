@@ -38,8 +38,6 @@ private:
 	RE::NiPointer<RE::NiSourceTexture> flowmapTex = nullptr;
 	int32_t width = 0;
 	int32_t height = 0;
-	float invWidth = 0.0f;
-	float invHeight = 0.0f;
 	int32_t offsetX = 0;
 	int32_t offsetY = 0;
 

@@ -1339,7 +1339,7 @@ namespace nrc
 		if (auto* fence12 = bridge->GetD3D12Fence()) {
 			const uint64_t completed = fence12->GetCompletedValue();
 			const uint32_t readSlot = (dx12State->telemetryWriteIndex + 1u) % kTelemetryRingSize;
-			if (dx12State->telemetryReadbackFence[readSlot] > 0ull &&
+			if (completed != UINT64_MAX && dx12State->telemetryReadbackFence[readSlot] > 0ull &&
 				completed >= dx12State->telemetryReadbackFence[readSlot] &&
 				dx12State->telemetryReadbackMapped[readSlot]) {
 				const float* rb = dx12State->telemetryReadbackMapped[readSlot];
@@ -1359,17 +1359,15 @@ namespace nrc
 		ctx11->CopyResource(dx12State->sharedAlbedo.GetResource11(), a_albedoTex);
 
 		const uint32_t cbSlot = dx12State->cbRingIndex;
-		dx12State->cbRingIndex = (dx12State->cbRingIndex + 1u) % kTelemetryRingSize;
 		const uint64_t cbByteOffset = static_cast<uint64_t>(cbSlot) * DX12State::kCbSlotStride;
-		std::memcpy(dx12State->cbMapped + cbByteOffset, &a_cb, sizeof(NRCParamsCB));
 		const D3D12_GPU_VIRTUAL_ADDRESS cbGpuAddr = dx12State->cbUploadRing->GetGPUVirtualAddress() + cbByteOffset;
 
 		const uint32_t rbSlot = dx12State->telemetryWriteIndex;
-		dx12State->telemetryWriteIndex = (dx12State->telemetryWriteIndex + 1u) % kTelemetryRingSize;
 
 		globals::profiler->BeginPass("OnlineNRC::DX12TrainOptInfer");
 		const bool ok = bridge->ExecuteComputePass(
 			[&](ID3D12GraphicsCommandList4* a_cmdList) {
+				std::memcpy(dx12State->cbMapped + cbByteOffset, &a_cb, sizeof(NRCParamsCB));
 				if (doReset) {
 					dx12State->RecordResetCopies(a_cmdList);
 				}
@@ -1456,6 +1454,8 @@ namespace nrc
 			return false;
 		}
 
+		dx12State->cbRingIndex = (cbSlot + 1u) % kTelemetryRingSize;
+		dx12State->telemetryWriteIndex = (rbSlot + 1u) % kTelemetryRingSize;
 		dx12State->telemetryReadbackFence[rbSlot] = bridge->SignalQueue();
 
 		ctx11->CopyResource(texPredictedRadiance->resource.get(), dx12State->sharedPredictedRadiance.GetResource11());

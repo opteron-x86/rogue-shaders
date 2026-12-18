@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdint>
 #include <d3d12.h>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -31,6 +32,12 @@
 class FidelityFX
 {
 public:
+	~FidelityFX();
+
+	// Shared by the SDK C++ wrappers and raw loader calls. Frame generation
+	// can re-enter Dispatch through its callback on the calling thread.
+	static inline std::recursive_mutex loaderMutex;
+
 	static constexpr const wchar_t* PluginDir = L"Data\\Shaders\\Upscaling\\FidelityFX";
 
 	/** @brief User-selectable FSR backend tier stored in Upscaling::Settings::fsrBackendMode. */
@@ -199,7 +206,7 @@ private:
 		DXGI_FORMAT a_colorFormat,
 		DXGI_FORMAT a_motionVectorFormat);
 	void ReleaseDX12SharedTextures();
-	bool CopyDepthToSharedR32F(ID3D11ShaderResourceView* a_depthSRV, uint32_t a_renderWidth, uint32_t a_renderHeight);
+	bool CopyDepthToSharedR32F(ID3D11ShaderResourceView* a_depthSRV, uint32_t a_renderWidth, uint32_t a_renderHeight, bool& a_shadersPending);
 	bool UpscaleDX12(
 		ID3D11Resource* a_upscalingTexture,
 		ID3D11Resource* a_reactiveMask,
@@ -210,7 +217,8 @@ private:
 		uint32_t a_renderHeight,
 		uint32_t a_displayWidth,
 		uint32_t a_displayHeight,
-		float a_sharpness);
+		float a_sharpness,
+		bool& a_shadersPending);
 	void UpscaleDX11(
 		ID3D11Resource* a_upscalingTexture,
 		ID3D11Resource* a_reactiveMask,

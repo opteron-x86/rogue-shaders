@@ -1835,19 +1835,64 @@ namespace
 		return Util::FileHelpers::WriteFileAtomically(a_path, payload, "diagnostic PFM buffer dump");
 	}
 
-	std::filesystem::path ResolveDumpOutputDir(const std::string& a_customDir)
+	bool IsDumpSubdirectory(const std::filesystem::path& a_root, const std::filesystem::path& a_path)
 	{
-		if (!a_customDir.empty()) {
-			const auto p = Util::PathHelpers::FromUtf8(a_customDir);
-			if (p.is_absolute())
-				return p;
-			return std::filesystem::current_path() / p;
+		auto part = a_path.begin();
+		for (const auto& rootPart : a_root) {
+			if (part == a_path.end())
+				return false;
+#ifdef _WIN32
+			if (CompareStringOrdinal(rootPart.c_str(), -1, part->c_str(), -1, TRUE) != CSTR_EQUAL)
+#else
+			if (rootPart != *part)
+#endif
+				return false;
+			++part;
 		}
-		SYSTEMTIME st{};
-		GetLocalTime(&st);
-		const std::string stamp = std::format("{:04d}-{:02d}-{:02d}_{:02d}-{:02d}-{:02d}_{:03d}",
-			st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
-		return Util::PathHelpers::GetDataPath() / "SKSE" / "Plugins" / "RogueShaders" / "BufferDumps" / stamp;
+		return part != a_path.end() && !part->empty();
+	}
+
+	std::optional<std::filesystem::path> ResolveDumpOutputDir(const std::string& a_customDir)
+	{
+		namespace fs = std::filesystem;
+		const auto root = (Util::PathHelpers::GetDataPath() / "SKSE" / "Plugins" / "RogueShaders" / "BufferDumps").lexically_normal();
+		fs::path dir;
+		if (a_customDir.empty()) {
+			SYSTEMTIME st{};
+			GetLocalTime(&st);
+			dir = std::format("{:04d}-{:02d}-{:02d}_{:02d}-{:02d}-{:02d}_{:03d}",
+				st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+		} else {
+			if (a_customDir.find('\0') != std::string::npos)
+				return std::nullopt;
+			auto normalized = a_customDir;
+			std::ranges::replace(normalized, '\\', '/');
+			dir = Util::PathHelpers::FromUtf8(normalized);
+			if (!dir.is_absolute() && dir.has_root_path())
+				return std::nullopt;
+			for (const auto& part : dir.relative_path()) {
+				if (part == "..")
+					return std::nullopt;
+				// Win32 strips trailing spaces/dots and interprets ':' as a stream separator.
+				const auto& name = part.native();
+				if (!name.empty() && part != "." && (name.back() == ' ' || name.back() == '.' || name.find(':') != fs::path::string_type::npos))
+					return std::nullopt;
+			}
+		}
+
+		const auto candidate = (dir.is_absolute() ? dir : root / dir).lexically_normal();
+		if (!IsDumpSubdirectory(root, candidate))
+			return std::nullopt;
+
+		// Resolve existing ancestors (including junctions) even for new dump directories.
+		std::error_code ec;
+		const auto canonicalRoot = fs::weakly_canonical(root, ec);
+		if (ec)
+			return std::nullopt;
+		const auto canonicalDir = fs::weakly_canonical(candidate, ec);
+		if (ec || !IsDumpSubdirectory(canonicalRoot, canonicalDir))
+			return std::nullopt;
+		return canonicalDir;
 	}
 
 	json BuildBuffersResult(const json& a_args)
@@ -1924,7 +1969,10 @@ namespace
 
 		const bool includeScreenshot = a_args.value("includeScreenshot", true);
 		const float exposure = a_args.value("exposure", 1.0f);
-		const std::string customOutputDir = a_args.value("outputDir", std::string{});
+		const auto resolvedDir = ResolveDumpOutputDir(a_args.value("outputDir", std::string{}));
+		if (!resolvedDir)
+			return json{ { "error", "outputDir must stay within SKSE/Plugins/RogueShaders/BufferDumps" } };
+		const auto& outDir = *resolvedDir;
 		const std::string rawPrefix = a_args.value("prefix", std::string{});
 
 		struct MainThreadCapturePack
@@ -2052,7 +2100,6 @@ namespace
 			return json{ { "error", pack->fatalError }, { "frame_count", pack->frame } };
 
 		// Encode and write files off the game thread and outside the renderer lock.
-		const auto outDir = ResolveDumpOutputDir(customOutputDir);
 		Util::FileHelpers::EnsureDirectoryExists(outDir);
 
 		const std::string prefix = rawPrefix.empty() ?
@@ -2262,7 +2309,7 @@ namespace
 				"list: inspect the active GI backend, live availability, dimensions, and DXGI format of each diagnostic buffer without writing files. "
 				"capture (default): read back requested buffers (default [hdr,normal_roughness,depth,ao,gi,ssr], or \"all\") to PNG/DDS/PFM files and optionally trigger ScreenshotFeature (includeScreenshot default true); returns written file paths, skipped reasons, and screenshot status. "
 				"status: return the most recent buffer dump summary.",
-			.inputSchema = json::parse(R"({"type":"object","properties":{"action":{"type":"string","enum":["capture","status","list"]},"buffers":{"oneOf":[{"type":"string","enum":["all"]},{"type":"array","items":{"type":"string","enum":["hdr","albedo","normal_roughness","depth","ao","gi","gi_cocg","ssr","all"]}}]},"format":{"type":"string","enum":["png","dds","pfm","both","all"]},"outputDir":{"type":"string"},"prefix":{"type":"string"},"includeScreenshot":{"type":"boolean"},"exposure":{"type":"number"}}})"),
+			.inputSchema = json::parse(R"({"type":"object","properties":{"action":{"type":"string","enum":["capture","status","list"]},"buffers":{"oneOf":[{"type":"string","enum":["all"]},{"type":"array","items":{"type":"string","enum":["hdr","albedo","normal_roughness","depth","ao","gi","gi_cocg","ssr","all"]}}]},"format":{"type":"string","enum":["png","dds","pfm","both","all"]},"outputDir":{"type":"string","description":"Subdirectory of SKSE/Plugins/RogueShaders/BufferDumps. Relative paths start there. Omit for a timestamped directory."},"prefix":{"type":"string"},"includeScreenshot":{"type":"boolean"},"exposure":{"type":"number"}}})"),
 			.readOnly = false,
 			.handler = &BuildBuffersResult,
 		});

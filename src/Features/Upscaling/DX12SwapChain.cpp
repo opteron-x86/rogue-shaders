@@ -1,12 +1,14 @@
 #include "DX12SwapChain.h"
 
 #include <FidelityFX/api/include/dx12/ffx_api_dx12.hpp>
+#include <algorithm>
 #include <cstring>
 #include <dxgi1_6.h>
 #include <format>
 
 #include "../../DX12/DX12Bridge.h"
 #include "../../Utils/D3D.h"
+#include "../../Utils/Logging.h"
 #include "../HDRDisplay.h"
 #include "../ScreenshotFeature.h"
 #include "../Upscaling.h"
@@ -107,7 +109,7 @@ void DX12SwapChain::CreateSwapChain(IDXGIAdapter* adapter, DXGI_SWAP_CHAIN_DESC 
 
 	auto& fidelityFX = globals::features::upscaling.fidelityFX;
 
-	if (ffx::CreateContext(fidelityFX.swapChainContext, nullptr, ffxSwapChainDesc) != ffx::ReturnCode::Ok) {
+	if (std::scoped_lock lock(FidelityFX::loaderMutex); ffx::CreateContext(fidelityFX.swapChainContext, nullptr, ffxSwapChainDesc) != ffx::ReturnCode::Ok) {
 		logger::critical("[FidelityFX] Failed to create swap chain context!");
 	}
 
@@ -149,6 +151,28 @@ void DX12SwapChain::CreateInterop()
 	RecreateWrappedResources(swapChainDesc);
 }
 
+HRESULT DX12SwapChain::WaitForFrameFence(UINT64 a_value) const
+{
+	if (!d3d12Fence)
+		return a_value ? E_FAIL : S_OK;
+
+	const UINT64 completed = d3d12Fence->GetCompletedValue();
+	if (completed == UINT64_MAX)
+		return DXGI_ERROR_DEVICE_REMOVED;
+	if (completed >= a_value)
+		return S_OK;
+
+	const HRESULT hr = d3d12Fence->SetEventOnCompletion(a_value, nullptr);
+	if (FAILED(hr))
+		return hr;
+	return d3d12Fence->GetCompletedValue() == UINT64_MAX ? DXGI_ERROR_DEVICE_REMOVED : S_OK;
+}
+
+HRESULT DX12SwapChain::DrainPendingFrames() const
+{
+	return WaitForFrameFence(std::max(frameFenceValues[0], frameFenceValues[1]));
+}
+
 void DX12SwapChain::RecreateWrappedResources(const DXGI_SWAP_CHAIN_DESC1& desc)
 {
 	D3D11_TEXTURE2D_DESC texDesc11{};
@@ -169,6 +193,7 @@ void DX12SwapChain::RecreateWrappedResources(const DXGI_SWAP_CHAIN_DESC1& desc)
 	texDesc11.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
 	auto newUiBuffer = std::make_unique<WrappedResource>(texDesc11, d3d11Device.get(), d3d12Device.get(), "DX12SwapChain::UIBuffer");
 
+	DX::ThrowIfFailed(DrainPendingFrames());
 	delete swapChainBufferWrapped;
 	delete uiBufferWrapped;
 	swapChainBufferWrapped = newSwapChainBuffer.release();
@@ -226,6 +251,10 @@ HRESULT DX12SwapChain::ResizeBuffers(UINT bufferCount, UINT width, UINT height, 
 		return DXGI_ERROR_UNSUPPORTED;
 	}
 
+	const HRESULT drainResult = DrainPendingFrames();
+	if (FAILED(drainResult))
+		return drainResult;
+
 	// These references are to FidelityFX replacement buffers. They must not keep
 	// the old generation alive across the provider's resize, and must be refreshed
 	// before CS records another copy.
@@ -255,6 +284,18 @@ HRESULT DX12SwapChain::ResizeBuffers(UINT bufferCount, UINT width, UINT height, 
 
 HRESULT DX12SwapChain::Present(UINT SyncInterval, UINT Flags)
 {
+	if (frameIndex >= std::size(swapChainBuffers) || !swapChainBuffers[frameIndex] ||
+		!swapChainBufferWrapped || !swapChainBufferWrapped->resource || !uiBufferWrapped || !d3d12Fence) {
+		static Util::OnceFlag missingBuffersLogged;
+		if (missingBuffersLogged.First())
+			logger::warn("[DX12SwapChain] Skipping Present because swap-chain resources are unavailable");
+		return DXGI_ERROR_INVALID_CALL;
+	}
+
+	const HRESULT waitResult = WaitForFrameFence(frameFenceValues[frameIndex]);
+	if (FAILED(waitResult))
+		return waitResult;
+
 	auto& upscaling = globals::features::upscaling;
 
 	// Scale UI brightness BEFORE fence sync so the D3D11 UIBrightnessCS dispatch
@@ -284,8 +325,6 @@ HRESULT DX12SwapChain::Present(UINT SyncInterval, UINT Flags)
 	}
 
 	// New frame, reset
-	if (frameFenceValues[frameIndex] && d3d12Fence->GetCompletedValue() < frameFenceValues[frameIndex])
-		DX::ThrowIfFailed(d3d12Fence->SetEventOnCompletion(frameFenceValues[frameIndex], nullptr));
 	DX::ThrowIfFailed(commandAllocators[frameIndex]->Reset());
 	DX::ThrowIfFailed(commandLists[frameIndex]->Reset(commandAllocators[frameIndex].get(), nullptr));
 

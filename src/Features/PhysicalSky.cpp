@@ -24,7 +24,6 @@
 #include "SkySync.h"
 #include "TerrainShadows.h"
 
-#include "I18n/I18n.h"
 #include "State.h"
 
 #define I18N_KEY_PREFIX "feature.physical_sky."

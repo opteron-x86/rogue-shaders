@@ -235,7 +235,7 @@ namespace
 	{
 		if (registry.disabledNoticePending && !registry.providers.empty() && !registry.ready && !registry.device) {
 			registry.disabledNoticePending = false;
-			logger::info("A provider registered while Soft Body was disabled. Soft Body starts disabled by default. Enable it under 'Disable at Boot' and restart the game.");
+			logger::info("A provider registered while Soft Body was disabled. Soft Body is disabled by default; enable it under 'Disable at Boot' and restart the game if you want to use it.");
 		}
 	}
 
