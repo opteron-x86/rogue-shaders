@@ -59,8 +59,6 @@ namespace
 	constexpr const char* kPipelineRevisionKey = "pipelineRevision";
 	constexpr const char* kDefaultPacksSeenKey = "defaultPacksSeen";
 	constexpr const char* kBootOriginalsKey = "bootOriginals";
-	using DefaultPackSelection::IsNativePack;
-	using DefaultPackSelection::kDefaultPackIds;
 
 	// Only a successful replacement of the shared preset state retires the old file.
 	void RetireLegacyState()
@@ -68,12 +66,6 @@ namespace
 		std::error_code ec;
 		if (Util::PathHelpers::GetUserSettingsRoot() == Util::PathHelpers::GetCommunityShaderPath())
 			std::filesystem::remove(Util::PathHelpers::GetUnifiedPresetsRealPath() / kLegacyActiveStateFileName, ec);
-	}
-
-	/** @brief Whether a pack id names one of the shipped default packs. */
-	bool IsDefaultPackId(const std::string& id)
-	{
-		return std::ranges::contains(kDefaultPackIds, std::string_view(id));
 	}
 
 	// FindFeatureByShortName only finds loaded features. Neither a disabled
@@ -187,13 +179,7 @@ namespace
 				if (it.value().is_boolean())
 					pack.disableAtBoot[it.key()] = it.value().get<bool>();
 			}
-			// Legacy vanilla-sun packs need the parent shader even with atmosphere disabled.
-			if (auto sun = pack.disableAtBoot.find("ProceduralSun"); sun != pack.disableAtBoot.end()) {
-				const bool enabled = !sun->second;
-				pack.disableAtBoot.erase(sun);
-				if (enabled)
-					pack.disableAtBoot.try_emplace("PhysicalSky", false);
-			}
+			Util::Settings::MigrateProceduralSunBootToggle(pack.disableAtBoot);
 		}
 		pack.baselineFeatures = ListBaselineFeatures(pack.id);
 		pack.hasBaseline = !pack.baselineFeatures.empty() || !pack.disableAtBoot.empty() ||
@@ -452,7 +438,7 @@ void UnifiedPresetCatalog::LoadActiveState()
 		}
 		if (const auto seen = state->find(kDefaultPacksSeenKey); seen != state->end() && seen->is_array()) {
 			for (const auto& id : *seen)
-				if (id.is_string() && IsDefaultPackId(id.get<std::string>()))
+				if (id.is_string() && DefaultPackSelection::IsDefaultPackId(id.get_ref<const std::string&>()))
 					defaultPacksSeen.push_back(id.get<std::string>());
 		}
 	} catch (...) {
@@ -566,7 +552,7 @@ void UnifiedPresetCatalog::DiscoverUnifiedPacks()
 		pack.rootPath = packRoot;
 		pack.valid = manifestError.empty();
 		pack.invalidReason = std::move(manifestError);
-		if (pack.valid && IsNativePack(packId)) {
+		if (pack.valid && packId == DefaultPackSelection::kDefaultRoguePack) {
 			if (const auto issue = DefaultPackIssue(packId, meta, packRoot); !issue.empty()) {
 				pack.valid = false;
 				pack.invalidReason = I18n::GetSingleton()->Format("menu.presets.native_missing_asset",
@@ -635,6 +621,11 @@ void UnifiedPresetCatalog::Discover()
 {
 	const auto oldIds = baselinePackIds;
 	const auto oldOriginals = bootOriginals;
+	const auto oldPack = activePackId;
+	const auto oldPipeline = activePipeline;
+	const auto oldRevision = pipelineRevision;
+	const auto oldSeen = defaultPacksSeen;
+	auto oldOverrides = std::move(sceneControlOverrides);
 	ReleaseAllArtwork();
 	packs.clear();
 	Util::FileHelpers::EnsureDirectoryExists(Util::PathHelpers::GetUnifiedPresetsRealPath());
@@ -649,10 +640,16 @@ void UnifiedPresetCatalog::Discover()
 	const auto previous = CollectBootToggles();
 	const auto rawIds = baselinePackIds;
 	BaselineSlotOrder::NormalizeBaselineSlotOrder(baselinePackIds, [this](const std::string& id) { return BaselineSlot(id); });
-	if (baselinePackIds != rawIds && !CommitBootLayer(previous)) {
-		// CommitBootLayer restores the boot flags. Keep the layers and snapshots from before the scan.
+	const bool rolledBack = baselinePackIds != rawIds && !CommitBootLayer(previous);
+	if (rolledBack) {
+		// CommitBootLayer restores the boot flags. Restore everything reloaded by LoadActiveState.
 		baselinePackIds = oldIds;
 		bootOriginals = oldOriginals;
+		activePackId = oldPack;
+		activePipeline = oldPipeline;
+		pipelineRevision = oldRevision;
+		defaultPacksSeen = oldSeen;
+		sceneControlOverrides = std::move(oldOverrides);
 	}
 	if (baselinePackIds != oldIds) {
 		BaselineManager::GetSingleton()->Refresh();
@@ -660,7 +657,7 @@ void UnifiedPresetCatalog::Discover()
 	}
 
 	// With nothing saved, the Legacy install still runs by default; show it as the active pack without persisting.
-	if (activePackId.empty() && !activePipeline && PresetManager::GetSingleton().IsLegacyActive() &&
+	if (!rolledBack && activePackId.empty() && !activePipeline && PresetManager::GetSingleton().IsLegacyActive() &&
 		globals::features::effects11.IsActive() && FindPack(kEffects11LegacyPackId))
 		activePackId = kEffects11LegacyPackId;
 
@@ -827,8 +824,7 @@ bool UnifiedPresetCatalog::ApplyPack(const std::string& id, bool saveEffects11Cu
 		manager.DiscoverPresets();
 		oldEffectsPreset = manager.GetActivePresetId();
 		const auto e11Id = GetEffects11PresetId(pack->id);
-		// Switching away from Native may restore Effects 11 only at the next
-		// boot. Do not run the FX reload path before the feature initialized.
+		// Effects 11 may only become available at the next boot. Defer reloading until it initializes.
 		effectsSelected = effectsLoaded ? manager.SwitchPreset(e11Id, saveEffects11Current) : manager.SetActivePreset(e11Id);
 		if (!effectsSelected)
 			logger::warn("[Presets] Failed to switch Effects11 preset '{}'", e11Id);

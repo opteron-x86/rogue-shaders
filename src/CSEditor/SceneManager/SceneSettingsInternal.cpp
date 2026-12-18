@@ -6,12 +6,12 @@
 #include "SceneSettingsPolicy.h"
 #include "Utils/FileSystem.h"
 #include "Utils/Format.h"
+#include "Utils/JsonHash.h"
 #include "Utils/Logging.h"
 #include "Utils/SettingsCatalog.h"
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cassert>
 #include <cctype>
 #include <charconv>
@@ -24,49 +24,11 @@
 
 namespace SceneSettingsInternal
 {
-	static void HashString(size_t& signature, std::string_view text)
-	{
-		CombineHash(signature, text.size());
-		CombineHash(signature, std::hash<std::string_view>{}(text));
-	}
-
 	void HashSceneSettingValue(size_t& signature, const json& value)
 	{
-		CombineHash(signature, static_cast<size_t>(value.type()));
-		if (value.is_boolean())
-			CombineHash(signature, std::hash<bool>{}(value.get<bool>()));
-		else if (value.is_number_unsigned())
-			CombineHash(signature, std::hash<std::uint64_t>{}(value.get<std::uint64_t>()));
-		else if (value.is_number_integer())
-			CombineHash(signature, std::hash<std::int64_t>{}(value.get<std::int64_t>()));
-		else if (value.is_number_float()) {
-			// Compare IEEE-754 bits so /fp:fast can't elide signed zero or NaN handling.
-			auto bits = std::bit_cast<std::uint64_t>(value.get<double>());
-			const auto magnitude = bits & 0x7FFFFFFFFFFFFFFFULL;
-			if (magnitude == 0)
-				bits = 0;
-			else if (magnitude > 0x7FF0000000000000ULL)
-				bits = 0x7FF8000000000000ULL;
-			CombineHash(signature, bits);
-		} else if (value.is_string()) {
-			HashString(signature, value.get_ref<const std::string&>());
-		} else if (value.is_binary()) {
-			const auto& bytes = value.get_binary();
-			CombineHash(signature, bytes.has_subtype());
-			if (bytes.has_subtype())
-				CombineHash(signature, bytes.subtype());
-			CombineHash(signature, bytes.size());
-			for (const auto byte : bytes)
-				CombineHash(signature, byte);
-		} else if (value.is_structured()) {
-			// SceneBlend states can contain arbitrary nested settings. Walk objects in JSON key order.
-			CombineHash(signature, value.size());
-			for (auto it = value.begin(); it != value.end(); ++it) {
-				if (value.is_object())
-					HashString(signature, it.key());
-				HashSceneSettingValue(signature, *it);
-			}
-		}
+		Util::JsonHash hash;
+		hash.AddJson(value);
+		CombineHash(signature, static_cast<size_t>(hash.value));
 	}
 
 	bool IsSceneSettingPrimitive(const json& value)

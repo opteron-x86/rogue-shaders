@@ -692,6 +692,8 @@ void SceneSettingsManager::Update()
 
 void SceneSettingsManager::OnLoadingTransition()
 {
+	lastResolvedExteriorXY.reset();
+	mapWasOpen = false;
 	resolverDirty = true;
 	// The cell can take several frames to arrive, so the committed context stays stale until a
 	// resolve actually succeeds. The sky is mid-transition on arrival, so its cache is stale too.

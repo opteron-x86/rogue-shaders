@@ -133,7 +133,7 @@ public:
 	/** @brief Sets and persists the active pack id. */
 	void SetActivePackId(const std::string& id);
 
-	/** @brief The Effects 11 preset to load, empty for Rogue Native or no active pack. */
+	/** @brief The Effects 11 preset to load, empty for shipped Post Processing defaults or no active pack. */
 	std::string GetActiveEffects11PresetId() const;
 
 	/** @brief The pipeline the last applied or disabled pack chose, if any. */
@@ -158,6 +158,8 @@ public:
 
 	/** @brief Loads a pack's logo, cover and screenshots once; the cover stands in for a missing logo. */
 	bool EnsureArtwork(PackInfo& pack);
+	/** @brief Loads artwork for a pack index returned by Query. */
+	bool EnsureArtwork(size_t index) { return EnsureArtwork(packs[index]); }
 	/** @brief Drops every pack's artwork textures. */
 	void ReleaseAllArtwork();
 

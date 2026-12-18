@@ -1,10 +1,7 @@
 #include "SceneSettingsManager.h"
 
 #include "Feature.h"
-#include "Features/CloudShadows.h"
-#include "Features/ExponentialHeightFog.h"
 #include "Features/PhysicalSky.h"
-#include "Features/TreeWind.h"
 #include "Globals.h"
 #include "SceneSettingsInternal.h"
 #include "State.h"
@@ -56,12 +53,8 @@ static json ClampToControlRange(const SceneSettingsManager::SettingEntry& entry)
 	return value;
 }
 
-// After apply, the feature members hold the resolved values or their restored baselines.
-// Reading them directly avoids serializing four features just to sample a handful of floats.
 void SceneSettingsManager::PublishWeatherState(const WeatherLayers& layers) const
 {
-	using namespace globals::features;
-	// GetState overlays live sun transmission. Never use it as the next publication's fallback.
 	WeatherContext::State state{};
 	state.valid = true;
 	if (layers.current.family)
@@ -69,24 +62,10 @@ void SceneSettingsManager::PublishWeatherState(const WeatherLayers& layers) cons
 	if (layers.previous.family)
 		state.previousFamily = layers.previous.family->name;
 	state.usedFallback = layers.current.fallback;
+	state.previousUsedFallback = layers.previous.fallback;
 	if (activeWeatherPlan && activeWeatherPlan->biome)
 		state.activeBiome = activeWeatherPlan->plan.biomes[*activeWeatherPlan->biome].name;
 	state.channelWeights = lastChannelWeights;
-	if (exponentialHeightFog.loaded)
-		state.fogDensity = exponentialHeightFog.settings.fogDensity;
-	if (treeWind.loaded)
-		state.windSpeed = treeWind.settings.WindSpeedGain;
-	if (cloudShadows.loaded)
-		state.cloudCover = std::clamp(cloudShadows.settings.Opacity, 0.f, 1.f);
-	if (physicalSky.loaded) {
-		const auto& scatter = physicalSky.settings.aerosolScatter;
-		// Relative to Physical Sky's neutral RGB scatter. Mixture and humidity also affect this proxy.
-		state.aerosolLoading = std::max(0.f, (scatter.x + scatter.y + scatter.z) / (3.f * 39.96f));
-		state.stormIntensity = std::clamp(physicalSky.settings.lightningIntensity / 4.f, 0.f, 1.f);
-	}
-	const auto& optics = WeatherContext::GetOptics();
-	state.precipitation = optics.rain;
-	state.humidity = optics.wetness;
 	WeatherContext::PublishState(std::move(state));
 }
 
@@ -115,6 +94,8 @@ void SceneSettingsManager::ResolveAndApply(bool force, bool allowLocationTransit
 	if ((globals::state && globals::state->IsMainOrLoadingMenuOpen()) || !player || !player->GetParentCell()) {
 		RestoreAppliedSettings();
 		WeatherContext::Reset();
+		lastResolvedExteriorXY.reset();
+		mapWasOpen = false;
 		suppressLocationTransitionUntilContextResolved = true;
 		resolverDirty = true;
 		return;

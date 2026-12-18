@@ -97,12 +97,14 @@ SceneSettingsManager::DebugSnapshot SceneSettingsManager::GetDebugSnapshot() con
 	if (const auto& state = WeatherContext::GetState(); state.valid) {
 		if (state.currentFamily != GetWeatherFamilyName(scene.weather.currentWeatherId) || state.usedFallback)
 			snapshot.currentFamily = state.currentFamily;
-		if (state.previousFamily != GetWeatherFamilyName(scene.weather.previousWeatherId))
+		if (state.previousFamily != GetWeatherFamilyName(scene.weather.previousWeatherId) || state.previousUsedFallback)
 			snapshot.previousFamily = state.previousFamily;
 		if (snapshot.currentFamily.empty())
 			snapshot.currentFamily = T("cs_editor.debug.weather_unmapped", "Unmapped");
 		if (state.usedFallback)
 			snapshot.currentFamily += std::format(" {}", T("cs_editor.debug.weather_fallback", "(fallback)"));
+		if (state.previousUsedFallback)
+			snapshot.previousFamily += std::format(" {}", T("cs_editor.debug.weather_fallback", "(fallback)"));
 		snapshot.currentFamily += std::format("\n{} {}   {} {:.1f}",
 			T("cs_editor.debug.weather_biome", "Biome"), state.activeBiome.empty() ? T("cs_editor.debug.weather_no_biome", "None") : state.activeBiome,
 			T("cs_editor.debug.weather_altitude_m", "Altitude (m)"), state.altitudeMeters);

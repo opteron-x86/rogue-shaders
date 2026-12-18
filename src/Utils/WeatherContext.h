@@ -113,33 +113,21 @@ namespace WeatherContext
 		std::string activeBiome;
 		bool valid = false;
 		bool usedFallback = false;
+		bool previousUsedFallback = false;
 		std::array<float, kChannelCount> channelWeights = [] {
 			std::array<float, kChannelCount> weights{};
 			weights.fill(1.f);
 			return weights;
 		}();
-		float cloudCover = 0.f;
-		float humidity = 0.f;
-		float aerosolLoading = 0.f;
-		float windSpeed = 0.f;
-		float fogDensity = 0.f;
-		float precipitation = 0.f;
-		float stormIntensity = 0.f;
 		float altitudeMeters = 0.f;
-		/// Linear sRGB atmospheric transmission, replaced by Physical Sky when available.
-		std::array<float, 3> sunTransmittance = { 1.f, 1.f, 1.f };
-		bool hasPhysicalTransmittance = false;
 
-		/// Keep authored physical units while replacing invalid samples with neutral defaults.
+		/// Clamp blend weights and preserve finite altitudes, including those below sea level.
 		void Sanitize()
 		{
 			for (auto& weight : channelWeights)
 				weight = std::isfinite(weight) ? std::clamp(weight, 0.f, 1.f) : 1.f;
-			for (auto& value : sunTransmittance)
-				value = std::isfinite(value) ? std::max(0.f, value) : 1.f;
-			for (auto* value : { &cloudCover, &humidity, &aerosolLoading, &windSpeed, &fogDensity, &precipitation, &stormIntensity, &altitudeMeters })
-				if (!std::isfinite(*value))
-					*value = 0.f;
+			if (!std::isfinite(altitudeMeters))
+				altitudeMeters = 0.f;
 		}
 	};
 
@@ -164,18 +152,6 @@ namespace WeatherContext
 		bool valid = false;
 	};
 
-	/// RGB is a linear sRGB irradiance multiplier, including time of day and cloud attenuation.
-	/// Only authored daylight emitters consume this value. It is never a room-wide ambient term.
-	struct Daylight
-	{
-		float r = 0.f, g = 0.f, b = 0.f;
-		float day = 0.f;
-		bool valid = false;
-		bool retained = false;
-		/// Weather alone. Stock sunlight emittance already accounts for the time of day.
-		float transmissionR = 1.f, transmissionG = 1.f, transmissionB = 1.f;
-	};
-
 	struct Optics
 	{
 		float rain = 0.f;
@@ -186,9 +162,9 @@ namespace WeatherContext
 
 	/// Render thread only. Scene Manager and the two post-processing backends share one observation.
 	const Snapshot& Get();
-	/// Publish resolved weather with the observed altitude and sun transmission on the render thread.
+	/// Publish resolved weather on the render thread.
 	void PublishState(State state);
-	/// Last published weather with live altitude and sun transmission, invalid until first publication after reset.
+	/// Last published weather with live altitude, invalid until first publication after reset.
 	const State& GetState();
 	/// The exposure meter can read the synced sun without polling the wetness simulation.
 	const Sun& GetSun();

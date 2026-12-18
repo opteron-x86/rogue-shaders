@@ -513,10 +513,8 @@ void PresetsPageRenderer::RenderList(float width)
 
 	auto indices = catalog.Query(typeFilter, searchBuffer);
 	// Group the filtered rows by slot, keeping the catalog's name order within each group.
-	const auto group = [&catalog](size_t index) -> std::string_view {
-		const auto& pack = catalog.GetPacks()[index];
-		return pack.BaselineSlot();
-	};
+	const auto& packs = catalog.GetPacks();
+	const auto group = [&packs](size_t index) { return packs[index].BaselineSlot(); };
 	if (!std::ranges::is_sorted(indices, {}, group))
 		std::ranges::stable_sort(indices, {}, group);
 
@@ -540,12 +538,8 @@ void PresetsPageRenderer::RenderList(float width)
 
 	std::string_view currentGroup;
 	for (size_t idx : indices) {
-		const auto& packId = catalog.GetPacks()[idx].id;
-		auto* packPtr = catalog.FindPack(packId);
-		if (!packPtr)
-			continue;
-		auto& pack = *packPtr;
-		if (const auto slot = group(idx); slot != currentGroup) {
+		const auto& pack = packs[idx];
+		if (const auto slot = pack.BaselineSlot(); slot != currentGroup) {
 			currentGroup = slot;
 			if (slot == "look")
 				ImGui::SeparatorText(T("menu.presets.looks", "Post-Processing Looks"));
@@ -582,7 +576,7 @@ void PresetsPageRenderer::RenderList(float width)
 
 		// Draw contents inside the selectable bounds, then park the cursor past the row so the
 		// next selectable cannot overlap this highlight.
-		catalog.EnsureArtwork(pack);
+		catalog.EnsureArtwork(idx);
 		{
 			// Centred in the row: a tall text block (warnings) would otherwise leave the logo hugging the top.
 			ImGui::SetCursorScreenPos(ImVec2(rowOrigin.x + rowInset, rowOrigin.y + (rowHeight - logoSize) * 0.5f));
