@@ -1,5 +1,5 @@
 // Run from the assembled Data/Shaders folder.
-// cl /std:c++20 /EHsc LTCAreaLightsD3D11.cpp d3d11.lib d3dcompiler.lib
+// cl /std:c++20 /EHsc LTCPointLightsD3D11.cpp d3d11.lib d3dcompiler.lib
 // Optional argument: a reference LTC.hlsli file from an earlier build.
 #define NOMINMAX
 #include <d3d11.h>

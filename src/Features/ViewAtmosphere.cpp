@@ -12,6 +12,7 @@
 #include "Features/IBL.h"
 #include "Features/InteriorSun.h"
 #include "Features/LightLimitFix.h"
+#include "Features/LightLimitFix/Common.h"
 #include "Features/PhysicalSky.h"
 #include "Features/Skylighting.h"
 #include "Features/TerrainShadows.h"
@@ -836,7 +837,10 @@ std::pair<ID3D11ShaderResourceView*, ID3D11Buffer*> ViewAtmosphere::PrepareLocal
 	const auto& runtimeData = shadowSceneNode->GetRuntimeData();
 	for (const auto& entry : runtimeData.activeShadowLights) {
 		auto* light = entry.get();
-		if (!light || light == runtimeData.sunShadowDirLight || !light->light || !LightLimitFix::IsShadowMapRendered(shadowSceneNode, light))
+		if (!light || light == runtimeData.sunShadowDirLight || !light->light)
+			continue;
+		if (LLFCommon::RuntimeLightDataExt::Get(light->light.get())->flags.any(LightLimitFix::LightFlags::DepthOnly) ||
+			!LightLimitFix::IsShadowMapRendered(shadowSceneNode, light))
 			continue;
 		const auto& lightData = light->GetRuntimeData();
 		if (lightData.shadowmapDescriptors.empty())

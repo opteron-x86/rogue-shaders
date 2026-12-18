@@ -1110,10 +1110,8 @@ bool RadianceCascadesGI::EnsureVisibilityAtlases()
 		separateAoRequested = true;
 	}
 	const bool mergeReady = useReducedMerge ? (separateAo.reduce && separateAo.mergeReduced) : bool(separateAo.merge);
-	if (!mergeReady || !separateAo.trace || !(settings.EnableSpecularGI ? separateAo.resolveGI : separateAo.resolveDiffuse)) {
-		visibility = {};
+	if (!mergeReady || !separateAo.trace || !(settings.EnableSpecularGI ? separateAo.resolveGI : separateAo.resolveDiffuse))
 		return false;
-	}
 	if (visibility.allocationFailed)
 		return false;
 	if (visibility.trace)
@@ -1426,7 +1424,7 @@ void RadianceCascadesGI::ClearShaderCache()
 	queuedResetHistory = true;
 	outputReady = false;
 	interiorAllocationFailed = false;
-	visibility.allocationFailed = false;
+	visibility = {};
 	ReleaseDX12Resources(true);
 	CompileComputeShaders();
 }
@@ -1765,7 +1763,7 @@ void RadianceCascadesGI::ClearInactiveOutputs()
 	dx12ActiveThisFrame = false;
 	worldProxyActiveThisFrame = false;
 	worldProxyCountThisFrame = 0u;
-	visibility = {};
+	gridActiveThisFrame = false;
 
 	if (texAo[0] && (!settings.Enabled || !pendingShaders.Pending()))
 		ReleaseWorkingTextures();
@@ -1793,6 +1791,9 @@ void RadianceCascadesGI::DrawRadianceCascades()
 	outputReady = false;
 	interiorCacheActiveThisFrame = false;
 	dx12ActiveThisFrame = false;
+	worldProxyActiveThisFrame = false;
+	worldProxyCountThisFrame = 0u;
+	gridActiveThisFrame = false;
 
 	auto* imageSpaceManager = globals::game::imageSpaceManager;
 	if (imageSpaceManager) {
@@ -1802,7 +1803,6 @@ void RadianceCascadesGI::DrawRadianceCascades()
 
 	if (!IsGIActive() || globals::state->IsFlatWorldMapOpen()) {
 		queuedResetHistory = true;
-		visibility = {};
 		if (!settings.Enabled && texAo[0])
 			ReleaseWorkingTextures();
 		return;
@@ -1856,11 +1856,8 @@ void RadianceCascadesGI::DrawRadianceCascades()
 	const bool dynCubeReady = dynamicCubemaps.loaded && dynamicCubemaps.envTexture && dynamicCubemaps.envReflectionsTexture;
 
 	const auto& shared = globals::state->GetSharedData();
-	gridActiveThisFrame = false;
 	const WorldSceneProxyBindings worldProxy = (shared.InInterior || shared.HideSky) ? WorldSceneProxyBindings{} : QueryWorldSceneProxy();
 	const bool hasProxy = worldProxy.valid && (worldProxy.terrainHeightSRV || (worldProxy.proxyBoundsSRV && worldProxy.proxyPrimitiveCount > 0u));
-	if (!hasProxy)
-		visibility = {};
 	// Never let proxy opacity enter the single-channel AO path. The proxy
 	// history key also covers changes to the visibility representation.
 	worldProxyActiveThisFrame = hasProxy && EnsureVisibilityAtlases();

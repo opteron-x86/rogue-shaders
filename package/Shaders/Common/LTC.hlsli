@@ -165,7 +165,7 @@ namespace LTC
 	 * cones, and a streaming horizon-clipped 12-gon when straddling z = 0.
 	 * Front face emits along cross(halfU, halfV).
 	 */
-	float EvaluateDiskCosineSpace(float3 C, float3 V1, float3 V2, bool twoSided)
+	float EvaluateDiskCosineSpace(float3 C, float3 V1, float3 V2)
 	{
 		float zExt = sqrt(V1.z * V1.z + V2.z * V2.z);
 		if (C.z + zExt <= 0.0)
@@ -173,7 +173,7 @@ namespace LTC
 
 		float3 planeNormal = cross(V1, V2);
 		float signedVol = dot(C, planeNormal);
-		if (!twoSided && signedVol >= 0.0)
+		if (signedVol >= 0.0)
 			return 0.0;
 
 		if (C.z >= zExt) {
@@ -205,7 +205,7 @@ namespace LTC
 
 			float sum8 = IntegrateEdge(u0, u1) + IntegrateEdge(u1, u2) + IntegrateEdge(u2, u3) + IntegrateEdge(u3, u4) +
 			             IntegrateEdge(u4, u5) + IntegrateEdge(u5, u6) + IntegrateEdge(u6, u7) + IntegrateEdge(u7, u0);
-			return twoSided ? abs(sum8) : max(0.0, sum8);
+			return max(0.0, sum8);
 		}
 
 		// Horizon-clipped disk: area-matched 12-gon with streaming Sutherland-Hodgman clip against z = 0.
@@ -279,7 +279,7 @@ namespace LTC
 		if (hasFirst)
 			sum += IntegrateEdge(prevClip, firstClip);
 
-		return twoSided ? abs(sum) : max(0.0, sum);
+		return max(0.0, sum);
 	}
 
 	/**
@@ -330,7 +330,7 @@ namespace LTC
 		float3 C, V1, V2;
 		BuildSphereDiskCosineSpace(M_inv, L, sinTheta, cosTheta, C, V1, V2);
 
-		float diskIntegral = EvaluateDiskCosineSpace(C, V1, V2, false);
+		float diskIntegral = EvaluateDiskCosineSpace(C, V1, V2);
 		if (diskIntegral <= 0.0) {
 			if (sinTheta < 0.008) {
 				float t = saturate((sinTheta - 0.002) * (1.0 / 0.006));

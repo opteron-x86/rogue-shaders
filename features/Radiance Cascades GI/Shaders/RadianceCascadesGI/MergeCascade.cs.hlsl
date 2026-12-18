@@ -84,11 +84,7 @@ float3 EvaluateExteriorSkyFallback(uint2 dirCoord)
 	const bool opaque = nearSample.a <= 1e-4;
 	const float nearTrans = opaque ? 0.0 : saturate(nearSample.a);
 #ifdef RCGI_SEPARATE_AO
-#	ifdef RCGI_EMPTY_INTERVAL
-	const float nearAo = 1.0;
-#	else
 	const float nearAo = NearCascadeAo.Load(int3(dtid, 0));
-#	endif
 	// A world continuation can stop light while a coarser screen interval still contributes AO.
 	const bool hasFarAo = CascadeIndex + 1u < NearFieldCascades;
 	const bool needsFarAo = hasFarAo && nearAo > 1e-4;
