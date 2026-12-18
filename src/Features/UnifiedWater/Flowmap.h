@@ -14,10 +14,6 @@ public:
 	int32_t GetWidth() const { return width; }
 	/** @brief Returns the flowmap height in pixels. */
 	int32_t GetHeight() const { return height; }
-	/** @brief Returns the inverse of the flowmap width (1.0 / width). */
-	float GetInverseWidth() const { return invWidth; }
-	/** @brief Returns the inverse of the flowmap height (1.0 / height). */
-	float GetInverseHeight() const { return invHeight; }
 	/** @brief Returns the X offset of the flowmap in cell coordinates. */
 	int32_t GetOffsetX() const { return offsetX; }
 	/** @brief Returns the Y offset of the flowmap in cell coordinates. */

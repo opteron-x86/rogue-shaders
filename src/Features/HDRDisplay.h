@@ -90,8 +90,6 @@ public:
 	void BeginUIRendering();
 	/** @brief Restores the original render target after UI rendering. */
 	void EndUIRendering();
-	/** @brief Returns true while UI is being rendered to the separate UI texture. */
-	bool IsRenderingUI() const { return renderingUI; }
 
 	/** @brief Redirects kFRAMEBUFFER to the float16 HDR texture so ISHDR can write values above 1.0. */
 	void RedirectFramebuffer();

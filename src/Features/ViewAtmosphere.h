@@ -54,7 +54,7 @@ public:
 
 	/** @brief Selects and allocates the active grids before the sky prepass. */
 	bool Prepare();
-	/** @brief Checks for completed celestial transitions at the frame boundary. */
+	/** @brief Invalidates atmospheric history after a completed time jump. */
 	void Reset() override;
 	/** @brief Reports whether post-water composition is available for the active media. */
 	bool CompositeEnabled();

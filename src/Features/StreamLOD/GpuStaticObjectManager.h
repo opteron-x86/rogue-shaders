@@ -541,10 +541,6 @@ namespace streamlod::adapter
 		{
 			return lastVisibleInstances_.load(std::memory_order_relaxed);
 		}
-		[[nodiscard]] bool IsVisibleReadbackValid() const noexcept
-		{
-			return visibleReadbackValid_.load(std::memory_order_relaxed);
-		}
 		[[nodiscard]] ID3D11ShaderResourceView* GetInstancesSRV() const noexcept
 		{
 			return instancesBuf_ ? instancesBuf_->srv.get() : nullptr;

@@ -70,8 +70,6 @@ namespace FeatureIssues
 		bool IsBaselineFailed() const { return issueType == IssueType::BASELINE_FAILED; }
 		/** @brief Checks if issue type is UNKNOWN. */
 		bool IsUnknown() const { return issueType == IssueType::UNKNOWN; }
-		/** @brief Checks whether a replacement feature is specified. */
-		bool HasReplacement() const { return !replacementFeature.empty(); }
 		/** @brief Checks whether this feature modified the core shader directory. */
 		bool ModifiedShaderDirectory() const { return modifiedShaderDirectory; }
 	};

@@ -2,7 +2,6 @@
 
 #include <array>
 #include <atomic>
-#include <functional>
 #include <memory>
 
 #include "Buffer.h"
@@ -108,11 +107,6 @@ public:
 		ID3D11ShaderResourceView* proxyBoundsSRV = nullptr;
 		uint32_t proxyPrimitiveCount = 0u;
 	};
-
-	using WorldSceneProxyProvider = std::function<WorldSceneProxyBindings()>;
-
-	/** @brief Registers an external WorldSceneProxy provider (e.g., StreamLOD::GetWorldSceneProxy). */
-	void SetWorldSceneProxyProvider(WorldSceneProxyProvider a_provider) { worldSceneProxyProvider = std::move(a_provider); }
 
 	struct RadianceCascadesCB;
 
@@ -388,6 +382,5 @@ private:
 	// The debug allocation and copy are limited to the expanded cascade viewer.
 	std::atomic<uint32_t> debugViewDrawnFrame{ UINT32_MAX - 2u };
 
-	WorldSceneProxyProvider worldSceneProxyProvider;
 	std::unique_ptr<DX12CascadeResources> dx12Resources;
 };

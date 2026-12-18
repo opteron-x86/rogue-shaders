@@ -180,9 +180,6 @@ public:
 	/** @brief Returns all DX12 upscaler provider versions enumerated via ffx::Query(GetVersions). */
 	const std::vector<VersionEntry>& GetAvailableDX12Versions() const { return availableDX12Versions; }
 
-	/** @brief Returns true if DX12 version enumeration has run against the current DX12 device. */
-	bool HasQueriedDX12Versions() const { return dx12VersionsQueried; }
-
 	uint32_t GetActiveRenderWidth() const { return activeRenderWidth; }
 	uint32_t GetActiveRenderHeight() const { return activeRenderHeight; }
 	uint32_t GetActiveDisplayWidth() const { return activeDisplayWidth; }

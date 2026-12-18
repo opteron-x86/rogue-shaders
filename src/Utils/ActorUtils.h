@@ -85,37 +85,4 @@ namespace Util
 		}
 		return false;
 	}
-
-	/**
-     * @brief Fills outInfo with display info for an actor, including ragdoll center if dead.
-     * @param ref Reference to the actor.
-     * @param eyePos Position to use for distance calculation.
-     * @param trackRagdolls Whether to include ragdoll info for dead actors.
-     * @param outInfo Output: filled display info struct.
-     * @return True if info was filled, false otherwise.
-     */
-	inline bool GetActorDisplayInfo(RE::TESObjectREFR* ref, const RE::NiPoint3& eyePos, bool trackRagdolls, ActorDisplayInfo& outInfo)
-	{
-		if (!ref)
-			return false;
-		auto actor = static_cast<RE::Actor*>(ref);
-		outInfo.actor = ref;
-		outInfo.name = ref->GetName();
-		outInfo.formID = std::format("{:X}", ref->GetFormID());
-		outInfo.type = "Actor";
-		if (actor && actor->IsDead()) {
-			if (!trackRagdolls)
-				return false;
-			outInfo.type = "Actor (Dead/Ragdoll)";
-			RE::NiPoint3 pos;
-			if (!GetRagdollCenter(actor, pos)) {
-				pos = actor->GetPosition();
-			}
-			outInfo.pos = pos;
-		} else {
-			outInfo.pos = ref->GetPosition();
-		}
-		outInfo.sqDist = outInfo.pos.GetSquaredDistance(eyePos);
-		return true;
-	}
 }

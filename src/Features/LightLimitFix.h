@@ -599,8 +599,6 @@ public:
 	ID3D11Buffer* GetAreaLightCB() const { return areaLightCB ? areaLightCB->CB() : nullptr; }
 	/** @brief True when both precomputed 64x64 LTC LUT SRVs are ready for GPU sampling. */
 	bool HasLTCLuts() const { return ltcMatTexture && ltcMatTexture->srv && ltcAmpTexture && ltcAmpTexture->srv; }
-	/** @brief True when Tier-2 LTC area lights are enabled, ready, and at least one emitter is visible this frame. */
-	bool HasActiveAreaLights() const { return settings.EnableLTCAreaLights && HasLTCLuts() && areaLights && areaLightCB && activeAreaLightCount > 0; }
 
 	/** @brief Draws the Hybrid LTC Area Lights settings UI. */
 	void DrawLTCSettings();
@@ -654,13 +652,6 @@ public:
 	/** @brief Recompiles the cluster building and culling compute shaders. */
 	virtual void ClearShaderCache() override;
 
-	/**
-	 * @brief Calculates the distance from the camera to a light for culling purposes.
-	 * @param a_lightPosition World-space position of the light.
-	 * @param a_radius The light's effective radius.
-	 * @return The effective distance for sorting/culling.
-	 */
-	float CalculateLightDistance(float3 a_lightPosition, float a_radius);
 	/**
 	 * @brief Sets the world-space position of a light relative to the cached eye position.
 	 * @param a_light The light data struct to update.

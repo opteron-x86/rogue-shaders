@@ -5659,7 +5659,7 @@ namespace streamlod::adapter
 			}
 		}
 
-		// Defer meshes without normals until all normal-mapped groups exist.
+		// Meshes without normal maps can now join the first compatible normal-mapped group.
 		for (const auto& entry : noNormalEntriesScratch_) {
 			const auto index = findOrAddColorGroup(entry.key);
 			colorGroupsScratch_[index].packedEntries.push_back(entry.packed);

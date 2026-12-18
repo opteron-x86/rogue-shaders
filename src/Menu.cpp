@@ -170,8 +170,6 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	FontName,
 	GlobalScale,
 	FontRoles,
-	UseSimplePalette,
-	ShowActionIcons,
 	UseMonochromeIcons,
 	UseMonochromeLogo,
 	ShowFooter,

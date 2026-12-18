@@ -17,15 +17,6 @@ public:
 	/** @brief Returns the global singleton instance. */
 	static ABTestingManager* GetSingleton();
 
-	/**
-	 * @brief Sets the swap interval for A/B testing.
-	 * @param interval Number of seconds between variant swaps.
-	 */
-	void SetTestInterval(uint32_t interval);
-
-	/** @brief Returns the current swap interval in seconds. */
-	uint32_t GetTestInterval() const { return testInterval; }
-
 	/** @brief Returns true if A/B testing is currently running. */
 	bool IsEnabled() const { return abTestingEnabled; }
 

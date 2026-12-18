@@ -125,9 +125,6 @@ public:
 		return ReleaseStage::Release;
 	}
 
-	bool IsAlpha() const { return GetReleaseStage() == ReleaseStage::Alpha; }
-	bool IsBeta() const { return GetReleaseStage() == ReleaseStage::Beta; }
-
 	/**
 	 * Whether the feature has yet to ship, declared via `Unreleased = True` in the
 	 * feature .ini and baked into FeatureVersions.h at build time. Orthogonal to

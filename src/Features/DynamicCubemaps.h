@@ -219,7 +219,6 @@ public:
 	virtual void RestoreDefaultSettings() override;
 	virtual void DrawSettings() override;
 	virtual void DataLoaded() override;
-	virtual void PostPostLoad() override;
 
 	virtual void ClearShaderCache() override;
 	ID3D11ComputeShader* GetComputeShaderDetectLighting();

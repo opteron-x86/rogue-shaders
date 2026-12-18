@@ -142,9 +142,6 @@ public:
 	/** @brief Returns true when both D3D11 and D3D12 backing buffers are valid. */
 	bool IsValid() const { return resource11 != nullptr && resource12 != nullptr; }
 
-	/** @brief Returns true when zero-copy NT shared handle interop is active; false when using the upload/readback ring fallback. */
-	bool IsNativeShared() const { return nativeShared; }
-
 	/**
 	 * @brief Emits a D3D12 transition barrier when the tracked state differs from targetState.
 	 * @param cmdList Open D3D12 command list.
@@ -236,12 +233,6 @@ public:
 
 	/** @brief Returns the D3D12 GPU virtual address of the backing buffer, or 0 if invalid. */
 	D3D12_GPU_VIRTUAL_ADDRESS GetGPUVirtualAddress() const { return resource12 ? resource12->GetGPUVirtualAddress() : 0; }
-
-	/** @brief Returns the buffer size in bytes. */
-	uint32_t GetByteWidth() const { return desc.byteWidth; }
-
-	/** @brief Returns the structure stride in bytes (0 for raw/unstructured buffers). */
-	uint32_t GetStructureByteStride() const { return desc.structureByteStride; }
 
 	/** @brief Returns the debug name assigned to this buffer. */
 	const std::string& GetDebugName() const { return debugName; }
