@@ -1,6 +1,6 @@
 # Switching between Rogue Shaders and Effects 11
 
-Use this if you already have an Effects 11 look you like. The RS preview with Effects 11 support includes the loader and RS shaders. You supply the preset and its required assets. [Rogue Native](rogue-native.md), [Rogue Lux](rogue-lux.md) and [Rogue Default PS](rogue-weather.md#rogue-default-ps) start with **Post Processing** and work without any FX files.
+Use this if you already have an Effects 11 look you like. The RS preview with Effects 11 support includes the loader and RS shaders. You supply the preset and its required assets. [Rogue Default PS](rogue-default-ps.md) starts with **Post Processing** and works without any FX files.
 
 ## Install the preset
 
@@ -34,7 +34,7 @@ Some presets use encrypted FX. These need a compatible standalone compiler. See 
 2. Compare the same view with **Post Processing** and **Effects 11** in the top row. The default shortcut is **Shift + Numpad \*** once an FX preset has compiled. **Vanilla** returns to the game's post processing. Wait for the shader cache after a pipeline change.
 3. Click **Save** in the RS menu to remember your mode and preset in this profile. Selecting a library entry does not rewrite the preset's INI. Saving edits from the separate Effects 11 editor can write preset files. Back them up before editing.
 
-Applying a complete lighting pack again can select its preferred pipeline. Choose Effects 11 again afterward if needed. Each FX preset has its own exposure, bloom and color response. Compare an interior and a bright exterior before adjusting the lighting pack. Rogue presets preserve your upscaling and frame generation choices.
+Applying a complete lighting pack again can select its preferred pipeline. Choose Effects 11 again afterward if needed. Each FX preset has its own exposure, bloom and color response. Compare an interior and a bright exterior before adjusting the lighting pack. Rogue Default PS preserves your upscaling and frame generation choices.
 
 ## Troubleshooting
 

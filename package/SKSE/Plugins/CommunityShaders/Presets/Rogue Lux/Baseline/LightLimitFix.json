@@ -1,9 +1,0 @@
-{
-    "EnableLTCPointLights": true,
-    "EnableLocalShadows": true,
-    "LocalShadowFilterScale": 1.08,
-    "LocalShadowResolution": 0,
-    "LocalShadowSamples": 8,
-    "LocalShadowSlots": 16,
-    "PlacedLightShadows": 6
-}

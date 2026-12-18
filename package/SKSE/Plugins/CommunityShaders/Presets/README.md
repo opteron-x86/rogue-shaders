@@ -1,14 +1,15 @@
 # Unified Presets
 
-**Rogue Native** includes its own lighting, room profiles, camera and weather settings.
-The game selects the weather. RS blends the family's settings with the time of day.
-A clean profile prefers the bundled pack.
-For an existing profile choose **Presets → Rogue Native → Apply Preset**.
-See the [Rogue Native guide](../../../../../docs/rogue-native.md) for setup and authoring.
+**Rogue Default PS** pairs Default Physical Sky exteriors with room-specific lighting and exposure.
+It uses per-weather files, runs Volumetric Lighting indoors only and requires no lighting plugin.
+Applying it preserves your upscaling and frame generation settings.
+
+Rogue Shaders selects it automatically on a fresh profile. On an existing profile choose
+**Presets → Rogue Default PS → Apply Preset**. You can replace it with a third-party scene preset.
 
 Drop packs under this folder as `Presets/<PackId>/`.
 
-Metadata (`<PackId>.json` or `preset.json`) is **optional**. The classic and nested ENB layouts below require a separate Effects 11 installation. The standalone Rogue Native package uses only the CS pipeline.
+Metadata (`<PackId>.json` or `preset.json`) is **optional**. The classic and nested ENB layouts below require a separate Effects 11 installation. Rogue Default PS uses the CS pipeline.
 
 ## Supported layouts
 
@@ -71,21 +72,6 @@ Presets/MyModpack/
 - Per-file `_metadata` holds `version` and `description`; `"enabled": false` keeps the file from loading.
 - Files left in `CommunityShaders/Overrides/` by older versions are no longer read; move them into a pack's `Baseline/` folder.
 - Author one from **Export Overwrite** (feature header or Scene Manager): tick _Save as Baseline preset pack_ and the selected settings are written to `Presets/<Mod Name>/Baseline/<Feature>.json` with a starter manifest.
-
-## Default packs
-
-On a new profile, Rogue Shaders tries `Rogue Native` first, then `Default Physical Sky` and `Default Post Processing` if required files are missing. Choose `Rogue Native - Darker Interiors`, `Rogue Lux`, `Rogue Weather` or `Rogue Default PS` in the Presets menu. Existing settings take priority on profiles you’ve already used.
-
-**Rogue Default PS** pairs Default Physical Sky exteriors with Rogue Lux room profiles and requires no Lux plugin. It uses per-weather files, keeps Volumetric Lighting indoors and leaves local shadows off. All Rogue packs preserve your upscaling, anti-aliasing and frame generation settings.
-
-Under **Post-Processing Looks**, choose `Rogue Look - Filmic`, `Rogue Look - Nordic` or `Rogue Look - True HDR`. Switching looks leaves your weather pack active.
-
-Under **Quality & Performance Tiers**, choose one tier to pair with any weather pack and any `Rogue Look`. Changing tiers keeps both selections and leaves Physical Sky on or off as your scene pack specifies.
-
-- `Rogue Quality - Performance` reduces GI and cloud sampling and turns off eight post-processing effects for higher frame rates.
-- `Rogue Quality - Balanced` keeps bloom and local exposure for everyday play.
-- `Rogue Quality - Visuals` adds glossy GI, glare, lens flare and sun rays while keeping depth of field and motion blur off.
-- `Rogue Quality - Cinematic` uses five GI cascades, finer cloud steps, Physical Lens and autofocus depth of field for screenshots.
 
 ## Discovery
 

@@ -19,14 +19,33 @@ macro(read_paths_file _var _file_var)
     endif()
 endmacro()
 
+if(MODE STREQUAL "AIO" OR MODE STREQUAL "DEPLOY" OR MODE STREQUAL "SHADERS")
+    # Effects 11 still uses its own ProceduralSun.hlsli.
+    file(REMOVE "${AIO_DIR}/Shaders/Features/ProceduralSun.ini")
+    file(REMOVE_RECURSE "${AIO_DIR}/Shaders/ProceduralSun")
+endif()
+
 if(MODE STREQUAL "AIO" OR MODE STREQUAL "DEPLOY")
     set(_plugin "${AIO_DIR}/SKSE/Plugins/CommunityShaders")
-    set(_scene_packs "Rogue Native" "Rogue Native - Darker Interiors" "Rogue Lux" "Rogue Weather" "Rogue Default PS")
+    set(_scene_packs "Rogue Default PS")
     file(REMOVE_RECURSE "${_plugin}/AreaLights")
     foreach(_preset IN LISTS _scene_packs)
         file(REMOVE "${_plugin}/Presets/${_preset}/Baseline/Upscaling.json")
     endforeach()
-    foreach(_legacy IN ITEMS "Lumina Native" "Lumina Weather" "Lumina Lighting")
+    foreach(_legacy IN ITEMS
+        "Lumina Native" "Lumina Weather" "Lumina Lighting"
+        "Rogue Native"
+        "Rogue Native - Darker Interiors"
+        "Rogue Lux"
+        "Rogue Weather"
+        "Rogue Look - Filmic"
+        "Rogue Look - Nordic"
+        "Rogue Look - True HDR"
+        "Rogue Quality - Performance"
+        "Rogue Quality - Balanced"
+        "Rogue Quality - Visuals"
+        "Rogue Quality - Cinematic"
+    )
         file(REMOVE_RECURSE "${_plugin}/Presets/${_legacy}")
     endforeach()
     if(MODE STREQUAL "DEPLOY")
@@ -88,9 +107,8 @@ if(MODE STREQUAL "AIO" OR MODE STREQUAL "DEPLOY")
         # Own these shipped trees inside the build staging area only. Keep
         # skipping binaries, generated files and unrelated SKSE plugin data.
         if(
-            _rel MATCHES "^SKSE/Plugins/CommunityShaders/(VolumetricEmitters|Presets/Rogue (Native|Native - Darker Interiors|Lux|Weather|Default PS|Look - (Filmic|Nordic|True HDR)))/"
-            OR _rel MATCHES "^SKSE/Plugins/CommunityShaders/Presets/Rogue Quality - (Performance|Balanced|Visuals|Cinematic)/"
-            OR (NOT _rel MATCHES "^SKSE/Plugins/" AND NOT _rel MATCHES "^Shaders/")
+            _rel MATCHES "^SKSE/Plugins/CommunityShaders/(VolumetricEmitters|Presets/Rogue Default PS)/"
+            OR NOT _rel MATCHES "^(SKSE/Plugins|Shaders)/"
         )
             list(FIND _current_aio_rels "${_rel}" _idx)
             if(_idx EQUAL -1)
@@ -143,6 +161,9 @@ elseif(MODE STREQUAL "SHADERS")
     set(_stale_shader_files)
     foreach(_existing IN LISTS _aio_shaders)
         file(RELATIVE_PATH _rel "${AIO_DIR}/Shaders" "${_existing}")
+        if(_rel STREQUAL "Effects11/ProceduralSun.hlsli")
+            continue()
+        endif()
         list(FIND _current_shader_rels "${_rel}" _idx)
         if(_idx EQUAL -1)
             list(APPEND _stale_shader_files "${_existing}")

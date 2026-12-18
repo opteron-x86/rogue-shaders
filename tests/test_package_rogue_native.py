@@ -18,13 +18,21 @@ from tools import fetch_xess_sdk as xess_sdk
 from tools import package_rogue_native as release
 
 
+LEGACY_PRESETS = (
+    "Lumina Native", "Lumina Weather", "Lumina Lighting",
+    "Rogue Native", "Rogue Native - Darker Interiors", "Rogue Lux", "Rogue Weather",
+    "Rogue Look - Filmic", "Rogue Look - Nordic", "Rogue Look - True HDR",
+    "Rogue Quality - Performance", "Rogue Quality - Balanced", "Rogue Quality - Visuals", "Rogue Quality - Cinematic",
+)
+
+
 class NativePackageTests(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
         self.root = Path(work.name)
         self.plugin = self.root / "CommunityShaders.dll"
-        markers = (b"Community Shaders", b"SKSEPlugin_Load", b"SKSEPlugin_Version", b"Rogue Native",
+        markers = (b"Community Shaders", b"SKSEPlugin_Load", b"SKSEPlugin_Version", b"Rogue Default PS",
                    b"EnableInteriorCache", b"PlacedLightShadows", b"EnableLTCPointLights",
                    b"UseMillimeterDiffusion", b"EyeSocketOcclusion",
                    b"EnableWaterOptics", b"EnableCurrentDetail", b"ReplaceHearths", b"ReplaceTorchFlames",
@@ -52,20 +60,16 @@ class NativePackageTests(unittest.TestCase):
         for shader in (sparse / "Shaders/SparseVolumetrics").rglob("*"):
             if shader.is_file():
                 self.assertEqual(files[shader.relative_to(sparse).as_posix()], shader)
-        for prefix in (*release.PACKS, *release.LOOK_PACKS, *release.QUALITY_PACKS):
-            source = release.ROOT / "package" / prefix
-            actual = {n for n in files if n.startswith(prefix + "/")}
-            expected = {f"{prefix}/{p.relative_to(source).as_posix()}" for p in source.rglob("*") if p.is_file()}
-            self.assertTrue(expected)
-            if prefix in release.PACKS:
-                baseline = f"{prefix}/Baseline/SparseVolumetrics.json"
-                expected.add(baseline)
-                self.assertEqual(files[baseline], sparse / "Presets/Hearths.json")
-            self.assertEqual(actual, expected)
+        source = release.ROOT / "package" / release.PACK
+        actual = {n for n in files if n.startswith(release.PACK + "/")}
+        expected = {f"{release.PACK}/{p.relative_to(source).as_posix()}" for p in source.rglob("*") if p.is_file()}
+        baseline = f"{release.PACK}/Baseline/SparseVolumetrics.json"
+        self.assertEqual(files[baseline], sparse / "Presets/Hearths.json")
+        self.assertEqual(actual, expected | {baseline})
+        self.assertEqual(len(actual), 124)
         for name in ("TerrainHelper.esp", "Textures/heightmaps/readme.txt", "COPYING.txt", "EXCEPTIONS.md",
                      "THIRDPARTY.txt", "Shaders/DetailMaps/Sets/CREDITS.md", "Shaders/Features/LinearLighting.ini",
-                     f"{release.PLUGIN}/Licenses/THIRD_PARTY.md", f"{release.PLUGIN}/Docs/rogue-native.md",
-                     f"{release.PLUGIN}/Docs/rogue-weather.md"):
+                     f"{release.PLUGIN}/Licenses/THIRD_PARTY.md", f"{release.PLUGIN}/Docs/rogue-default-ps.md"):
             self.assertIn(name, files)
         for source, notice in release.NOTICES.items():
             self.assertEqual(files[f"{release.PLUGIN}/Licenses/{notice}"], release.ROOT / source)
@@ -75,20 +79,12 @@ class NativePackageTests(unittest.TestCase):
     def test_bundled_preset_list_and_descriptions(self):
         files = release.inventory(self.plugin, None)
         prefix = f"{release.PLUGIN}/Presets/"
-        additions = {"Rogue Weather", "Rogue Default PS", "Rogue Look - Filmic", "Rogue Look - Nordic", "Rogue Look - True HDR",
-                     *local.ROGUE_QUALITY_PACK_NAMES}
-        expected = additions | {"Rogue Native", "Rogue Native - Darker Interiors", "Rogue Lux",
-                                "Default Physical Sky", "Default Post Processing"}
-        self.assertEqual(release.PACK_NAMES[0], "Rogue Native")
-        self.assertEqual({f[len(prefix):].split("/")[0] for f in files
-                          if f.startswith(prefix) and "/" in f[len(prefix):]}, expected)
-        for pack in expected:
-            manifest = release.read_object(files[f"{prefix}{pack}/{pack}.json"])
-            self.assertEqual(manifest["name"], pack)
-            if pack in additions:
-                self.assertTrue(manifest["description"].strip())
-            else:
-                self.assertNotIn("description", manifest)
+        self.assertEqual(local.ROGUE_PACK_NAMES, ("Rogue Default PS",))
+        self.assertEqual({f[len(prefix):].split("/")[0] for f in files if f.startswith(prefix)},
+                         {"Rogue Default PS", "README.md"})
+        manifest = release.read_object(files[f"{release.PACK}/Rogue Default PS.json"])
+        self.assertEqual(manifest["name"], "Rogue Default PS")
+        self.assertIn("balanced performance", manifest["description"])
         for removed in ("Pi-Cho Filmic", "Modern Filmic"):
             self.assertFalse((release.ROOT / "package" / prefix / removed).exists())
             self.assertFalse(release.release_asset(f"{prefix}{removed}/{removed}.json", False))
@@ -118,21 +114,20 @@ class NativePackageTests(unittest.TestCase):
         (mod / "Shaders/Upscaling").mkdir(parents=True)
         plugin = mod / release.PLUGIN
         presets = plugin / "Presets"
-        legacy = ("Lumina Native", "Lumina Weather", "Lumina Lighting")
-        for name in (*legacy, "Lumina Weather Custom"):
+        for name in (*LEGACY_PRESETS, "Lumina Weather Custom"):
             (presets / name).mkdir(parents=True)
             (presets / name / "preset.json").write_text("{}", encoding="utf-8")
         settings = plugin / "SettingsUser.json"
         settings.write_text('{"custom": true}', encoding="utf-8")
         source = repo / "package" / release.PLUGIN / "Presets"
-        for name in (*legacy, *local.ROGUE_QUALITY_PACK_NAMES):
+        for name in (*LEGACY_PRESETS, *local.ROGUE_PACK_NAMES):
             (source / name).mkdir(parents=True)
             (source / name / f"{name}.json").write_text("{}", encoding="utf-8")
         pdb = self.plugin.with_suffix(".pdb")
         pdb.touch()
         with patch.object(local, "REPO_ROOT", repo), redirect_stdout(io.StringIO()):
             local.deploy_to_mo2(self.plugin, pdb, mod)
-        self.assertEqual({p.name for p in presets.iterdir()}, {"Lumina Weather Custom", *local.ROGUE_QUALITY_PACK_NAMES})
+        self.assertEqual({p.name for p in presets.iterdir()}, {"Lumina Weather Custom", *local.ROGUE_PACK_NAMES})
         self.assertEqual((presets / "Lumina Weather Custom/preset.json").read_text(encoding="utf-8"), "{}")
         self.assertEqual(settings.read_text(encoding="utf-8"), '{"custom": true}')
 
@@ -148,21 +143,10 @@ class NativePackageTests(unittest.TestCase):
             self.assertIn(f"Shaders/ViewAtmosphere/{stage}.cs.hlsl", files)
         self.assertFalse(any(path.startswith("Shaders/ExponentialHeightFog/VolumetricFog")
                              and path.endswith("CS.hlsl") for path in files))
-        for pack, title in release.PACKS.items():
-            sky = release.read_object(files[f"{pack}/Baseline/PhysicalSky.json"])
-            if title == release.HYBRID_PACK:
-                self.assertTrue(sky["proceduralSun"])
-            else:
-                self.assertFalse(sky["vanillaSun"]["enableVanillaSkySunDisc"])
-            manifest = release.read_object(files[f"{pack}/{title}.json"])
-            self.assertNotIn("ProceduralSun", manifest["disableAtBoot"])
-        post = f"{release.PLUGIN}/Presets/Default Post Processing"
-        sky = release.read_object(files[f"{post}/Baseline/PhysicalSky.json"])
-        self.assertFalse(sky["enabled"])
-        self.assertTrue(sky["vanillaSun"]["enableVanillaSkySunDisc"])
-        self.assertEqual(sky["vanillaSun"]["diskIntensity"], 2000.0)
-        manifest = release.read_object(files[f"{post}/Default Post Processing.json"])
-        self.assertFalse(manifest["disableAtBoot"]["PhysicalSky"])
+        sky = release.read_object(files[f"{release.PACK}/Baseline/PhysicalSky.json"])
+        self.assertTrue(sky["proceduralSun"])
+        manifest = release.read_object(files[f"{release.PACK}/Rogue Default PS.json"])
+        self.assertNotIn("ProceduralSun", manifest["disableAtBoot"])
 
     def test_default_hearths_and_legacy_flag(self):
         files = release.inventory(self.plugin, None)
@@ -175,13 +159,12 @@ class NativePackageTests(unittest.TestCase):
                     release.inventory(self.plugin, None, include_hearths=flag)
         self.plugin.write_bytes(valid)
         self.assertNotIn("Shaders/Features/Effects11.ini", files)
-        for pack in release.PACKS:
-            config = release.read_object(files[f"{pack}/Baseline/SparseVolumetrics.json"])
-            self.assertTrue(config["Enabled"] and config["ReplaceHearths"])
-            self.assertTrue(config["ReplaceTorchFlames"] and config["ReplaceCandleFlames"])
-            self.assertIs(config["HearthSmoke"], False)
-            self.assertFalse(config["EnableDynamicSpells"])
-            self.assertEqual(config["SpriteReplacementMode"], 0)
+        config = release.read_object(files[f"{release.PACK}/Baseline/SparseVolumetrics.json"])
+        self.assertTrue(config["Enabled"] and config["ReplaceHearths"])
+        self.assertTrue(config["ReplaceTorchFlames"] and config["ReplaceCandleFlames"])
+        self.assertIs(config["HearthSmoke"], False)
+        self.assertFalse(config["EnableDynamicSpells"])
+        self.assertEqual(config["SpriteReplacementMode"], 0)
         for asset in ("SmokeBoundsCS.hlsl", "AttachedFlame.hlsl", "HearthFlame.hlsli", "FlameCommon.hlsli",
                       "FluidCardCommon.hlsli", "FluidCardSim.hlsli", "FluidCardSimCS.hlsl", "FluidCardRender.hlsl",
                       "FluidCardFlickerCS.hlsl", "HeatShimmerCS.hlsl"):
@@ -198,11 +181,11 @@ class NativePackageTests(unittest.TestCase):
             stream.write(b"\0Effects 11 Preset\0")
         files = release.inventory(self.plugin, None, include_effects11=True)
         self.assertEqual(set(files) - set(plain), set(release.EFFECTS11_ASSETS))
-        for pack, title in release.PACKS.items():
-            manifest = release.read_object(files[f"{pack}/{title}.json"])
-            self.assertNotIn("Effects11", manifest["disableAtBoot"])
-            self.assertNotIn("Effects11", manifest["requiredFeatures"])
-            self.assertFalse(manifest["backends"]["effects11"])
+        self.assertIn("Shaders/Effects11/ProceduralSun.hlsli", files)
+        manifest = release.read_object(files[f"{release.PACK}/Rogue Default PS.json"])
+        self.assertNotIn("Effects11", manifest["disableAtBoot"])
+        self.assertNotIn("Effects11", manifest["requiredFeatures"])
+        self.assertFalse(manifest["backends"]["effects11"])
         for path in ("Shaders/Features/Effects11.ini", "Shaders/Effects11/SettingsPatches.json",
                      "Shaders/Effects11/QuadVS.hlsl"):
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, "Missing native asset"):
@@ -217,6 +200,12 @@ class NativePackageTests(unittest.TestCase):
         mod = self.root / "mod"
         (mod / "Shaders/Upscaling").mkdir(parents=True)
         plugin = mod / release.PLUGIN
+        effect = mod / "Shaders/Effects11/ProceduralSun.hlsli"
+        ini = mod / "Shaders/Features/ProceduralSun.ini"
+        standalone = mod / "Shaders/ProceduralSun"
+        for path in (effect, ini, standalone / "Sun.hlsl"):
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"existing")
         for folder in (repo / "features/Light Limit Fix/AreaLights", plugin / "AreaLights"):
             folder.mkdir(parents=True)
             (folder / "native.json").write_text("{}")
@@ -230,6 +219,9 @@ class NativePackageTests(unittest.TestCase):
         with patch.object(local, "REPO_ROOT", repo), redirect_stdout(io.StringIO()):
             local.deploy_to_mo2(self.plugin, pdb, mod)
         self.assertFalse(list(mod.rglob("AreaLights")))
+        self.assertFalse(ini.exists())
+        self.assertFalse(standalone.exists())
+        self.assertEqual(effect.read_bytes(), b"existing")
         self.assertEqual(list(presets.rglob("Upscaling.json")), [presets / "Rogue Custom/Baseline/Upscaling.json"])
 
     def test_archive_excludes_obsolete_assets(self):
@@ -242,9 +234,16 @@ class NativePackageTests(unittest.TestCase):
             self.assertFalse(any("/AreaLights/" in name or name.endswith("/Baseline/Upscaling.json")
                                  for name in packaged.namelist()))
         for name in ("AreaLights/native.json", f"{release.PLUGIN}/AreaLights/native.json",
-                     f"{release.PACK}/Baseline/Upscaling.json"):
-            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "Obsolete"):
-                release.package({**files, name: b"{}"}, archive)
+                     f"{release.PACK}/Baseline/Upscaling.json", "Shaders/Features/ProceduralSun.ini",
+                     "Shaders/ProceduralSun/Sun.hlsl", f"{release.PLUGIN}/Presets/LuminaExtra/preset.json",
+                     *(f"{release.PLUGIN}/Presets/{title}/preset.json" for title in LEGACY_PRESETS)):
+            with self.subTest(name=name):
+                self.assertNotIn(name, files)
+                self.assertFalse(release.release_asset(name, False))
+                with self.assertRaisesRegex(ValueError, "Obsolete"):
+                    release.package({**files, name: b"{}"}, archive)
+                with self.assertRaisesRegex(ValueError, "Obsolete"):
+                    release.check_paths([name.swapcase()])
 
     def test_installed_guide_links_resolve(self):
         files = release.inventory(self.plugin, None)
@@ -284,63 +283,33 @@ class NativePackageTests(unittest.TestCase):
 
     def test_required_files_and_contents(self):
         files = release.inventory(self.plugin, None)
-        presets = f"{release.PLUGIN}/Presets"
-        weather = f"{presets}/Rogue Weather"
-        hybrid = f"{presets}/Rogue Default PS"
-        quality = f"{presets}/Rogue Quality - Balanced"
-        manifest = f"{quality}/Rogue Quality - Balanced.json"
-        clouds = [name for name in files if name.startswith(f"{weather}/Weather/0x")]
-        self.assertEqual(len(clouds), 61)
-        for name in ("Shaders/Features/SceneManager.ini", f"{release.PACK}/Baseline/VolumetricLighting.json",
-                     clouds[0], f"{weather}/Baseline/RainRefraction.json", f"{weather}/Weather/Families.json",
-                     f"{presets}/Rogue Look - Filmic/Rogue Look - Filmic.json",
-                     f"{presets}/Rogue Look - Nordic/Baseline/PostProcessing.json",
-                     f"{presets}/Rogue Look - True HDR/Baseline/HDRDisplay.json",
-                     manifest, f"{quality}/Baseline/PostProcessing.json", f"{quality}/Baseline/PhysicalSky.json",
-                     f"{quality}/Baseline/RadianceCascadesGI.json", f"{quality}/Baseline/ViewAtmosphere.json",
-                     "Shaders/WaterEffects/WaterOptics.hlsli", f"{release.PACK}/Baseline/WaterEffects.json",
-                     "Shaders/SubsurfaceScattering/MillimeterDiffusion.hlsli", "Shaders/Skin/skin_detail_n.dds",
-                     f"{release.PACK}/Baseline/Skin.json", f"{release.PACK}/Baseline/SubsurfaceScattering.json",
-                     f"{release.PACK} - Darker Interiors/Baseline/LightLimitFix.json",
-                     f"{release.PLUGIN}/Presets/Rogue Lux/Baseline/LightLimitFix.json",
-                     f"{hybrid}/Baseline/ViewAtmosphere.json", f"{hybrid}/cover.png",
-                     next(n for n in files if n.startswith(f"{hybrid}/Weather/")),
-                     next(n for n in files if n.startswith(f"{hybrid}/Locations/0x")),
-                     next(n for n in files if n.startswith(f"{hybrid}/TimeOfDay/")), f"{release.FFX}/license.md"):
+        pack = release.PACK
+        manifest = f"{pack}/Rogue Default PS.json"
+        weather = next(n for n in files if n.startswith(f"{pack}/Weather/"))
+        for name in ("Shaders/Features/SceneManager.ini", "Shaders/Features/SparseVolumetrics.ini",
+                     "Shaders/WaterEffects/WaterOptics.hlsli", "Shaders/SubsurfaceScattering/MillimeterDiffusion.hlsli",
+                     "Shaders/Skin/skin_detail_n.dds", f"{release.FFX}/license.md",
+                     f"{release.PLUGIN}/VolumetricEmitters/defaults.json", f"{pack}/Baseline/SparseVolumetrics.json",
+                     manifest, f"{pack}/cover.png", f"{pack}/Locations/Rooms.json", weather,
+                     f"{pack}/Baseline/VolumetricLighting.json", f"{pack}/Baseline/ViewAtmosphere.json",
+                     f"{pack}/Baseline/RainRefraction.json", f"{pack}/InteriorOnly/Rogue Default PS_PostProcessing.json",
+                     next(n for n in files if n.startswith(f"{pack}/Locations/0x")),
+                     next(n for n in files if n.startswith(f"{pack}/TimeOfDay/"))):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "Missing"):
                 release.validate_files({k: v for k, v in files.items() if k != name})
         invalid = self.root / "invalid.json"
-        seed = {"_feature": "PhysicalSky", "_metadata": {}}
-        cloud = {**seed, "cloudMap": {"coverage": 1}}
+        original = release.read_object(files[manifest])
         for name, value in (
-            (f"{release.PACK}/Rogue Native.json", {"requiredFeatures": [], "backends": None}),
-            (f"{weather}/Weather/Families.json", {"version": 2, "families": {"Clear": {}}}),
-            (clouds[0], seed),
-            (clouds[0], {"_feature": "PhysicalSky", "cloudMap": cloud["cloudMap"]}),
-            (clouds[0], {**cloud, "_metadata": None}),
-            (clouds[0], {**cloud, "lightningIntensity": 1.0}),
-            (clouds[0], {**seed, "cloudLayer": None}),
-            (clouds[0], {**cloud, "cloudMap": {}}),
-            (clouds[0], {**cloud, "cloudLayer": {}}),
-            (clouds[0], {**cloud, "supercellStorms": [{}]}),
-            (f"{presets}/Rogue Look - Filmic/Rogue Look - Filmic.json", {"type": "CS"}),
-            (f"{presets}/Rogue Look - Nordic/Baseline/PostProcessing.json", {"COD Bloom": {"enabled": True}}),
-            (f"{presets}/Rogue Look - True HDR/Baseline/HDRDisplay.json", {"enableHDR": False}),
-            (manifest, {**release.read_object(files[manifest]), "slot": "look"}),
-            (manifest, {**release.read_object(files[manifest]), "disableAtBoot": {}}),
-            (f"{quality}/Baseline/HDRDisplay.json", {"enableHDR": True}),
-            (f"{quality}/Baseline/PostProcessing.json", {"Camera": {"enabled": True}}),
-            (f"{quality}/Baseline/PostProcessing.json", {"COD Bloom": {"enabled": True, "settings": {"Threshold": 1.0}}}),
-            (f"{quality}/Baseline/PhysicalSky.json", {"enabled": True}),
-            (f"{quality}/Baseline/RadianceCascadesGI.json", {"GIStrength": 1.0}),
-            (f"{quality}/Baseline/ViewAtmosphere.json", {"enabled": 1}),
-            (f"{release.PLUGIN}/Presets/Rogue Lux/Baseline/LightLimitFix.json", {"EnableLocalShadows": False}),
-            (f"{release.PACK} - Darker Interiors/Weather/Families.json", {"families": {}}),
-            (f"{release.PACK}/Weather/Families.json", {"families": {}}),
-            (f"{release.PACK}/Locations/Rooms.json", {"profiles": []}),
-            (f"{release.PACK}/InteriorOnly/Rogue Native_LinearLighting.json", {"_feature": "Other"}),
-            (f"{hybrid}/Baseline/SparseVolumetrics.json", {"ReplaceHearths": False}),
-            (f"{hybrid}/Weather/Families.json", {"families": {"Clear": {}}}),
+            (manifest, {**original, "requiredFeatures": []}),
+            (manifest, {**original, "requiredPlugins": ["Lux.esp"]}),
+            (manifest, {**original, "backends": {"effects11": True}}),
+            (manifest, {**original, "disableAtBoot": {}}),
+            (weather, {"_feature": "Other"}),
+            (f"{pack}/Baseline/LightLimitFix.json", {"EnableLocalShadows": True}),
+            (f"{pack}/Locations/Rooms.json", {"profiles": []}),
+            (f"{pack}/InteriorOnly/Rogue Default PS_LinearLighting.json", {"_feature": "Other"}),
+            (f"{pack}/Baseline/SparseVolumetrics.json", {"ReplaceHearths": False}),
+            (f"{pack}/Weather/Families.json", {"families": {"Clear": {}}}),
         ):
             invalid.write_text(json.dumps(value), encoding="utf-8")
             with self.subTest(name=name, value=value), self.assertRaises(ValueError):
@@ -367,7 +336,7 @@ class NativePackageTests(unittest.TestCase):
 
     def test_reject_invalid_and_development_plugins(self):
         valid = self.plugin.read_bytes()
-        for image in (b"not a DLL", fsr._build_synthetic_x64_dll(), valid.replace(b"Rogue Native", b"legacy"),
+        for image in (b"not a DLL", fsr._build_synthetic_x64_dll(), valid.replace(b"Rogue Default PS", b"legacy"),
                       valid.replace(b"PlacedLightShadows", b"legacy"), valid.replace(b"EnableLTCPointLights", b"legacy"),
                       valid + b"\\home\\author\\deps\\CommonLibSSE-NG\\include\\RE\\A.h\0",
                       valid + b"C:\\Users\\Author\\project\\bin\\CommunityShaders.pdb\0",

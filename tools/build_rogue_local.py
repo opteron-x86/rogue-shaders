@@ -19,11 +19,13 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 # Only CS packs receive the shared hearth baseline.
-ROGUE_PACK_NAMES = ("Rogue Native", "Rogue Native - Darker Interiors", "Rogue Lux", "Rogue Weather", "Rogue Default PS")
-ROGUE_LOOK_PACK_NAMES = ("Rogue Look - Filmic", "Rogue Look - Nordic", "Rogue Look - True HDR")
-ROGUE_QUALITY_PACK_NAMES = ("Rogue Quality - Performance", "Rogue Quality - Balanced",
-                            "Rogue Quality - Visuals", "Rogue Quality - Cinematic")
-LEGACY_PRESET_NAMES = ("Lumina Native", "Lumina Weather", "Lumina Lighting")
+ROGUE_PACK_NAMES = ("Rogue Default PS",)
+LEGACY_PRESET_NAMES = (
+    "Lumina Native", "Lumina Weather", "Lumina Lighting",
+    "Rogue Native", "Rogue Native - Darker Interiors", "Rogue Lux", "Rogue Weather",
+    "Rogue Look - Filmic", "Rogue Look - Nordic", "Rogue Look - True HDR",
+    "Rogue Quality - Performance", "Rogue Quality - Balanced", "Rogue Quality - Visuals", "Rogue Quality - Cinematic",
+)
 
 _TRUTHY_INI_VALUES = {"true", "1", "yes", "on"}
 _ALPHA_RE = re.compile(r"(?:^|[\r\n])[ \t]*[Aa]lpha[ \t]*=[ \t]*([A-Za-z0-9]+)")
@@ -668,7 +670,9 @@ def deploy_to_mo2(
                         ignore=lambda folder, names: LEGACY_PRESET_NAMES if Path(folder) == pkg / preset_path else ())
     for name in ROGUE_PACK_NAMES:
         (presets / name / "Baseline/Upscaling.json").unlink(missing_ok=True)
-    for legacy in (presets.parent / "AreaLights", *(presets / name for name in LEGACY_PRESET_NAMES)):
+    (deploy_dir / "Shaders/Features/ProceduralSun.ini").unlink(missing_ok=True)
+    for legacy in (presets.parent / "AreaLights", deploy_dir / "Shaders/ProceduralSun",
+                   *(presets / name for name in LEGACY_PRESET_NAMES)):
         if legacy.is_symlink():
             legacy.unlink()
         elif legacy.is_dir():

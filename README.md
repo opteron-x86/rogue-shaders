@@ -28,13 +28,11 @@
   <a href="https://github.com/opteron-x86/rogue-shaders/commits"><img src="https://img.shields.io/github/last-commit/opteron-x86/rogue-shaders?style=flat-square" alt="Last Commit"></a>
 </p>
 
-## Try Rogue Native
+## Try Rogue Default PS
 
-Install the standalone package as one mod and enable `TerrainHelper.esp`. Launch through SKSE, wait for shader compilation, then open **End → Presets → Rogue Native**. On a fresh profile RS selects the preset automatically. On an existing profile choose **Apply Preset**.
+Install the standalone package as one mod and enable `TerrainHelper.esp` for Terrain Helper. Launch through SKSE and wait for shader compilation. On a fresh profile Rogue Shaders selects [Rogue Default PS](docs/rogue-default-ps.md) automatically. On an existing profile choose **End → Presets → Rogue Default PS → Apply Preset**.
 
-The preset uses Skyrim’s light placements, responds to time and weather, and uses Radiance Cascades GI and native post processing. Skyrim supplies the weather records and the weather schedule. The standalone package runs without a lighting overhaul, an external LUT, ENB or Effects 11.
-
-See the [setup and tuning guide](docs/rogue-native.md) for runtime requirements, compatibility notes, authoring and removal. For Physical Sky, choose [Rogue Weather](docs/rogue-weather.md) or [Rogue Default PS](docs/rogue-weather.md#rogue-default-ps). The latter pairs Default Physical Sky exteriors with Rogue Lux interiors and works without Lux. Rogue packs preserve your upscaling and frame generation settings. Pair any scene pack with a [`Rogue Look - *`](docs/rogue-weather.md#choose-a-look) for color grading and a [`Rogue Quality - *`](docs/rogue-weather.md#choose-a-quality-tier) for performance.
+The preset combines Default Physical Sky exteriors with room-specific lighting and exposure. It requires no lighting plugin or external effects and preserves your upscaling and frame generation settings. You can switch to a third-party preset in the same menu.
 
 ## Key Features & Release Tiers
 
@@ -161,13 +159,13 @@ cmake --preset ALL-WITH-AUTO-DEPLOYMENT
 cmake --build build/ALL --config Release --target DEPLOY_ALL
 ```
 
-### Build a standalone Rogue Native archive
+### Build a standalone Rogue Shaders archive
 
 Run [the packager](tools/package_rogue_native.py) from this checkout with a matching release DLL. Leave the developer loopback server disabled. This creates a Data-rooted ZIP from source assets. Keep game files, mod manager output and personal configuration separate.
 
 ```bash
-python3 tools/package_rogue_native.py --dll build/local-clang-cl/CommunityShaders.dll --output build/Rogue-Native.zip
-cmake -DARCHIVE=build/Rogue-Native.zip -P cmake/VerifyNativePackage.cmake
+python3 tools/package_rogue_native.py --dll build/local-clang-cl/CommunityShaders.dll --output build/Rogue-Shaders.zip
+cmake -DARCHIVE=build/Rogue-Shaders.zip -P cmake/VerifyNativePackage.cmake
 ```
 
 To include the full optional FSR SDK, pass `--fidelityfx <ModFolder>/Shaders/Upscaling/FidelityFX` after fetching it with `--with-framegen`. For Intel XeSS, fetch the SDK with `tools/fetch_xess_sdk.py` and pass `--xess <ModFolder>/Shaders/Upscaling/XeSS`. The packager verifies SDK manifests and DLL hashes.

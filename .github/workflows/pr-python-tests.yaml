@@ -26,9 +26,7 @@ on:
             - "tools/rs_trace.py"
             - "cmake/VerifyNativePackage.cmake"
             - "cmake/CleanupStaleEntries.cmake"
-            - "docs/rogue-native.md"
-            - "docs/rogue-lux.md"
-            - "docs/rogue-weather.md"
+            - "docs/rogue-default-ps.md"
             - "docs/switch-post-processing.md"
             - "docs/native-*.md"
             - "docs/texture-streaming-compatibility.md"
@@ -83,18 +81,17 @@ jobs:
                       c++ -std=c++20 -UNDEBUG -I src "tests/$name.cpp" -o "$RUNNER_TEMP/$name"
                       "$RUNNER_TEMP/$name" "$@"
                   }
-                  packs="package/SKSE/Plugins/CommunityShaders/Presets"
                   run_host_test SceneSettingsUndo
                   run_host_test RadianceCascades
                   run_host_test PostProcessingLut
                   run_host_test EffectLightPass
                   run_host_test SnowWinterPerf
-                  run_host_test NativeWeather "$packs/Rogue Native"
-                  "$RUNNER_TEMP/NativeWeather" "$packs/Rogue Native - Darker Interiors"
-                  "$RUNNER_TEMP/NativeWeather" "$packs/Rogue Lux"
-                  run_host_test WeatherFamilies "$packs/Rogue Weather/Weather/Families.json"
+                  run_host_test HearthSource
+                  run_host_test WeatherFamilies
                   run_host_test WeatherContextState
                   run_host_test BaselineSlotOrder
+                  # Run PostProcessingSelection (magic_enum) and DefaultPackSelection
+                  # (CommonLibSSE-NG and ClibUtil) locally with the plugin dependencies.
 
             - name: Check shader prefetch, detail rules and distant geometry
               run: |

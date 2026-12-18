@@ -671,34 +671,12 @@ list(TRANSFORM FEATURE_PATHS_SLASH APPEND /)
 # scan of all feature assets. The generated list changes only with membership.
 set(CS_EMITTER_SOURCE "${CMAKE_SOURCE_DIR}/features/Sparse Volumetrics/Emitters")
 set(CS_EMITTER_DEST "SKSE/Plugins/CommunityShaders/VolumetricEmitters")
-set(CS_NATIVE_PRESETS
-    "SKSE/Plugins/CommunityShaders/Presets/Rogue Native"
-    "SKSE/Plugins/CommunityShaders/Presets/Rogue Native - Darker Interiors"
-    "SKSE/Plugins/CommunityShaders/Presets/Rogue Lux"
-    "SKSE/Plugins/CommunityShaders/Presets/Rogue Weather"
-    "SKSE/Plugins/CommunityShaders/Presets/Rogue Default PS"
-)
-set(CS_LOOK_PRESETS
-    "SKSE/Plugins/CommunityShaders/Presets/Rogue Look - Filmic"
-    "SKSE/Plugins/CommunityShaders/Presets/Rogue Look - Nordic"
-    "SKSE/Plugins/CommunityShaders/Presets/Rogue Look - True HDR"
-)
-set(CS_QUALITY_PRESETS
-    "SKSE/Plugins/CommunityShaders/Presets/Rogue Quality - Performance"
-    "SKSE/Plugins/CommunityShaders/Presets/Rogue Quality - Balanced"
-    "SKSE/Plugins/CommunityShaders/Presets/Rogue Quality - Visuals"
-    "SKSE/Plugins/CommunityShaders/Presets/Rogue Quality - Cinematic"
-)
-set(CS_LEGACY_PRESETS
-    "SKSE/Plugins/CommunityShaders/Presets/Lumina Native"
-    "SKSE/Plugins/CommunityShaders/Presets/Lumina Weather"
-    "SKSE/Plugins/CommunityShaders/Presets/Lumina Lighting"
-)
+set(CS_NATIVE_PRESETS "SKSE/Plugins/CommunityShaders/Presets/Rogue Default PS")
 set(CS_HEARTHS_PRESET
     "${CMAKE_SOURCE_DIR}/features/Sparse Volumetrics/Presets/Hearths.json"
 )
 set(CS_NATIVE_ASSET_GLOBS "${CS_EMITTER_SOURCE}/*")
-foreach(_preset IN LISTS CS_NATIVE_PRESETS CS_LOOK_PRESETS CS_QUALITY_PRESETS)
+foreach(_preset IN LISTS CS_NATIVE_PRESETS)
     list(APPEND CS_NATIVE_ASSET_GLOBS "${CMAKE_SOURCE_DIR}/package/${_preset}/*")
 endforeach()
 if(EXISTS "${CS_HEARTHS_PRESET}")
@@ -1356,7 +1334,6 @@ endfunction()
 
 if(ZIP_TO_DIST)
     set(ZIP_DIR "${CMAKE_CURRENT_BINARY_DIR}/zip")
-    list(TRANSFORM CS_LEGACY_PRESETS PREPEND "${ZIP_DIR}/" OUTPUT_VARIABLE _zip_legacy_dirs)
     message("Copying base CommunityShader into ${ZIP_DIR}.")
     add_custom_command(
         TARGET ${PROJECT_NAME}
@@ -1418,7 +1395,9 @@ if(ZIP_TO_DIST)
         TARGET ${PROJECT_NAME}
         POST_BUILD
         # This scratch tree is rebuilt from the feature roots on each link.
-        COMMAND ${CMAKE_COMMAND} -E rm -rf ${_zip_legacy_dirs}
+        COMMAND
+            ${CMAKE_COMMAND} -DMODE=DEPLOY "-DAIO_DIR=${ZIP_DIR}"
+            "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/cmake/CleanupStaleEntries.cmake"
         COMMAND ${CMAKE_COMMAND} -E remove_directory "${ZIP_DIR}/AreaLights"
         COMMAND ${CMAKE_COMMAND} -E remove "${ZIP_DIR}/CORE"
         COMMAND ${CMAKE_COMMAND} -E remove_directory "${ZIP_DIR}/Shaders/Tests"
@@ -1492,26 +1471,30 @@ if(AIO_ZIP_TO_DIST)
                 ${CMAKE_COMMAND} -E make_directory "${CMAKE_SOURCE_DIR}/dist"
             COMMAND ${CMAKE_COMMAND} -E rm -f "${AIO_ARCHIVE}"
             COMMAND "${SEVENZ_EXECUTABLE}" ${SEVENZ_AIO_ARGS} "${AIO_ARCHIVE}" *
+            COMMAND ${CMAKE_COMMAND} "-DARCHIVE=${AIO_ARCHIVE}" -P "${CS_VERIFY_NATIVE}"
             COMMAND ${CMAKE_COMMAND} -E touch ${AIO_ZIP_STAMP}
             WORKING_DIRECTORY ${AIO_DIR}
             DEPENDS
                 PREPARE_AIO
+                ${CS_VERIFY_NATIVE}
                 ${CMAKE_CURRENT_BINARY_DIR}/prepare_aio.stamp
                 ${CMAKE_CURRENT_BINARY_DIR}/copy_shaders.stamp
             COMMENT "Creating AIO archive ${AIO_ARCHIVE}"
             VERBATIM
         )
     else()
-        message(WARNING "7z not found; AIO archive will use uncompressed zip")
+        message(WARNING "Creating AIO archive without 7-Zip compression (using standard ZIP)")
         add_custom_command(
             OUTPUT ${AIO_ZIP_STAMP}
             COMMAND
                 ${CMAKE_COMMAND} -E make_directory "${CMAKE_SOURCE_DIR}/dist"
             COMMAND ${CMAKE_COMMAND} -E tar cf ${AIO_ARCHIVE} --format=zip -- .
+            COMMAND ${CMAKE_COMMAND} "-DARCHIVE=${AIO_ARCHIVE}" -P "${CS_VERIFY_NATIVE}"
             COMMAND ${CMAKE_COMMAND} -E touch ${AIO_ZIP_STAMP}
             WORKING_DIRECTORY ${AIO_DIR}
             DEPENDS
                 PREPARE_AIO
+                ${CS_VERIFY_NATIVE}
                 ${CMAKE_CURRENT_BINARY_DIR}/prepare_aio.stamp
                 ${CMAKE_CURRENT_BINARY_DIR}/copy_shaders.stamp
             COMMENT "Creating AIO archive ${AIO_ARCHIVE}"
@@ -1558,10 +1541,9 @@ file(MAKE_DIRECTORY ${FEATURE_PATH})
 set(_core_clean_dirs
     "${FEATURE_PATH}/SKSE/Plugins/CommunityShaders/AreaLights"
 )
-foreach(_preset IN LISTS CS_NATIVE_PRESETS CS_LOOK_PRESETS CS_QUALITY_PRESETS)
+foreach(_preset IN LISTS CS_NATIVE_PRESETS)
     list(APPEND _core_clean_dirs "${FEATURE_PATH}/${_preset}")
 endforeach()
-list(TRANSFORM CS_LEGACY_PRESETS PREPEND "${FEATURE_PATH}/" OUTPUT_VARIABLE _core_legacy_dirs)
 set(_core_hearths_cmds)
 foreach(_preset IN LISTS CS_NATIVE_PRESETS)
     if(EXISTS "${CS_HEARTHS_PRESET}")
@@ -1583,7 +1565,7 @@ foreach(_preset IN LISTS CS_NATIVE_PRESETS)
 endforeach()
 add_custom_command(
     OUTPUT ${CORE_PACKAGE}
-    DEPENDS ${PROJECT_NAME} ${CORE_SOURCES}
+    DEPENDS ${PROJECT_NAME} ${CORE_SOURCES} ${CMAKE_SOURCE_DIR}/cmake/CleanupStaleEntries.cmake
     # Only the internal Core staging tree is cleaned. Never touch a live prefix.
     COMMAND ${CMAKE_COMMAND} -E rm -rf ${_core_clean_dirs}
     COMMAND
@@ -1591,7 +1573,9 @@ add_custom_command(
         --prefix ${FEATURE_PATH} --component SKSE
     COMMAND
         ${CMAKE_COMMAND} -E copy_directory ${CORE_FEATURE_PATHS} ${FEATURE_PATH}
-    COMMAND ${CMAKE_COMMAND} -E rm -rf ${_core_legacy_dirs}
+    COMMAND
+        ${CMAKE_COMMAND} -DMODE=DEPLOY "-DAIO_DIR=${FEATURE_PATH}"
+        "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/cmake/CleanupStaleEntries.cmake"
     COMMAND ${CMAKE_COMMAND} -E remove_directory "${FEATURE_PATH}/AreaLights"
     ${_core_hearths_cmds}
     COMMAND

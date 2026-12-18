@@ -317,10 +317,6 @@
             "useOpenDrt": true
         }
     },
-    "Composite": {
-        "enabled": true,
-        "settings": null
-    },
     "Depth of Field": {
         "enabled": false,
         "settings": {

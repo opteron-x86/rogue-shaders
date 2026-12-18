@@ -14,11 +14,11 @@ namespace
 
 	std::string_view SlotOf(std::string_view id)
 	{
-		if (id == "Rogue Look - Nordic")
+		if (id == "Cool")
 			return " Look\t";
 		if (id == "Warm")
 			return "look";
-		if (id.starts_with("Rogue Quality - "))
+		if (id.starts_with("Tier "))
 			return "quality";
 		if (id == "Ambient")
 			return "audio";
@@ -31,15 +31,15 @@ namespace
 	{
 		Ids ids;
 		EnableBaselineWithSlot(ids, "Textures", SlotOf);
-		EnableBaselineWithSlot(ids, "Rogue Native", SlotOf);
-		assert(ids == Ids({ "Textures", "Rogue Native" }));
+		EnableBaselineWithSlot(ids, "Scene A", SlotOf);
+		assert(ids == Ids({ "Textures", "Scene A" }));
 		EnableBaselineWithSlot(ids, "Textures", SlotOf);
-		assert(ids == Ids({ "Rogue Native", "Textures" }));
+		assert(ids == Ids({ "Scene A", "Textures" }));
 
 		EnableBaselineWithSlot(ids, "Warm", SlotOf);
 		EnableBaselineWithSlot(ids, "Ambient", SlotOf);
-		EnableBaselineWithSlot(ids, "Rogue Look - Nordic", SlotOf);
-		const Ids expected{ "Rogue Native", "Textures", "Ambient", "Rogue Look - Nordic" };
+		EnableBaselineWithSlot(ids, "Cool", SlotOf);
+		const Ids expected{ "Scene A", "Textures", "Ambient", "Cool" };
 		assert(ids == expected);
 		EnableBaselineWithSlot(ids, ids.back(), SlotOf);
 		assert(ids == expected);
@@ -47,38 +47,38 @@ namespace
 
 	void TestSwitchCS()
 	{
-		Ids ids{ "Rogue Native", "Rogue Look - Nordic" };
+		Ids ids{ "Scene A", "Cool" };
 		// ApplyPack removes the replaced CS payload before enabling the new one.
-		std::erase(ids, "Rogue Native");
-		EnableBaselineWithSlot(ids, "Rogue Weather", SlotOf);
-		assert(ids == Ids({ "Rogue Weather", "Rogue Look - Nordic" }));
-		std::erase(ids, "Rogue Look - Nordic");
-		assert(ids == Ids({ "Rogue Weather" }));
+		std::erase(ids, "Scene A");
+		EnableBaselineWithSlot(ids, "Scene B", SlotOf);
+		assert(ids == Ids({ "Scene B", "Cool" }));
+		std::erase(ids, "Cool");
+		assert(ids == Ids({ "Scene B" }));
 	}
 
 	void TestSavedOrder()
 	{
-		Ids ids{ "Warm", "Missing", "Rogue Look - Nordic", "Textures", "Ambient", "Warm", "Rogue Weather" };
+		Ids ids{ "Warm", "Missing", "Cool", "Textures", "Ambient", "Warm", "Scene B" };
 		NormalizeBaselineSlotOrder(ids, SlotOf);
-		const Ids expected{ "Missing", "Textures", "Rogue Weather", "Ambient", "Warm" };
+		const Ids expected{ "Missing", "Textures", "Scene B", "Ambient", "Warm" };
 		assert(ids == expected);
 		NormalizeBaselineSlotOrder(ids, SlotOf);
 		assert(ids == expected);
 
 		// FindPack matches ids exactly. A differently cased, unknown id has no slot.
 		EnableBaselineWithSlot(ids, "warm", SlotOf);
-		assert(ids == Ids({ "Missing", "Textures", "Rogue Weather", "warm", "Ambient", "Warm" }));
+		assert(ids == Ids({ "Missing", "Textures", "Scene B", "warm", "Ambient", "Warm" }));
 		assert(NormalizeSlot("  LoOK\n") == "look");
 		assert(NormalizeSlot("\t \v\f").empty());
 	}
 
 	void TestLookAndQuality()
 	{
-		Ids ids{ "Rogue Weather", "Warm", "Rogue Quality - Performance" };
-		EnableBaselineWithSlot(ids, "Rogue Look - Nordic", SlotOf);
-		assert(ids == Ids({ "Rogue Weather", "Rogue Quality - Performance", "Rogue Look - Nordic" }));
-		EnableBaselineWithSlot(ids, "Rogue Quality - Balanced", SlotOf);
-		assert(ids == Ids({ "Rogue Weather", "Rogue Look - Nordic", "Rogue Quality - Balanced" }));
+		Ids ids{ "Scene B", "Warm", "Tier Performance" };
+		EnableBaselineWithSlot(ids, "Cool", SlotOf);
+		assert(ids == Ids({ "Scene B", "Tier Performance", "Cool" }));
+		EnableBaselineWithSlot(ids, "Tier Balanced", SlotOf);
+		assert(ids == Ids({ "Scene B", "Cool", "Tier Balanced" }));
 	}
 }
 

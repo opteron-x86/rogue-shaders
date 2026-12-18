@@ -1503,6 +1503,14 @@ def _apply_optional_scene_args(client: RogueClient, args: argparse.Namespace) ->
     return _apply_capture_scene(client, scene_params)
 
 
+def _buffer_name(value: str) -> str:
+    """One portable name below the game's BufferDumps directory."""
+    name = re.sub(r"[^A-Za-z0-9_-]+", "_", value).strip("_") or "capture"
+    if re.fullmatch(r"(?i)con|prn|aux|nul|com[1-9]|lpt[1-9]", name):
+        return "_" + name
+    return name
+
+
 def cmd_capture(client: RogueClient, args: argparse.Namespace) -> int:
     scene_applied = _apply_optional_scene_args(client, args)
     if scene_applied is not None and args.settle_frames > 0:
@@ -1517,9 +1525,9 @@ def cmd_capture(client: RogueClient, args: argparse.Namespace) -> int:
         "exposure": args.exposure,
     }
     if args.output_dir:
-        req["outputDir"] = str(args.output_dir)
+        req["outputDir"] = _buffer_name(PureWindowsPath(args.output_dir).name)
     if args.prefix:
-        req["prefix"] = args.prefix
+        req["prefix"] = _buffer_name(args.prefix)
 
     dump = client.call_tool("rogue.buffers", req)
     scene_snap = client.call_tool("rogue.scene", {"action": "get"})
@@ -1531,7 +1539,7 @@ def cmd_capture(client: RogueClient, args: argparse.Namespace) -> int:
     if out_dir_str:
         out_dir = Path(out_dir_str)
         if out_dir.is_dir():
-            (out_dir / f"{args.prefix or 'capture'}_manifest.json").write_text(
+            (out_dir / f"{req.get('prefix', 'capture')}_manifest.json").write_text(
                 json.dumps(manifest, indent=2), encoding="utf-8"
             )
 
@@ -1628,7 +1636,7 @@ def cmd_ab_diff(client: RogueClient | None, args: argparse.Namespace) -> int:
                 "action": "capture",
                 "buffers": buf_list,
                 "format": "png",
-                "outputDir": str(out_dir),
+                "outputDir": _buffer_name(out_dir.name),
                 "prefix": "A_baseline",
                 "includeScreenshot": False,
             },
@@ -1653,7 +1661,7 @@ def cmd_ab_diff(client: RogueClient | None, args: argparse.Namespace) -> int:
                 "action": "capture",
                 "buffers": buf_list,
                 "format": "png",
-                "outputDir": str(out_dir),
+                "outputDir": _buffer_name(out_dir.name),
                 "prefix": "B_candidate",
                 "includeScreenshot": False,
             },
@@ -1740,6 +1748,7 @@ def cmd_benchmark(client: RogueClient, args: argparse.Namespace) -> int:
     orig_scale = ((orig_scene.get("time") or {}).get("timeScale")) if isinstance(orig_scene, dict) else None
 
     results: list[dict[str, Any]] = []
+    capture_dirs: set[str] = set()
     try:
         for idx, spec in enumerate(scenes):
             name = str(spec.get("name") or f"scene_{idx:02d}")
@@ -1756,14 +1765,21 @@ def cmd_benchmark(client: RogueClient, args: argparse.Namespace) -> int:
             prof = collect_profiler_snapshot(client, duration_sec=args.duration, include_nvperf=args.nvperf)
             cap = None
             if not args.no_capture:
+                # Distinct labels can map to the same Windows folder after sanitizing.
+                base = scene_dir = _buffer_name(name)
+                suffix = 2
+                while scene_dir.casefold() in capture_dirs:
+                    scene_dir = f"{base}_{suffix}"
+                    suffix += 1
+                capture_dirs.add(scene_dir.casefold())
                 cap = client.call_tool(
                     "rogue.buffers",
                     {
                         "action": "capture",
                         "buffers": buf_list,
                         "format": args.format,
-                        "outputDir": str(out_dir / name),
-                        "prefix": name,
+                        "outputDir": f"{_buffer_name(out_dir.name)}/{scene_dir}",
+                        "prefix": scene_dir,
                         "includeScreenshot": not args.no_screenshot,
                     },
                 )
@@ -1813,7 +1829,7 @@ def cmd_benchmark(client: RogueClient, args: argparse.Namespace) -> int:
 # Weather contact sheets
 # ---------------------------------------------------------------------------
 
-# First forms in Rogue Native/Weather/Families.json, in manifest order.
+# Representative base-game and Dragonborn weather records in contact sheet order.
 DEFAULT_WEATHER_FAMILIES = {
     "Clear": "0x10A230~Skyrim.esm",
     "Alpine sun": "0x10A23B~Skyrim.esm",
@@ -2420,7 +2436,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cap = sub.add_parser("capture", help="Capture diagnostic GPU buffers and optional screenshot")
     p_cap.add_argument("--buffers", default="hdr,normal_roughness,depth,ao,gi,ssr", help="Comma-separated buffers or 'all'")
     p_cap.add_argument("--format", choices=("png", "dds", "pfm", "both", "all"), default="png")
-    p_cap.add_argument("--output-dir", type=Path, default=None)
+    p_cap.add_argument("--output-dir", type=Path, default=None, help="Folder name under the game's BufferDumps directory")
     p_cap.add_argument("--prefix", default="")
     p_cap.add_argument("--exposure", type=float, default=1.0, help="HDR-to-PNG preview exposure multiplier")
     p_cap.add_argument("--no-screenshot", action="store_true", help="Do not trigger ScreenshotFeature alongside buffer dump")
@@ -2442,7 +2458,7 @@ def build_parser() -> argparse.ArgumentParser:
                           "(use for MO2 overwrite or Windows paths on Proton). Overrides ScreenshotPath.")
     p_matrix.add_argument("--out", type=Path, default=Path("build/weather-matrix"), help="Gallery output directory")
     p_matrix.add_argument("--label", default="Weather matrix", help="Gallery and contact sheet title")
-    p_matrix.add_argument("--manifest", type=Path, help="Families.json to sample instead of Rogue Native defaults")
+    p_matrix.add_argument("--manifest", type=Path, help="Families.json to sample instead of the built-in weather samples")
     p_matrix.add_argument("--families", help="Comma-separated family names (default: all)")
     p_matrix.add_argument("--hours", type=_parse_hours, default="Dawn=7.5,Sunrise=8.0,Day=12.0,Sunset=18.5,Dusk=20.0,Night=1.0",
                           help="Comma-separated hours in [0,24), e.g. Dawn=7.5,12,Night=1")
@@ -2465,7 +2481,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_ab.add_argument("--buffers", default="hdr,normal_roughness,ao,gi,ssr", help="Buffers to compare in live A/B mode")
     p_ab.add_argument("--settle-frames", type=int, default=12, help="Frames to settle before each capture")
     p_ab.add_argument("--duration", type=float, default=2.0, help="FrameRecorder duration per A/B leg (seconds)")
-    p_ab.add_argument("--output-dir", type=Path, default=None, help="Output directory for live A/B artifacts")
+    p_ab.add_argument("--output-dir", type=Path, default=None,
+                      help="Local report and heatmap directory. Captures go under BufferDumps.")
     p_ab.add_argument("--report-out", type=Path, default=None, help="Write A/B JSON report to path")
 
     p_bench = sub.add_parser("benchmark", help="Run multi-scene visual + cross-vendor performance benchmark")
@@ -2474,7 +2491,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_bench.add_argument("--format", choices=("png", "dds", "pfm", "both", "all"), default="png")
     p_bench.add_argument("--duration", type=float, default=3.0, help="FrameRecorder seconds per scene")
     p_bench.add_argument("--settle-frames", type=int, default=16, help="Frames to settle after each scene switch")
-    p_bench.add_argument("--output-dir", type=Path, default=None)
+    p_bench.add_argument("--output-dir", type=Path, default=None,
+                         help="Local reports directory. Captures go under BufferDumps.")
     p_bench.add_argument("--no-capture", action="store_true", help="Skip buffer dumps (timings only)")
     p_bench.add_argument("--no-screenshot", action="store_true", help="Skip ScreenshotFeature trigger")
     p_bench.add_argument("--nvperf", action="store_true", help="Include Nsight Perf status per scene")
