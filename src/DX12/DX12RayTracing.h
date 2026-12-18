@@ -378,7 +378,6 @@ private:
 	// Shared unit icosahedron BLAS (20 triangles) instanced for WorldProxyPrimitive spheres
 	static constexpr uint32_t kIcoVertexCount = 12u;
 	static constexpr uint32_t kIcoIndexCount = 60u;
-	static constexpr uint32_t kIcoTriangleCount = 20u;
 	winrt::com_ptr<ID3D12Resource> icoVB;
 	winrt::com_ptr<ID3D12Resource> icoIB;
 	winrt::com_ptr<ID3D12Resource> icoUpload;

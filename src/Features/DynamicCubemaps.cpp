@@ -175,10 +175,6 @@ void DynamicCubemaps::DataLoaded()
 	MenuOpenCloseEventHandler::Register();
 }
 
-void DynamicCubemaps::PostPostLoad()
-{
-}
-
 RE::BSEventNotifyControl MenuOpenCloseEventHandler::ProcessEvent(const RE::MenuOpenCloseEvent* a_event, RE::BSTEventSource<RE::MenuOpenCloseEvent>*)
 {
 	// When entering a new cell, reset the capture

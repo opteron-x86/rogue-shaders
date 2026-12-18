@@ -57,7 +57,9 @@ namespace
 		{ Ids::kActiveShaders, "menu.advanced.active_shaders", "Active Shaders" },
 		// Testing (the A/B testing label is not translated)
 		{ Ids::kTesting, nullptr, "A/B Test Interval" },
+#if defined(ENABLE_LOOPBACK_SERVER) || !defined(NDEBUG)
 		{ Ids::kTesting, "menu.advanced.test_conditions", "Test Conditions" },
+#endif
 		// Disable at Boot
 		{ Ids::kDisableAtBoot, "menu.settings.disabled_only", "Disabled only" },
 	};
@@ -188,9 +190,9 @@ void AdvancedSettingsRenderer::RenderLoggingSection()
 		{ T("menu.advanced.log_level_trace", "Trace"), T("menu.advanced.log_level_trace_tooltip", "Everything, down to per-frame detail. Logs grow quickly and the game may slow down. Also turns on Developer Mode.") },
 		{ T("menu.advanced.log_level_debug", "Debug"), T("menu.advanced.log_level_debug_tooltip", "Extra detail for tracking down a problem. Also turns on Developer Mode.") },
 		{ T("menu.advanced.log_level_info", "Info"), T("menu.advanced.log_level_info_tooltip", "Normal startup and status messages, plus everything below. The default.") },
-		{ T("menu.advanced.log_level_warn", "Warn"), T("menu.advanced.log_level_warn_tooltip", "Problems Community Shaders worked around, plus errors.") },
+		{ T("menu.advanced.log_level_warn", "Warn"), T("menu.advanced.log_level_warn_tooltip", "Problems Rogue Shaders worked around, plus errors.") },
 		{ T("menu.advanced.log_level_err", "Error"), T("menu.advanced.log_level_err_tooltip", "Only failures, such as a shader that did not compile.") },
-		{ T("menu.advanced.log_level_critical", "Critical"), T("menu.advanced.log_level_critical_tooltip", "Only failures that stop Community Shaders from working.") },
+		{ T("menu.advanced.log_level_critical", "Critical"), T("menu.advanced.log_level_critical_tooltip", "Only failures that stop Rogue Shaders from working.") },
 		{ T("menu.advanced.log_level_off", "Off"), T("menu.advanced.log_level_off_tooltip", "Nothing is written to the log.") },
 	};
 	const int currentLevel = std::clamp(static_cast<int>(logLevel), 0, static_cast<int>(std::size(levels)) - 1);
@@ -709,6 +711,7 @@ static bool CanRunConsoleCommands()
 	return ui && !ui->menuStack.empty() && !ui->IsMenuOpen(RE::MainMenu::MENU_NAME) && player && player->GetParentCell();
 }
 
+#if defined(ENABLE_LOOPBACK_SERVER) || !defined(NDEBUG)
 void AdvancedSettingsRenderer::RunTestConditions()
 {
 	if (!CanRunConsoleCommands())
@@ -734,6 +737,7 @@ const char* AdvancedSettingsRenderer::GetTestConditionsTooltip()
 		"  fw 81a - force weather 81A\n"
 		"Only runs in a loaded game (not the main menu) while a menu is open.");
 }
+#endif
 
 namespace
 {
@@ -797,9 +801,11 @@ void AdvancedSettingsRenderer::RenderTestingSection()
 		FeatureIssues::Test::DrawDeveloperModeTestingUI();
 
 		ImGui::Spacing();
+#if defined(ENABLE_LOOPBACK_SERVER) || !defined(NDEBUG)
 		if (Util::LabeledButton("##TestConditions", Icons::TI(MenuIcons::kTestScene), T("menu.advanced.test_conditions", "Test Conditions")))
 			RunTestConditions();
 		Util::AddTooltip(GetTestConditionsTooltip());
+#endif
 
 		if (Util::LabeledButton("##DevelopmentConditions", Icons::TI(MenuIcons::kTestScene), T("menu.advanced.development_conditions", "Development Conditions")))
 			RunDevelopmentConditions();

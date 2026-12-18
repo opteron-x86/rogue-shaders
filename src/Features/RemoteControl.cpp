@@ -3,11 +3,9 @@
 //
 // The plugin's Model Context Protocol tools register into the external devbench host (the
 // devbench SKSE plugin, https://github.com/alandtse/devbench) via DevBenchBridge
-// (src/Features/RemoteControl/DevBenchBridge.cpp), exposed over both MCP and REST. This feature is a read-only
-// panel: it reports whether devbench is present, what was registered, and the port
-// devbench bound, so users can confirm the integration without leaving the game. It also
-// hosts the Nsight Perf capture controls (Features/RemoteControl/NvPerf), which the devbench
-// tool communityshaders.nvperf drives too.
+// (src/Features/RemoteControl/DevBenchBridge.cpp). The panel reports bridge status
+// and tool registration. It also provides Nsight Perf capture controls and, in builds
+// with loopback support, settings for the embedded server.
 
 #include "Features/RemoteControl.h"
 

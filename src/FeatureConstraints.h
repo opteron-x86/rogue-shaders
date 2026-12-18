@@ -48,18 +48,6 @@ namespace FeatureConstraints
 			bool recommendDisableAtBoot;
 		};
 		std::vector<Source> sources;
-
-		/**
-		 * @brief Check if any source recommends disabling at boot
-		 */
-		bool AnyRecommendDisableAtBoot() const
-		{
-			for (const auto& src : sources) {
-				if (src.recommendDisableAtBoot)
-					return true;
-			}
-			return false;
-		}
 	};
 
 	/**

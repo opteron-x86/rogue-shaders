@@ -967,7 +967,6 @@ void ThemeManager::CreateDefaultThemeFiles()
 	"Version": "1.0",
 	"Author": "Community Shaders",
 	"Theme": {
-		"UseSimplePalette": true,
 		"Palette": {
 			"Background": [0.05, 0.05, 0.05, 1.0],
 			"Text": [1.0, 1.0, 1.0, 1.0],

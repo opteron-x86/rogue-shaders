@@ -723,7 +723,6 @@ private:
 	// Water-reflection pass bookkeeping. BSCubeMapCamera::RenderCubemap can fire more than once a
 	// frame; the counters feed a one-time log of renders per frame and of how often a reflection
 	// render lands after the depth prepass (where it invalidates the prepass tree cull).
-	uint32_t reflectionRenderedFrame_ = UINT32_MAX;
 	uint32_t reflectionCallFrame_ = UINT32_MAX;
 	uint32_t reflectionCallsThisFrame_ = 0u;
 	uint32_t reflectionCallsMax_ = 0u;

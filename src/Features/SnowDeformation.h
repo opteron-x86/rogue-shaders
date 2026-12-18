@@ -31,7 +31,6 @@ struct SnowDeformation : Feature
 	static constexpr float kCellSize = 0.75f;
 	static constexpr float kCoarseScale = 4.0f;
 	static constexpr float kTileSize = kCellSize * static_cast<float>(kTileTexels);
-	static constexpr float kCoarseTileSize = kTileSize * kCoarseScale;
 	static constexpr uint32_t kMaxStamps = 96;
 	static constexpr uint32_t kMaxStampsPerActor = 12;
 	static constexpr uint32_t kMaxTileEntries = kSlots * kSlots;
@@ -130,7 +129,6 @@ struct SnowDeformation : Feature
 	};
 
 	const std::vector<WadeEmitter>& GetWadeEmitters() const { return wadeEmitters; }
-	uint32_t GetWadeFrame() const { return wadeFrame; }
 	SurfaceView GetSurfaceView() const;
 
 	struct SpellCastSink : RE::BSTEventSink<RE::TESSpellCastEvent>

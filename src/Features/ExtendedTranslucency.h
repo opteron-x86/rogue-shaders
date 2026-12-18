@@ -40,7 +40,7 @@ struct ExtendedTranslucency final : Feature
 
 	struct Hooks;
 
-	// TODO: Support more material model like glasses or arcylic
+	// TODO: Support more material models, such as glass and acrylic.
 	enum MaterialModel : uint32_t
 	{
 		Disabled = 0,           // In user settings, 0 means 'Disabled'

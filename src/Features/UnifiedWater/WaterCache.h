@@ -171,11 +171,6 @@ private:
 
 		void Stop() { active.store(false, std::memory_order_relaxed); }
 
-		uint32_t DoneCount() const
-		{
-			return completed.load(std::memory_order_relaxed) + failed.load(std::memory_order_relaxed);
-		}
-
 		int64_t ElapsedMs() const
 		{
 			return duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();

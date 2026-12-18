@@ -39,8 +39,6 @@
                 "SizeScale": 0.9
             }
         ],
-        "UseSimplePalette": false,
-        "ShowActionIcons": true,
         "UseMonochromeIcons": true,
         "ShowFooter": true,
         "CenterHeader": true,

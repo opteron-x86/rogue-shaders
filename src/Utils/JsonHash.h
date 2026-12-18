@@ -10,7 +10,7 @@
 
 namespace Util
 {
-	// Incremental FNV-1a for dirty checks. Keep encoding in sync with PhysicalSky's CloudHash.
+	// Shared 64-bit FNV-1a encoding for JSON and Physical Sky cloud dirty checks.
 	struct JsonHash
 	{
 		std::uint64_t value = 14695981039346656037ULL;

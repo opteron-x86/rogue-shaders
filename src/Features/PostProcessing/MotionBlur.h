@@ -27,9 +27,6 @@ struct MotionBlur : public PostProcessFeature
 	virtual inline bool DisableInMainLoadingMenu() const override { return true; }
 
 	// Constants
-	static constexpr float MaxBlurRadius = 40.0f;
-	static constexpr float DepthBiasFactor = 1.5f;
-	static constexpr int UseDepthBounds = 1;
 	static constexpr int FixedGridSize = 20;
 
 	// Motion scale presets

@@ -1440,7 +1440,7 @@ void RadianceCascadesGI::CompileComputeShaders()
 	pendingShaders.Add(mergeInteriorCS, L"Data\\Shaders\\RadianceCascadesGI\\MergeInterior.cs.hlsl");
 	pendingShaders.Add(prepareProbesCS, L"Data\\Shaders\\RadianceCascadesGI\\PrepareProbes.cs.hlsl");
 	QueueCascadeShaders(standard);
-	const bool needsSeparateAo = globals::features::streamLOD.loaded || static_cast<bool>(worldSceneProxyProvider);
+	const bool needsSeparateAo = globals::features::streamLOD.loaded;
 	separateAoRequested = needsSeparateAo;
 	if (needsSeparateAo)
 		QueueCascadeShaders(separateAo);
@@ -1504,9 +1504,6 @@ RadianceCascadesGI::WorldSceneProxyBindings RadianceCascadesGI::QueryWorldSceneP
 {
 	if (!settings.UseWorldSceneProxy)
 		return {};
-
-	if (worldSceneProxyProvider)
-		return worldSceneProxyProvider();
 
 	if (globals::features::streamLOD.loaded) {
 		const auto snap = globals::features::streamLOD.GetWorldSceneProxy();

@@ -27,6 +27,7 @@ public:
 	/** @brief A/B testing controls. */
 	static void RenderTestingSection();
 
+#if defined(ENABLE_LOOPBACK_SERVER) || !defined(NDEBUG)
 	/**
 	 * @brief Puts the player in a known test scene: fast, invulnerable, no collision, time paused at noon, in Whiterun
 	 * under a forced weather. Does nothing unless a game is loaded and a menu is open (the console needs both).
@@ -35,6 +36,7 @@ public:
 
 	/** @brief Tooltip for the Test Conditions button, listing the console commands it runs. */
 	static const char* GetTestConditionsTooltip();
+#endif
 
 	/**
 	 * @brief Stills the world in place for development and agents: fast, no AI or collision, time paused at noon,
