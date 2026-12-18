@@ -91,7 +91,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 	case SKSE::MessagingInterface::kNewGame:
 		{
 			AdvancedSettingsRenderer::ResetDevelopmentConditionsState();
-			WeatherContext::ClearDaylight();
+			WeatherContext::RequestReset();
 			if (errors.empty())
 				Feature::ForEachLoadedFeature("GameReset", [](Feature* feature) { feature->GameReset(); });
 			break;

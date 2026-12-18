@@ -18,9 +18,15 @@ namespace DefaultPackSelection
 	inline constexpr std::string_view kDarkInteriors = "Rogue Native - Darker Interiors";
 	inline constexpr std::string_view kLuxPack = "Rogue Lux";
 	inline constexpr std::string_view kWeatherPack = "Rogue Weather";
+	inline constexpr std::string_view kHybridPack = "Rogue Default PS";
 	constexpr bool IsNativePack(std::string_view id)
 	{
 		return id == kNativePack || id == kDarkInteriors || id == kLuxPack || id == kWeatherPack;
+	}
+	// Packs owned by Rogue Shaders that ship no Effects 11 payload and may defer switching to Post Processing.
+	constexpr bool UsesPostProcessingPipeline(std::string_view id)
+	{
+		return IsNativePack(id) || id == kHybridPack;
 	}
 
 	// Darker Interiors, Lux and Weather are explicit choices only.
@@ -38,7 +44,7 @@ namespace DefaultPackSelection
 		};
 		if (!legacyState.empty() && !absent(legacyState))
 			return false;
-		for (const auto* file : { "SettingsUser.json", "NativeEmitters.json", "SceneSettings/SceneManager.json",
+		for (const auto* file : { "SettingsUser.json", "SceneSettings/SceneManager.json",
 				 "SceneSettings/InteriorOnly.json", "SceneSettings/TimeOfDay.json", "SceneSettings/Location.json" })
 			if (!absent(root / file))
 				return false;
@@ -65,11 +71,9 @@ namespace DefaultPackSelection
 		}
 	}
 
-	// Read through the same Data tree as the emitter loader. It accepts both
-	// the current plugin-relative catalogs and the original Data/AreaLights.
 	template <class ReadObject>
 	std::string NativeAssetIssue(std::string_view id, const nlohmann::json& manifest, const std::filesystem::path& pack,
-		const std::filesystem::path& data, ReadObject read)
+		ReadObject read)
 	{
 		const auto requirements = manifest.find("requiredFeatures");
 		const auto boot = manifest.find("disableAtBoot");
@@ -101,32 +105,13 @@ namespace DefaultPackSelection
 			return "Weather/Families.json";
 		if (!hasEntries("Locations/Rooms.json", "profiles"))
 			return "Locations/Rooms.json";
-		for (const auto* name : { "defaults.json", "native.json", "rogue-rooms.json" }) {
-			bool found = false;
-			for (const auto* folder : { "SKSE/Plugins/CommunityShaders/AreaLights", "AreaLights" }) {
-				const auto catalog = read(data / folder / name);
-				if (!catalog || !catalog->contains("emitters") || !catalog->at("emitters").is_array() || catalog->at("emitters").empty())
-					continue;
-				const auto& rules = catalog->at("emitters");
-				if (std::none_of(rules.begin(), rules.end(), [](const auto& rule) {
-						return rule.is_object() && rule.contains("id") && rule.at("id").is_string() && !rule.at("id").empty();
-					}))
-					continue;
-				if (std::string_view(name) != "defaults.json" && (!catalog->contains("native") || catalog->at("native") != true))
-					continue;
-				found = true;
-				break;
-			}
-			if (!found)
-				return "AreaLights/" + std::string(name);
-		}
 		return {};
 	}
 
 	/** @brief A missing or incompatible file, or empty when this shipped default can be selected. */
 	template <class ReadObject, class HasFeature>
 	std::string AssetIssue(std::string_view id, const nlohmann::json& manifest, const std::filesystem::path& pack,
-		const std::filesystem::path& data, ReadObject read, HasFeature installed)
+		ReadObject read, HasFeature installed)
 	{
 		const auto requirements = manifest.find("requiredFeatures");
 		if (requirements == manifest.end() || !requirements->is_array() || requirements->empty())
@@ -139,7 +124,7 @@ namespace DefaultPackSelection
 				return "Shaders/Features/" + name + ".ini";
 		}
 		if (IsNativePack(id))
-			return NativeAssetIssue(id, manifest, pack, data, read);
+			return NativeAssetIssue(id, manifest, pack, read);
 		const auto baseline = read(pack / "Baseline/PostProcessing.json");
 		return baseline && !baseline->empty() ? "" : "Baseline/PostProcessing.json";
 	}

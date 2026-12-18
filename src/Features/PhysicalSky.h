@@ -55,8 +55,6 @@ struct PhysicalSky final : public Feature
 	bool IsRendering() const { return loaded && cbData.enabled; }
 	/// Atmospheric transmission to the sun in linear sRGB, when the rendered sky has a valid observer.
 	std::optional<std::array<float, 3>> GetSunTransmittance() const;
-	/// Linear sRGB transmission straight up, independent of sun angle and disc visibility.
-	std::optional<std::array<float, 3>> GetZenithTransmittance() const;
 	/// Sea level in game units for the active worldspace, including the configured fallback.
 	float GetActiveWorldspaceZBottom() const;
 	/** @brief Whether Physical Sky rendered this frame and Sky Sync steers the directional light, not the scene's own. */

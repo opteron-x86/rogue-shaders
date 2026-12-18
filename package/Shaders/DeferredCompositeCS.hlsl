@@ -1,4 +1,3 @@
-#include "Common/BRDF.hlsli"
 #include "Common/ColorManagement.hlsli"
 #include "Common/FrameBuffer.hlsli"
 #include "Common/GBuffer.hlsli"
@@ -25,10 +24,10 @@ Texture2D<float> DepthTexture : register(t4);
 Texture2D<SCENE_DEPTH_FORMAT> DepthTexture : register(t4);
 #endif
 
-#if defined(DYNAMIC_CUBEMAPS) || defined(LIGHT_LIMIT_FIX)
+#if defined(DYNAMIC_CUBEMAPS)
 Texture2D<float3> ReflectanceTexture : register(t5);
 #endif
-#if defined(DYNAMIC_CUBEMAPS) || defined(LIGHT_LIMIT_FIX) || defined(WATER_EFFECTS)
+#if defined(DYNAMIC_CUBEMAPS) || defined(WATER_EFFECTS)
 SamplerState LinearSampler : register(s0);
 #endif
 
@@ -40,63 +39,6 @@ SamplerState LinearSampler : register(s0);
 #	endif
 TextureCube<float3> EnvTexture : register(t6);
 TextureCube<float3> EnvReflectionsTexture : register(t7);
-#endif
-
-#if defined(LIGHT_LIMIT_FIX)
-#	include "Common/LTC.hlsli"
-
-cbuffer LTCAreaLightsCB : register(b0)
-{
-	uint AreaLightCount;
-	uint EnableLTCAreaLights;
-	float LTCAreaLightIntensity;
-	uint NativeRoomMask;  // One bit per native light. Zero for the standard catalog.
-	float4 NativeRoomProjection[32 * 3];
-	float4 NativeLightBounds[32];  // Camera-relative center and squared conservative reach.
-};
-
-// Keep a light visible through a doorway without spilling into the next room. Test the
-// receiver, independent of the camera room, before the more expensive LTC integration.
-float NativeAreaVisibility(uint areaIdx, float3 positionWS)
-{
-	// Standard catalogs use zero bounds and may use all 256 area-light slots.
-	float visibility = 1.0;
-	[branch] if (areaIdx < 32u && NativeLightBounds[0].w > 0.0) {
-		const float4 bounds = NativeLightBounds[areaIdx];
-		const float3 relative = positionWS - bounds.xyz;
-		if (dot(relative, relative) > bounds.w) {
-			visibility = 0.0;
-		} else if ((NativeRoomMask & (1u << areaIdx)) != 0u) {
-			const uint row = 3u * areaIdx;
-			const float4 receiver = float4(positionWS, 1.0);
-			const float3 local = abs(float3(
-				dot(NativeRoomProjection[row], receiver),
-				dot(NativeRoomProjection[row + 1], receiver),
-				dot(NativeRoomProjection[row + 2], receiver)));
-			visibility = 1.0 - smoothstep(1.0, 1.04, max(local.x, max(local.y, local.z)));
-		} else {
-			// A finite plane projects an open-edged shadow in light-relative coordinates.
-			// q = 1 at the wall. A soft penumbra grows with distance behind it.
-			const uint row = 3u * areaIdx;
-			const float4 plane = NativeRoomProjection[row];
-			const float q = dot(plane.xyz, relative);
-			[branch] if (q > 1.0)
-			{
-				const float4 u = NativeRoomProjection[row + 1];
-				const float4 v = NativeRoomProjection[row + 2];
-				const float margin = q - max(abs(dot(u.xyz, relative)), abs(dot(v.xyz, relative)));
-				const float width = 0.035 + plane.w * (q - 1.0);
-				const float covered = smoothstep(-width, width, margin) * saturate((q - 1.0) * u.w);
-				visibility = 1.0 - covered * v.w;
-			}
-		}
-	}
-	return visibility;
-}
-
-StructuredBuffer<LTC::AreaLightData> AreaLights : register(t29);
-Texture2D<float4> LTC_Mat : register(t75);
-Texture2D<float2> LTC_Amp : register(t124);
 #endif
 
 #if defined(CAPSULE_SHADOWS)
@@ -370,58 +312,6 @@ Texture2D<float4> SsrTexture : register(t23);
 #endif
 
 	float3 linearColor = linDiffuseColor + specularColor;
-
-#if defined(LIGHT_LIMIT_FIX)
-	[branch] if (EnableLTCAreaLights != 0 && AreaLightCount > 0 && !isSky)
-	{
-		float3 ltcV = LTC::SafeNormalize(-positionWS.xyz);
-		float ltcNdotV = saturate(abs(dot(normalWS, ltcV)) + EPSILON_DOT_CLAMP);
-		float ltcRoughness = clamp(1.0 - glossiness, 0.04, 1.0);
-
-		float3x3 worldToTangent = LTC::BuildTangentBasis(normalWS, ltcV);
-		float2 ltcLutUV = 0.0;
-		float3x3 M_invSpec = LTC::SampleInverseMatrix(LTC_Mat, LinearSampler, ltcRoughness, ltcNdotV, worldToTangent, ltcLutUV);
-		float2 ltcAmp = LTC::SampleAmplitude(LTC_Amp, LinearSampler, ltcLutUV);
-
-		float3 ltcLinAlbedo = ColorManagement::SceneToLinear(albedo / Color::PBRLightingScale);
-		float3 ltcReflectance = ReflectanceTexture[pixelCoord];
-		float2 envBRDF = BRDF::EnvBRDF(ltcRoughness, ltcNdotV);
-		float envAlbedo = max(envBRDF.x + envBRDF.y, 1e-4);
-		float3 ltcSpecTint = ltcReflectance * clamp(ltcAmp.x / envAlbedo, 0.5, 1.5);
-#	if !defined(DYNAMIC_CUBEMAPS)
-		if (all(ltcReflectance <= 0.0) && glossiness > 0.01) {
-			ltcSpecTint = LTC::ComputeSpecularTint(0.04.xxx, ltcAmp) * glossiness;
-		}
-#	endif
-
-		float3 areaDiffuseAccum = 0.0;
-		float3 areaSpecAccum = 0.0;
-		const uint areaCount = min(AreaLightCount, 256u);
-
-		[loop] for (uint areaIdx = 0; areaIdx < areaCount; ++areaIdx)
-		{
-			const float roomVisibility = NativeAreaVisibility(areaIdx, positionWS.xyz);
-			[branch] if (roomVisibility <= 0.0)
-				continue;
-			LTC::AreaLightData areaLight = AreaLights[areaIdx];
-			float diffIntegral = 0.0;
-			float specIntegral = 0.0;
-			LTC::EvaluateAreaLight(areaLight, positionWS.xyz, worldToTangent, M_invSpec, diffIntegral, specIntegral);
-
-			if (diffIntegral > 0.0 || specIntegral > 0.0) {
-				float3 lightRadiance = areaLight.color * (roomVisibility * SharedData::linearLightingSettings.pointLightMult);
-				areaDiffuseAccum += lightRadiance * diffIntegral;
-				areaSpecAccum += lightRadiance * specIntegral;
-			}
-		}
-
-		float3 areaContrib = (ltcLinAlbedo * areaDiffuseAccum + ltcSpecTint * areaSpecAccum) * LTCAreaLightIntensity;
-#	if defined(CAPSULE_SHADOWS)
-		areaContrib *= capsuleVisSpec;
-#	endif
-		linearColor += areaContrib;
-	}
-#endif
 
 #if defined(DYNAMIC_CUBEMAPS)
 

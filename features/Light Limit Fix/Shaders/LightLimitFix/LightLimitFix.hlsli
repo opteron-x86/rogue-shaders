@@ -20,7 +20,6 @@ namespace LightLimitFix
 		uint FirstPerson;
 		float4 WorldEyePosition;
 		Light StrictLights[15];
-		float4 NativeWindowDelta;
 	};
 
 	StructuredBuffer<Light> lights : register(t35);

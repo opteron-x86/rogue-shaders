@@ -75,7 +75,6 @@ namespace
 					fs::copy_file(source / "Baseline/PostProcessing.json", packs / id / "Baseline/PostProcessing.json");
 				}
 			}
-			fs::copy("features/Light Limit Fix/AreaLights", shared / "AreaLights", fs::copy_options::recursive);
 		}
 
 		~Fixture() { fs::remove_all(root); }
@@ -86,7 +85,7 @@ namespace
 				const auto manifest = Read(packs / id / (id + ".json"));
 				if (!manifest)
 					return false;
-				return AssetIssue(id, *manifest, packs / id, data, Read, [&](const std::string& name) {
+				return AssetIssue(id, *manifest, packs / id, Read, [&](const std::string& name) {
 					const auto& versions = FeatureVersions::FEATURE_MINIMAL_VERSIONS;
 					const auto minimum = versions.find(name);
 					return minimum != versions.end() && HasCompatibleVersion<CSimpleIniA>(ini / (name + ".ini"),
@@ -106,7 +105,7 @@ namespace
 		assert(!fixture.Select(IsCleanProfile(fixture.shared, legacy)));
 		assert(fixture.Select(IsCleanProfile(profile, {})) == kNativePack);
 		for (const auto* file : { "SceneSettings/SceneManager.json", "SceneSettings/TimeOfDay.json",
-				 "SceneSettings/InteriorOnly.json", "SceneSettings/Location.json", "NativeEmitters.json" }) {
+				 "SceneSettings/InteriorOnly.json", "SceneSettings/Location.json" }) {
 			std::ofstream(profile / file) << "{}";
 			assert(!fixture.Select(IsCleanProfile(profile, {})));
 			fs::remove(profile / file);
@@ -134,7 +133,7 @@ namespace
 		static_assert(IsNativePack(kDarkInteriors) && !IsNativePack("Rogue Native - Custom"));
 		const auto dark = packs / kDarkInteriors;
 		const auto darkManifest = Read(dark / (std::string(kDarkInteriors) + ".json")).value();
-		const auto darkIssue = [&]() { return NativeAssetIssue(kDarkInteriors, darkManifest, dark, data, Read); };
+		const auto darkIssue = [&]() { return NativeAssetIssue(kDarkInteriors, darkManifest, dark, Read); };
 		assert(darkIssue().empty());
 		const auto layer = "InteriorOnly/" + std::string(kDarkInteriors) + "_PostProcessing.json";
 		fs::rename(dark / layer, root / "hidden");
@@ -146,14 +145,14 @@ namespace
 		const auto lux = packs / kLuxPack;
 		const auto luxManifest = Read(lux / "Rogue Lux.json").value();
 		assert(luxManifest.at("requiredPlugins") == nlohmann::json::array({ "Lux.esp" }));
-		assert(NativeAssetIssue(kLuxPack, luxManifest, lux, data, Read).empty());
+		assert(NativeAssetIssue(kLuxPack, luxManifest, lux, Read).empty());
 		assert(!Choose(true, [](const std::string& id) { return id == kLuxPack; }));
 
 		static_assert(IsNativePack(kWeatherPack));
 		const auto weather = packs / kWeatherPack;
 		const auto weatherManifest = Read(weather / "Rogue Weather.json").value();
 		assert(weatherManifest.at("backends").at("effects11") == false);
-		assert(NativeAssetIssue(kWeatherPack, weatherManifest, weather, data, Read).empty());
+		assert(NativeAssetIssue(kWeatherPack, weatherManifest, weather, Read).empty());
 		assert(!Choose(true, [](const std::string& id) { return id == kWeatherPack; }));
 
 		const auto removeAndRestore = [&](const fs::path& path) {
@@ -188,15 +187,6 @@ namespace
 				 "InteriorOnly/Rogue Native_LinearLighting.json", "InteriorOnly/Rogue Native_RadianceCascadesGI.json",
 				 "InteriorOnly/Rogue Native_PostProcessing.json" })
 			removeAndRestore(native / file);
-		for (const auto* file : { "defaults.json", "native.json", "rogue-rooms.json" })
-			removeAndRestore(shared / "AreaLights" / file);
-		fs::rename(shared / "AreaLights", data / "AreaLights");
-		assert(fixture.Select() == kNativePack);
-		for (const auto* text : { "{}", "{", R"({"native":true,"emitters":[]})", R"({"emitters":[{}]})", R"({"native":true,"emitters":[{}]})" }) {
-			std::ofstream(data / "AreaLights/native.json") << text;
-			assert(fixture.Select() == "Default Physical Sky");
-		}
-		fs::copy_file("features/Light Limit Fix/AreaLights/native.json", data / "AreaLights/native.json", fs::copy_options::overwrite_existing);
 		for (const auto* text : { "bad", "[Info]", "[Info]\nVersion = bad", "[Info]\nVersion = 0-0-0" }) {
 			std::ofstream(ini / "RadianceCascadesGI.ini") << text;
 			assert(fixture.Select() == "Default Physical Sky");

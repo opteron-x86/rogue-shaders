@@ -115,7 +115,7 @@ struct RTLight
 	float invRadius;
 	float fadeZone;
 	float sizeBias;
-	uint flags;  // bit0 = Directional, bit1 = InverseSquare, bit2 = AreaLight
+	uint flags;  // bit0 = Directional, bit1 = InverseSquare
 };
 
 // Mirrors RayTracedGI::RestirReservoir (32 bytes).
@@ -173,7 +173,6 @@ static const uint kFlagReverseZ = 1u << 10;
 
 static const uint kLightFlagDirectional = 1u << 0;
 static const uint kLightFlagInverseSquare = 1u << 1;
-static const uint kLightFlagArea = 1u << 2;
 
 static const float kPi = 3.14159265359;
 static const float kTwoPi = 6.28318530718;

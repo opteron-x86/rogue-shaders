@@ -5,10 +5,8 @@
 
 /**
  * @namespace LTC
- * @brief Linearly Transformed Cosines (Heitz et al. 2016 / Hill & Heitz 2017) analytic area lighting.
- *
- * Supports horizon-clipped polygonal quads, circular disks, finite spherical emitters,
- * and cylindrical/capsule tube lights using precomputed 64x64 GGX Smith-Joint LUTs:
+ * @brief Specular lighting for spherical emitters using Linearly Transformed Cosines
+ * (Heitz et al. 2016 / Hill & Heitz 2017) and precomputed 64x64 GGX Smith-Joint LUTs.
  *   - LTC_Mat (R16G16B16A16_FLOAT): inverse LTC matrix entries (m00, m02, m20, m22) normalized so m11 = 1
  *   - LTC_Amp (R16G16_FLOAT):       GGX directional albedo norm (x) and Schlick Fresnel term (y)
  */
@@ -17,31 +15,6 @@ namespace LTC
 	static const float LUT_SIZE = 64.0;
 	static const float LUT_SCALE = (LUT_SIZE - 1.0) / LUT_SIZE;
 	static const float LUT_BIAS = 0.5 / LUT_SIZE;
-
-	namespace AreaLightType
-	{
-		static const uint Quad = 0;
-		static const uint Tube = 1;
-		static const uint Disk = 2;
-	}
-
-	namespace AreaLightFlags
-	{
-		static const uint TwoSided = (1u << 0);
-	}
-
-	// Mirrors LightLimitFix::AreaLightData (64 bytes, 16-byte aligned).
-	struct AreaLightData
-	{
-		float3 centerWS;     // Camera-relative world-space center
-		float maxDistance;   // Maximum influence distance for smooth window attenuation
-		float3 color;        // Linear working radiance * intensity
-		float tubeRadius;    // Tube cylinder radius (unused for Quad/Disk)
-		float3 halfExtentU;  // Half-axis U vector (for Tube: half-segment from center to endpoint)
-		uint type;           // AreaLightType::Quad / Tube / Disk
-		float3 halfExtentV;  // Half-axis V vector (for Quad/Disk)
-		uint flags;          // AreaLightFlags bitmask
-	};
 
 	float3 SafeNormalize(float3 v)
 	{
@@ -115,139 +88,6 @@ namespace LTC
 	float IntegrateEdge(float3 v1, float3 v2)
 	{
 		return IntegrateEdgeVec(v1, v2).z;
-	}
-
-	/**
-	 * @brief Exact 16-case clipping of a 4-vertex polygon against the z = 0 horizon plane (Heitz et al. 2016).
-	 */
-	void ClipQuadToHorizon(inout float3 L[5], out int n)
-	{
-		int config = 0;
-		if (L[0].z > 0.0)
-			config += 1;
-		if (L[1].z > 0.0)
-			config += 2;
-		if (L[2].z > 0.0)
-			config += 4;
-		if (L[3].z > 0.0)
-			config += 8;
-
-		n = 0;
-
-		if (config == 0) {
-			// Clipped completely below horizon
-		} else if (config == 1) {  // V0 above
-			n = 3;
-			L[1] = -L[1].z * L[0] + L[0].z * L[1];
-			L[2] = -L[3].z * L[0] + L[0].z * L[3];
-		} else if (config == 2) {  // V1 above
-			n = 3;
-			L[0] = -L[0].z * L[1] + L[1].z * L[0];
-			L[2] = -L[2].z * L[1] + L[1].z * L[2];
-		} else if (config == 3) {  // V0, V1 above
-			n = 4;
-			L[2] = -L[2].z * L[1] + L[1].z * L[2];
-			L[3] = -L[3].z * L[0] + L[0].z * L[3];
-		} else if (config == 4) {  // V2 above
-			n = 3;
-			L[0] = -L[3].z * L[2] + L[2].z * L[3];
-			L[1] = -L[1].z * L[2] + L[2].z * L[1];
-		} else if (config == 5) {  // V0, V2 above (degenerate non-convex configuration)
-			n = 0;
-		} else if (config == 6) {  // V1, V2 above
-			n = 4;
-			L[0] = -L[0].z * L[1] + L[1].z * L[0];
-			L[3] = -L[3].z * L[2] + L[2].z * L[3];
-		} else if (config == 7) {  // V0, V1, V2 above
-			n = 5;
-			L[4] = -L[3].z * L[0] + L[0].z * L[3];
-			L[3] = -L[3].z * L[2] + L[2].z * L[3];
-		} else if (config == 8) {  // V3 above
-			n = 3;
-			L[0] = -L[0].z * L[3] + L[3].z * L[0];
-			L[1] = -L[2].z * L[3] + L[3].z * L[2];
-			L[2] = L[3];
-		} else if (config == 9) {  // V0, V3 above
-			n = 4;
-			L[1] = -L[1].z * L[0] + L[0].z * L[1];
-			L[2] = -L[2].z * L[3] + L[3].z * L[2];
-		} else if (config == 10) {  // V1, V3 above (degenerate)
-			n = 0;
-		} else if (config == 11) {  // V0, V1, V3 above
-			n = 5;
-			L[4] = L[3];
-			L[3] = -L[2].z * L[3] + L[3].z * L[2];
-			L[2] = -L[2].z * L[1] + L[1].z * L[2];
-		} else if (config == 12) {  // V2, V3 above
-			n = 4;
-			L[1] = -L[1].z * L[2] + L[2].z * L[1];
-			L[0] = -L[0].z * L[3] + L[3].z * L[0];
-		} else if (config == 13) {  // V0, V2, V3 above
-			n = 5;
-			L[4] = L[3];
-			L[3] = L[2];
-			L[2] = -L[1].z * L[2] + L[2].z * L[1];
-			L[1] = -L[1].z * L[0] + L[0].z * L[1];
-		} else if (config == 14) {  // V1, V2, V3 above
-			n = 5;
-			L[4] = -L[0].z * L[3] + L[3].z * L[0];
-			L[0] = -L[0].z * L[1] + L[1].z * L[0];
-		} else if (config == 15) {  // All 4 above
-			n = 4;
-		}
-	}
-
-	/**
-	 * @brief Horizon-clipped LTC quad evaluation given pre-combined cosine-space matrix M_inv.
-	 * Winding convention: front face emits along cross(halfU, halfV), producing positive sum
-	 * for vertices ordered (center - U - V, center - U + V, center + U + V, center + U - V).
-	 */
-	float EvaluateQuad(float3x3 M_inv, float3 P, float3 p0, float3 p1, float3 p2, float3 p3, bool twoSided)
-	{
-		float3 L[5];
-		L[0] = mul(M_inv, p0 - P);
-		L[1] = mul(M_inv, p1 - P);
-		L[2] = mul(M_inv, p2 - P);
-		L[3] = mul(M_inv, p3 - P);
-		L[4] = L[3];
-
-		int n = 0;
-		ClipQuadToHorizon(L, n);
-
-		float sum = 0.0;
-		if (n >= 3) {
-			float3 v0 = SafeNormalize(L[0]);
-			float3 v1 = SafeNormalize(L[1]);
-			float3 v2 = SafeNormalize(L[2]);
-			sum = IntegrateEdge(v0, v1) + IntegrateEdge(v1, v2);
-			float3 last = v2;
-			if (n >= 4) {
-				last = SafeNormalize(L[3]);
-				sum += IntegrateEdge(v2, last);
-				if (n == 5) {
-					float3 v4 = SafeNormalize(L[4]);
-					sum += IntegrateEdge(last, v4);
-					last = v4;
-				}
-			}
-			sum += IntegrateEdge(last, v0);
-		}
-
-		return twoSided ? abs(sum) : max(0.0, sum);
-	}
-
-	float EvaluateQuad(float3x3 M_inv, float3 P, float3 center, float3 halfU, float3 halfV, bool twoSided)
-	{
-		if (!twoSided) {
-			float3 planeNormal = cross(halfU, halfV);
-			if (dot(P - center, planeNormal) <= 0.0)
-				return 0.0;
-		}
-		float3 p0 = center - halfU - halfV;
-		float3 p1 = center - halfU + halfV;
-		float3 p2 = center + halfU + halfV;
-		float3 p3 = center + halfU - halfV;
-		return EvaluateQuad(M_inv, P, p0, p1, p2, p3, twoSided);
 	}
 
 	/**
@@ -442,19 +282,6 @@ namespace LTC
 		return twoSided ? abs(sum) : max(0.0, sum);
 	}
 
-	float EvaluateDisk(float3x3 M_inv, float3 P, float3 center, float3 halfU, float3 halfV, bool twoSided)
-	{
-		if (!twoSided) {
-			float3 planeNormal = cross(halfU, halfV);
-			if (dot(P - center, planeNormal) <= 0.0)
-				return 0.0;
-		}
-		float3 C = mul(M_inv, center - P);
-		float3 V1 = mul(M_inv, halfU);
-		float3 V2 = mul(M_inv, halfV);
-		return EvaluateDiskCosineSpace(C, V1, V2, twoSided);
-	}
-
 	/**
 	 * @brief Builds the scale-free cosine-space tangent silhouette disk (unit distance = 1) for a spherical emitter.
 	 */
@@ -472,26 +299,6 @@ namespace LTC
 		C = mul(M_inv, diskCenter);
 		V1 = mul(M_inv, diskU);
 		V2 = mul(M_inv, diskV);
-	}
-
-	/**
-	 * @brief Analytic LTC evaluation for a spherical emitter of radius emitterRadius at relative offset toLight = lightPos - P.
-	 * Uses the exact tangent-cone silhouette disk so reflections stay bounded and circular at any distance.
-	 * Returns raw LTC irradiance integral in [0, 1] (equals sin^2(theta) overhead for Lambertian).
-	 */
-	float EvaluateSphere(float3x3 M_inv, float3 toLight, float emitterRadius, out float sinThetaSq)
-	{
-		float distSq = max(dot(toLight, toLight), 1e-6);
-		float invDist = rsqrt(distSq);
-		float3 L = toLight * invDist;
-
-		float sinTheta = min(max(emitterRadius, 0.0) * invDist, 0.96);
-		sinThetaSq = sinTheta * sinTheta;
-		float cosTheta = sqrt(saturate(1.0 - sinThetaSq));
-
-		float3 C, V1, V2;
-		BuildSphereDiskCosineSpace(M_inv, L, sinTheta, cosTheta, C, V1, V2);
-		return EvaluateDiskCosineSpace(C, V1, V2, false);
 	}
 
 	/**
@@ -569,138 +376,6 @@ namespace LTC
 			sphereDensity = lerp(ptDensity, sphereDensity, t);
 		}
 		return specTint * sphereDensity;
-	}
-
-	/**
-	 * @brief Analytic horizon-clipped LTC evaluation for a capsule/tube emitter between p0 and p1 with radius tubeRadius.
-	 * Projects the cylinder silhouette onto a view-aligned tangent ribbon extended for hemispherical endcaps,
-	 * falling back cleanly to a spherical endcap disk when viewed down the tube axis.
-	 */
-	float EvaluateTube(float3x3 M_inv, float3 P, float3 p0, float3 p1, float tubeRadius)
-	{
-		float3 seg = p1 - p0;
-		float segLenSq = dot(seg, seg);
-		float r = max(tubeRadius, 0.25);
-
-		float invSegLen = rsqrt(max(segLenSq, 1e-6));
-		float3 T = seg * invSegLen;
-		float tClosest = saturate(dot(P - p0, T) * invSegLen);
-		float3 closestPt = p0 + seg * tClosest;
-		float3 toClosest = closestPt - P;
-		float distSq = dot(toClosest, toClosest);
-
-		const bool inside = segLenSq >= 1e-6 && distSq <= r * r * 1.02;
-		float invDist = rsqrt(max(distSq, 1e-12));
-		float3 dirToClosest = toClosest * invDist;
-
-		float3 perp = cross(T, dirToClosest);
-		float perpLenSq = dot(perp, perp);
-		float integral;
-		if (inside || segLenSq < 1e-6 || perpLenSq < 1e-4) {
-			// Share the inlined disk integral between point-sized tubes and end-on views.
-			float3 pNear = (dot(p0 - P, p0 - P) < dot(p1 - P, p1 - P)) ? p0 : p1;
-			float dummySinSq = 0.0;
-			float3 offset = inside ? toClosest + float3(0.0, 0.0, 1e-3) : (segLenSq < 1e-6 ? 0.5 * (p0 + p1) : pNear) - P;
-			integral = EvaluateSphere(M_inv, offset, inside ? r * 0.9 : r, dummySinSq);
-		} else {
-			// Tangent-cone correction so the billboard ribbon matches the exact cylinder silhouette
-			float sinTheta = min(r * invDist, 0.95);
-			float cosTheta = sqrt(saturate(1.0 - sinTheta * sinTheta));
-			float halfWidth = r * cosTheta;
-			float3 shiftTowardP = -dirToClosest * (r * sinTheta);
-
-			float3 W = perp * rsqrt(perpLenSq) * halfWidth;
-			// Extend endpoints by (PI/4)*r along T to preserve exact hemispherical endcap projected area
-			float3 endExt = T * (0.78539816 * halfWidth);
-
-			float3 q0 = p0 - endExt + shiftTowardP - W;
-			float3 q1 = p0 - endExt + shiftTowardP + W;
-			float3 q2 = p1 + endExt + shiftTowardP + W;
-			float3 q3 = p1 + endExt + shiftTowardP - W;
-
-			// Two-sided because the ribbon is billboarded toward P and winding depends on sign of cross(T, dir)
-			integral = EvaluateQuad(M_inv, P, q0, q1, q2, q3, true);
-		}
-		return integral;
-	}
-
-	/**
-	 * @brief Smooth distance windowing attenuation for finite-range Tier-2 area lights (Frostbite window).
-	 * Measures distance to the nearest point on the emitter so large windows/tubes stay evenly lit.
-	 */
-	float ComputeAreaLightWindowAttenuation(float3 P, AreaLightData light)
-	{
-		float3 dVec = P - light.centerWS;
-		float3 closestOffset = 0.0;
-
-		if (light.type == AreaLightType::Tube) {
-			float lenSq = max(dot(light.halfExtentU, light.halfExtentU), 1e-6);
-			float t = clamp(dot(dVec, light.halfExtentU) / lenSq, -1.0, 1.0);
-			closestOffset = light.halfExtentU * t;
-		} else {
-			float uLenSq = max(dot(light.halfExtentU, light.halfExtentU), 1e-6);
-			float vLenSq = max(dot(light.halfExtentV, light.halfExtentV), 1e-6);
-			float u = dot(dVec, light.halfExtentU) / uLenSq;
-			float v = dot(dVec, light.halfExtentV) / vLenSq;
-			if (light.type == AreaLightType::Disk) {
-				float r2 = u * u + v * v;
-				if (r2 > 1.0) {
-					float invR = rsqrt(r2);
-					u *= invR;
-					v *= invR;
-				}
-			} else {
-				u = clamp(u, -1.0, 1.0);
-				v = clamp(v, -1.0, 1.0);
-			}
-			closestOffset = light.halfExtentU * u + light.halfExtentV * v;
-		}
-
-		float dist = length(dVec - closestOffset);
-		float maxDist = max(light.maxDistance, 1.0);
-		float ratio = dist / maxDist;
-		if (ratio >= 1.0)
-			return 0.0;
-		float r2 = ratio * ratio;
-		float w = saturate(1.0 - r2 * r2);
-		return w * w;
-	}
-
-	/**
-	 * @brief Evaluates diffuse and specular LTC contributions for a single Tier-2 AreaLightData entry.
-	 */
-	void EvaluateAreaLight(AreaLightData light, float3 P, float3x3 worldToTangent, float3x3 M_invSpec, out float diffIntegral, out float specIntegral)
-	{
-		diffIntegral = 0.0;
-		specIntegral = 0.0;
-
-		float windowAtten = ComputeAreaLightWindowAttenuation(P, light);
-		if (windowAtten <= 1e-5)
-			return;
-
-		bool twoSided = (light.flags & AreaLightFlags::TwoSided) != 0;
-
-		if (light.type == AreaLightType::Quad) {
-			diffIntegral = EvaluateQuad(worldToTangent, P, light.centerWS, light.halfExtentU, light.halfExtentV, twoSided);
-			if (diffIntegral > 0.0) {
-				specIntegral = EvaluateQuad(M_invSpec, P, light.centerWS, light.halfExtentU, light.halfExtentV, twoSided);
-			}
-		} else if (light.type == AreaLightType::Tube) {
-			float3 p0 = light.centerWS - light.halfExtentU;
-			float3 p1 = light.centerWS + light.halfExtentU;
-			diffIntegral = EvaluateTube(worldToTangent, P, p0, p1, light.tubeRadius);
-			if (diffIntegral > 0.0) {
-				specIntegral = EvaluateTube(M_invSpec, P, p0, p1, light.tubeRadius);
-			}
-		} else {
-			diffIntegral = EvaluateDisk(worldToTangent, P, light.centerWS, light.halfExtentU, light.halfExtentV, twoSided);
-			if (diffIntegral > 0.0) {
-				specIntegral = EvaluateDisk(M_invSpec, P, light.centerWS, light.halfExtentU, light.halfExtentV, twoSided);
-			}
-		}
-
-		diffIntegral *= windowAtten;
-		specIntegral *= windowAtten;
 	}
 }
 

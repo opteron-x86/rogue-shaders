@@ -1,10 +1,7 @@
 #include "LightLimitFix.h"
 #include "CSEditor/EditorWindow.h"
-#include "CSEditor/NativeEmitterEditor.h"
-#include "LightLimitFix/AreaLightCommon.h"
 #include "LightLimitFix/Common.h"
 #include "LightLimitFix/EffectLightPass.h"
-#include "LightLimitFix/InteriorEffects.h"
 #include "LightLimitFix/LTCLut.h"
 #include "LightLimitFix/LightAttach.h"
 #include "LinearLighting.h"
@@ -24,7 +21,6 @@
 #include <atomic>
 #include <bit>
 #include <cmath>
-#include <fstream>
 #include <numbers>
 
 #define I18N_KEY_PREFIX "feature.light_limit_fix."
@@ -42,29 +38,11 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	LocalShadowResolution,
 	LocalShadowSamples,
 	LocalShadowFilterScale,
+	PlacedLightShadows,
 	SkipRedundantLightAttach,
 	EnableLTCPointLights,
 	LTCPointLightRadiusScale,
-	LTCPointLightStrength,
-	EnableLTCAreaLights,
-	LTCAreaLightIntensity,
-	LTCAreaLightMaxDistance,
-	EnableNativeEmitters,
-	PreservePlacedLighting,
-	FocusCandlelight,
-	IgnoreCSLightWindows,
-	PlacedLightShadows,
-	NativeEmitterBudget,
-	NativeWindowIntensity,
-	NativeFireIntensity,
-	EnableNativeFixtureShadows,
-	NativeDaylightBlend,
-	NativeRoomFill,
-	NativeCandleIntensity,
-	HideInteriorGlows,
-	HideEmbersGlow,
-	HideInteriorLowMist,
-	HideInteriorBeams)
+	LTCPointLightStrength)
 
 static constexpr uint CLUSTER_MAX_LIGHTS = 128;
 
@@ -99,6 +77,9 @@ void LightLimitFix::DrawLocalShadowSettings()
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", T(TKEY("local_shadow_slots_tooltip"), "Maximum number of lights that can hold a cached shadow map at the same time. Each slot costs video memory at the cache resolution."));
 		}
+
+		ImGui::SliderInt(T(TKEY("placed_shadows"), "Placed Light Shadows"), &settings.PlacedLightShadows, 0, kMaxPlacedShadows, "%d", ImGuiSliderFlags_AlwaysClamp);
+		Util::AddTooltip(T(TKEY("placed_shadows_tip"), "Use spare cached shadow maps for nearby flickering interior lights such as fires and candles. This adds shadows without adding light. Set to zero to disable."));
 
 		const char* resolutionOptions[] = { T(TKEY("local_shadow_resolution_match_game"), "Match Game"), "512", "1024", "2048" };
 		int resolutionIndex = settings.LocalShadowResolution == 0 ? 0 : 1 + FindOptionIndex(LOCAL_SHADOW_RESOLUTION_OPTIONS, settings.LocalShadowResolution);
@@ -146,12 +127,12 @@ void LightLimitFix::DrawLightAttachSettings()
 
 void LightLimitFix::DrawLTCSettings()
 {
-	ImGui::SeparatorText(T(TKEY("ltc_area_lights"), "Hybrid LTC Area Lights"));
+	ImGui::SeparatorText(T(TKEY("ltc_point_lights"), "LTC Point Lights"));
 
 	ImGui::Checkbox(T(TKEY("enable_ltc_point_lights"), "Enable LTC Point/Particle Light Upgrade"), &settings.EnableLTCPointLights);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("enable_ltc_point_lights_tooltip"),
-							  "Assigns physical emitter radii to local and particle lights and evaluates their specular and diffuse highlights with Linearly Transformed Cosines (LTC), replacing harsh pinpoint highlights on wet stone, water, and PBR materials."));
+							  "Assigns physical emitter radii to local and particle lights and evaluates their specular highlights with Linearly Transformed Cosines (LTC), replacing harsh pinpoint highlights on wet stone, water, and PBR materials."));
 	}
 
 	if (settings.EnableLTCPointLights) {
@@ -163,68 +144,6 @@ void LightLimitFix::DrawLTCSettings()
 		ImGui::SliderFloat(T(TKEY("ltc_point_light_strength"), "LTC Specular Blend"), &settings.LTCPointLightStrength, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", T(TKEY("ltc_point_light_strength_tooltip"), "Blends between analytic point-light GGX specular (0.0) and full LTC finite-sphere specular (1.0)."));
-		}
-	}
-
-	ImGui::Spacing();
-
-	ImGui::Checkbox(T(TKEY("enable_ltc_area_lights"), "Enable Polygonal & Tube Area Lights"), &settings.EnableLTCAreaLights);
-	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T(TKEY("enable_ltc_area_lights_tooltip"),
-							  "Evaluates analytic horizon-clipped LTC quad, disk, and tube area lights loaded from Data/SKSE/Plugins/CommunityShaders/AreaLights/*.json for hearths, braziers, windows, and Dwemer light bars."));
-	}
-
-	if (settings.EnableLTCAreaLights) {
-		ImGui::SliderFloat(T(TKEY("ltc_area_light_intensity"), "Area Light Intensity"), &settings.LTCAreaLightIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("ltc_area_light_intensity_tooltip"), "Global intensity multiplier applied to catalog-driven polygonal, disk, and tube area lights."));
-		}
-
-		ImGui::SliderFloat(T(TKEY("ltc_area_light_max_distance"), "Area Light Scan Distance"), &settings.LTCAreaLightMaxDistance, 512.0f, 6144.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("ltc_area_light_max_distance_tooltip"), "Maximum world distance around the player to gather polygonal and tube area light fixtures."));
-		}
-
-		ImGui::Checkbox(T(TKEY("native_emitters"), "Fixture Lighting"), &settings.EnableNativeEmitters);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("native_emitters_tooltip"), "Light windows and fires from their meshes. Match selected placed lights to the sky and nearby candles. This replaces the standard area light catalog."));
-		}
-		if (settings.EnableNativeEmitters) {
-			ImGui::Checkbox(T(TKEY("preserve_placed"), "Preserve Placed Lighting"), &settings.PreservePlacedLighting);
-			Util::AddTooltip(T(TKEY("preserve_placed_tip"), "Use with lighting overhauls such as Lux. Leave room lighting and windows to the plugin. Only add light at verified fire and bowl pairs without a nearby source."));
-			if (settings.PreservePlacedLighting) {
-				ImGui::Checkbox(T(TKEY("ignore_cs_windows"), "Skip CS Light Window Fill"), &settings.IgnoreCSLightWindows);
-				Util::AddTooltip(T(TKEY("ignore_cs_windows_tip"), "Leave window lighting to the interior overhaul. Skip Light Placer lights from CS Light interior window files in the world lighting pass. Other Light Placer files stay active."));
-				ImGui::SliderInt(T(TKEY("placed_shadows"), "Placed Light Shadows"), &settings.PlacedLightShadows, 0, RoomLighting::MaxPlacedShadows, "%d", ImGuiSliderFlags_AlwaysClamp);
-				Util::AddTooltip(T(TKEY("placed_shadows_tip"), "Use spare local shadow maps for existing lights matched to fires, candles and Dwemer lamps. Zero disables these extra shadows. Requires Local Shadows."));
-				ImGui::Checkbox(T(TKEY("focus_candlelight"), "Candlelight Falloff"), &settings.FocusCandlelight);
-				Util::AddTooltip(T(TKEY("focus_candlelight_tip"), "Concentrate light near candles and chandeliers. Keeps their original range and shadow placement. Skips lights already using inverse square falloff."));
-			} else {
-				ImGui::SliderInt(T(TKEY("native_budget"), "Native Light Budget"), &settings.NativeEmitterBudget, 1, NativePolicy::MaxLights, "%d", ImGuiSliderFlags_AlwaysClamp);
-				ImGui::SliderFloat(T(TKEY("native_windows"), "Window Light"), &settings.NativeWindowIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-				ImGui::SliderFloat(T(TKEY("native_daylight_blend"), "Match Placed Daylight to Sky"), &settings.NativeDaylightBlend, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-				Util::AddTooltip(T(TKEY("native_daylight_blend_tip"), "Fade constant skylights with time and weather. Limit excess light around windows that already follow the sky. At zero, keep the original placed daylight."));
-				ImGui::SliderFloat(T(TKEY("native_room_fill"), "Artificial Room Fill"), &settings.NativeRoomFill, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-				Util::AddTooltip(T(TKEY("native_room_fill_tip"), "Scale selected fill lights in Dragonsreach and the Blue Palace. At zero, only these extra pools of light disappear."));
-			}
-			ImGui::SliderFloat(!settings.PreservePlacedLighting ? T(TKEY("native_candles"), "Interior Candlelight") : T(TKEY("placed_candles"), "Small Candlelight"), &settings.NativeCandleIntensity, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			if (settings.PreservePlacedLighting)
-				Util::AddTooltip(T(TKEY("placed_candles_tip"), "Reduce brightness and reach near small candles. At one this slider leaves both unchanged. Candlelight Falloff applies separately. Excludes chandeliers, hearths, carried lights and inverse-square sources."));
-			else
-				Util::AddTooltip(T(TKEY("native_candles_tip"), "Scale light from interior candle meshes. Reduce the brightness and reach of matching game bulbs. Torches and hearths keep their own settings."));
-			ImGui::SliderFloat(!settings.PreservePlacedLighting ? T(TKEY("native_fire"), "Fire and Candlelight") : T(TKEY("brazier_intensity"), "Brazier Intensity"), &settings.NativeFireIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::Checkbox(T(TKEY("native_fixture_shadows"), "Brazier Shadows"), &settings.EnableNativeFixtureShadows);
-			Util::AddTooltip(T(TKEY("native_fixture_shadows_tip"), "Give the six stair braziers in Dragonsreach local shadows when slots are available. Requires Local Shadows."));
-			ImGui::Checkbox(T(TKEY("hide_interior_glows"), "Hide Interior Glow Orbs"), &settings.HideInteriorGlows);
-			Util::AddTooltip(T(TKEY("hide_interior_glows_tip"), "Hide glow discs on supported candles, lamps and fires. Keep flames, smoke, lighting and bloom."));
-			ImGui::Checkbox(T(TKEY("hide_embers_glow"), "Hide Embers XD Fire Discs"), &settings.HideEmbersGlow);
-			Util::AddTooltip(T(TKEY("hide_embers_glow_tip"), "Hide camera-facing glow discs on supported Embers XD fires indoors and outdoors. Keep the flame, embers and shadow light."));
-			ImGui::Checkbox(T(TKEY("hide_interior_low_mist"), "Hide Low Interior Mist"), &settings.HideInteriorLowMist);
-			Util::AddTooltip(T(TKEY("hide_interior_low_mist_tip"), "Remove flat mist sheets near the floor. Keep distance fog, smoke, water spray and swirls."));
-			ImGui::Checkbox(T(TKEY("hide_interior_beams"), "Hide Painted Light Beams"), &settings.HideInteriorBeams);
-			Util::AddTooltip(T(TKEY("hide_interior_beams_tip"), "Hide painted fog shafts near windows. Keep drifting dust, daylight and volumetric lighting."));
-			if (!settings.PreservePlacedLighting)
-				NativeEmitterEditor::Draw(*this);
 		}
 	}
 
@@ -256,34 +175,14 @@ void LightLimitFix::DrawDebugSection()
 
 	ImGui::Text("%s", std::vformat(T(TKEY("clustered_light_count"), "Clustered Light Count : {}"), std::make_format_args(lightCount)).c_str());
 	ImGui::Text("%s", std::vformat(T(TKEY("particle_light_count"), "Particle Lights : {}"), std::make_format_args(particleLightCount)).c_str());
-	const size_t trackedAreaCount = settings.EnableNativeEmitters ? nativeEmitters.size() : trackedAreaLights.size();
-	const size_t catalogRuleCount = settings.EnableNativeEmitters ? areaLightCatalog.nativeRules.size() : areaLightCatalog.rules.size();
-	ImGui::Text("%s", std::vformat(T(TKEY("ltc_area_light_stats"), "LTC Area Lights : {} active ({} tracked, {} catalog rules)"),
-						  std::make_format_args(activeAreaLightCount, trackedAreaCount, catalogRuleCount))
-						  .c_str());
-	if (settings.EnableNativeEmitters) {
-		ImGui::Text("%s", std::vformat(T(TKEY("native_stats"), "{} fixtures with room bounds, {} duplicates merged, {} near placed lights"),
-							  std::make_format_args(nativeRoomCount, nativeMergedCount, nativeBulbCount))
-							  .c_str());
-		const size_t managedCount = placedLightRoles.size();
-		const auto shadowCount = std::ranges::count_if(fixtureLights, [](const auto& f) { return f.inUse; });
-		ImGui::Text("%s", std::vformat(T(TKEY("native_room_lights"), "{} placed lights recognized, {} braziers casting shadows"), std::make_format_args(managedCount, shadowCount)).c_str());
-		if (settings.PreservePlacedLighting) {
-			const auto placedCount = std::ranges::count_if(placedShadows, [](const auto& s) { return s.inUse; });
-			ImGui::Text("%s", std::vformat(T(TKEY("placed_shadow_count"), "{} placed lights using extra shadow maps"), std::make_format_args(placedCount)).c_str());
-		}
-		const size_t paneCount = nativePanes.size();
-		ImGui::Text("%s", std::vformat(T(TKEY("native_panes"), "{} emissive glass surfaces linked to daylight"), std::make_format_args(paneCount)).c_str());
-	}
-	if (Util::Button(T(TKEY("reload_area_light_catalog"), "Reload Area Light Catalog"))) {
-		ReloadAreaLightCatalog();
-	}
 	if (IsLocalShadowsEnabled()) {
 		ImGui::Text("%s", std::vformat(T(TKEY("shadow_casters_stats"), "Shadow Casters : {} tracked, {} cached, {} rendered this frame"),
 							  std::make_format_args(localShadowStatTracked, localShadowStatCached, localShadowStatRendered))
 							  .c_str());
 	}
 	if (localShadowCache) {
+		const auto placedCount = std::ranges::count_if(placedShadows, [](const auto& s) { return s.inUse; });
+		ImGui::Text("%s", std::vformat(T(TKEY("placed_shadow_count"), "{} placed lights using extra shadow maps"), std::make_format_args(placedCount)).c_str());
 		const uint64_t cacheMegabytes = (localShadowCacheSlots * GetLocalShadowSlotBytes(localShadowCacheResolution, localShadowCacheFormat)) >> 20;
 		ImGui::Text("%s", std::vformat(T(TKEY("shadow_cache_stats"), "Shadow Cache : {} x {}x{}, {} MB"),
 							  std::make_format_args(localShadowCacheSlots, localShadowCacheResolution, localShadowCacheResolution, cacheMegabytes))
@@ -462,27 +361,7 @@ void LightLimitFix::SetupResources()
 		strictLightDataCB = new ConstantBuffer(ConstantBufferDesc<StrictLightDataCB>(), "LLF::StrictLightDataCB");
 	}
 
-	{
-		LightLimitFixLTC::CreateLTCLutTextures(ltcMatTexture, ltcAmpTexture);
-
-		D3D11_BUFFER_DESC sbDesc{};
-		sbDesc.Usage = D3D11_USAGE_DYNAMIC;
-		sbDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-		sbDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-		sbDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-		sbDesc.StructureByteStride = sizeof(AreaLightData);
-		sbDesc.ByteWidth = sizeof(AreaLightData) * MAX_AREA_LIGHTS;
-		areaLights = eastl::make_unique<Buffer>(sbDesc, nullptr, "LightLimitFix::AreaLights");
-
-		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-		srvDesc.Format = DXGI_FORMAT_UNKNOWN;
-		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-		srvDesc.Buffer.FirstElement = 0;
-		srvDesc.Buffer.NumElements = MAX_AREA_LIGHTS;
-		areaLights->CreateSRV(srvDesc);
-
-		areaLightCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<AreaLightCB>(), "LightLimitFix::AreaLightCB");
-	}
+	LightLimitFixLTC::CreateLTCLutTextures(ltcMatTexture, ltcAmpTexture);
 }
 
 void LightLimitFix::SaveSettings(json& o_json)
@@ -493,6 +372,7 @@ void LightLimitFix::SaveSettings(json& o_json)
 void LightLimitFix::LoadSettings(json& o_json)
 {
 	settings = o_json;
+	settings.PlacedLightShadows = std::clamp(settings.PlacedLightShadows, 0, kMaxPlacedShadows);
 	settings.LocalShadowPCSSQuality = std::clamp(settings.LocalShadowPCSSQuality, 0, 2);
 }
 
@@ -501,7 +381,7 @@ void LightLimitFix::RestoreDefaultSettings()
 	settings = {};
 }
 
-RE::NiNode* GetParentRoomNode(RE::NiAVObject* object)
+static RE::NiNode* GetParentRoomNode(RE::NiAVObject* object)
 {
 	if (object == nullptr) {
 		return nullptr;
@@ -558,7 +438,7 @@ void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLig
 			continue;
 
 		auto light = ProcessLight(bsLight, niLight);
-		if (light.lightFlags.any(LightFlags::NativeFixture))
+		if (light.lightFlags.any(LightFlags::DepthOnly))
 			continue;
 
 		light.lightFlags.reset(LightFlags::Shadow, LightFlags::ShadowCaster, LightFlags::LocalShadow);
@@ -591,7 +471,7 @@ void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLig
 	}
 }
 
-void LightLimitFix::BSLightingShader_SetupGeometry_After(RE::BSRenderPass* a_pass)
+void LightLimitFix::BSLightingShader_SetupGeometry_After()
 {
 	auto shaderCache = globals::shaderCache;
 	auto context = globals::d3d::context;
@@ -610,10 +490,8 @@ void LightLimitFix::BSLightingShader_SetupGeometry_After(RE::BSRenderPass* a_pas
 	const auto shadowBitMask = strictLightDataTemp.ShadowBitMask;
 	const bool isFirstPerson = strictLightDataTemp.FirstPerson != 0;
 	const bool worldEyeMoved = isFirstPerson && eyePositionCached != previousWorldEyePosition;
-	strictLightDataTemp.NativeWindowDelta = isWorld && !isFirstPerson && !nativePanes.empty() && a_pass ? NativePaneDelta(*a_pass) : float4{};
-	const bool paneChanged = previousNativeWindowDelta != strictLightDataTemp.NativeWindowDelta;
 
-	if (!isEmpty || (isEmpty && !wasEmpty) || isWorld != wasWorld || previousRoomIndex != roomIndex || shadowBitMask != previousShadowBitMask || isFirstPerson != wasFirstPerson || worldEyeMoved || paneChanged) {
+	if (!isEmpty || (isEmpty && !wasEmpty) || isWorld != wasWorld || previousRoomIndex != roomIndex || shadowBitMask != previousShadowBitMask || isFirstPerson != wasFirstPerson || worldEyeMoved) {
 		strictLightDataCB->Update(strictLightDataTemp);
 		wasEmpty = isEmpty;
 		wasWorld = isWorld;
@@ -621,7 +499,6 @@ void LightLimitFix::BSLightingShader_SetupGeometry_After(RE::BSRenderPass* a_pas
 		previousShadowBitMask = shadowBitMask;
 		wasFirstPerson = isFirstPerson;
 		previousWorldEyePosition = eyePositionCached;
-		previousNativeWindowDelta = strictLightDataTemp.NativeWindowDelta;
 	}
 
 	if (frameChecker.IsNewFrame()) {
@@ -655,11 +532,8 @@ void LightLimitFix::Prepass()
 	ZoneScoped;
 	TracyD3D11Zone(globals::state->tracyCtx, "LightLimitFix Prepass");
 	state->BeginPerfEvent("LightLimitFix Prepass");
-	PrepareRoomLighting();
 	UpdateLights();
-	UpdateAreaLights();
 	RefreshRoomProbes();
-	UpdateRoomShadows();
 
 	ID3D11ShaderResourceView* views[3]{};
 	views[0] = lights->srv.get();
@@ -690,8 +564,6 @@ bool LightLimitFix::IsGlobalLight(RE::BSLight* a_light)
 void LightLimitFix::PostPostLoad()
 {
 	particleLightConfigs.Load();
-	areaLightCatalog.Load();
-	areaLightCatalogDirty = true;
 	Hooks::Install();
 	LightAttach::Install();
 	if (settings.EnableLocalShadows) {
@@ -792,7 +664,7 @@ float LightLimitFix::BSLight_GetLuminance::thunk(RE::BSLight* bsLight, RE::NiPoi
 
 	const auto runtimeData = LLFCommon::RuntimeLightDataExt::Get(niLight);
 
-	if (refLight == niLight || runtimeData->flags.any(LightFlags::Disabled, LightFlags::NativeFixture))
+	if (refLight == niLight || runtimeData->flags.any(LightFlags::Disabled, LightFlags::DepthOnly))
 		return 0.0f;
 
 	if (!bsLight->pointLight || runtimeData->flags.none(LightFlags::InverseSquare))
@@ -815,6 +687,7 @@ void LightLimitFix::DataLoaded()
 
 void LightLimitFix::ClearShaderCache()
 {
+	ClearPlacedShadows();
 	if (clusterBuildingCS) {
 		clusterBuildingCS->Release();
 		clusterBuildingCS = nullptr;
@@ -848,6 +721,9 @@ void LightLimitFix::UpdateLights()
 			strictLightDataTemp.WorldEyePosition = { eyePosition.x, eyePosition.y, eyePosition.z, 0.0f };
 	}
 
+	if (placedScene || settings.PlacedLightShadows > 0)
+		PreparePlacedShadows(shadowSceneNode);
+
 	static eastl::vector<LightData> lightsData;
 	lightsData.clear();
 	lightsData.reserve(MAX_LIGHTS);
@@ -855,7 +731,6 @@ void LightLimitFix::UpdateLights()
 	// Process point lights
 
 	roomNodes.clear();
-	ignoredWindowLights = 0;
 
 	auto addRoom = [&](RE::NiNode* node, LightData& light) {
 		uint8_t roomIndex = 0;
@@ -874,15 +749,9 @@ void LightLimitFix::UpdateLights()
 		if (auto bsLight = e.get()) {
 			if (auto niLight = bsLight->light.get()) {
 				if (IsValidLight(bsLight)) {
-					if (IgnoreWindowLight(bsLight)) {
-						++ignoredWindowLights;
-						return;
-					}
 					auto light = ProcessLight(bsLight, niLight);
 					if (light.lightFlags.any(LightFlags::DepthOnly))
 						return;
-					if (managedInterior && light.lightFlags.none(LightFlags::InverseSquare))
-						ApplyRoomLighting(niLight, LLFCommon::RuntimeLightDataExt::Get(niLight)->lighFormId, light);
 
 					light.lightFlags.reset(LightFlags::Shadow, LightFlags::ShadowCaster, LightFlags::LocalShadow);
 					// A shadow light's lodDimmer is zeroed past the shadow distance, which would drop demoted lights; use the light LOD fade instead.
@@ -931,8 +800,6 @@ void LightLimitFix::UpdateLights()
 					SetLightPosition(light, niLight->world.translate);
 
 					if ((light.color.x + light.color.y + light.color.z) * light.fade > 1e-4 && light.radius > 1e-4) {
-						if (light.lightFlags.any(LightFlags::NativeFixture) && !BindFixtureLight(bsLight, light))
-							return;
 						if (placedScene && bsLight->pointLight && !bsLight->IsShadowLight())
 							BindPlacedShadow(niLight, light);
 						lightsData.push_back(light);
@@ -1064,7 +931,7 @@ void LightLimitFix::Hooks::BSLightingShader_SetupGeometry::thunk(RE::BSShader* T
 	auto& singleton = globals::features::lightLimitFix;
 	singleton.BSLightingShader_SetupGeometry_Before(Pass);
 	func(This, Pass, RenderFlags);
-	singleton.BSLightingShader_SetupGeometry_After(Pass);
+	singleton.BSLightingShader_SetupGeometry_After();
 }
 
 void LightLimitFix::Hooks::BSEffectShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags)
@@ -1072,7 +939,7 @@ void LightLimitFix::Hooks::BSEffectShader_SetupGeometry::thunk(RE::BSShader* Thi
 	func(This, Pass, RenderFlags);
 	auto& singleton = globals::features::lightLimitFix;
 	singleton.BSLightingShader_SetupGeometry_Before(Pass);
-	singleton.BSLightingShader_SetupGeometry_After(Pass);
+	singleton.BSLightingShader_SetupGeometry_After();
 };
 
 void LightLimitFix::Hooks::BSWaterShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags)
@@ -1080,7 +947,7 @@ void LightLimitFix::Hooks::BSWaterShader_SetupGeometry::thunk(RE::BSShader* This
 	func(This, Pass, RenderFlags);
 	auto& singleton = globals::features::lightLimitFix;
 	singleton.BSLightingShader_SetupGeometry_Before(Pass);
-	singleton.BSLightingShader_SetupGeometry_After(Pass);
+	singleton.BSLightingShader_SetupGeometry_After();
 };
 
 namespace
@@ -1202,557 +1069,6 @@ void LightLimitFix::ParticleLightConfigStore::Load()
 			configs.emplace(*filename, data);
 		}
 	}
-}
-
-using LLFArea::ComputeAreaLightTimeFactor;
-using LLFArea::ContainsAnySubstring;
-using LLFArea::NormalizeLower;
-using LLFArea::SanitizeFloat;
-
-namespace
-{
-	RE::NiPoint3 ReadVec3(const json& a_obj, const char* a_key, RE::NiPoint3 a_default)
-	{
-		auto it = a_obj.find(a_key);
-		if (it == a_obj.end() || !it->is_array() || it->size() < 3)
-			return a_default;
-		RE::NiPoint3 v{
-			(*it)[0].is_number() ? (*it)[0].get<float>() : a_default.x,
-			(*it)[1].is_number() ? (*it)[1].get<float>() : a_default.y,
-			(*it)[2].is_number() ? (*it)[2].get<float>() : a_default.z
-		};
-		if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z))
-			return a_default;
-		return v;
-	}
-
-	RE::NiPoint3 SafeNormalizePoint3(RE::NiPoint3 a_v, RE::NiPoint3 a_fallback)
-	{
-		const float lenSq = a_v.x * a_v.x + a_v.y * a_v.y + a_v.z * a_v.z;
-		if (lenSq > 1e-8f) {
-			const float invLen = 1.0f / std::sqrt(lenSq);
-			return { a_v.x * invLen, a_v.y * invLen, a_v.z * invLen };
-		}
-		return a_fallback;
-	}
-
-	void ReadStringList(const json& a_obj, const char* a_key, std::vector<std::string>& a_out, bool a_normalizePath)
-	{
-		auto it = a_obj.find(a_key);
-		if (it == a_obj.end() || !it->is_array())
-			return;
-		for (const auto& entry : *it) {
-			if (entry.is_string()) {
-				std::string norm = NormalizeLower(entry.get<std::string>(), a_normalizePath);
-				if (!norm.empty())
-					a_out.push_back(std::move(norm));
-			}
-		}
-	}
-
-	// Fail closed. A malformed cell filter must never turn a room-specific rule into a global one.
-	bool ReadFormList(const json& a_item, const char* a_key, std::vector<std::string>& a_out)
-	{
-		const auto list = a_item.find(a_key);
-		if (list == a_item.end())
-			return true;
-		if (!list->is_array() || list->empty())
-			return false;
-		for (const auto& value : *list) {
-			if (!value.is_string())
-				return false;
-			auto key = LLFArea::CanonicalKey(value.get_ref<const std::string&>());
-			if (key.empty())
-				return false;
-			a_out.push_back(std::move(key));
-		}
-		return true;
-	}
-
-	bool ReadPlacedRule(const json& a_item, RoomLighting::Rule& a_rule)
-	{
-		if (!a_item.is_object())
-			return false;
-		for (const auto* key : { "cell", "base", "role" })
-			if (!a_item.contains(key) || !a_item[key].is_string())
-				return false;
-		a_rule.cell = LLFArea::CanonicalKey(a_item["cell"].get_ref<const std::string&>());
-		a_rule.base = LLFArea::CanonicalKey(a_item["base"].get_ref<const std::string&>());
-		const auto& role = a_item["role"].get_ref<const std::string&>();
-		a_rule.source = RoomLighting::ParseSource(role);
-		return !a_rule.cell.empty() && !a_rule.base.empty() &&
-		       (a_rule.source != RoomLighting::Source::Unmanaged || role == "preserve") &&
-		       ReadFormList(a_item, "match_refs", a_rule.refs) && !a_rule.refs.empty();
-	}
-
-	bool ReadNativeRule(const json& a_item, LightLimitFix::AreaLightRule& a_rule)
-	{
-		if (a_rule.id.empty() || !ReadFormList(a_item, "match_refs", a_rule.matchRefs) ||
-			!ReadFormList(a_item, "match_cells", a_rule.matchCells))
-			return false;
-		if (auto scope = a_item.find("scope"); scope != a_item.end()) {
-			if (*scope == "interior")
-				a_rule.scope = NativePolicy::Scope::Interior;
-			else if (*scope == "exterior")
-				a_rule.scope = NativePolicy::Scope::Exterior;
-			else if (*scope != "any")
-				return false;
-		}
-		if (auto group = a_item.find("group"); group != a_item.end() && group->is_string())
-			a_rule.group = NormalizeLower(group->get_ref<const std::string&>());
-		if (auto priority = a_item.find("priority"); priority != a_item.end() && priority->is_number())
-			a_rule.priority = SanitizeFloat(priority->get<float>(), 0.25f, 4.0f, 1.0f);
-		if (auto radius = a_item.find("merge_radius"); radius != a_item.end() && radius->is_number())
-			a_rule.mergeRadius = SanitizeFloat(radius->get<float>(), 0.0f, 128.0f, 0.0f);
-		return true;
-	}
-}
-
-void LightLimitFix::AreaLightCatalogStore::Load()
-{
-	rules.clear();
-	nativeRules.clear();
-	placedRules.clear();
-	nativeOverrides.clear();
-
-	const std::array<std::filesystem::path, 2> searchDirs = {
-		std::filesystem::path("Data\\SKSE\\Plugins\\CommunityShaders\\AreaLights"),
-		std::filesystem::path("Data\\AreaLights")
-	};
-
-	ankerl::unordered_dense::set<std::string> seenIds;
-	ankerl::unordered_dense::set<std::string> seenNativeIds;
-
-	for (const auto& dir : searchDirs) {
-		std::error_code ec;
-		if (!std::filesystem::exists(dir, ec) || !std::filesystem::is_directory(dir, ec))
-			continue;
-
-		std::vector<std::filesystem::path> jsonFiles;
-		for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
-			if (entry.is_regular_file(ec) && NormalizeLower(entry.path().extension().string()) == ".json")
-				jsonFiles.push_back(entry.path());
-		}
-		std::sort(jsonFiles.begin(), jsonFiles.end());
-
-		for (const auto& path : jsonFiles) {
-			try {
-				std::ifstream file(path);
-				if (!file.is_open()) {
-					logger::warn("[LLF] Could not open AreaLights catalog: {}", path.string());
-					continue;
-				}
-				json doc = json::parse(file);
-				const bool native = doc.is_object() && doc.value("native", false);
-				auto& ids = native ? seenNativeIds : seenIds;
-				if (native && doc.contains("placed_lights")) {
-					const auto& placed = doc["placed_lights"];
-					if (placed.is_array()) {
-						for (size_t i = 0; i < placed.size(); ++i) {
-							RoomLighting::Rule rule;
-							if (ReadPlacedRule(placed[i], rule))
-								placedRules.push_back(std::move(rule));
-							else
-								logger::warn("[LLF] Invalid placed_lights[{}] in {}", i, path.string());
-						}
-					} else {
-						logger::warn("[LLF] Expected placed_lights array in {}", path.string());
-					}
-				}
-				if (native && doc.contains("overrides") && doc["overrides"].is_object()) {
-					for (const auto& [key, value] : doc["overrides"].items()) {
-						if (!LLFArea::ReadOverride(nativeOverrides, key, value))
-							logger::warn("[LLF] Invalid override '{}' in {}", key, path.string());
-					}
-				}
-				if (native && !doc.contains("emitters") && (doc.contains("placed_lights") || doc.contains("overrides")))
-					continue;
-				const json* emitters = nullptr;
-				if (doc.is_object() && doc.contains("emitters") && doc["emitters"].is_array())
-					emitters = &doc["emitters"];
-				else if (doc.is_array())
-					emitters = &doc;
-				else {
-					logger::warn("[LLF] AreaLights catalog {} missing 'emitters' array", path.string());
-					continue;
-				}
-
-				for (const auto& item : *emitters) {
-					if (!item.is_object())
-						continue;
-
-					AreaLightRule rule{};
-					if (item.contains("id") && item["id"].is_string())
-						rule.id = NormalizeLower(item["id"].get<std::string>());
-					if (!rule.id.empty() && ids.contains(rule.id))
-						continue;
-					if (native && !ReadNativeRule(item, rule)) {
-						logger::warn("[LLF] Invalid native emitter '{}' in {}", rule.id, path.string());
-						continue;
-					}
-
-					ReadStringList(item, "match_editor_ids", rule.matchEditorIds, false);
-					ReadStringList(item, "match_models", rule.matchModels, true);
-					ReadStringList(item, "exclude_editor_ids", rule.excludeEditorIds, false);
-					ReadStringList(item, "exclude_models", rule.excludeModels, true);
-					if (rule.matchRefs.empty() && rule.matchEditorIds.empty() && rule.matchModels.empty())
-						continue;
-
-					if (item.contains("shape") && item["shape"].is_string()) {
-						const std::string shape = NormalizeLower(item["shape"].get<std::string>());
-						if (shape == "tube" || shape == "capsule")
-							rule.shape = AREA_LIGHT_TYPE_TUBE;
-						else if (shape == "disk" || shape == "disc")
-							rule.shape = AREA_LIGHT_TYPE_DISK;
-						else
-							rule.shape = AREA_LIGHT_TYPE_QUAD;
-					}
-
-					const float width = item.contains("width") && item["width"].is_number() ? item["width"].get<float>() : 64.0f;
-					const float height = item.contains("height") && item["height"].is_number() ? item["height"].get<float>() : width;
-					rule.halfWidth = SanitizeFloat(width * 0.5f, 1.0f, 512.0f, 32.0f);
-					rule.halfHeight = SanitizeFloat(height * 0.5f, 1.0f, 512.0f, 32.0f);
-					rule.tubeRadius = SanitizeFloat(
-						item.contains("tube_radius") && item["tube_radius"].is_number() ? item["tube_radius"].get<float>() : 6.0f,
-						0.5f, 128.0f, 6.0f);
-
-					rule.localOffset = ReadVec3(item, "local_offset", { 0.0f, 0.0f, 0.0f });
-					rule.axisU = SafeNormalizePoint3(ReadVec3(item, "axis_u", { 1.0f, 0.0f, 0.0f }), { 1.0f, 0.0f, 0.0f });
-					RE::NiPoint3 rawV = SafeNormalizePoint3(ReadVec3(item, "axis_v", { 0.0f, 1.0f, 0.0f }), { 0.0f, 1.0f, 0.0f });
-					// Orthogonalize V against U so quad/disk frame is always well-conditioned
-					const float uvDot = rule.axisU.x * rawV.x + rule.axisU.y * rawV.y + rule.axisU.z * rawV.z;
-					rawV = { rawV.x - rule.axisU.x * uvDot, rawV.y - rule.axisU.y * uvDot, rawV.z - rule.axisU.z * uvDot };
-					const RE::NiPoint3 fallbackV = std::abs(rule.axisU.z) < 0.9f ? RE::NiPoint3{ 0.0f, 0.0f, 1.0f } : RE::NiPoint3{ 0.0f, 1.0f, 0.0f };
-					rule.axisV = SafeNormalizePoint3(rawV, fallbackV);
-
-					const RE::NiPoint3 col = ReadVec3(item, "color", { 1.0f, 0.7f, 0.35f });
-					rule.color = {
-						SanitizeFloat(col.x, 0.0f, 4.0f, 1.0f),
-						SanitizeFloat(col.y, 0.0f, 4.0f, 0.7f),
-						SanitizeFloat(col.z, 0.0f, 4.0f, 0.35f)
-					};
-					rule.intensity = SanitizeFloat(
-						item.contains("intensity") && item["intensity"].is_number() ? item["intensity"].get<float>() : 1.0f,
-						0.0f, 20.0f, 1.0f);
-					rule.maxDistance = SanitizeFloat(
-						item.contains("max_distance") && item["max_distance"].is_number() ? item["max_distance"].get<float>() : 640.0f,
-						32.0f, 4096.0f, 640.0f);
-					rule.twoSided = item.contains("two_sided") && item["two_sided"].is_boolean() ? item["two_sided"].get<bool>() : true;
-					rule.flicker = SanitizeFloat(
-						item.contains("flicker") && item["flicker"].is_number() ? item["flicker"].get<float>() : 0.0f,
-						0.0f, 0.5f, 0.0f);
-
-					if (item.contains("time_mode") && item["time_mode"].is_string()) {
-						const std::string tm = NormalizeLower(item["time_mode"].get<std::string>());
-						if (tm == "night")
-							rule.timeMode = AreaLightTimeMode::Night;
-						else if (tm == "day")
-							rule.timeMode = AreaLightTimeMode::Day;
-						else if (tm == "interior_window")
-							rule.timeMode = AreaLightTimeMode::InteriorWindow;
-						else
-							rule.timeMode = AreaLightTimeMode::Always;
-					}
-
-					if (!rule.id.empty())
-						ids.insert(rule.id);
-					if (native && rule.group.empty())
-						rule.group = rule.timeMode == AreaLightTimeMode::InteriorWindow ? "window" : "fire";
-					(native ? nativeRules : rules).push_back(std::move(rule));
-				}
-				logger::info("[LLF] Loaded AreaLights catalog: {}", path.string());
-			} catch (const std::exception& e) {
-				logger::warn("[LLF] Failed to parse AreaLights catalog {}: {}", path.string(), e.what());
-			}
-		}
-	}
-
-	logger::info("[LLF] AreaLights catalog ready with {} standard rules, {} native rules, {} placed light groups and {} native overrides", rules.size(), nativeRules.size(), placedRules.size(), nativeOverrides.size());
-}
-
-void LightLimitFix::ReloadAreaLightCatalog()
-{
-	areaLightCatalog.Load();
-	if (!nativeOverridesDirty) {
-		nativeOverridesLoaded = false;
-		nativeOverridesWritable = false;
-		nativeUserOverrides.clear();
-	}
-	areaLightBaseCache.clear();
-	trackedAreaLights.clear();
-	nativeEmitters.clear();
-	nativePanes.clear();
-	areaLightCatalogDirty = true;
-}
-
-void LightLimitFix::ScanActiveCellAreaLights()
-{
-	trackedAreaLights.clear();
-
-	if (!settings.EnableLTCAreaLights || globals::state->isLoadingMenuOpen)
-		return;
-
-	auto* tes = RE::TES::GetSingleton();
-	auto* player = RE::PlayerCharacter::GetSingleton();
-	if (!tes || !player)
-		return;
-
-	const float scanDistance = SanitizeFloat(settings.LTCAreaLightMaxDistance, 512.0f, 6144.0f, 3072.0f);
-	if (nativeMode) {
-		ScanNativeEmitters(*tes, *player, tes->interiorCell != nullptr, scanDistance);
-		return;
-	}
-
-	auto matchBaseForm = [&](RE::TESBoundObject* a_base) -> int32_t {
-		const auto formId = a_base->GetFormID();
-		if (auto it = areaLightBaseCache.find(formId); it != areaLightBaseCache.end())
-			return it->second;
-
-		int32_t matchedIndex = -1;
-		const auto formType = a_base->GetFormType();
-		if (formType == RE::FormType::Static || formType == RE::FormType::MovableStatic ||
-			formType == RE::FormType::Activator || formType == RE::FormType::Furniture ||
-			formType == RE::FormType::Light || formType == RE::FormType::Misc) {
-			const char* rawEdid = a_base->GetFormEditorID();
-			const std::string edid = (rawEdid && rawEdid[0] != '\0') ? NormalizeLower(rawEdid, false) : std::string{};
-
-			std::string modelPath;
-			if (auto* model = a_base->As<RE::TESModel>(); model && model->GetModel() && model->GetModel()[0] != '\0')
-				modelPath = NormalizeLower(model->GetModel(), true);
-
-			if (!edid.empty() || !modelPath.empty()) {
-				for (size_t i = 0; i < areaLightCatalog.rules.size(); ++i) {
-					const auto& rule = areaLightCatalog.rules[i];
-					if (ContainsAnySubstring(edid, rule.excludeEditorIds) || ContainsAnySubstring(modelPath, rule.excludeModels))
-						continue;
-					if (ContainsAnySubstring(edid, rule.matchEditorIds) || ContainsAnySubstring(modelPath, rule.matchModels)) {
-						matchedIndex = static_cast<int32_t>(i);
-						break;
-					}
-				}
-			}
-		}
-
-		if (areaLightBaseCache.size() > 32768)
-			areaLightBaseCache.clear();
-		areaLightBaseCache.emplace(formId, matchedIndex);
-		return matchedIndex;
-	};
-
-	tes->ForEachReferenceInRange(player, scanDistance, [&](RE::TESObjectREFR* a_ref) {
-		if (!a_ref || a_ref->IsDisabled() || a_ref->IsDeleted())
-			return RE::BSContainer::ForEachResult::kContinue;
-
-		auto* base = a_ref->GetBaseObject();
-		if (!base)
-			return RE::BSContainer::ForEachResult::kContinue;
-
-		const int32_t ruleIndex = matchBaseForm(base);
-		if (ruleIndex < 0 || static_cast<size_t>(ruleIndex) >= areaLightCatalog.rules.size())
-			return RE::BSContainer::ForEachResult::kContinue;
-
-		auto* root = a_ref->Get3D();
-		if (!root || root->GetFlags().any(RE::NiAVObject::Flag::kHidden))
-			return RE::BSContainer::ForEachResult::kContinue;
-
-		const auto& rule = areaLightCatalog.rules[static_cast<size_t>(ruleIndex)];
-		const float scale = std::clamp(root->world.scale, 0.05f, 10.0f);
-
-		TrackedAreaLight tracked{};
-		tracked.refID = a_ref->GetFormID();
-		tracked.worldCenter = root->world.translate + (root->world.rotate * rule.localOffset) * scale;
-		tracked.worldHalfU = (root->world.rotate * rule.axisU) * (rule.halfWidth * scale);
-		tracked.worldHalfV = (root->world.rotate * rule.axisV) * (rule.halfHeight * scale);
-		tracked.color = rule.color;
-		tracked.intensity = rule.intensity;
-		tracked.maxDistance = std::clamp(rule.maxDistance * std::sqrt(scale), 64.0f, 4096.0f);
-		tracked.tubeRadius = rule.tubeRadius * scale;
-		tracked.type = rule.shape;
-		tracked.flags = rule.twoSided ? AREA_LIGHT_FLAG_TWO_SIDED : 0u;
-		tracked.flicker = rule.flicker;
-		tracked.flickerPhase = static_cast<float>(tracked.refID & 0xFFFFu) * 0.0173f;
-		tracked.timeMode = rule.timeMode;
-		tracked.boundingRadius = std::max(rule.halfWidth, rule.halfHeight) * scale + tracked.maxDistance;
-
-		trackedAreaLights.push_back(tracked);
-		return RE::BSContainer::ForEachResult::kContinue;
-	});
-
-	areaLightLastScanPos = player->GetPosition();
-	areaLightLastCell = tes->interiorCell ? tes->interiorCell : player->GetParentCell();
-	areaLightScanFrame = globals::state->frameCount;
-	areaLightCatalogDirty = false;
-}
-
-void LightLimitFix::UpdateAreaLights()
-{
-	activeAreaLightCount = 0;
-	decorativeEffectsMask = 0;
-
-	if (!areaLights || !areaLightCB)
-		return;
-
-	const float globalIntensity = SanitizeFloat(settings.LTCAreaLightIntensity, 0.0f, 3.0f, 1.0f);
-	const bool switching = nativeMode != settings.EnableNativeEmitters || preservePlacedLighting != settings.PreservePlacedLighting;
-	nativeMode = settings.EnableNativeEmitters;
-	preservePlacedLighting = settings.PreservePlacedLighting;
-	const bool noRules = nativeMode ? areaLightCatalog.nativeRules.empty() : areaLightCatalog.rules.empty();
-	const bool inactive = !settings.EnableLTCAreaLights || !HasLTCLuts() || globalIntensity <= 1e-4f || noRules || globals::state->isLoadingMenuOpen;
-	const bool newGame = areaLightResetPending.exchange(false, std::memory_order_acq_rel);
-	if (switching || inactive || newGame) {
-		trackedAreaLights.clear();
-		nativeEmitters.clear();
-		nativePanes.clear();
-		nativeRoomCount = nativeMergedCount = nativeBulbCount = 0;
-		nativeSummaryCell = 0;
-		nativeSummaryDeadline = 0.0f;
-		areaLightLastCell = nullptr;
-		areaLightBaseCache.clear();
-		areaLightCatalogDirty = true;
-	}
-	if (inactive) {
-		AreaLightCB cb{};
-		areaLightCB->Update(cb);
-		return;
-	}
-
-	auto* tes = RE::TES::GetSingleton();
-	auto* player = RE::PlayerCharacter::GetSingleton();
-	if (!tes || !player) {
-		trackedAreaLights.clear();
-		nativeEmitters.clear();
-		nativePanes.clear();
-		areaLightCatalogDirty = true;
-		AreaLightCB cb{};
-		areaLightCB->Update(cb);
-		return;
-	}
-
-	const uint32_t frame = globals::state->frameCount;
-	auto* currentCell = tes->interiorCell ? tes->interiorCell : player->GetParentCell();
-	const float maxScanDist = SanitizeFloat(settings.LTCAreaLightMaxDistance, 512.0f, 6144.0f, 3072.0f);
-	const float movedSq = player->GetPosition().GetSquaredDistance(areaLightLastScanPos);
-	if (areaLightCatalogDirty || nativePlacementDirty || currentCell != areaLightLastCell ||
-		frame - areaLightScanFrame >= AREA_LIGHT_SCAN_INTERVAL ||
-		movedSq > AREA_LIGHT_RESCAN_DISTANCE * AREA_LIGHT_RESCAN_DISTANCE) {
-		ScanActiveCellAreaLights();
-		nativePlacementDirty = false;
-	}
-
-	if (nativeMode) {
-		if (tes->interiorCell)
-			decorativeEffectsMask = LLFInteriorEffects::Mask(settings.HideInteriorGlows, settings.HideInteriorLowMist, settings.HideInteriorBeams);
-		if (settings.HideEmbersGlow)
-			decorativeEffectsMask |= LLFInteriorEffects::FireDisc;
-		UpdateNativeAreaLights(tes->interiorCell != nullptr, maxScanDist, globalIntensity);
-		return;
-	}
-
-	if (trackedAreaLights.empty()) {
-		AreaLightCB cb{};
-		areaLightCB->Update(cb);
-		return;
-	}
-
-	const auto* camera = RE::Main::WorldRootCamera();
-	RE::NiFrustumPlanes viewFrustum{};
-	if (camera)
-		Util::ComputeFrustumPlanes(viewFrustum, camera->GetRuntimeData2().viewFrustum, camera->world);
-
-	const float hour = RE::Calendar::GetSingleton() ? RE::Calendar::GetSingleton()->GetHour() : 12.0f;
-	const bool interior = Util::IsInterior();
-	const float timer = globals::state->timer;
-
-	struct CandidateAreaLight
-	{
-		AreaLightData data;
-		float distSq;
-	};
-	static eastl::vector<CandidateAreaLight> candidates;
-	candidates.clear();
-	candidates.reserve(std::min<size_t>(trackedAreaLights.size(), MAX_AREA_LIGHTS * 2));
-
-	auto& linearLighting = globals::features::linearLighting;
-
-	for (const auto& tracked : trackedAreaLights) {
-		const float timeWeight = ComputeAreaLightTimeFactor(tracked.timeMode, hour, interior);
-		if (timeWeight <= 1e-4f)
-			continue;
-
-		const RE::NiPoint3 relCenter = tracked.worldCenter - eyePositionCached;
-		const float distSq = relCenter.x * relCenter.x + relCenter.y * relCenter.y + relCenter.z * relCenter.z;
-		const float cullRadius = maxScanDist + tracked.boundingRadius;
-		if (distSq > cullRadius * cullRadius)
-			continue;
-
-		if (camera && !Util::IsSphereInFrustum(viewFrustum, tracked.worldCenter, tracked.boundingRadius))
-			continue;
-
-		float flickerMod = 1.0f;
-		if (tracked.flicker > 0.0f) {
-			const float wave = 0.6f * std::sin(timer * 6.3f + tracked.flickerPhase) +
-			                   0.4f * std::sin(timer * 14.1f + tracked.flickerPhase * 2.13f);
-			flickerMod = std::max(0.25f, 1.0f + tracked.flicker * wave);
-		}
-
-		const float totalIntensity = tracked.intensity * timeWeight * flickerMod;
-		if (totalIntensity <= 1e-4f)
-			continue;
-
-		float linearRgb[3]{ tracked.color.x, tracked.color.y, tracked.color.z };
-		Util::ColorSpace::SRGBToLinear(linearRgb);
-		if (linearLighting.IsACEScgActive())
-			Util::ColorSpace::SRGBGamutToAP1(linearRgb);
-		float3 lightColor{ linearRgb[0], linearRgb[1], linearRgb[2] };
-		Util::ApplyPointLightOverride(lightColor);
-		lightColor *= totalIntensity;
-
-		AreaLightData gpu{};
-		gpu.centerWS = { relCenter.x, relCenter.y, relCenter.z };
-		gpu.maxDistance = tracked.maxDistance;
-		gpu.color = lightColor;
-		gpu.tubeRadius = tracked.tubeRadius;
-		gpu.halfExtentU = { tracked.worldHalfU.x, tracked.worldHalfU.y, tracked.worldHalfU.z };
-		gpu.type = tracked.type;
-		gpu.halfExtentV = { tracked.worldHalfV.x, tracked.worldHalfV.y, tracked.worldHalfV.z };
-		gpu.flags = tracked.flags;
-
-		candidates.push_back({ gpu, distSq });
-	}
-
-	if (candidates.size() > MAX_AREA_LIGHTS) {
-		std::partial_sort(candidates.begin(), candidates.begin() + MAX_AREA_LIGHTS, candidates.end(),
-			[](const CandidateAreaLight& a_lhs, const CandidateAreaLight& a_rhs) {
-				return a_lhs.distSq < a_rhs.distSq;
-			});
-		candidates.resize(MAX_AREA_LIGHTS);
-	}
-
-	static eastl::vector<AreaLightData> uploadBuffer;
-	uploadBuffer.clear();
-	uploadBuffer.reserve(candidates.size());
-	for (const auto& c : candidates)
-		uploadBuffer.push_back(c.data);
-
-	AreaLightCB cb{};
-	cb.LTCAreaLightIntensity = globalIntensity;
-	UploadAreaLights(cb, { uploadBuffer.data(), uploadBuffer.size() });
-}
-
-void LightLimitFix::UploadAreaLights(AreaLightCB& a_cb, std::span<const AreaLightData> a_lights)
-{
-	activeAreaLightCount = static_cast<uint32_t>(std::min<size_t>(a_lights.size(), MAX_AREA_LIGHTS));
-	if (activeAreaLightCount > 0) {
-		D3D11_MAPPED_SUBRESOURCE mapped{};
-		DX::ThrowIfFailed(globals::d3d::context->Map(areaLights->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));
-		const size_t bytes = sizeof(AreaLightData) * activeAreaLightCount;
-		memcpy_s(mapped.pData, sizeof(AreaLightData) * MAX_AREA_LIGHTS, a_lights.data(), bytes);
-		globals::d3d::context->Unmap(areaLights->resource.get(), 0);
-	}
-
-	a_cb.AreaLightCount = activeAreaLightCount;
-	a_cb.EnableLTCAreaLights = activeAreaLightCount > 0 ? 1u : 0u;
-	areaLightCB->Update(a_cb);
 }
 
 LightLimitFix::VertexColorCacheEntry LightLimitFix::GetParticleLightConfig(RE::BSRenderPass* a_pass)
@@ -1999,10 +1315,6 @@ void LightLimitFix::Hooks::BSBatchRenderer_RenderPassImmediately<N>::thunk(RE::B
 
 	auto& lights = globals::features::lightLimitFix;
 	if (lights.CheckParticleLights(a_pass, a_technique)) {
-		// Particle lights have already been queued. Omit only the decorative draw.
-		if (lights.decorativeEffectsMask && a_pass && a_pass->shader &&
-			a_pass->shader->shaderType.get() == RE::BSShader::Type::Effect && lights.HideDecorativeEffect(*a_pass))
-			return;
 		if (globals::features::sparseVolumetrics.loaded &&
 			globals::features::sparseVolumetrics.ShouldSuppressEffectPass(a_pass))
 			return;
@@ -2239,7 +1551,7 @@ void LightLimitFix::ScheduleLocalShadowCasters()
 	auto byScore = [&](uint32_t a_lhs, uint32_t a_rhs) {
 		const auto& lhs = localShadowCasters[a_lhs];
 		const auto& rhs = localShadowCasters[a_rhs];
-		if (!settings.EnableNativeEmitters || lhs.score != rhs.score)
+		if (lhs.score != rhs.score)
 			return lhs.score > rhs.score;
 		// Saturated importance is common near indoor lights. Resolve ties without depending on the
 		// order in which the engine visited rooms or compacted its light list this frame.
@@ -2290,9 +1602,14 @@ void LightLimitFix::ScheduleLocalShadowCasters()
 			newcomers.push_back(i);
 			continue;
 		}
-		if (!moved && (fixtureScene || placedScene) && LLFCommon::RuntimeLightDataExt::Get(caster.niLight)->flags.any(LightFlags::NativeFixture) &&
-			RoomLighting::ReuseDepth(globals::state->timer - caster.lastRenderedTime, frame - caster.lastRenderedFrame, caster.dynamic, caster.actorSpeed))
-			continue;
+		if (!moved && placedScene && LLFCommon::RuntimeLightDataExt::Get(caster.niLight)->flags.any(LightFlags::DepthOnly)) {
+			// Reuse stationary projections briefly, with a shorter interval near actors.
+			const auto seconds = globals::state->timer - caster.lastRenderedTime;
+			const auto frames = frame - caster.lastRenderedFrame;
+			if (caster.actorSpeed == 0.f && seconds >= 0.f && frames > 0 &&
+				(caster.dynamic ? frames < 6 && seconds < 1.f / 30.f : frames < 15 && seconds < 1.f / 10.f))
+				continue;
+		}
 		if (moved) {
 			caster.score = LOCAL_SHADOW_MOVED_SCORE + importance;
 		} else if (caster.dynamic) {
@@ -2387,6 +1704,7 @@ bool LightLimitFix::FilterLocalShadowCaster(RE::BSShadowLight* a_light, const RE
 
 void LightLimitFix::ReleaseLocalShadowResources()
 {
+	ClearPlacedShadows();
 	if (localShadowCache || localShadowBuffer) {
 		ID3D11ShaderResourceView* nullViews[2] = {};
 		globals::d3d::context->PSSetShaderResources(102, ARRAYSIZE(nullViews), nullViews);

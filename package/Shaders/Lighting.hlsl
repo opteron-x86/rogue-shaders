@@ -3643,10 +3643,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	// sRGB by default, linear if LL on
 	float3 emitColor = EmitColor * Permutation::MaterialEmissiveMultiplier;
-#	if defined(LIGHT_LIMIT_FIX)
-	// Zero on ordinary draws. The native pane multiplier only acts on existing material emittance.
-	emitColor = mad(emitColor, LightLimitFix::NativeWindowDelta.rgb, emitColor);
-#	endif
 #	if !defined(LANDSCAPE) && !defined(LODLANDSCAPE)
 	bool hasEmissive = (0x3F & (Permutation::PixelShaderDescriptor >> 24)) == Permutation::LightingTechnique::Glowmap;
 #		if defined(TRUE_PBR)

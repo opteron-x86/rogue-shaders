@@ -37,17 +37,19 @@ int main()
 		saved.Write(next, 29);
 		assert(next == settings);
 
-		// Apply Weather while Post Processing is disabled, save during fallback and restart.
-		const bool weatherNative = DefaultPackSelection::IsNativePack("Rogue Weather");
-		assert(weatherNative);
-		const auto weatherPreset = weatherNative ? "" : "pack:Rogue Weather";
-		const auto deferred = Selection::Read(next, Mode::PostProcessing, 30, weatherPreset);
-		assert(deferred.mode == Mode::PostProcessing && deferred.preset == id);
-		assert(deferred.Resolve(false, true, id) == Mode::Effects11);
-		json restart = empty;
-		deferred.Write(restart, 30);
-		const auto restored = Selection::Read(restart, Mode::PostProcessing, 30, weatherPreset);
-		assert(restored.Resolve(true, true, id) == Mode::PostProcessing && restored.preset == id);
+		// Apply Weather or Rogue Default PS while Post Processing is disabled, save during fallback and restart.
+		for (const auto* packName : { "Rogue Weather", "Rogue Default PS" }) {
+			const bool usesPP = DefaultPackSelection::UsesPostProcessingPipeline(packName);
+			assert(usesPP);
+			const auto packPreset = usesPP ? "" : std::string("pack:") + packName;
+			const auto deferred = Selection::Read(next, Mode::PostProcessing, 30, packPreset);
+			assert(deferred.mode == Mode::PostProcessing && deferred.preset == id);
+			assert(deferred.Resolve(false, true, id) == Mode::Effects11);
+			json restart = empty;
+			deferred.Write(restart, 30);
+			const auto restored = Selection::Read(restart, Mode::PostProcessing, 30, packPreset);
+			assert(restored.Resolve(true, true, id) == Mode::PostProcessing && restored.preset == id);
+		}
 
 		const auto newer = Selection::Read(next, Mode::Effects11, 30, "pack:New");
 		assert(newer.mode == Mode::Effects11 && newer.preset == "pack:New");
