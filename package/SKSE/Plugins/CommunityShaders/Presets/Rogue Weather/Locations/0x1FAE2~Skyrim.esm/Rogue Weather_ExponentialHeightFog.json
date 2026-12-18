@@ -1,0 +1,11 @@
+{
+    "_feature": "ExponentialHeightFog",
+    "_metadata": {
+        "coc": "",
+        "description": "Rogue Weather keeps native fog in Bloated Man's Grotto.",
+        "targetName": "Bloated Man's Grotto",
+        "targetType": "Worldspace",
+        "timeOfDayEnabled": false
+    },
+    "enabled": 0
+}
