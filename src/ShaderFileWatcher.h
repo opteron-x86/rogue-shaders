@@ -40,25 +40,6 @@ namespace SIE
 		}
 
 		/**
-		 * @brief Removes all dependency records for a .hlsl file.
-		 * @param hlslFile Path to the .hlsl file being removed or recompiled.
-		 */
-		void UnregisterDependencies(const std::string& hlslFile)
-		{
-			std::lock_guard lock(mutex);
-			std::string normalizedHlsl = Util::FixFilePath(hlslFile);
-			auto it = hlslToIncludes.find(normalizedHlsl);
-			if (it != hlslToIncludes.end()) {
-				for (const auto& inc : it->second) {
-					hlsliToHlsl[inc].erase(normalizedHlsl);
-					if (hlsliToHlsl[inc].empty())
-						hlsliToHlsl.erase(inc);
-				}
-				hlslToIncludes.erase(it);
-			}
-		}
-
-		/**
 		 * @brief Returns all .hlsl files that directly include the given file.
 		 * @param hlsliFile Path to the include file.
 		 * @return Paths of .hlsl files that depend on hlsliFile.

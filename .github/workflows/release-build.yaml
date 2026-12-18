@@ -4,11 +4,10 @@ on:
     push:
         tags:
             - "v*"
+            - "rs-*"
     release:
-        # 'published' covers semantic-release's draft → human publish path
-        # (drafts do not fire the 'created' event in practice). 'created'
-        # remains for non-draft releases authored directly via the UI/API.
-        types: [created, published]
+        # Publishing an existing draft should keep its attached artifacts.
+        types: [created]
     workflow_dispatch:
         inputs:
             cache-key-suffix:
@@ -35,10 +34,6 @@ concurrency:
 jobs:
     build:
         name: Build
-        # Build on dispatch / tag push / a non-draft `release: created`, but NOT
-        # on `release: published`: the artifacts were already built and attached
-        # when the draft was created, so publishing must not rebuild.
-        if: github.event.action != 'published'
         uses: ./.github/workflows/_shared-build.yaml
         with:
             ref: ${{ github.ref }}
@@ -49,7 +44,10 @@ jobs:
 
     feature-audit:
         name: Feature Version Audit (Release)
-        if: (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'release') && github.event.action != 'published'
+        if: >
+            startsWith(github.ref, 'refs/tags/v') ||
+            startsWith(github.ref, 'refs/tags/rs-') ||
+            github.event_name == 'release'
         runs-on: ubuntu-latest
         continue-on-error: true
         steps:
@@ -76,15 +74,18 @@ jobs:
                   path: feature-version-audit-latest.md
 
     release:
-        name: Post Release for Draft, Manual Run, or Tag
+        name: Create or Update Release Artifacts
         needs: [build, feature-audit]
+        # Only v* releases and explicit manual dispatches publish the raw CMake
+        # AIO to a GitHub release. Hand-curated rs-* preview tags still run the
+        # build and feature-audit jobs above and expose workflow artifacts only,
+        # so removeArtifacts/prerelease settings cannot clobber a preview.
         if: >
             always() && !cancelled() &&
             needs.build.outputs.cpp-built == 'true' &&
-            github.event.action != 'published' &&
+            !startsWith(github.ref, 'refs/tags/rs-') &&
             (github.event_name == 'workflow_dispatch' ||
-             startsWith(github.ref, 'refs/tags/v') ||
-             (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
+             startsWith(github.ref, 'refs/tags/v'))
         runs-on: windows-2025
         outputs:
             release_tag: ${{ steps.combined_notes.outputs.release_tag }}
@@ -130,14 +131,9 @@ jobs:
               env:
                   GH_TOKEN: ${{ github.token }}
                   GH_REPO: ${{ github.repository }}
+                  RELEASE_TAG: ${{ github.event.release.tag_name || github.ref_name }}
               run: |
                   set -euo pipefail
-
-                  if [ "${{ github.event_name }}" = "release" ]; then
-                    RELEASE_TAG="${{ github.event.release.tag_name }}"
-                  else
-                    RELEASE_TAG="${{ github.ref_name }}"
-                  fi
 
                   # Fetch existing body. If the release does not exist yet
                   # (e.g. tag-push trigger before any release was created),

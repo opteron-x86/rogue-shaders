@@ -19,7 +19,6 @@
 #include "Features/FurShells.h"
 #include "Features/IBL.h"
 #include "Features/InteriorSun.h"
-#include "Features/LightLimitFix.h"
 #include "Features/NeuralRadianceCache.h"
 #include "Features/PhysicalSky.h"
 #include "Features/RadianceCascadesGI.h"
@@ -487,21 +486,16 @@ void Deferred::DeferredPasses()
 		capsuleShadows.Draw();
 
 	auto& physSky = globals::features::physicalSky;
-	auto& lightLimitFix = globals::features::lightLimitFix;
 	auto& waterEffects = globals::features::waterEffects;
-	const bool ltcAreaLightsReady = lightLimitFix.loaded && lightLimitFix.HasLTCLuts() && lightLimitFix.GetAreaLightsSRV() && lightLimitFix.GetAreaLightCB();
 	const bool waterEffectsReady = waterEffects.loaded && waterEffects.GetSWENormalsSRV() && waterEffects.GetSWEParamsSRV();
 
 	// Matches SKYLIGHTING_COVERAGE_REGISTER in DeferredCompositeCS.hlsl; t16-t20 are physical sky, t23 is SSR, t24 is Capsule Shadows,
-	// t29 is LTC AreaLights, t58-t59 are WaterEffects SWE, t65 is WaterCaustics, t75 is LTC_Mat, t124 is LTC_Amp.
+	// t58-t59 are WaterEffects SWE and t65 is WaterCaustics.
 	constexpr UINT SKYLIGHTING_COVERAGE_SLOT = 21;
 	constexpr UINT SSR_SLOT = 23;
 	constexpr UINT CAPSULE_SHADOWS_SLOT = 24;
-	constexpr UINT LTC_AREA_LIGHTS_SLOT = 29;
 	constexpr UINT WATER_SWE_NORMALS_SLOT = 58;
 	constexpr UINT WATER_CAUSTICS_SLOT = 65;
-	constexpr UINT LTC_MAT_SLOT = 75;
-	constexpr UINT LTC_AMP_SLOT = 124;
 
 	// Deferred Composite
 	{
@@ -515,7 +509,7 @@ void Deferred::DeferredPasses()
 			normalRoughness.SRV,                                                                  // t2  NormalRoughnessTexture
 			masks.SRV,                                                                            // t3  MasksTexture
 			Util::GetCurrentSceneDepthSRV(false),                                                 // t4  DepthTexture (24/32-bit; HLSL type baked at compile via TERRAIN_BLENDING/REVERSE_Z)
-			(dynamicCubemaps.loaded || ltcAreaLightsReady) ? reflectance.SRV : nullptr,           // t5  ReflectanceTexture
+			dynamicCubemaps.loaded ? reflectance.SRV : nullptr,                                   // t5  ReflectanceTexture
 			dynamicCubemaps.loaded ? dynamicCubemaps.envTexture->srv.get() : nullptr,             // t6  EnvTexture
 			dynamicCubemaps.loaded ? dynamicCubemaps.envReflectionsTexture->srv.get() : nullptr,  // t7  EnvReflectionsTexture
 			dynamicCubemaps.loaded ? skylightingProbes : nullptr,                                 // t8  SkylightingProbeArray
@@ -537,10 +531,6 @@ void Deferred::DeferredPasses()
 			skylightingReady ? skylighting.texZenithOcclusion->srv.get() : nullptr,  // t22 SkylightingZenithDepth
 		};
 		ID3D11ShaderResourceView* capsuleOcclusionSrv = capsuleShadows.loaded ? capsuleShadows.GetOcclusionSRV() : nullptr;
-		ID3D11ShaderResourceView* ltcAreaLightsSrv = ltcAreaLightsReady ? lightLimitFix.GetAreaLightsSRV() : nullptr;
-		ID3D11ShaderResourceView* ltcMatSrv = ltcAreaLightsReady ? lightLimitFix.GetLTCMatSRV() : nullptr;
-		ID3D11ShaderResourceView* ltcAmpSrv = ltcAreaLightsReady ? lightLimitFix.GetLTCAmpSRV() : nullptr;
-		ID3D11Buffer* ltcAreaLightCb = ltcAreaLightsReady ? lightLimitFix.GetAreaLightCB() : nullptr;
 		ID3D11ShaderResourceView* waterSweSrvs[2]{
 			waterEffectsReady ? waterEffects.GetSWENormalsSRV() : nullptr,  // t58 WaterSWENormals
 			waterEffectsReady ? waterEffects.GetSWEParamsSRV() : nullptr,   // t59 WaterSWEParams
@@ -548,7 +538,7 @@ void Deferred::DeferredPasses()
 		ID3D11ShaderResourceView* waterCausticsSrv = waterEffects.loaded ? waterEffects.GetCausticsSRV() : nullptr;
 
 		ID3D11SamplerState* samplers[]{
-			(dynamicCubemaps.loaded || ltcAreaLightsReady || waterEffectsReady) ? linearSampler : nullptr,
+			(dynamicCubemaps.loaded || waterEffectsReady) ? linearSampler : nullptr,
 			physSky.IsRendering() ? physSky.sampSv.get() : nullptr,
 		};
 		context->CSSetSamplers(0, ARRAYSIZE(samplers), samplers);
@@ -557,12 +547,8 @@ void Deferred::DeferredPasses()
 		context->CSSetShaderResources(SKYLIGHTING_COVERAGE_SLOT, ARRAYSIZE(skylightingCoverageSrvs), skylightingCoverageSrvs);
 		context->CSSetShaderResources(SSR_SLOT, 1, &ssrOutput);
 		context->CSSetShaderResources(CAPSULE_SHADOWS_SLOT, 1, &capsuleOcclusionSrv);
-		context->CSSetShaderResources(LTC_AREA_LIGHTS_SLOT, 1, &ltcAreaLightsSrv);
 		context->CSSetShaderResources(WATER_SWE_NORMALS_SLOT, ARRAYSIZE(waterSweSrvs), waterSweSrvs);
 		context->CSSetShaderResources(WATER_CAUSTICS_SLOT, 1, &waterCausticsSrv);
-		context->CSSetShaderResources(LTC_MAT_SLOT, 1, &ltcMatSrv);
-		context->CSSetShaderResources(LTC_AMP_SLOT, 1, &ltcAmpSrv);
-		context->CSSetConstantBuffers(0, 1, &ltcAreaLightCb);
 		globals::features::viewAtmosphere.Bind(true);
 
 		ID3D11UnorderedAccessView* uavs[3]{ main.UAV, normals.UAV, motionVectors.UAV };
@@ -589,17 +575,13 @@ void Deferred::DeferredPasses()
 			context->CSSetShaderResources(DynamicCubemaps::kRoomProbesSlot, 1, &previous);
 		}
 		context->CSSetShaderResources(CAPSULE_SHADOWS_SLOT, 1, views);
-		context->CSSetShaderResources(LTC_AREA_LIGHTS_SLOT, 1, views);
 		context->CSSetShaderResources(WATER_SWE_NORMALS_SLOT, 2, views);
 		context->CSSetShaderResources(WATER_CAUSTICS_SLOT, 1, views);
-		context->CSSetShaderResources(LTC_MAT_SLOT, 1, views);
-		context->CSSetShaderResources(LTC_AMP_SLOT, 1, views);
 
 		ID3D11UnorderedAccessView* uavs[3]{ nullptr, nullptr, nullptr };
 		context->CSSetUnorderedAccessViews(0, ARRAYSIZE(uavs), uavs, nullptr);
 
 		ID3D11Buffer* buffers[1] = { nullptr };
-		context->CSSetConstantBuffers(0, 1, buffers);
 		context->CSSetConstantBuffers(12, 1, buffers);
 
 		ID3D11SamplerState* samplers[2]{ nullptr, nullptr };
@@ -945,9 +927,6 @@ namespace
 
 		if (!a_interior && globals::features::physicalSky.loaded)
 			defines.push_back({ "PHYSICAL_SKY", nullptr });
-
-		if (globals::features::lightLimitFix.loaded)
-			defines.push_back({ "LIGHT_LIMIT_FIX", nullptr });
 
 		if (globals::features::waterEffects.loaded)
 			defines.push_back({ "WATER_EFFECTS", nullptr });

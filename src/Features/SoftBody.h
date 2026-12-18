@@ -26,6 +26,9 @@ struct SoftBody : Feature
 			{ T("feature.soft_body.key_feature_1", "Lighting, motion vectors, depth and shadows all follow the deformed shape.") } };
 	}
 
+	/** @brief Opt-in at boot so users without a soft body provider pay no hook or shader cost. */
+	bool IsDisabledByDefault() const override { return true; }
+
 	virtual void DrawSettings() override;
 	virtual bool HasDebugSection() const override { return true; }
 	virtual void DrawDebugSection() override;

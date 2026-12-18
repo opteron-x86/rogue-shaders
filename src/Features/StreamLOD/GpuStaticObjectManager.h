@@ -1,5 +1,6 @@
 #pragma once
 
+#include <ankerl/unordered_dense.h>
 #include <d3d11.h>
 #include <winrt/base.h>
 
@@ -13,6 +14,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -539,10 +541,6 @@ namespace streamlod::adapter
 		{
 			return lastVisibleInstances_.load(std::memory_order_relaxed);
 		}
-		[[nodiscard]] bool IsVisibleReadbackValid() const noexcept
-		{
-			return visibleReadbackValid_.load(std::memory_order_relaxed);
-		}
 		[[nodiscard]] ID3D11ShaderResourceView* GetInstancesSRV() const noexcept
 		{
 			return instancesBuf_ ? instancesBuf_->srv.get() : nullptr;
@@ -898,6 +896,40 @@ namespace streamlod::adapter
 
 		struct RenderView;
 		struct DrawCounts;
+		struct BatchGroup
+		{
+			std::uint32_t vSlab = 0u;
+			std::uint32_t iSlab = 0u;
+			std::uint8_t doubleSided = 0u;
+			std::uint32_t diffArrayIdx = kInvalidMaterialArrayIdx;
+			std::uint32_t normArrayIdx = kInvalidMaterialArrayIdx;
+
+			bool operator==(const BatchGroup&) const noexcept = default;
+		};
+
+		struct BatchGroupHash
+		{
+			using is_avalanching = void;
+
+			std::size_t operator()(const BatchGroup& g) const noexcept
+			{
+				auto key = std::tuple{ g.vSlab, g.iSlab, g.doubleSided, g.diffArrayIdx, g.normArrayIdx };
+				return ankerl::unordered_dense::hash<decltype(key)>{}(key);
+			}
+		};
+
+		struct PendingBatchEntry
+		{
+			std::uint32_t packed;
+			BatchGroup key;
+		};
+
+		struct TempBatchGroup
+		{
+			BatchGroup meta{};
+			std::vector<std::uint32_t> packedEntries;
+		};
+
 		struct RenderBatches;
 		struct RenderBindings;
 
@@ -910,7 +942,8 @@ namespace streamlod::adapter
 			std::span<const std::uint64_t> groupMaxChunks);
 		void PrepareDepthGroups(ID3D11Device* device, ID3D11DeviceContext* ctx, RenderBatches& batch);
 		void BuildColorGroups(RenderBatches& batch, std::vector<std::uint64_t>& groupMaxChunks);
-		void PrepareBatchedColorPass(ID3D11Device* device, ID3D11DeviceContext* ctx, const RenderView& view, RenderBatches& batch);
+		void PrepareBatchedColorPass(ID3D11Device* device, ID3D11DeviceContext* ctx, const RenderView& view, RenderBatches& batch,
+			bool hasPendingMaterialAssignments);
 		void SortFallbackBuckets(const RenderView& view);
 		bool ResolveFallbackShaders(const RenderView& view, RenderBindings& bindings);
 		bool BindCommonRenderResources(ID3D11DeviceContext* ctx, const RenderView& view, RenderBindings& bindings);
@@ -1042,6 +1075,12 @@ namespace streamlod::adapter
 		winrt::com_ptr<ID3D11ShaderResourceView> fallbackFlatNormalArraySRV_;
 		std::unique_ptr<Buffer> batchedMaterialsBuf_;
 		std::uint32_t batchedMaterialsCapacity_ = 0u;
+		// Render-thread scratch shared by successive depth, color and reflection passes.
+		std::vector<BatchGroup> batchGroupsScratch_;
+		std::vector<std::uint64_t> groupMaxChunksScratch_;
+		std::vector<PendingBatchEntry> noNormalEntriesScratch_;
+		std::vector<TempBatchGroup> colorGroupsScratch_;
+		ankerl::unordered_dense::map<BatchGroup, std::uint32_t, BatchGroupHash> colorGroupIndicesScratch_;
 		std::vector<BatchedStaticMaterial> batchedMaterialsCPU_;
 		std::vector<CompactMeshCandidate> compactCandidatesScratch_;
 		std::vector<CompactGroupRange> compactGroupRangesScratch_;

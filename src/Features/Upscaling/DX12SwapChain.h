@@ -70,8 +70,8 @@ public:
 
 	DXGI_SWAP_CHAIN_DESC1 swapChainDesc;
 
-	WrappedResource* swapChainBufferWrapped;
-	WrappedResource* uiBufferWrapped;
+	WrappedResource* swapChainBufferWrapped = nullptr;
+	WrappedResource* uiBufferWrapped = nullptr;
 
 	// D3D12 interop resources for frame generation
 	WrappedResource* depthBufferShared12 = nullptr;
@@ -130,4 +130,8 @@ public:
 
 	// D3D12 interop resource management
 	void CreateSharedResources();
+
+private:
+	HRESULT WaitForFrameFence(UINT64 a_value) const;
+	HRESULT DrainPendingFrames() const;
 };

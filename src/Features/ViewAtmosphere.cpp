@@ -10,9 +10,10 @@
 #include "Features/ExponentialHeightFog.h"
 #include "Features/HorizonFix.h"
 #include "Features/IBL.h"
-#include "Features/LightLimitFix.h"
-#include "Features/PhysicalSky.h"
 #include "Features/InteriorSun.h"
+#include "Features/LightLimitFix.h"
+#include "Features/LightLimitFix/Common.h"
+#include "Features/PhysicalSky.h"
 #include "Features/Skylighting.h"
 #include "Features/TerrainShadows.h"
 #include "HiZPyramid.h"
@@ -142,11 +143,38 @@ void ViewAtmosphere::DrawDebugSection()
 
 #undef I18N_KEY_PREFIX
 
+void ViewAtmosphere::InvalidateHistory()
+{
+	lastFrame = UINT32_MAX;
+	reflectionFrame = UINT32_MAX;
+}
+
+void ViewAtmosphere::CheckCelestialTransition()
+{
+	const auto generation = Util::GetCompletedTimeJumpGeneration();
+	if (celestialGeneration && *celestialGeneration != generation) {
+		InvalidateHistory();
+		celestialJumpPending = true;
+	}
+	celestialGeneration = generation;
+}
+
+void ViewAtmosphere::Reset()
+{
+	CheckCelestialTransition();
+}
+
 bool ViewAtmosphere::Prepare()
 {
 	prepared = ready = false;
 	Unbind();
 	auto& sky = globals::features::physicalSky;
+	// All three grids share lastFrame. Suppress stale diffuse transport until
+	// the reflection pass overwrites the sky SH texture as well.
+	if (celestialJumpPending || globals::state->ShouldResetHistory() || (sky.IsRendering() && sky.sunDirectionJumped)) {
+		InvalidateHistory();
+		celestialJumpPending = false;
+	}
 	const auto& fog = globals::features::exponentialHeightFog;
 	const bool composite = CompositeEnabled();
 	const bool atmosphere = composite && sky.IsRendering() && settings.enabled && sky.texTrLut && sky.texMsLut && sky.texSkyTail && sky.csSkyTailGen;
@@ -433,6 +461,12 @@ void ViewAtmosphere::RenderReflection()
 {
 	Unbind();
 	auto& sky = globals::features::physicalSky;
+	// Reflections run before Prepare() and PhysicalSky::Prepass(). Leave the jump
+	// pending for Prepare() and skip publishing SH from stale sky LUTs and clouds.
+	if (celestialJumpPending || (sky.IsRendering() && sky.sunDirectionJumped)) {
+		InvalidateHistory();
+		return;
+	}
 	auto& fog = globals::features::exponentialHeightFog;
 	// Vanilla reflections use analytic height fog. They must never sample a camera-facing grid.
 	if (!ready || !HasAerialPerspective() || !sky.IsRendering() || globals::state->isMapMenuOpen ||
@@ -517,6 +551,8 @@ void ViewAtmosphere::RenderReflection()
 	const bool historyValid = reflectionFrame != UINT32_MAX && frameCount - reflectionFrame <= 1u && !globals::state->ShouldResetHistory() &&
 	                          std::memcmp(&reflectionFlags, &reflection.flags, sizeof(reflection.flags)) == 0;
 	reflection.history = { historyValid ? std::clamp(settings.historyWeight, 0.0f, 0.99f) : 0.0f, 0.0f, 0.0f, 0.0f };
+	if (reflectionFrame == UINT32_MAX)
+		lastFrame = UINT32_MAX;  // Rebuild froxels seeded without cloud transport.
 	reflectionFrame = frameCount;
 	reflectionFlags = reflection.flags;
 	reflectionParameters->Update(&reflection, sizeof(reflection));
@@ -596,8 +632,8 @@ void ViewAtmosphere::ClearShaderCache()
 	injectCS = nullptr;
 	integrateCS = nullptr;
 	prepared = ready = false;
-	lastFrame = UINT32_MAX;
-	reflectionFrame = UINT32_MAX;
+	InvalidateHistory();
+	celestialJumpPending = false;
 }
 
 void ViewAtmosphere::PostSetupResources()
@@ -801,7 +837,10 @@ std::pair<ID3D11ShaderResourceView*, ID3D11Buffer*> ViewAtmosphere::PrepareLocal
 	const auto& runtimeData = shadowSceneNode->GetRuntimeData();
 	for (const auto& entry : runtimeData.activeShadowLights) {
 		auto* light = entry.get();
-		if (!light || light == runtimeData.sunShadowDirLight || !light->light || !LightLimitFix::IsShadowMapRendered(shadowSceneNode, light))
+		if (!light || light == runtimeData.sunShadowDirLight || !light->light)
+			continue;
+		if (LLFCommon::RuntimeLightDataExt::Get(light->light.get())->flags.any(LightLimitFix::LightFlags::DepthOnly) ||
+			!LightLimitFix::IsShadowMapRendered(shadowSceneNode, light))
 			continue;
 		const auto& lightData = light->GetRuntimeData();
 		if (lightData.shadowmapDescriptors.empty())

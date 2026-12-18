@@ -23,7 +23,7 @@
 #include "Utils/D3D.h"
 #include "Utils/FileSystem.h"
 #include "Utils/Game.h"
-#include "Utils/WeatherContext.h"
+#include "Utils/SettingsCatalog.h"
 
 #include <DirectXPackedVector.h>
 #include <DirectXTex.h>
@@ -238,18 +238,29 @@ namespace
 		if (action == "set") {
 			if (!a_args.contains("settings") || !a_args["settings"].is_object())
 				return json{ { "error", "missing required object parameter 'settings'" } };
-			json blob = a_args["settings"];
-			return RunOnMainThread([blob, shortName]() mutable -> json {
+			return RunOnMainThread([blob = a_args["settings"], shortName, replace = a_args.value("replace", false)]() mutable -> json {
 				auto* feature = Feature::FindFeatureByShortName(shortName);
 				if (!feature)
 					return json{ { "error", "feature not found or not loaded" }, { "shortName", shortName } };
 				SceneSettingsManager::SceneLayerGuard sceneLayerGuard;
+				const char* error = "SaveSettings threw";
 				try {
+					if (!replace) {
+						json merged = json::object();
+						feature->SaveSettings(merged);
+						error = "Settings merge threw";
+						Util::Settings::MergeSettings(merged, blob);
+						// Let Dynamic LOD derive the mode from a legacy flag unless the caller supplied both.
+						if (shortName == "StreamLOD" && blob.contains("EnableDepthPrepass") && !blob.contains("DepthPrepassMode"))
+							merged.erase("DepthPrepassMode");
+						blob.swap(merged);
+					}
+					error = "LoadSettings threw";
 					feature->LoadSettings(blob);
 					logger::info("RemoteToolsRegistry: feature(set, {}) applied", shortName);
 					return json{ { "action", "set" }, { "shortName", shortName }, { "applied", true } };
 				} catch (const std::exception& e) {
-					return json{ { "error", "LoadSettings threw" }, { "shortName", shortName }, { "detail", e.what() } };
+					return json{ { "error", error }, { "shortName", shortName }, { "detail", e.what() } };
 				}
 			});
 		}
@@ -891,29 +902,15 @@ namespace
 				{ "cell", FormSummaryJson(cell) },
 				{ "worldspace", FormSummaryJson(world) },
 			};
-			if (const auto& lights = globals::features::lightLimitFix; cell && lights.loaded && lights.settings.EnableNativeEmitters) {
+			if (const auto& lights = globals::features::lightLimitFix; cell && lights.loaded) {
 				const auto* manager = SceneSettingsManager::GetSingleton();
-				const auto& window = WeatherContext::GetDaylight();
-				const auto fixtures = lights.GetNativeEmitters();
-				out["nativeLighting"] = json{
+				out["localShadows"] = json{
 					{ "roomProfile", manager ? manager->GetRoomProfileName(cell->GetFormID()) : std::string_view{} },
-					{ "daylight", json::array({ window.r, window.g, window.b }) },
-					{ "transmission", json::array({ window.transmissionR, window.transmissionG, window.transmissionB }) },
-					{ "retained", window.retained },
-					{ "valid", window.valid },
-					{ "fixtures", fixtures.size() },
 					{ "shadowMaps", lights.localShadowStatCached },
 					{ "shadowLights", lights.localShadowStatTracked },
 					{ "renderedShadows", lights.localShadowStatRendered },
-					{ "placedLightMatches", lights.placedLightRoles.size() },
-					{ "fixtureShadows", std::ranges::count_if(fixtures, [](const auto& e) { return e.shadowed; }) },
-					{ "ignoredWindowLights", lights.ignoredWindowLights },
 					{ "placedMaps", std::ranges::count_if(lights.placedShadows, [](const auto& s) { return s.light.get() != nullptr; }) },
 					{ "placedShadows", std::ranges::count_if(lights.placedShadows, [](const auto& s) { return s.inUse; }) },
-					{ "active", std::ranges::count_if(fixtures, [](const auto& e) { return e.active; }) },
-					{ "windows", std::ranges::count_if(fixtures, [](const auto& e) { return e.window; }) },
-					{ "bounded", lights.nativeRoomCount },
-					{ "panes", lights.nativePanes.size() }
 				};
 				for (const auto& slot : lights.placedShadows) {
 					if (!slot.light)
@@ -921,19 +918,10 @@ namespace
 					const auto projection = std::ranges::find(lights.localShadowCasters, slot.light.get(), &LightLimitFix::LocalShadowCaster::light);
 					if (projection == lights.localShadowCasters.end())
 						continue;
-					out["nativeLighting"]["placed"].push_back({ { "ref", slot.ref }, { "base", slot.base }, { "bound", slot.inUse }, { "slice", projection->slice },
+					out["localShadows"]["placed"].push_back({ { "ref", slot.ref }, { "base", slot.base }, { "bound", slot.inUse }, { "slice", projection->slice },
 						{ "eligible", projection->lastEligibleFrame }, { "updated", projection->lastRenderedFrame },
 						{ "hidden", projection->hidden }, { "radius", projection->radius },
 						{ "position", json::array({ projection->position.x, projection->position.y, projection->position.z }) } });
-				}
-				if (const auto* fogSky = RE::Sky::GetSingleton()) {
-					out["nativeLighting"]["fog"] = {
-						{ "near", fogSky->fogNear }, { "far", fogSky->fogFar }, { "power", fogSky->fogPower }
-					};
-				}
-				for (const auto& emitter : fixtures) {
-					if (emitter.strength != 1.f || emitter.offset.SqrLength() > 0.f)
-						out["nativeLighting"]["adjusted"].push_back({ { "ref", emitter.refID }, { "strength", emitter.strength } });
 				}
 			}
 		} else {
@@ -1847,19 +1835,64 @@ namespace
 		return Util::FileHelpers::WriteFileAtomically(a_path, payload, "diagnostic PFM buffer dump");
 	}
 
-	std::filesystem::path ResolveDumpOutputDir(const std::string& a_customDir)
+	bool IsDumpSubdirectory(const std::filesystem::path& a_root, const std::filesystem::path& a_path)
 	{
-		if (!a_customDir.empty()) {
-			const auto p = Util::PathHelpers::FromUtf8(a_customDir);
-			if (p.is_absolute())
-				return p;
-			return std::filesystem::current_path() / p;
+		auto part = a_path.begin();
+		for (const auto& rootPart : a_root) {
+			if (part == a_path.end())
+				return false;
+#ifdef _WIN32
+			if (CompareStringOrdinal(rootPart.c_str(), -1, part->c_str(), -1, TRUE) != CSTR_EQUAL)
+#else
+			if (rootPart != *part)
+#endif
+				return false;
+			++part;
 		}
-		SYSTEMTIME st{};
-		GetLocalTime(&st);
-		const std::string stamp = std::format("{:04d}-{:02d}-{:02d}_{:02d}-{:02d}-{:02d}_{:03d}",
-			st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
-		return Util::PathHelpers::GetDataPath() / "SKSE" / "Plugins" / "RogueShaders" / "BufferDumps" / stamp;
+		return part != a_path.end() && !part->empty();
+	}
+
+	std::optional<std::filesystem::path> ResolveDumpOutputDir(const std::string& a_customDir)
+	{
+		namespace fs = std::filesystem;
+		const auto root = (Util::PathHelpers::GetDataPath() / "SKSE" / "Plugins" / "RogueShaders" / "BufferDumps").lexically_normal();
+		fs::path dir;
+		if (a_customDir.empty()) {
+			SYSTEMTIME st{};
+			GetLocalTime(&st);
+			dir = std::format("{:04d}-{:02d}-{:02d}_{:02d}-{:02d}-{:02d}_{:03d}",
+				st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+		} else {
+			if (a_customDir.find('\0') != std::string::npos)
+				return std::nullopt;
+			auto normalized = a_customDir;
+			std::ranges::replace(normalized, '\\', '/');
+			dir = Util::PathHelpers::FromUtf8(normalized);
+			if (!dir.is_absolute() && dir.has_root_path())
+				return std::nullopt;
+			for (const auto& part : dir.relative_path()) {
+				if (part == "..")
+					return std::nullopt;
+				// Win32 strips trailing spaces/dots and interprets ':' as a stream separator.
+				const auto& name = part.native();
+				if (!name.empty() && part != "." && (name.back() == ' ' || name.back() == '.' || name.find(':') != fs::path::string_type::npos))
+					return std::nullopt;
+			}
+		}
+
+		const auto candidate = (dir.is_absolute() ? dir : root / dir).lexically_normal();
+		if (!IsDumpSubdirectory(root, candidate))
+			return std::nullopt;
+
+		// Resolve existing ancestors (including junctions) even for new dump directories.
+		std::error_code ec;
+		const auto canonicalRoot = fs::weakly_canonical(root, ec);
+		if (ec)
+			return std::nullopt;
+		const auto canonicalDir = fs::weakly_canonical(candidate, ec);
+		if (ec || !IsDumpSubdirectory(canonicalRoot, canonicalDir))
+			return std::nullopt;
+		return canonicalDir;
 	}
 
 	json BuildBuffersResult(const json& a_args)
@@ -1936,7 +1969,10 @@ namespace
 
 		const bool includeScreenshot = a_args.value("includeScreenshot", true);
 		const float exposure = a_args.value("exposure", 1.0f);
-		const std::string customOutputDir = a_args.value("outputDir", std::string{});
+		const auto resolvedDir = ResolveDumpOutputDir(a_args.value("outputDir", std::string{}));
+		if (!resolvedDir)
+			return json{ { "error", "outputDir must stay within SKSE/Plugins/RogueShaders/BufferDumps" } };
+		const auto& outDir = *resolvedDir;
 		const std::string rawPrefix = a_args.value("prefix", std::string{});
 
 		struct MainThreadCapturePack
@@ -2064,7 +2100,6 @@ namespace
 			return json{ { "error", pack->fatalError }, { "frame_count", pack->frame } };
 
 		// Encode and write files off the game thread and outside the renderer lock.
-		const auto outDir = ResolveDumpOutputDir(customOutputDir);
 		Util::FileHelpers::EnsureDirectoryExists(outDir);
 
 		const std::string prefix = rawPrefix.empty() ?
@@ -2159,9 +2194,11 @@ namespace
 				"All Community Shaders graphics-feature operations — enumerate, inspect settings, mutate settings, restore defaults, toggle on/off. Action-dispatched. "
 				"list: returns an array of {name,shortName,loaded,version,category,isCore,inMenu}; features with restart-gated settings also include restartFields:[{key,label,pending}]. "
 				"get: params shortName and optional effective. Returns the baseline by default. For inspection only, effective=true includes the current scene. "
-				"set: params shortName, settings (object). reset: params shortName, calls RestoreDefaultSettings. "
+				"set: params shortName, settings (object), optional replace (default false). Recursively merges objects using current keys from get, preserves omitted keys and replaces arrays and explicit nulls wholesale. "
+				"Use replace=true to load a full or legacy payload directly. Omitted settings may reset to defaults. "
+				"reset: params shortName, calls RestoreDefaultSettings. "
 				"toggle: params shortName, enabled (boolean, OPTIONAL — omit to flip the current loaded state); flips Feature::loaded.",
-			.inputSchema = json::parse(R"({"type":"object","properties":{"action":{"type":"string","enum":["list","get","set","reset","toggle"]},"shortName":{"type":"string"},"settings":{"type":"object"},"enabled":{"type":"boolean"},"effective":{"type":"boolean"}}})"),
+			.inputSchema = json::parse(R"({"type":"object","properties":{"action":{"type":"string","enum":["list","get","set","reset","toggle"]},"shortName":{"type":"string"},"settings":{"type":"object"},"replace":{"type":"boolean","default":false},"enabled":{"type":"boolean"},"effective":{"type":"boolean"}}})"),
 			.readOnly = false,
 			.handler = &BuildFeatureResult,
 		});
@@ -2253,7 +2290,7 @@ namespace
 			.name = "rogue.scene",
 			.description =
 				"Inspect and control Skyrim scene state on the game thread for deterministic lookdev and benchmarks. Action-dispatched. "
-				"get (default): returns {time:{gameHour,timeScale,day,month,year,daysPassed}, weather:{current,last,override,transitionPct,currentGameHour,mode}, location:{interior,cell,worldspace}, player:{position,angle,angleDeg}, camera:{position,forward,freeCamera,fov,stateId}, loading, frame_count}. When available, nativeLighting reports room and fixture coverage and meter reports completed luminance, frame numbers and menu state. "
+				"get (default): returns {time:{gameHour,timeScale,day,month,year,daysPassed}, weather:{current,last,override,transitionPct,currentGameHour,mode}, location:{interior,cell,worldspace}, player:{position,angle,angleDeg}, camera:{position,forward,freeCamera,fov,stateId}, loading, frame_count}. When available, localShadows reports the room profile, shadow cache usage and placed lights. The meter reports completed luminance, frame numbers and menu state. "
 				"set_time: params gameHour (0-24) and/or timeScale (>=0; 0 pauses time). "
 				"set_weather: params weather (EditorID e.g. SkyrimClear or hex FormID e.g. 0x00081A), optional override (bool, default true), or release (bool). "
 				"teleport: params position ([x,y,z] or x/y/z), optional angle ([rx,ry,rz] rad) / angleDeg ([dx,dy,dz]) / yawDeg / pitchDeg, optional cell (EditorID). "
@@ -2272,7 +2309,7 @@ namespace
 				"list: inspect the active GI backend, live availability, dimensions, and DXGI format of each diagnostic buffer without writing files. "
 				"capture (default): read back requested buffers (default [hdr,normal_roughness,depth,ao,gi,ssr], or \"all\") to PNG/DDS/PFM files and optionally trigger ScreenshotFeature (includeScreenshot default true); returns written file paths, skipped reasons, and screenshot status. "
 				"status: return the most recent buffer dump summary.",
-			.inputSchema = json::parse(R"({"type":"object","properties":{"action":{"type":"string","enum":["capture","status","list"]},"buffers":{"oneOf":[{"type":"string","enum":["all"]},{"type":"array","items":{"type":"string","enum":["hdr","albedo","normal_roughness","depth","ao","gi","gi_cocg","ssr","all"]}}]},"format":{"type":"string","enum":["png","dds","pfm","both","all"]},"outputDir":{"type":"string"},"prefix":{"type":"string"},"includeScreenshot":{"type":"boolean"},"exposure":{"type":"number"}}})"),
+			.inputSchema = json::parse(R"({"type":"object","properties":{"action":{"type":"string","enum":["capture","status","list"]},"buffers":{"oneOf":[{"type":"string","enum":["all"]},{"type":"array","items":{"type":"string","enum":["hdr","albedo","normal_roughness","depth","ao","gi","gi_cocg","ssr","all"]}}]},"format":{"type":"string","enum":["png","dds","pfm","both","all"]},"outputDir":{"type":"string","description":"Subdirectory of SKSE/Plugins/RogueShaders/BufferDumps. Relative paths start there. Omit for a timestamped directory."},"prefix":{"type":"string"},"includeScreenshot":{"type":"boolean"},"exposure":{"type":"number"}}})"),
 			.readOnly = false,
 			.handler = &BuildBuffersResult,
 		});

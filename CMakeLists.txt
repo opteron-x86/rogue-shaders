@@ -669,17 +669,13 @@ list(TRANSFORM FEATURE_PATHS_SLASH APPEND /)
 # Match the plugin's primary search path and the standalone local builder.
 # Track additions and deletions in these small trees without a per-build
 # scan of all feature assets. The generated list changes only with membership.
-set(CS_CATALOG_SOURCE "${CMAKE_SOURCE_DIR}/features/Light Limit Fix/AreaLights")
-set(CS_CATALOG_DEST "SKSE/Plugins/CommunityShaders/AreaLights")
-set(CS_NATIVE_PRESETS
-    "SKSE/Plugins/CommunityShaders/Presets/Rogue Native"
-    "SKSE/Plugins/CommunityShaders/Presets/Rogue Native - Darker Interiors"
-    "SKSE/Plugins/CommunityShaders/Presets/Rogue Lux"
-)
+set(CS_EMITTER_SOURCE "${CMAKE_SOURCE_DIR}/features/Sparse Volumetrics/Emitters")
+set(CS_EMITTER_DEST "SKSE/Plugins/CommunityShaders/VolumetricEmitters")
+set(CS_NATIVE_PRESETS "SKSE/Plugins/CommunityShaders/Presets/Rogue Default PS")
 set(CS_HEARTHS_PRESET
     "${CMAKE_SOURCE_DIR}/features/Sparse Volumetrics/Presets/Hearths.json"
 )
-set(CS_NATIVE_ASSET_GLOBS "${CS_CATALOG_SOURCE}/*")
+set(CS_NATIVE_ASSET_GLOBS "${CS_EMITTER_SOURCE}/*")
 foreach(_preset IN LISTS CS_NATIVE_PRESETS)
     list(APPEND CS_NATIVE_ASSET_GLOBS "${CMAKE_SOURCE_DIR}/package/${_preset}/*")
 endforeach()
@@ -733,10 +729,12 @@ install(
     PATTERN "Tests" EXCLUDE
     PATTERN "CORE" EXCLUDE
     PATTERN "AreaLights" EXCLUDE
+    REGEX "/Sparse Volumetrics/Emitters(/|$)" EXCLUDE
+    REGEX "/SKSE/Plugins/CommunityShaders/Presets/Lumina (Native|Weather|Lighting)(/|$)" EXCLUDE
 )
 install(
-    DIRECTORY "${CS_CATALOG_SOURCE}/"
-    DESTINATION "${CS_CATALOG_DEST}"
+    DIRECTORY "${CS_EMITTER_SOURCE}/"
+    DESTINATION "${CS_EMITTER_DEST}"
     COMPONENT Shaders
 )
 if(EXISTS "${CS_HEARTHS_PRESET}")
@@ -795,8 +793,8 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
     function(append_copy_if_different _cmds _srcs _src_base _dst_base)
         foreach(_src IN LISTS ${_srcs})
             file(RELATIVE_PATH _rel "${_src_base}" "${_src}")
-            if(_src_base STREQUAL "${CMAKE_SOURCE_DIR}/features/Light Limit Fix")
-                string(REGEX REPLACE "^AreaLights/" "${CS_CATALOG_DEST}/" _rel "${_rel}")
+            if(_src_base STREQUAL "${CMAKE_SOURCE_DIR}/features/Sparse Volumetrics")
+                string(REGEX REPLACE "^Emitters/" "${CS_EMITTER_DEST}/" _rel "${_rel}")
             endif()
             set(_dst "${_dst_base}/${_rel}")
             get_filename_component(_dst_dir "${_dst}" DIRECTORY)
@@ -833,7 +831,7 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
     list(FILTER _AIO_PACKAGE_FILES EXCLUDE REGEX "/Shaders/")
     foreach(_fpath IN LISTS FEATURE_PATHS)
         file(GLOB_RECURSE _tmp LIST_DIRECTORIES FALSE "${_fpath}/*")
-        list(FILTER _tmp EXCLUDE REGEX "/Shaders/")
+        list(FILTER _tmp EXCLUDE REGEX "/(Shaders|AreaLights)/")
         list(APPEND _AIO_PACKAGE_FILES ${_tmp})
     endforeach()
     list(APPEND _AIO_PACKAGE_FILES ${CS_ICON_FONT_FILES})
@@ -885,6 +883,7 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
     )
     list(FILTER _AIO_PACKAGE_SOURCE_FILES EXCLUDE REGEX "/Tests/")
     list(FILTER _AIO_PACKAGE_SOURCE_FILES EXCLUDE REGEX "/Shaders/")
+    list(FILTER _AIO_PACKAGE_SOURCE_FILES EXCLUDE REGEX "/SKSE/Plugins/CommunityShaders/Presets/Lumina (Native|Weather|Lighting)/")
     append_copy_if_different(_prepare_aio_cmds _AIO_PACKAGE_SOURCE_FILES "${CMAKE_SOURCE_DIR}/package" "${AIO_DIR}")
     append_copy_if_different(_prepare_aio_cmds ROOT_LICENSE_FILES "${CMAKE_SOURCE_DIR}" "${AIO_DIR}/${LICENSES_DESTINATION}")
 
@@ -920,7 +919,7 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
                 LIST_DIRECTORIES FALSE
                 "${_fpath}/*"
             )
-            list(FILTER _feature_files EXCLUDE REGEX "/Shaders/")
+            list(FILTER _feature_files EXCLUDE REGEX "/(Shaders|AreaLights)/")
             append_copy_if_different(_prepare_aio_cmds _feature_files "${_fpath}" "${AIO_DIR}")
         endif()
     endforeach()
@@ -1171,6 +1170,9 @@ if(AUTO_PLUGIN_DEPLOYMENT)
             add_custom_command(
                 OUTPUT ${DEPLOY_TARGET_HASH}_deploy.stamp
                 COMMAND ${CMAKE_COMMAND} -E make_directory "${DEPLOY_TARGET}"
+                COMMAND
+                    ${CMAKE_COMMAND} -DMODE=DEPLOY "-DAIO_DIR=${DEPLOY_TARGET}"
+                    "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/cmake/CleanupStaleEntries.cmake"
                 # No /XO: a previous manual or external deploy can leave dest
                 # files with mtime > source. /XO then skips them even when the
                 # source file changed (different size and/or content), so build
@@ -1296,7 +1298,7 @@ if(AUTO_PLUGIN_DEPLOYMENT)
     )
 endif()
 
-if(NOT DEFINED ENV{CommunityShadersOutputDir})
+if(AUTO_PLUGIN_DEPLOYMENT AND NOT DEFINED ENV{CommunityShadersOutputDir})
     message(
         "When using AUTO_PLUGIN_DEPLOYMENT option, you need to set environment variable 'CommunityShadersOutputDir'"
     )
@@ -1313,6 +1315,23 @@ set(SEVENZ_AIO_ARGS a -t7z -mx5 -mmt=on)
 set(PACK_PATHS "${CMAKE_SOURCE_DIR}/packs/Detail Maps Pack")
 
 # Zip base CommunityShaders and all addons as their own zip in dist folder
+# Standalone ZIPs normally archive the source directory directly. Stage
+# Sparse Volumetrics separately so its emitters land under the plugin.
+function(feature_zip_inputs source stage)
+    set(_zip_root "${source}" PARENT_SCOPE)
+    set(_zip_prepare "" PARENT_SCOPE)
+    if(source STREQUAL "${CMAKE_SOURCE_DIR}/features/Sparse Volumetrics")
+        set(_zip_root "${stage}" PARENT_SCOPE)
+        set(_zip_prepare
+            COMMAND ${CMAKE_COMMAND} -E remove_directory "${stage}"
+            COMMAND ${CMAKE_COMMAND} -E copy_directory "${source}" "${stage}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${stage}/SKSE/Plugins/CommunityShaders"
+            COMMAND ${CMAKE_COMMAND} -E rename "${stage}/Emitters" "${stage}/${CS_EMITTER_DEST}"
+            PARENT_SCOPE
+        )
+    endif()
+endfunction()
+
 if(ZIP_TO_DIST)
     set(ZIP_DIR "${CMAKE_CURRENT_BINARY_DIR}/zip")
     message("Copying base CommunityShader into ${ZIP_DIR}.")
@@ -1377,8 +1396,9 @@ if(ZIP_TO_DIST)
         POST_BUILD
         # This scratch tree is rebuilt from the feature roots on each link.
         COMMAND
-            ${CMAKE_COMMAND} -E rename "${ZIP_DIR}/AreaLights"
-            "${ZIP_DIR}/${CS_CATALOG_DEST}"
+            ${CMAKE_COMMAND} -DMODE=DEPLOY "-DAIO_DIR=${ZIP_DIR}"
+            "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/cmake/CleanupStaleEntries.cmake"
+        COMMAND ${CMAKE_COMMAND} -E remove_directory "${ZIP_DIR}/AreaLights"
         COMMAND ${CMAKE_COMMAND} -E remove "${ZIP_DIR}/CORE"
         COMMAND ${CMAKE_COMMAND} -E remove_directory "${ZIP_DIR}/Shaders/Tests"
         VERBATIM
@@ -1404,14 +1424,14 @@ if(ZIP_TO_DIST)
         message(
             "Zipping ${FEATURE_PATH} to ${CMAKE_SOURCE_DIR}/dist/${FEATURE}-${UTC_NOW}.zip"
         )
+        feature_zip_inputs("${FEATURE_PATH}" "${CMAKE_BINARY_DIR}/SparseVolumetricsAuto")
         add_custom_command(
             TARGET ${PROJECT_NAME}
             POST_BUILD
+            ${_zip_prepare}
             COMMAND
-                ${CMAKE_COMMAND} -E tar cf
-                ${CMAKE_SOURCE_DIR}/dist/${FEATURE}-${UTC_NOW}.zip --format=zip
-                -- .
-            WORKING_DIRECTORY ${FEATURE_PATH}
+                ${CMAKE_COMMAND} -E chdir "${_zip_root}" ${CMAKE_COMMAND} -E tar cf
+                ${CMAKE_SOURCE_DIR}/dist/${FEATURE}-${UTC_NOW}.zip --format=zip -- .
             VERBATIM
         )
     endforeach()
@@ -1451,26 +1471,30 @@ if(AIO_ZIP_TO_DIST)
                 ${CMAKE_COMMAND} -E make_directory "${CMAKE_SOURCE_DIR}/dist"
             COMMAND ${CMAKE_COMMAND} -E rm -f "${AIO_ARCHIVE}"
             COMMAND "${SEVENZ_EXECUTABLE}" ${SEVENZ_AIO_ARGS} "${AIO_ARCHIVE}" *
+            COMMAND ${CMAKE_COMMAND} "-DARCHIVE=${AIO_ARCHIVE}" -P "${CS_VERIFY_NATIVE}"
             COMMAND ${CMAKE_COMMAND} -E touch ${AIO_ZIP_STAMP}
             WORKING_DIRECTORY ${AIO_DIR}
             DEPENDS
                 PREPARE_AIO
+                ${CS_VERIFY_NATIVE}
                 ${CMAKE_CURRENT_BINARY_DIR}/prepare_aio.stamp
                 ${CMAKE_CURRENT_BINARY_DIR}/copy_shaders.stamp
             COMMENT "Creating AIO archive ${AIO_ARCHIVE}"
             VERBATIM
         )
     else()
-        message(WARNING "7z not found; AIO archive will use uncompressed zip")
+        message(WARNING "Creating AIO archive without 7-Zip compression (using standard ZIP)")
         add_custom_command(
             OUTPUT ${AIO_ZIP_STAMP}
             COMMAND
                 ${CMAKE_COMMAND} -E make_directory "${CMAKE_SOURCE_DIR}/dist"
             COMMAND ${CMAKE_COMMAND} -E tar cf ${AIO_ARCHIVE} --format=zip -- .
+            COMMAND ${CMAKE_COMMAND} "-DARCHIVE=${AIO_ARCHIVE}" -P "${CS_VERIFY_NATIVE}"
             COMMAND ${CMAKE_COMMAND} -E touch ${AIO_ZIP_STAMP}
             WORKING_DIRECTORY ${AIO_DIR}
             DEPENDS
                 PREPARE_AIO
+                ${CS_VERIFY_NATIVE}
                 ${CMAKE_CURRENT_BINARY_DIR}/prepare_aio.stamp
                 ${CMAKE_CURRENT_BINARY_DIR}/copy_shaders.stamp
             COMMENT "Creating AIO archive ${AIO_ARCHIVE}"
@@ -1479,12 +1503,6 @@ if(AIO_ZIP_TO_DIST)
     endif()
 
     add_custom_target(AIO_ZIP_PACKAGE ALL DEPENDS ${AIO_ZIP_STAMP})
-endif()
-
-if(NOT DEFINED ENV{CommunityShadersOutputDir})
-    message(
-        "When using AUTO_PLUGIN_DEPLOYMENT option, you need to set environment variable 'CommunityShadersOutputDir'"
-    )
 endif()
 
 # #######################################################################################################################
@@ -1521,12 +1539,13 @@ endforeach()
 set(FEATURE_PATH "${CMAKE_BINARY_DIR}/Core")
 file(MAKE_DIRECTORY ${FEATURE_PATH})
 set(_core_clean_dirs
-    "${FEATURE_PATH}/${CS_CATALOG_DEST}"
-    "${FEATURE_PATH}/AreaLights"
+    "${FEATURE_PATH}/SKSE/Plugins/CommunityShaders/AreaLights"
 )
-set(_core_hearths_cmds)
 foreach(_preset IN LISTS CS_NATIVE_PRESETS)
     list(APPEND _core_clean_dirs "${FEATURE_PATH}/${_preset}")
+endforeach()
+set(_core_hearths_cmds)
+foreach(_preset IN LISTS CS_NATIVE_PRESETS)
     if(EXISTS "${CS_HEARTHS_PRESET}")
         list(
             APPEND _core_hearths_cmds
@@ -1546,7 +1565,7 @@ foreach(_preset IN LISTS CS_NATIVE_PRESETS)
 endforeach()
 add_custom_command(
     OUTPUT ${CORE_PACKAGE}
-    DEPENDS ${PROJECT_NAME} ${CORE_SOURCES}
+    DEPENDS ${PROJECT_NAME} ${CORE_SOURCES} ${CMAKE_SOURCE_DIR}/cmake/CleanupStaleEntries.cmake
     # Only the internal Core staging tree is cleaned. Never touch a live prefix.
     COMMAND ${CMAKE_COMMAND} -E rm -rf ${_core_clean_dirs}
     COMMAND
@@ -1555,8 +1574,9 @@ add_custom_command(
     COMMAND
         ${CMAKE_COMMAND} -E copy_directory ${CORE_FEATURE_PATHS} ${FEATURE_PATH}
     COMMAND
-        ${CMAKE_COMMAND} -E rename "${FEATURE_PATH}/AreaLights"
-        "${FEATURE_PATH}/${CS_CATALOG_DEST}"
+        ${CMAKE_COMMAND} -DMODE=DEPLOY "-DAIO_DIR=${FEATURE_PATH}"
+        "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/cmake/CleanupStaleEntries.cmake"
+    COMMAND ${CMAKE_COMMAND} -E remove_directory "${FEATURE_PATH}/AreaLights"
     ${_core_hearths_cmds}
     COMMAND
         ${CMAKE_COMMAND} -E make_directory
@@ -1584,17 +1604,17 @@ foreach(FEATURE_PATH ${FEATURE_PATHS})
         continue()
     endif()
 
-    list(APPEND CORE_FEATURE_PATHS "${FEATURE_PATH}/")
     file(GLOB_RECURSE FEATURE_SOURCES "${FEATURE_PATH}/*")
     list(APPEND CORE_SOURCES ${FEATURE_SOURCES})
 
     get_filename_component(FEATURE ${FEATURE_PATH} NAME)
     set(FEATURE_PACKAGE "${DIST_PATH}/${FEATURE}-${UTC_NOW}.zip")
 
+    feature_zip_inputs("${FEATURE_PATH}" "${CMAKE_BINARY_DIR}/SparseVolumetricsManual")
     add_custom_command(
         OUTPUT ${FEATURE_PACKAGE}
-        COMMAND ${CMAKE_COMMAND} -E tar cfv ${FEATURE_PACKAGE} --format=zip -- .
-        WORKING_DIRECTORY "${FEATURE_PATH}"
+        ${_zip_prepare}
+        COMMAND ${CMAKE_COMMAND} -E chdir "${_zip_root}" ${CMAKE_COMMAND} -E tar cfv ${FEATURE_PACKAGE} --format=zip -- .
         DEPENDS ${FEATURE_SOURCES}
         COMMENT "Creating ${FEATURE} zip package"
         VERBATIM

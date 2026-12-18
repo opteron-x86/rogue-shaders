@@ -92,6 +92,12 @@ public:
 		bool HasReplaceablePayload() const { return hasEffects11 || hasCSPresets || hasFormEdits; }
 		/** @brief Grouped as Baseline: the declared type, else whether a Baseline folder was found. */
 		bool IsBaseline() const { return type ? *type == PresetType::Baseline : hasBaseline; }
+		/** @brief The exclusive slot; untyped packs with CS or Effects 11 content have none. */
+		std::string_view BaselineSlot() const
+		{
+			const bool baselineOnly = type ? *type == PresetType::Baseline : hasBaseline && !HasReplaceablePayload();
+			return baselineOnly ? std::string_view(slot) : std::string_view{};
+		}
 		/** @brief Grouped under the given type. */
 		bool IsType(PresetType presetType) const
 		{
@@ -127,7 +133,7 @@ public:
 	/** @brief Sets and persists the active pack id. */
 	void SetActivePackId(const std::string& id);
 
-	/** @brief The Effects 11 preset to load, empty for Rogue Native or no active pack. */
+	/** @brief The Effects 11 preset to load, empty for shipped Post Processing defaults or no active pack. */
 	std::string GetActiveEffects11PresetId() const;
 
 	/** @brief The pipeline the last applied or disabled pack chose, if any. */
@@ -152,12 +158,14 @@ public:
 
 	/** @brief Loads a pack's logo, cover and screenshots once; the cover stands in for a missing logo. */
 	bool EnsureArtwork(PackInfo& pack);
+	/** @brief Loads artwork for a pack index returned by Query. */
+	bool EnsureArtwork(size_t index) { return EnsureArtwork(packs[index]); }
 	/** @brief Drops every pack's artwork textures. */
 	void ReleaseAllArtwork();
 
 	/** @brief Applies Effects11, swaps the Scene Manager overwrite layer to this pack's CS Presets files, and
 	 *  enables its Baseline overwrites. A CS or Effects 11 pack also drops the Baseline of the pack it replaces, while a
-	 *  Baseline-only pack stacks on top and leaves the active pack and scene layer untouched. */
+	 *  Baseline-only pack replaces its slot or stacks freely, leaving the active pack and scene layer untouched. */
 	bool ApplyPack(const std::string& id, bool saveEffects11Current = true);
 
 	/** @brief Turns the active pack off: removes its Baseline overwrites and reverts the boot toggles it set,
@@ -184,7 +192,10 @@ public:
 	 *  @return False when the pack was not enabled. */
 	bool RemoveBaseline(const std::string& id);
 
-	/** @brief Moves an enabled Baseline pack one step in the layering order and reapplies the layers.
+	/** @brief Whether the adjacent layer exists and is in the same priority group (stackable or slotted). */
+	bool CanMoveBaseline(size_t index, bool raise) const;
+
+	/** @brief Moves an enabled Baseline pack one step within its priority group and reapplies the layers.
 	 *  @param raise True moves it later, so it wins conflicts against the pack it passes; false moves it earlier.
 	 *  @return False when the pack is not enabled, is already at that end, or the new order could not be saved. */
 	bool MoveBaseline(const std::string& id, bool raise);
@@ -225,7 +236,10 @@ public:
 	static std::filesystem::path ResolveEffects11Root(const std::filesystem::path& packRoot, const nlohmann::json& manifest);
 
 private:
-	UnifiedPresetCatalog() { LoadActiveState(); }
+	UnifiedPresetCatalog();
+
+	/** @brief Missing packs have no known slot and keep their place among stackable layers. */
+	std::string_view BaselineSlot(const std::string& id) const;
 
 	/** @brief Reads the persisted active pack state from SettingsUser.json, clearing it when missing or bad. */
 	void LoadActiveState();

@@ -1,5 +1,9 @@
 #pragma once
 
+#include <array>
+#include <cstdint>
+#include <optional>
+
 #include "Utils/AsyncShaderSet.h"
 #include "Utils/TexturePreview.h"
 
@@ -49,6 +53,8 @@ struct PhysicalSky final : public Feature
 	bool IsActive() const;
 	/** @brief Whether Physical Sky rendered this frame. */
 	bool IsRendering() const { return loaded && cbData.enabled; }
+	/// Sea level in game units for the active worldspace, including the configured fallback.
+	float GetActiveWorldspaceZBottom() const;
 	/** @brief Whether Physical Sky rendered this frame and Sky Sync steers the directional light, not the scene's own. */
 	bool OwnsDirectionalLight() const { return IsRendering() && cbData.directionalLightEnabled; }
 	/** @brief Whether volumetric clouds are enabled and their screen targets have not failed to allocate. */
@@ -679,8 +685,10 @@ struct PhysicalSky final : public Feature
 	CloudWindState volHistoryWind;
 	float4x4 volHistoryViewProj = {};
 	float3 volHistoryCamera = {};
-	std::string volCloudSettingsKey;
-	std::string volCloudHistoryKey;
+	std::uint64_t volCloudSettingsHash = 0;
+	std::uint64_t volCloudHistoryHash = 0;
+	bool volCloudKeysValid = false;
+	bool sunDirectionJumped = false;
 
 	// Static low-cloud cross-section shown on the Clouds page.
 	static constexpr uint32_t kCloudCrossSectionW = 512;
@@ -875,4 +883,9 @@ struct PhysicalSky final : public Feature
 			stl::write_vfunc<0x3, BSWaterShader_RestoreTechnique>(RE::VTABLE_BSWaterShader[0]);
 		}
 	};
+
+private:
+	std::optional<std::uint32_t> celestialGeneration;
+	void CheckCelestialTransition();
+	std::pair<float, bool> GetWorldspaceZBottom(const std::string& worldspaceID) const;
 };

@@ -33,7 +33,7 @@ sigma(x,y,z) = densityScale * max(M(x,y) - E(x,y), 0) * P(h)
 
 `P` 是上下平滑边缘的高度剖面。`cell` 同时影响密度和云顶，`wisp` 则在乘高度剖面之前扣除密度。
 
-**因此，当前 wisp 可以让整根柱变稀、消失，也可以形成平面上的碎边；它不会在一根仍然非空的柱中单独挖出云底／云顶凹凸。** 将 wisp 频率调高会增加平面碎纹，无法独立增加高度方向结构。源码见 [MiddleCloudColumn](<D:/lyj/codes/git/skyrim-community-shaders/features/Physical Sky/Shaders/PhysicalSky/MidCloud.hlsli:70>)。
+**因此，当前 wisp 可以让整根柱变稀、消失，也可以形成平面上的碎边；它不会在一根仍然非空的柱中单独挖出云底／云顶凹凸。** 将 wisp 频率调高会增加平面碎纹，无法独立增加高度方向结构。源码见 [MiddleCloudColumn](../../features/Physical%20Sky/Shaders/PhysicalSky/MidCloud.hlsli)。
 
 | 项目         | 当前实现                                                   | 本地 HP 阅读版                                         |
 | ------------ | ---------------------------------------------------------- | ------------------------------------------------------ |
@@ -46,7 +46,7 @@ sigma(x,y,z) = densityScale * max(M(x,y) - E(x,y), 0) * P(h)
 | 视线积分     | 柱状高度剖面分段解析积分，并用密度质心定位光照             | 中云独立点采样步进                                     |
 | 自阴影       | 3 km 上限，固定 8 段，段内积分高度剖面                     | 3 km 上限，`_NumLightSteps` 可配，中点密度采样         |
 
-HP 的直接依据是 [EvaluateHighCloudDensity](D:/lyj/codes/git/HPVolumeCloud/VolumetricClouds.hlsl:621) 和 [EvaluateSunLuminanceHighCloud](D:/lyj/codes/git/HPVolumeCloud/VolumetricClouds.hlsl:835)。该文件明确是 GitHub 阅读版，部分 HDRP 函数省略，不能作为可运行的完整 HP 画质基准。**“固定八次光步”是我们当前的选择，不是 HP 算法规定。**
+HP 的直接依据是外部项目 HPVolumeCloud 的 `VolumetricClouds.hlsl`（未收录于本仓库）中的 `EvaluateHighCloudDensity` 和 `EvaluateSunLuminanceHighCloud`。该文件明确是 GitHub 阅读版，部分 HDRP 函数省略，不能作为可运行的完整 HP 画质基准。**“固定八次光步”是我们当前的选择，不是 HP 算法规定。**
 
 HP 的二维缩放能生成拉长的云块，方向纹理也能产生条带；它没有在上述代码中提供独立的波列间距、云底起伏等完整控制。不能从这些参数推断它已经复现了图 4 的连续云幕。
 
@@ -59,7 +59,7 @@ top = 0.2 + 0.8 * q
 density = smoothstep(0.15, 0.65, coverage)
 ```
 
-见 [天气生成](<D:/lyj/codes/git/skyrim-community-shaders/features/Physical Sky/Shaders/PhysicalSky/MidCloudGenerate.cs.hlsl:71>)。因此它能表达“条纹覆盖连带改变厚度”，但不能独立表达“覆盖和厚度不变，整层上下起伏”。现有 RGBA 中已经存储 density 加权的 bottom、top、type，内部载体有能力承载不同的高度关系，不需要为此改变低云 NDF 格式。
+见 [天气生成](../../features/Physical%20Sky/Shaders/PhysicalSky/MidCloudGenerate.cs.hlsl)。因此它能表达“条纹覆盖连带改变厚度”，但不能独立表达“覆盖和厚度不变，整层上下起伏”。现有 RGBA 中已经存储 density 加权的 bottom、top、type，内部载体有能力承载不同的高度关系，不需要为此改变低云 NDF 格式。
 
 ## 从 HFW 借鉴什么
 
@@ -67,13 +67,13 @@ HFW 普通云的二维 NDF 管宏观高度、覆盖和类型，最终细节来�
 
 这与“二维 wisp 先减密度，再乘平滑剖面”不同：噪声能够改变等密度轮廓，在云底、侧面和云顶产生不同的凹凸。HFW 的密度响应也参与实体感，不能把全部画质差异归功于纹理维度，或仅复制一个幂指数。
 
-依据为本地 [普通云噪声与密度](D:/lyj/soft/horizonwestforbidden/Clouds/handwritten/Common/MainCloudDensity.hlsli:162)、本项目 [CloudNoise](<D:/lyj/codes/git/skyrim-community-shaders/features/Physical Sky/Shaders/PhysicalSky/CloudNoise.hlsli:28>)，以及 [Nubis Evolved](https://www.guerrilla-games.com/read/nubis-evolved) 讲义物理页 29、33、34。讲义页 97–105 的 Envelope 模型还说明：上下高度面限定的薄层，可以结合三维侵蚀；**保留二维天气载体与使用三维细节并不冲突。** Envelope 的具体剖面和光照不能直接当作中云参数。
+依据为 Horizon 的普通云噪声与密度（外部参考，未收录于本仓库）、本项目 [CloudNoise](../../features/Physical%20Sky/Shaders/PhysicalSky/CloudNoise.hlsli)，以及 [Nubis Evolved](https://www.guerrilla-games.com/read/nubis-evolved) 讲义物理页 29、33、34。讲义页 97–105 的 Envelope 模型还说明：上下高度面限定的薄层，可以结合三维侵蚀；**保留二维天气载体与使用三维细节并不冲突。** Envelope 的具体剖面和光照不能直接当作中云参数。
 
 本项目普通形状体与可选 `NoiseVoxel` 的 RGBA 通道语义不同。若复用现有三维资源，应沿用对应资源的重建约定；不能假定所有体纹理的 A 都是同一种侵蚀量。这里只借鉴普通云和薄层模型，不引入 storm、supercell 或 Cb。
 
 ## 离线对照结果
 
-实验文件保存在 [研究目录](D:/lyj/codes/git/skyrim-community-shaders/build/middle-cloud-research)。[study.py](D:/lyj/codes/git/skyrim-community-shaders/build/middle-cloud-research/study.py) 可重复生成图表与 [metrics.json](D:/lyj/codes/git/skyrim-community-shaders/build/middle-cloud-research/metrics.json)。它们使用固定种子的合成场，检验表示与积分行为；不是游戏截图，也没有复现 HP／HFW 的完整光照。
+实验文件保存在 `build/middle-cloud-research/`（本地实验目录，脚本及输出均未收录于本仓库）。`study.py` 可重复生成图表与 `metrics.json`。它们使用固定种子的合成场，检验表示与积分行为；不是游戏截图，也没有复现 HP／HFW 的完整光照。
 
 ### 轮廓侵蚀和纹理维度是两件事
 
@@ -93,7 +93,7 @@ D  max(M*P(h) - a*E(x,y,z), 0)             三维噪声侵蚀高度剖面
 - **D 有高度独立的凹凸，却不自动更锐利。** 本例中多层叠加会填补一些贯通孔洞，局部投影反而更平滑。只有同时选择合适的频率、侵蚀幅度和密度响应，才能把新增结构变为所需视觉。
 - 本组使用平滑随机场，不足以评判实际 Alligator／Worley 资源能否复现照片中的细碎边缘；它验证的是上述表示差异。
 
-图：[密度与透射对照](D:/lyj/codes/git/skyrim-community-shaders/build/middle-cloud-research/shape-comparison.png)、[简化光照对照](D:/lyj/codes/git/skyrim-community-shaders/build/middle-cloud-research/lighting-comparison.png)。
+图：密度与透射对照（本地实验图，未收录）、简化光照对照（本地实验图，未收录）。
 
 ### 条带至少需要区分三种调制
 
@@ -107,7 +107,7 @@ D  max(M*P(h) - a*E(x,y,z), 0)             三维噪声侵蚀高度剖面
 
 最后一种在 20° 太阳仰角下，云底附近的直接光透射第 5–95 百分位约为 0.0035–0.0316。这个差异来自实际积分路径，不是给条带涂颜色。因此，“只用本地垂直光学厚度算全部光照”会遗漏一类有用的条带形态；斜向光学厚度查询能够识别它。
 
-图：[条带调制对照](D:/lyj/codes/git/skyrim-community-shaders/build/middle-cloud-research/band-comparison.png)。这些尺度是实验设定，不是从照片测得，也不是拟定的默认值。
+图：条带调制对照（本地实验图，未收录）。这些尺度是实验设定，不是从照片测得，也不是拟定的默认值。
 
 ### 加入细节后不能直接沿用解析柱积分
 
@@ -125,7 +125,7 @@ D  max(M*P(h) - a*E(x,y,z), 0)             三维噪声侵蚀高度剖面
 
 它说明细节周期、角度与采样相位会共同决定误差；更大的周期也可能因步长对齐出现更大误差。**增加噪声以后，“步数没变”只能证明查询预算相近，不能证明结果稳定。** 更细密度查询也不必逐次运行完整光照，可在一个宏观段内先积累光学厚度与质心；是否足够要用实际视线和光照共同验证。
 
-图：[采样误差对照](D:/lyj/codes/git/skyrim-community-shaders/build/middle-cloud-research/sampling-comparison.png)。
+图：采样误差对照（本地实验图，未收录）。
 
 ### 噪声 mip 不能保证保持光学厚度
 
@@ -177,7 +177,7 @@ As／Ac 控制平滑层到云团的连续变化，条带控制空间组织。As 
 
 光照算法应读取位置相关的消光、光学厚度和边界辐射，而不是自己理解 cell、wisp、条带相位或某个噪声通道。不同形态可以提供这些量的精确值或经过验证的近似值，现有散射算法、世界锚定和中高云向低云供给环境光的关系保持一致。
 
-这不意味着光照可以与形态无关。连续云幕的起伏会改变太阳光程；侵蚀会改变透射和供给低云的辐射。当前 [MiddleColumnDepths](<D:/lyj/codes/git/skyrim-community-shaders/features/Physical Sky/Shaders/PhysicalSky/MidCloud.hlsli:108>) 精确依赖柱状表示；更换表示时，其实现也必须同步适配，不能仅保留旧公式并称之为解耦。
+这不意味着光照可以与形态无关。连续云幕的起伏会改变太阳光程；侵蚀会改变透射和供给低云的辐射。当前 [MiddleColumnDepths](../../features/Physical%20Sky/Shaders/PhysicalSky/MidCloud.hlsli) 精确依赖柱状表示；更换表示时，其实现也必须同步适配，不能仅保留旧公式并称之为解耦。
 
 ## 下一步原型应回答的三个问题
 
@@ -191,7 +191,7 @@ As／Ac 控制平滑层到云团的连续变化，条带控制空间组织。As 
 
 仓库 HEAD 为 `8f6def60f8f531720b30aeeb4fc1b4acc09d1256`，中云存在未提交修改，因此实际基线是工作区文件；相关 SHA-256 已记入实验 JSON。已有暂存与未暂存改动均未改变。
 
-Nubis 本地 PDF 为 [NubisEvolved-NoVideos.pdf](D:/lyj/docs/CG/NubisEvolved-NoVideos.pdf)，207 页，SHA-256 为 `eacbfc648252718e07b71163c02ff1cc9760d56c91bdb97053181debb50376a6`。本轮查看了有关薄层和噪声侵蚀的文字与图示，不把风暴或体素示例作为中云结论。
+Nubis 本地 PDF 为 `NubisEvolved-NoVideos.pdf`（外部资料，未收录于本仓库），207 页，SHA-256 为 `eacbfc648252718e07b71163c02ff1cc9760d56c91bdb97053181debb50376a6`。本轮查看了有关薄层和噪声侵蚀的文字与图示，不把风暴或体素示例作为中云结论。
 
 ## 1.3.1：观测约束与截图问题复核
 

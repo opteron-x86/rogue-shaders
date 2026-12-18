@@ -6,7 +6,7 @@
 # Fast shader-only deployment (recommended for dev iteration)
 cmake --build build/ALL --target COPY_SHADERS
 
-# Full deployment (DLL + tests + shaders)
+# Full deployment (DLL + shaders + other staged files)
 cmake --build build/ALL --target DEPLOY_ALL
 
 # Prove an HLSL refactor changed no behavior (compares compiled DXBC vs a git ref)
@@ -27,8 +27,8 @@ refactor that also edits a shared header is compared correctly, not masked:
 - **DIFFERS** ⇒ it dumps and diffs the `/Fc` assembly so a legitimate-but-non-identical
   change can be reviewed.
 
-Exit codes: `0` all identical, `2` some differ, `1` compile error. Defaults to comparing
-the working tree against `merge-base(HEAD, origin/dev)`; pass `-BaseRef <ref>` to override.
+Exit codes: `0` all identical, `2` some differ, `1` compile error. Defaults to the merge base with `origin/main` (falling back to `main`); pass
+`-BaseRef <ref>` for a stacked change.
 Requires `fxc.exe` from the Windows SDK. The permutation sweep is strong evidence, not the
 full `shader-validation.yaml` matrix — pass `-Permutations` for exotic define combos.
 
@@ -37,7 +37,7 @@ full `shader-validation.yaml` matrix — pass `-Permutations` for exotic define 
 Two deployment targets for different workflows:
 
 - **`COPY_SHADERS`** - Fast shader-only deployment (seconds)
-- **`DEPLOY_ALL`** - Full build + tests + deployment (minutes)
+- **`DEPLOY_ALL`** - Copies the DLL, shaders and other staged files to the deployment directory. Run tests separately.
 
 ### Requirements
 
@@ -54,7 +54,7 @@ cmake --build build/ALL --target COPY_SHADERS
 
 # Or in Visual Studio: Right-click "COPY_SHADERS" target -> Build
 
-# Full deployment (same as running cmake --build with no target):
+# Full deployment (includes non-shader files):
 cmake --build build/ALL --target DEPLOY_ALL
 ```
 
@@ -66,9 +66,8 @@ You can configure VSCode to automatically deploy shaders when you save `.hlsl` o
 
 ### Prerequisites
 
-1. Run `cmake --preset ALL-WITH-AUTO-DEPLOYMENT` at least once to create build directory
-2. Set `CommunityShadersOutputDir` environment variable to your Skyrim `Data` directory
-3. Ensure `AUTO_PLUGIN_DEPLOYMENT=ON` in your CMake preset
+1. Copy `CMakeUserPresets.json.template` to `CMakeUserPresets.json` and set `CommunityShadersOutputDir` to your game or mod data directory.
+2. Run `cmake --preset ALL-WITH-AUTO-DEPLOYMENT` to configure `build/ALL` with deployment enabled.
 
 ### What COPY_SHADERS does now
 
@@ -84,5 +83,5 @@ You can configure VSCode to automatically deploy shaders when you save `.hlsl` o
 | Target            | Builds DLL | Runs Tests | Copies Shaders | Use Case              |
 | ----------------- | ---------- | ---------- | -------------- | --------------------- |
 | `COPY_SHADERS`    | ❌         | ❌         | ✅             | Fast shader iteration |
-| `DEPLOY_ALL`      | ✅         | ✅         | ✅             | Full deployment       |
-| `prepare_shaders` | ❌         | ✅         | ✅ (AIO only)  | CI validation         |
+| `DEPLOY_ALL`      | ✅         | ❌         | ✅             | Full deployment       |
+| `prepare_shaders` | ❌         | ❌         | ✅ (AIO only)  | Stage for validation         |

@@ -27,6 +27,24 @@ using namespace SceneSettingsInternal;
 using namespace SceneSettingsOverwrites;
 using namespace SceneSettingsLocationTargets;
 
+namespace
+{
+	constexpr const char* kTimeOfDayPinnedKey = "timeOfDayPinned";
+
+	std::optional<bool> ReadPinnedWeatherMode(const json& data)
+	{
+		const auto metadata = data.find(kMetadataKey);
+		if (metadata == data.end() || !metadata->is_object())
+			return std::nullopt;
+		const auto pin = metadata->find(kTimeOfDayPinnedKey);
+		const auto mode = metadata->find(kTimeOfDayEnabledKey);
+		if (pin == metadata->end() || !pin->is_boolean() || !pin->get<bool>() ||
+			mode == metadata->end() || !mode->is_boolean())
+			return std::nullopt;
+		return mode->get<bool>();
+	}
+}
+
 void SceneSettingsManager::DiscoverOverwrites(SceneType type)
 {
 	const auto packRoot = GetActiveScenePackRoot();
@@ -102,6 +120,12 @@ std::vector<std::string> SceneSettingsManager::GetOverwriteModNames()
 		collect(sourceEntries);
 	for (const auto& [weatherId, config] : weatherSceneConfigs)
 		collect(config.entries);
+	// A fallback-only pack has no form entries, but still has an exportable Families.json.
+	if (!weatherFamilySource.empty()) {
+		auto name = Util::PathHelpers::ToUtf8(weatherFamilySource.stem());
+		if (std::ranges::find(names, name) == names.end())
+			names.push_back(std::move(name));
+	}
 	for (const auto& [configKey, config] : locationSceneConfigs)
 		collect(config.entries);
 	return names;
@@ -352,9 +376,21 @@ try {
 		};
 
 		const auto weatherRoot = GetWeatherOverwritesDir(packRoot);
-		for (const auto& [weatherId, config] : weatherSceneConfigs)
+		for (const auto& [weatherId, config] : weatherSceneConfigs) {
+			const auto sceneDir = weatherRoot / Util::FormIdToSpid(weatherId);
+			const bool pinned = config.userTimeOfDayEnabled.has_value() || pinnedWeatherModes.contains(weatherId);
+			json metadata = json::object();
+			if (pinned)
+				metadata[kTimeOfDayPinnedKey] = true;
+			const auto before = files.size();
 			bakeSceneSets({ .type = SceneContextType::Weather, .weatherId = weatherId }, config,
-				weatherRoot, weatherRoot / Util::FormIdToSpid(weatherId), "Weather");
+				weatherRoot, sceneDir, "Weather", metadata);
+			// A family-only weather can have a mode choice without a single exact setting to bake.
+			if (pinned && files.size() == before) {
+				metadata[kTimeOfDayEnabledKey] = config.timeOfDayEnabled;
+				files[{ sceneDir, "WeatherMode" }] = { weatherRoot, "Weather", std::move(metadata), {} };
+			}
+		}
 
 		const auto locationRoot = GetLocationOverwritesDir(packRoot);
 		for (const auto& [configKey, config] : locationSceneConfigs) {
@@ -383,6 +419,13 @@ try {
 		for (const auto& [key, file] : files) {
 			const auto& [directory, featureShortName] = key;
 			const auto path = directory / Util::PathHelpers::FromUtf8(std::format("{}_{}.json", safeModName, featureShortName));
+			if (file.entries.empty()) {
+				if (!Util::IsPathWithinDirectory(file.allowedRoot, path) ||
+					!Util::FileHelpers::WriteJsonAtomically(path, json{ { kMetadataKey, file.extraMetadata } },
+						kOverwriteJsonIndent, "weather mode"))
+					wroteAll = false;
+				continue;
+			}
 			if (!WriteGroupedOverwriteFile(file.allowedRoot, path, featureShortName, file.typeDescription, file.entries,
 					file.extraMetadata)) {
 				logger::error("[SceneSettings] Preset '{}' failed to write '{}'", safeModName, Util::PathHelpers::ToUtf8(path));
@@ -674,6 +717,9 @@ void SceneSettingsManager::DiscoverLocationOverwritesForTarget(const std::filesy
 void SceneSettingsManager::DiscoverWeatherOverwrites()
 {
 	weatherFamilies.clear();
+	pinnedWeatherModes.clear();
+	weatherValueGroups.clear();
+	activeWeatherPlan.reset();
 	weatherFamilySource.clear();
 	const auto countWeatherEntries = [this] {
 		return std::accumulate(weatherSceneConfigs.begin(), weatherSceneConfigs.end(), size_t{ 0 },
@@ -703,7 +749,7 @@ void SceneSettingsManager::DiscoverWeatherOverwrites()
 	if (std::filesystem::is_regular_file(families, ec))
 		DiscoverWeatherFamilies(families);
 
-	if (countWeatherEntries() != previousEntryCount)
+	if (countWeatherEntries() != previousEntryCount || !weatherFamilySource.empty())
 		BumpEntryPresentationRevision();
 }
 
@@ -714,12 +760,22 @@ void SceneSettingsManager::DiscoverWeatherOverwritesForSpid(RE::FormID weatherId
 	ForEachOverwriteSetDir(weatherDir, [&](const std::filesystem::path& directory, TimeOfDayPeriod period) {
 		for (const auto& filePath : GetSortedJsonFiles(directory, "weather overwrite files")) {
 			try {
+				json data;
+				if (!ReadBoundedSceneJson(filePath, data))
+					continue;
+				// A pin belongs to the form even if the feature carrying it isn't installed.
+				// The first explicit choice outranks unpinned metadata from copied flat seeds.
+				if (const auto mode = ReadPinnedWeatherMode(data)) {
+					if (pinnedWeatherModes.insert(weatherId).second)
+						GetWeatherConfigMut(weatherId).overwriteTimeOfDayEnabled = *mode;
+					if (data.size() == 1)
+						continue;
+				}
 				std::vector<SettingEntry> parsedEntries;
 				std::optional<bool> timeOfDayEnabled;
-				if (!ParseOverwriteFileEntries(filePath, SceneType::TimeOfDay, true, parsedEntries, &featureSettingsCache,
+				if (!ParseOverwriteFileEntries(data, filePath, SceneType::TimeOfDay, true, parsedEntries, &featureSettingsCache,
 						&timeOfDayEnabled))
 					continue;
-				// Created only once a file yields entries, so a rejected file leaves no empty weather behind.
 				MergeOverwriteFileEntries(GetWeatherConfigMut(weatherId), std::move(parsedEntries), timeOfDayEnabled,
 					period, "weather");
 			} catch (const std::exception& e) {

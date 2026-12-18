@@ -202,30 +202,6 @@ public:
 	/** @brief Gets the total CPU time in milliseconds for the last collected frame. */
 	float GetCpuTotalTimeMs() const { return cpuTotalTimeMs; }
 
-	/** @brief Resets all timer history and results. */
-	void ClearTimers()
-	{
-		results.clear();
-		knownTimers.clear();
-		knownTimerIndex.clear();
-		collectedFrames = 0;
-		totalTimeMs = 0.0f;
-		cpuTotalTimeMs = 0.0f;
-	}
-
-	/**
-	 * @brief Removes all timers whose names start with the given feature prefix.
-	 * @param featureName Feature name; timers matching "featureName::*" are removed.
-	 */
-	void ClearTimersForFeature(const std::string& featureName)
-	{
-		std::string prefix = featureName + "::";
-		std::erase_if(knownTimers, [&prefix](const KnownTimer& kt) {
-			return kt.name.starts_with(prefix);
-		});
-		RebuildTimerIndex();
-	}
-
 private:
 	/** @brief Pass names marked skipped for one frame. The string slots are reused, so marking allocates only on first use. */
 	struct SkipMarks

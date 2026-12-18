@@ -18,19 +18,26 @@ import time
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-BS_ROOT = Path(os.environ.get("RS_BS_ROOT", "/home/hackdirt/opteron-x86/Bottled-Shaders"))
-XWIN_ROOT = Path(os.environ.get("RS_XWIN_ROOT", "/home/hackdirt/.local/opt/xwin"))
-CS203_AIO_7Z = Path(os.environ.get(
-    "RS_CS_BASE_7Z",
-    "/home/hackdirt/.gemini/antigravity/brain/81661117-31df-4970-b9b7-2c5047c4a416/scratch/cs203/CommunityShaders_AIO-2026-12-04T10-32Z.7z",
-))
-DEFAULT_MO2_MOD = Path(os.environ.get("RS_MO2_MOD", "/mnt/mods/Amaranth/mods/Rogue Shaders"))
-ROGUE_PACK_NAMES = ("Rogue Native", "Rogue Native - Darker Interiors", "Rogue Lux")
+# Only CS packs receive the shared hearth baseline.
+ROGUE_PACK_NAMES = ("Rogue Default PS",)
+LEGACY_PRESET_NAMES = (
+    "Lumina Native", "Lumina Weather", "Lumina Lighting",
+    "Rogue Native", "Rogue Native - Darker Interiors", "Rogue Lux", "Rogue Weather",
+    "Rogue Look - Filmic", "Rogue Look - Nordic", "Rogue Look - True HDR",
+    "Rogue Quality - Performance", "Rogue Quality - Balanced", "Rogue Quality - Visuals", "Rogue Quality - Cinematic",
+)
 
 _TRUTHY_INI_VALUES = {"true", "1", "yes", "on"}
 _ALPHA_RE = re.compile(r"(?:^|[\r\n])[ \t]*[Aa]lpha[ \t]*=[ \t]*([A-Za-z0-9]+)")
 _BETA_RE = re.compile(r"(?:^|[\r\n])[ \t]*[Bb]eta[ \t]*=[ \t]*([A-Za-z0-9]+)")
 _UNRELEASED_RE = re.compile(r"(?:^|[\r\n])[ \t]*[Uu]nreleased[ \t]*=[ \t]*([A-Za-z0-9]+)")
+
+
+def required_path(variable: str, purpose: str) -> Path:
+    value = os.environ.get(variable)
+    if not value:
+        raise SystemExit(f"Set {variable} to {purpose}.")
+    return Path(value)
 
 
 def ninja_escape(p: str) -> str:
@@ -50,9 +57,9 @@ def write_if_changed(path: Path, text: str) -> None:
 
 
 def ensure_sysroot_and_codegen(sysroot: Path) -> Path:
+    bs_sys = required_path("RS_BS_ROOT", "the Bottled-Shaders checkout") / ".local-sysroot"
     gen = sysroot / "generated"
     gen.mkdir(parents=True, exist_ok=True)
-    bs_sys = BS_ROOT / ".local-sysroot"
     for sub in ("vcpkg", "libs", "vc", "bin"):
         src = bs_sys / sub
         dst = sysroot / sub
@@ -177,10 +184,12 @@ def resolve_extern(rel: str) -> Path:
     local = REPO_ROOT / "extern" / rel
     if local.is_dir() and any(local.iterdir()):
         return local
-    return BS_ROOT / "extern" / rel
+    return required_path("RS_BS_ROOT", "the Bottled-Shaders checkout") / "extern" / rel
 
 
 def compile_dll(sysroot: Path, enable_loopback_server: bool = False) -> tuple[Path, Path]:
+    bs_root = required_path("RS_BS_ROOT", "the Bottled-Shaders checkout")
+    xwin_root = required_path("RS_XWIN_ROOT", "the xwin SDK directory")
     build_dir = REPO_ROOT / "build" / "local-clang-cl"
     obj_dir = build_dir / "obj"
     obj_dir.mkdir(parents=True, exist_ok=True)
@@ -274,9 +283,9 @@ def compile_dll(sysroot: Path, enable_loopback_server: bool = False) -> tuple[Pa
     if enable_loopback_server:
         defines.append("ENABLE_LOOPBACK_SERVER=1")
 
-    xwin_msvc_ver_dir = next((XWIN_ROOT / "VC" / "Tools" / "MSVC").iterdir())
-    sdk_inc_ver_dir = next((XWIN_ROOT / "Windows Kits" / "10" / "Include").iterdir())
-    sdk_lib_ver_dir = next((XWIN_ROOT / "Windows Kits" / "10" / "Lib").iterdir())
+    xwin_msvc_ver_dir = next((xwin_root / "VC" / "Tools" / "MSVC").iterdir())
+    sdk_inc_ver_dir = next((xwin_root / "Windows Kits" / "10" / "Include").iterdir())
+    sdk_lib_ver_dir = next((xwin_root / "Windows Kits" / "10" / "Lib").iterdir())
 
     sysroot_vc = sysroot / "vc"
     use_sysroot_vc = (sysroot_vc / "include").is_dir() and (sysroot_vc / "lib" / "x64").is_dir()
@@ -338,8 +347,8 @@ def compile_dll(sysroot: Path, enable_loopback_server: bool = False) -> tuple[Pa
     prefix_map_flags = [
         f"/clang:-ffile-prefix-map={REPO_ROOT}=rogue-shaders",
         # A linked worktree can use vendor headers outside REPO_ROOT.parent.
-        f"/clang:-ffile-prefix-map={BS_ROOT}=deps",
-        f"/clang:-ffile-prefix-map={XWIN_ROOT}=xwin",
+        f"/clang:-ffile-prefix-map={bs_root}=deps",
+        f"/clang:-ffile-prefix-map={xwin_root}=xwin",
         f"/clang:-ffile-prefix-map={sysroot}=sysroot",
         f"/clang:-ffile-prefix-map={REPO_ROOT.parent}=src",
         "/clang:-fdebug-compilation-dir=.",
@@ -631,10 +640,11 @@ def deploy_to_mo2(
     include_alpha: bool = False,
 ) -> None:
     if fresh_base or not (deploy_dir / "Shaders" / "Upscaling").is_dir():
-        if not CS203_AIO_7Z.is_file():
-            raise FileNotFoundError(f"Base CS v2.0.3 AIO archive missing: {CS203_AIO_7Z}")
+        archive = required_path("RS_CS_BASE_7Z", "the base CS v2.0.3 AIO archive for a fresh deployment")
+        if not archive.is_file():
+            raise FileNotFoundError(f"RS_CS_BASE_7Z archive missing: {archive}")
         deploy_dir.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["7z", "x", "-y", str(CS203_AIO_7Z), f"-o{deploy_dir}"], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(["7z", "x", "-y", str(archive), f"-o{deploy_dir}"], check=True, stdout=subprocess.DEVNULL)
 
     preserved_sdk = _collect_preserved_sdk_dlls(deploy_dir)
     logged_preserved: set[Path] = set()
@@ -653,8 +663,20 @@ def deploy_to_mo2(
 
     # Sync package/ and all release-eligible features/*/ runtime assets from repo
     pkg = REPO_ROOT / "package"
+    preset_path = Path("SKSE/Plugins/CommunityShaders/Presets")
+    presets = deploy_dir / preset_path
     if pkg.is_dir():
-        shutil.copytree(pkg, deploy_dir, dirs_exist_ok=True, copy_function=copy_preserving_fsr)
+        shutil.copytree(pkg, deploy_dir, dirs_exist_ok=True, copy_function=copy_preserving_fsr,
+                        ignore=lambda folder, names: LEGACY_PRESET_NAMES if Path(folder) == pkg / preset_path else ())
+    for name in ROGUE_PACK_NAMES:
+        (presets / name / "Baseline/Upscaling.json").unlink(missing_ok=True)
+    (deploy_dir / "Shaders/Features/ProceduralSun.ini").unlink(missing_ok=True)
+    for legacy in (presets.parent / "AreaLights", deploy_dir / "Shaders/ProceduralSun",
+                   *(presets / name for name in LEGACY_PRESET_NAMES)):
+        if legacy.is_symlink():
+            legacy.unlink()
+        elif legacy.is_dir():
+            shutil.rmtree(legacy)
     for feat_dir in sorted((REPO_ROOT / "features").iterdir()):
         if not feat_dir.is_dir():
             continue
@@ -670,17 +692,12 @@ def deploy_to_mo2(
                         f"Shaders/Features/{ini_name}"
                     )
             continue
-        for sub in ("Shaders", "SKSE", "Textures", "Interface", "meshes", "ParticleLights"):
-            src_sub = feat_dir / sub
-            if src_sub.is_dir():
+        for src_sub in feat_dir.iterdir():
+            sub = "Textures" if src_sub.name.casefold() == "textures" else src_sub.name
+            if sub in ("Shaders", "SKSE", "Textures", "Interface", "meshes", "ParticleLights") and src_sub.is_dir():
                 shutil.copytree(src_sub, deploy_dir / sub, dirs_exist_ok=True, copy_function=copy_preserving_fsr)
-        area_lights_dir = feat_dir / "AreaLights"
-        if area_lights_dir.is_dir():
-            shutil.copytree(
-                area_lights_dir,
-                deploy_dir / "SKSE" / "Plugins" / "CommunityShaders" / "AreaLights",
-                dirs_exist_ok=True,
-            )
+        if feat_dir.name == "Terrain Helper":
+            shutil.copy2(feat_dir / "TerrainHelper.esp", deploy_dir / "TerrainHelper.esp")
         emitters_dir = feat_dir / "Emitters"
         if emitters_dir.is_dir():
             shutil.copytree(
@@ -689,7 +706,6 @@ def deploy_to_mo2(
                 dirs_exist_ok=True,
             )
         if feat_dir.name == "Sparse Volumetrics":
-            presets = deploy_dir / "SKSE" / "Plugins" / "CommunityShaders" / "Presets"
             for name in ROGUE_PACK_NAMES:
                 (presets / name / "Baseline").mkdir(parents=True, exist_ok=True)
                 shutil.copy2(feat_dir / "Presets/Hearths.json", presets / name / "Baseline/SparseVolumetrics.json")
@@ -740,7 +756,7 @@ def deploy_to_mo2(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build & deploy Rogue Shaders locally.")
-    parser.add_argument("--deploy", type=Path, default=DEFAULT_MO2_MOD)
+    parser.add_argument("--deploy", type=Path, default=os.environ.get("RS_MO2_MOD") or None, help="MO2 mod directory (defaults to RS_MO2_MOD)")
     parser.add_argument("--no-deploy", action="store_true")
     parser.add_argument("--fresh-base", action="store_true")
     parser.add_argument(
@@ -754,6 +770,12 @@ def main() -> int:
         help="Deploy non-CORE Alpha/Unreleased feature assets and INIs to MO2 (excluded and pruned by default).",
     )
     args = parser.parse_args()
+    if not args.no_deploy and args.deploy is None:
+        parser.error("Specify --deploy PATH, set RS_MO2_MOD, or use --no-deploy.")
+    if not args.no_deploy and (args.fresh_base or not (args.deploy / "Shaders" / "Upscaling").is_dir()):
+        archive = required_path("RS_CS_BASE_7Z", "the base CS v2.0.3 AIO archive for a fresh deployment")
+        if not archive.is_file():
+            parser.error(f"RS_CS_BASE_7Z archive missing: {archive}")
 
     sysroot = REPO_ROOT / ".local-sysroot"
     ensure_sysroot_and_codegen(sysroot)

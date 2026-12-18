@@ -92,7 +92,6 @@ namespace
 
 	constexpr uint32_t kLightFlagDirectional = 1u << 0;
 	constexpr uint32_t kLightFlagInverseSquare = 1u << 1;
-	constexpr uint32_t kLightFlagArea = 1u << 2;
 
 	void ClampFloatSetting(float& a_value, float a_min, float a_max, float a_default)
 	{
@@ -1612,26 +1611,14 @@ uint32_t RayTracedGI::GatherActiveLights(const float4& a_camPosAbs, const Shared
 
 	// Gather active LightLimitFix particle lights (torches, spell effects, campfires)
 	if (llf.loaded) {
-		{
-			std::shared_lock lock(llf.particleLightsMutex);
-			for (const auto& pl : llf.currentParticleLights) {
-				const float3 col{
-					std::max(0.0f, pl.color.red * pl.color.alpha),
-					std::max(0.0f, pl.color.green * pl.color.alpha),
-					std::max(0.0f, pl.color.blue * pl.color.alpha)
-				};
-				pushLocalLight({ pl.position.x, pl.position.y, pl.position.z }, col, pl.radius, pl.radius * 0.08f, kLightFlagInverseSquare);
-			}
-		}
-
-		// Gather Tier-2 LTC area light emitters
-		for (const auto& al : llf.trackedAreaLights) {
+		std::shared_lock lock(llf.particleLightsMutex);
+		for (const auto& pl : llf.currentParticleLights) {
 			const float3 col{
-				std::max(0.0f, al.color.x * al.intensity),
-				std::max(0.0f, al.color.y * al.intensity),
-				std::max(0.0f, al.color.z * al.intensity)
+				std::max(0.0f, pl.color.red * pl.color.alpha),
+				std::max(0.0f, pl.color.green * pl.color.alpha),
+				std::max(0.0f, pl.color.blue * pl.color.alpha)
 			};
-			pushLocalLight({ al.worldCenter.x, al.worldCenter.y, al.worldCenter.z }, col, al.maxDistance, std::max(al.boundingRadius * 0.35f, al.tubeRadius), kLightFlagArea);
+			pushLocalLight({ pl.position.x, pl.position.y, pl.position.z }, col, pl.radius, pl.radius * 0.08f, kLightFlagInverseSquare);
 		}
 	}
 
@@ -2215,7 +2202,7 @@ void RayTracedGI::DrawRayTracedGI()
 	}
 	nrcActiveThisFrame = (nrcSRV != nullptr && nrcBlend > 1e-4f);
 
-	// Gather active scene lights for ReSTIR DI (Sun/Moon + LightLimitFix + Particle + LTC Area Lights)
+	// Gather active scene lights for ReSTIR DI (Sun/Moon + LightLimitFix + Particle)
 	activeLightCountThisFrame = GatherActiveLights(camPosAbs, sharedData, activeLightsCPU);
 	if (activeLightCountThisFrame > 0u && activeLightsBuf && activeLightsBuf->resource) {
 		D3D11_MAPPED_SUBRESOURCE mapped{};

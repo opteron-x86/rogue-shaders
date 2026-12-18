@@ -16,11 +16,6 @@ ABTestingManager* ABTestingManager::GetSingleton()
 	return &singleton;
 }
 
-void ABTestingManager::SetTestInterval(uint32_t interval)
-{
-	testInterval = interval;
-}
-
 void ABTestingManager::Enable()
 {
 	if (!abTestingEnabled) {

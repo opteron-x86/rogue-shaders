@@ -18,7 +18,7 @@ below is behavioral, never a change to the file format.
 
 ## Files
 
-Everything belonging to the system lives under `src/CSEditor/SceneManager/`.
+The runtime files below live under `src/CSEditor/SceneManager/`.
 
 | File                                             | Role                                                                                                                            |
 | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
@@ -26,7 +26,7 @@ Everything belonging to the system lives under `src/CSEditor/SceneManager/`.
 | `SceneSettingsPolicy.h`                          | Hand-maintained allow/deny lists consumed by the manager.                                                                       |
 | `SceneManager.{h,cpp}`                           | The `Feature` that _is_ the manager: it inherits `SceneSettingsManager`, forwards the lifecycle hooks and draws the debug view. |
 | `cmake/generate_scene_settings_catalog.py`       | Build-time generator; parses `src/**/*.{h,hpp,cpp,cxx}`.                                                                        |
-| `features/Scene Manager/`                        | `CORE` marker + `SceneManager.ini` (version `1-0-0`).                                                                           |
+| `features/Scene Manager/`                        | `CORE` marker + `SceneManager.ini` (version `1-3-0`).                                                                           |
 | `tests/test_scene_settings_catalog_generator.py` | Generator unit tests (hermetic + catalog assertions).                                                                           |
 | `tests/test_scene_settings_policy.py`            | Checks the policy lists against the real catalog.                                                                               |
 
@@ -50,6 +50,9 @@ translation units so no single file stays unreadable. Find a member by what it d
 | `SceneSettingsContext.cpp`                               | Context add / update / remove.                                                                                                         |
 | `SceneSettingsCopy.cpp`                                  | The [generic copy API](#generic-scene-copy-api).                                                                                       |
 | `SceneSettingsWeather.cpp` / `SceneSettingsLocation.cpp` | The weather and location layers.                                                                                                       |
+| `SceneSettingsFamilies.cpp` / `WeatherFamilies.h`        | Weather family definitions, fallback profiles and room profile loading. |
+| `SceneWeatherLighting.cpp`                              | Weather lighting editor and transition preview. |
+| `WeatherTransition.cpp`                                 | Weather transition timing. |
 | `SceneSettingsDebug.cpp`                                 | The resolver-state debug view.                                                                                                         |
 
 Helpers that more than one of those needs are not file-local. They live in four internal namespaces with
@@ -66,10 +69,11 @@ when, and only when, a second TU needs it.
 ## How the catalog is built
 
 `CMakeLists.txt` runs the generator as a custom command before compiling, with
-`--min-entries 645 --min-controllable 538 --min-controllable-features 32` as a regression gate. The two
+`--min-entries 645 --min-controllable 538 --min-controllable-features 34` as a regression gate. The two
 controllable floors are the ones that matter: a parser change that stops binding a control does not
-remove the entry, it silently drops its `SceneControllable` flag. Keep them just under the real numbers.
-`--feature-floors cmake/scene_settings_catalog_floors.json` adds a floor per feature, which the totals
+remove the entry, it silently drops its `SceneControllable` flag. Those coarse totals currently sit well
+below the live counts (see below), while `--feature-floors cmake/scene_settings_catalog_floors.json` adds
+a tighter floor per feature, which the totals
 cannot give: one feature losing part of its bindings hides behind another's growth. Lower a feature's
 floor only when it really lost those settings. The custom command's output is a stamp file and the
 generated sources are byproducts, since the generator leaves an unchanged file's timestamp alone.
@@ -92,7 +96,7 @@ This makes the framework **feature-agnostic**: a feature exposes scene-controlla
 persisting them and drawing them with a recognized ImGui call. There is no registration API and no
 per-feature code to write. This is what replaced the deleted `WeatherVariableRegistry`.
 
-Current catalog on this fork: **733 entries**, 628 of them scene-controllable across 32 features.
+The catalog contains **1,518 entries**, including **1,314 scene-controllable settings** across **52 scene-controllable features** (53 total, including hidden-only Screenshot).
 
 A non-primitive member persisted under its own JSON key fails the build unless its type is listed in
 `UNCATALOGED_PERSISTED_AGGREGATE_TYPES`. Generic type names are qualified there (`PostProcessing::Settings`,
@@ -143,8 +147,8 @@ valid at its source), so the exposure is the on-disk contract: `IsSceneSettingVa
 _type_ of a value, not its range, and a hand-edited or foreign `SceneManager.json` can carry anything.
 
 `ClampCatalogNumericValue()` closes that in `ApplyCatalogSceneSettings()`, the one place any scene value
-reaches a feature. It covers `EditorSemantic::Numeric` entries carrying `hasNumericBounds` (416 of the
-current catalog's 660). Bounds are authored in **display** space, so the range is converted once through
+reaches a feature. It covers `EditorSemantic::Numeric` entries carrying `hasNumericBounds` (960 entries).
+Bounds are authored in **display** space, so the range is converted once through
 `ConvertCatalogNumericDisplayToStored()` rather than round-tripping every value; both transforms are
 monotonic, so the min stays the min. An integer-typed value clamps to the whole numbers inside the range,
 since an integer control cannot land on a fractional bound.
@@ -273,7 +277,7 @@ counter rather than rebuilt:
 
 | Cache                                        | Invalidated by                     | Holds                                                                                                                   |
 | -------------------------------------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `timeOfDayValueGroups`, `weatherValueGroups` | `sceneValueRevision`               | Per-address `std::array<std::optional<float>, kPeriodCount>` period values, so blending never re-walks the entry lists. |
+| `timeOfDayValueGroups`, `weatherValueGroups` | `sceneValueRevision` for both, plus the exterior fallback source for `weatherValueGroups` | Per-address `std::array<std::optional<float>, kPeriodCount>` period values, so blending never re-walks the entry lists. |
 | `featureBaseSnapshots`                       | `InvalidateFeatureSnapshot()`      | A feature's settings JSON with the scene layer folded back out, used as the baseline source.                            |
 | `configuredFeatureNamesCache`                | `configuredFeatureNamesRevision`   | Which features have any scene entry at all.                                                                             |
 | `cachedLocationOverrides`                    | `locationOverridesDirty`           | The resolved location layer, rebuilt only when the target chain or an entry moved.                                      |
@@ -376,6 +380,11 @@ Rooted at `Util::PathHelpers::GetSceneSettingsPath()` = `<CommunityShaders>/Scen
 | `InteriorOnly/`, `TimeOfDay/<Period>/` | Mod-shipped overwrite files per scene type.                                        |
 | `Weather/<SPID>/`                      | Per-weather overwrites, folder keyed by `Util::FormIdToSpid`.                      |
 | `Locations/<form key>/`                | Every location target type shares one tree; the target's type comes from its form. |
+
+Preset packs can supply `Weather/Families.json` (versions 1–3) to share exterior defaults and period overrides.
+Version 3 adds channels, fallbacks, biomes, altitude and severity. See the [compiler tests](../../tests/WeatherFamilies.cpp)
+for examples. [Rogue Default PS](../rogue-default-ps.md) uses per-weather files directly and assigns interior
+profiles with `Locations/Rooms.json`.
 
 A weather or location folder holds its flat set directly and its per-period set in `<Period>/` subfolders
 (`ForEachOverwriteSetDir`). The saved mode is written as `timeOfDayEnabled`; the older view-only
@@ -566,12 +575,11 @@ not exist in the feature's own panel, which breaks the invariant the whole inter
 page shows the feature's real `DrawSettings()`, replayed. Do not re-add an emission without a caller that
 justifies the second rendering path.
 
-## TODO
+## Preset discovery
 
-- More UI elements so users can understand which layer is winning, when, and where.
-- A unified preset system with E11.
-- Preset metadata and preset JSONs.
-- Presets are read from a single folder only, and every preset file is loaded at all times.
+`src/Presets/UnifiedPresetCatalog.cpp` discovers Community Shaders and Effects 11 packs together.
+Optional `<PackId>.json` or legacy `preset.json` files provide pack metadata. Per-control winning-layer
+tinting and gutter jumps are already wired via `SceneWidgetBinding.h` (see above).
 
 ## Testing
 
@@ -579,7 +587,7 @@ justifies the second rendering path.
 python -m unittest tests.test_scene_settings_catalog_generator tests.test_scene_settings_policy
 ```
 
-91 tests. Both suites run in CI via `.github/workflows/pr-python-tests.yaml`, on any PR touching `src/**`,
+112 tests. Both suites run in CI via `.github/workflows/pr-python-tests.yaml`, on any PR touching `src/**`,
 the generator, its floors file, `CMakeLists.txt`, or `tests/**`. Run them locally after touching the
 generator or the policy lists. The generator needs Python 3.10 or newer.
 
@@ -587,7 +595,7 @@ The generator can be run standalone to inspect its output:
 
 ```bash
 python cmake/generate_scene_settings_catalog.py --source-dir . --out-dir /tmp/catalog --min-entries 645 \
-    --min-controllable 538 --min-controllable-features 32 \
+    --min-controllable 538 --min-controllable-features 34 \
     --feature-floors cmake/scene_settings_catalog_floors.json
 ```
 

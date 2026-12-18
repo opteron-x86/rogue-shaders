@@ -17,15 +17,6 @@ public:
 	/** @brief Returns the global singleton instance. */
 	static ABTestingManager* GetSingleton();
 
-	/**
-	 * @brief Sets the swap interval for A/B testing.
-	 * @param interval Number of seconds between variant swaps.
-	 */
-	void SetTestInterval(uint32_t interval);
-
-	/** @brief Returns the current swap interval in seconds. */
-	uint32_t GetTestInterval() const { return testInterval; }
-
 	/** @brief Returns true if A/B testing is currently running. */
 	bool IsEnabled() const { return abTestingEnabled; }
 
@@ -68,12 +59,6 @@ public:
 
 	/** @brief Returns true if both USER and TEST configuration snapshots are available. */
 	bool HasCachedSnapshots() const { return hasTestSnapshot && hasUserSnapshot; }
-
-	/** @brief Returns the cached USER (variant A) configuration snapshot. */
-	const nlohmann::json& GetUserSnapshot() const { return userConfigSnapshot; }
-
-	/** @brief Returns the cached TEST (variant B) configuration snapshot. */
-	const nlohmann::json& GetTestSnapshot() const { return testConfigSnapshot; }
 
 	/**
 	 * @brief Returns a human-readable list of setting differences between USER and TEST.

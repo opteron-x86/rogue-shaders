@@ -9,7 +9,6 @@ on:
             - "tools/extract-i18n.py"
             - "tools/sort-i18n.py"
             - "tools/check-hardcoded-ui-strings.py"
-            - "tools/hardcoded-ui-strings-baseline.json"
 
 permissions:
     contents: read

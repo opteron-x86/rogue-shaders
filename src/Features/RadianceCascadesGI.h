@@ -2,7 +2,6 @@
 
 #include <array>
 #include <atomic>
-#include <functional>
 #include <memory>
 
 #include "Buffer.h"
@@ -15,7 +14,7 @@
  *
  * Traces near-field cascades (0-2) against the shared Hi-Z depth pyramid and prefiltered linear
  * radiance, hands off mid/far-field cascades (3-5) to Skylighting's 3D visibility volume,
- * optional StreamLOD WorldSceneProxy geometry, and PhysicalSky / DynamicCubemaps sky radiance,
+ * optional Dynamic LOD WorldSceneProxy geometry, and PhysicalSky / DynamicCubemaps sky radiance,
  * then merges cascades far-to-near with exact transmittance composition into DeferredCompositeCS's
  * unified t10-t13 GI contract (AO, L1 SH Y, CoCg, Glossy Specular).
  */
@@ -70,7 +69,11 @@ public:
 	void CompileComputeShaders();
 	/** @brief Returns true when every required DX11 SM 5.0 compute shader compiled successfully. */
 	bool ShadersOK() const;
-	void PublishShaders() { pendingShaders.Publish(); }
+	void PublishShaders()
+	{
+		pendingShaders.Publish();
+		pendingSeparateAo.Publish();
+	}
 
 	/** @brief Executes the full Radiance Cascades GI pipeline for the current frame. */
 	void DrawRadianceCascades();
@@ -89,7 +92,7 @@ public:
 	std::string_view GetGIBackendName() const override { return "RadianceCascadesGI"; }
 
 	/**
-	 * @brief Optional far-field world geometry snapshot bound to t25-t27 when StreamLOD's WorldSceneProxy is active.
+	 * @brief Optional far-field world geometry snapshot bound to t25-t27 when Dynamic LOD's WorldSceneProxy is active.
 	 *
 	 * Layout mirrors streamlod::WorldSceneProxySnapshot so Phase 2A integration connects
 	 * StreamLOD::GetWorldSceneProxy() directly without duplicating proxy structures.
@@ -104,11 +107,6 @@ public:
 		ID3D11ShaderResourceView* proxyBoundsSRV = nullptr;
 		uint32_t proxyPrimitiveCount = 0u;
 	};
-
-	using WorldSceneProxyProvider = std::function<WorldSceneProxyBindings()>;
-
-	/** @brief Registers an external WorldSceneProxy provider (e.g., StreamLOD::GetWorldSceneProxy). */
-	void SetWorldSceneProxyProvider(WorldSceneProxyProvider a_provider) { worldSceneProxyProvider = std::move(a_provider); }
 
 	struct RadianceCascadesCB;
 
@@ -273,6 +271,7 @@ public:
 	static_assert(sizeof(RadianceCascadesCB) == 336);
 
 	Util::AsyncShaderSet pendingShaders;
+	Util::AsyncShaderSet pendingSeparateAo;
 	std::atomic<bool> queuedResetHistory{ true };
 
 	eastl::unique_ptr<ConstantBuffer> cascadeCB;
@@ -286,6 +285,12 @@ public:
 	eastl::unique_ptr<Texture2D> texCascadeMerged;
 	// Quarter-size angular averages, or a second full atlas for the direct merge reference.
 	eastl::unique_ptr<Texture2D> texCascadeAux;
+	// Screen-only visibility is allocated on demand and retained with the transport atlases.
+	struct VisibilityAtlases
+	{
+		eastl::unique_ptr<Texture2D> trace, merged, aux;
+		bool allocationFailed = false;
+	} visibility;
 	std::array<eastl::unique_ptr<Texture2D>, 2> texProbeDepth;
 	eastl::unique_ptr<Texture2D> texProbeOrigins;
 	eastl::unique_ptr<Texture2D> texDebugCascade;
@@ -311,16 +316,17 @@ public:
 	winrt::com_ptr<ID3D11ComputeShader> captureInteriorCS;
 	winrt::com_ptr<ID3D11ComputeShader> interiorEnvironmentCS;
 	winrt::com_ptr<ID3D11ComputeShader> mergeInteriorCS;
-	winrt::com_ptr<ID3D11ComputeShader> traceCascadeCS;
 	winrt::com_ptr<ID3D11ComputeShader> prepareProbesCS;
-	winrt::com_ptr<ID3D11ComputeShader> traceCachedCS;
-	winrt::com_ptr<ID3D11ComputeShader> mergeCascadeCS;
-	winrt::com_ptr<ID3D11ComputeShader> reduceCascadeCS;
-	winrt::com_ptr<ID3D11ComputeShader> mergeReducedCS;
+	struct CascadeShaders
+	{
+		winrt::com_ptr<ID3D11ComputeShader> trace, traceCached;
+		winrt::com_ptr<ID3D11ComputeShader> merge, reduce, mergeReduced;
+		winrt::com_ptr<ID3D11ComputeShader> resolveDiffuse, resolveGI;
+	} standard, separateAo;
+	bool separateAoRequested = false;
+	void QueueCascadeShaders(CascadeShaders& shaders);
 	winrt::com_ptr<ID3D11ComputeShader> mergeEmptyCS;
-	winrt::com_ptr<ID3D11ComputeShader> resolveDiffuseCS;
 	winrt::com_ptr<ID3D11ComputeShader> bilateralDiffuseCS;
-	winrt::com_ptr<ID3D11ComputeShader> resolveGICS;
 	winrt::com_ptr<ID3D11ComputeShader> bilateralFilterCS;
 
 private:
@@ -339,6 +345,7 @@ private:
 	bool EnsureInteriorCache();
 	bool EnsureWorkingTextures(uint32_t a_fullW, uint32_t a_fullH);
 	bool EnsureCascadeAtlases(uint32_t a_fullW, uint32_t a_fullH);
+	bool EnsureVisibilityAtlases();
 	void UpdateDebugAtlas(bool a_visible);
 	void ReleaseWorkingTextures();
 	void ReleaseDX12Resources(bool a_waitForGpu);
@@ -375,6 +382,5 @@ private:
 	// The debug allocation and copy are limited to the expanded cascade viewer.
 	std::atomic<uint32_t> debugViewDrawnFrame{ UINT32_MAX - 2u };
 
-	WorldSceneProxyProvider worldSceneProxyProvider;
 	std::unique_ptr<DX12CascadeResources> dx12Resources;
 };

@@ -27,6 +27,7 @@ public:
 	/** @brief A/B testing controls. */
 	static void RenderTestingSection();
 
+#if defined(ENABLE_LOOPBACK_SERVER) || !defined(NDEBUG)
 	/**
 	 * @brief Puts the player in a known test scene: fast, invulnerable, no collision, time paused at noon, in Whiterun
 	 * under a forced weather. Does nothing unless a game is loaded and a menu is open (the console needs both).
@@ -47,4 +48,5 @@ public:
 
 	/** @brief Clears the once-per-game state, so the next Development Conditions run reapplies tai and tcl. Call on game load and reset. */
 	static void ResetDevelopmentConditionsState();
+#endif
 };

@@ -13,6 +13,7 @@ namespace
 	std::atomic_bool timeJumpTransitionRequested{ false };
 	std::atomic_bool gameLoadTransitionRequested{ false };
 	std::atomic_uint32_t completedCelestialTransitionGeneration{ 0 };
+	std::atomic_uint32_t completedTimeJumpGeneration{ 0 };
 
 	void ResetModelHandle(RE::ModelDBHandle& a_handle)
 	{
@@ -31,17 +32,12 @@ namespace
 		}
 	}
 
-	void MarkCelestialTransitionComplete()
-	{
-		completedCelestialTransitionGeneration.fetch_add(1, std::memory_order_release);
-	}
-
 	void RequestCelestialTransition(std::atomic_bool& a_request)
 	{
 		a_request.store(true, std::memory_order_release);
 		if (!celestialTransitionHandlerAvailable.load(std::memory_order_acquire) &&
 			a_request.exchange(false, std::memory_order_acq_rel)) {
-			MarkCelestialTransitionComplete();
+			Util::CompleteTimeJumpTransition();
 		}
 	}
 }
@@ -82,7 +78,7 @@ namespace Util
 		const bool hadPendingTransition = timeJumpTransitionRequested.exchange(false, std::memory_order_acq_rel) |
 		                                  gameLoadTransitionRequested.exchange(false, std::memory_order_acq_rel);
 		if (hadPendingTransition)
-			MarkCelestialTransitionComplete();
+			CompleteTimeJumpTransition();
 	}
 
 	void RequestTimeJumpTransition()
@@ -108,12 +104,23 @@ namespace Util
 
 	void CompleteCelestialTransition()
 	{
-		MarkCelestialTransitionComplete();
+		completedCelestialTransitionGeneration.fetch_add(1, std::memory_order_release);
+	}
+
+	void CompleteTimeJumpTransition()
+	{
+		CompleteCelestialTransition();
+		completedTimeJumpGeneration.fetch_add(1, std::memory_order_release);
 	}
 
 	std::uint32_t GetCompletedCelestialTransitionGeneration()
 	{
 		return completedCelestialTransitionGeneration.load(std::memory_order_acquire);
+	}
+
+	std::uint32_t GetCompletedTimeJumpGeneration()
+	{
+		return completedTimeJumpGeneration.load(std::memory_order_acquire);
 	}
 
 	float4 TryGetWaterData(float offsetX, float offsetY)

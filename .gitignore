@@ -20,6 +20,7 @@ shadertoolsconfig.json
 /Data/
 fsr_sdk_manifest.json
 dxc_manifest.json
+features/Developer Tools/Renderdoc/renderdoc.dll
 
 # Python / tooling / IDE / runtime artifacts
 *.pyc

@@ -98,7 +98,7 @@ public:
 		bool Enabled = true;
 		bool PreferDX12Compute = true;
 		bool FullResInference = false;
-		bool EnableErrorHeatmap = true;
+		bool EnableErrorHeatmap = false;
 		uint32_t TrainingSamplesPerFrame = 2048u;
 		float LearningRate = 0.01f;
 		float HashScale = 1.0f;

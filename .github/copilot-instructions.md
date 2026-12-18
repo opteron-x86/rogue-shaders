@@ -26,7 +26,7 @@ Rogue Shaders (an independent GPL-3.0 fork of Skyrim Community Shaders): SKSE64 
 ### Linux Cross-Compilation
 
 - Cross-compile the universal SE/AE DLL and deploy AIO shaders to MO2 using `python3 tools/build_rogue_local.py --deploy "<MO2 Mod Path>"` (or `--no-deploy`; defaults to `ENABLE_LOOPBACK_SERVER=OFF` and excludes non-CORE Alpha/Unreleased features).
-- Fetch/verify optional SDK binaries via `tools/fetch_fsr_sdk.py` and `tools/fetch_dxc.py`.
+- Fetch/verify optional SDK binaries via `tools/fetch_fsr_sdk.py`, `tools/fetch_xess_sdk.py` and `tools/fetch_dxc.py`.
 
 ### Primary Build Command (Windows)
 
@@ -98,7 +98,8 @@ globals::d3d::*       // DirectX 11 device/context access
 ### Common Development Commands
 
 ```bash
-# Fast shader deployment (dev iteration - no DLL build)
+# Optional COPY_SHADERS target requires AUTO_PLUGIN_DEPLOYMENT=ON.
+# Set CommunityShadersOutputDir for shader-only deployment on Windows.
 # See docs/development/shader-workflow.md and docs/development/vscode-setup.md
 cmake --build ./build/ALL --target COPY_SHADERS
 

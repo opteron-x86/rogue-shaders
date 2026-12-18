@@ -1228,6 +1228,11 @@ namespace streamlod::adapter
 		ClearMaterialArrays();
 		batchedMaterialsBuf_.reset();
 		batchedMaterialsCapacity_ = 0u;
+		batchGroupsScratch_.clear();
+		groupMaxChunksScratch_.clear();
+		noNormalEntriesScratch_.clear();
+		colorGroupsScratch_.clear();
+		colorGroupIndicesScratch_.clear();
 		batchedMaterialsCPU_.clear();
 		compactCandidatesScratch_.clear();
 		compactGroupRangesScratch_.clear();
@@ -5041,6 +5046,7 @@ namespace streamlod::adapter
 	struct GpuStaticObjectManager::DrawCounts
 	{
 		std::uint32_t totalCandidateSlots = 0u;
+		bool hasPendingMaterialAssignments = false;
 		std::uint32_t emptyDrawsSkipped = 0u;
 #ifdef ENABLE_LOOPBACK_SERVER
 		bool traceBuckets = false;
@@ -5053,16 +5059,7 @@ namespace streamlod::adapter
 
 	struct GpuStaticObjectManager::RenderBatches
 	{
-		struct Group
-		{
-			std::uint32_t vSlab = 0u;
-			std::uint32_t iSlab = 0u;
-			std::uint8_t doubleSided = 0u;
-			std::uint32_t diffArrayIdx = kInvalidMaterialArrayIdx;
-			std::uint32_t normArrayIdx = kInvalidMaterialArrayIdx;
-		};
-
-		std::vector<Group> groups;
+		std::vector<BatchGroup>& groups;
 		ID3D11VertexShader* vs = nullptr;
 		ID3D11PixelShader* ps = nullptr;
 		std::uint32_t compactedSlots = 0u;
@@ -5417,6 +5414,8 @@ namespace streamlod::adapter
 				for (std::uint32_t t = 0u; t < kStaticLodTierCount; ++t) {
 					if (wantTier[t] && sub.indexCount[t] > 0u) {
 						dstBucket.push_back((slot << 2u) | t);
+						// Recompute from this pass's opaque slots, including newly visible or reset meshes.
+						counts.hasPendingMaterialAssignments |= !needsDiscardPs && sub.materialArrayState == 0u;
 #ifdef ENABLE_LOOPBACK_SERVER
 						if (counts.traceBuckets) {
 							counts.cutoutSlots += alphaTest;
@@ -5556,7 +5555,7 @@ namespace streamlod::adapter
 		compactCandidatesScratch_.clear();
 		fallbackOpaqueScratch_[0].clear();
 		fallbackOpaqueScratch_[1].clear();
-		std::vector<std::uint64_t> groupMaxChunks;
+		auto& groupMaxChunks = groupMaxChunksScratch_;
 
 		const auto findOrAddDepthGroup = [&](std::uint32_t vSlab, std::uint32_t iSlab, std::uint8_t ds) -> std::uint32_t {
 			for (std::uint32_t g = 0u; g < static_cast<std::uint32_t>(batch.groups.size()); ++g) {
@@ -5602,39 +5601,32 @@ namespace streamlod::adapter
 
 	void GpuStaticObjectManager::BuildColorGroups(RenderBatches& batch, std::vector<std::uint64_t>& groupMaxChunks)
 	{
-		struct PendingBatchEntry
-		{
-			std::uint32_t packed = 0u;
-			std::uint32_t vSlab = 0u;
-			std::uint32_t iSlab = 0u;
-			std::uint8_t ds = 0u;
-			std::uint32_t diffArrayIdx = kInvalidMaterialArrayIdx;
-			std::uint32_t normArrayIdx = kInvalidMaterialArrayIdx;
-		};
-		struct TempBatchGroup
-		{
-			RenderBatches::Group meta{};
-			std::vector<std::uint32_t> packedEntries;
-		};
-
-		std::vector<PendingBatchEntry> noNormalEntries;
-		std::vector<TempBatchGroup> tempGroups;
+		noNormalEntriesScratch_.clear();
+		colorGroupIndicesScratch_.clear();
 		fallbackOpaqueScratch_[0].clear();
 		fallbackOpaqueScratch_[1].clear();
 
-		const auto findOrAddColorGroup = [&](std::uint32_t vSlab, std::uint32_t iSlab, std::uint8_t ds,
-											 std::uint32_t diffArr, std::uint32_t normArr) -> std::uint32_t {
-			for (std::uint32_t g = 0u; g < static_cast<std::uint32_t>(tempGroups.size()); ++g) {
-				const auto& m = tempGroups[g].meta;
-				if (m.vSlab == vSlab && m.iSlab == iSlab && m.doubleSided == ds &&
-					m.diffArrayIdx == diffArr && m.normArrayIdx == normArr) {
-					return g;
-				}
+		// Reuse the active prefix, keeping each slot's entry capacity across passes.
+		std::uint32_t groupCount = 0u;
+		const auto findOrAddColorGroup = [&](BatchGroup key) -> std::uint32_t {
+			const auto [it, inserted] = colorGroupIndicesScratch_.try_emplace(key, groupCount);
+			if (!inserted)
+				return it->second;
+
+			const auto index = groupCount++;
+			if (index == colorGroupsScratch_.size())
+				colorGroupsScratch_.emplace_back();
+			auto& group = colorGroupsScratch_[index];
+			group.meta = key;
+			group.packedEntries.clear();
+
+			// The invalid normal index doubles as a four-field lookup. Keep the
+			// first matching group even when later groups use other normal arrays.
+			if (key.normArrayIdx != kInvalidMaterialArrayIdx) {
+				key.normArrayIdx = kInvalidMaterialArrayIdx;
+				colorGroupIndicesScratch_.try_emplace(key, index);
 			}
-			TempBatchGroup grp{};
-			grp.meta = { vSlab, iSlab, ds, diffArr, normArr };
-			tempGroups.push_back(std::move(grp));
-			return static_cast<std::uint32_t>(tempGroups.size() - 1u);
+			return index;
 		};
 
 		for (std::uint32_t ds = 0u; ds < 2u; ++ds) {
@@ -5657,34 +5649,23 @@ namespace streamlod::adapter
 					fallbackOpaqueScratch_[ds].push_back(packed);
 					continue;
 				}
+				const BatchGroup key{ vSlab, iSlab, static_cast<std::uint8_t>(ds), sub.diffuseArrayIdx, sub.normalArrayIdx };
 				if (sub.normalArrayIdx == kInvalidMaterialArrayIdx) {
-					noNormalEntries.push_back({ packed, vSlab, iSlab, static_cast<std::uint8_t>(ds), sub.diffuseArrayIdx, kInvalidMaterialArrayIdx });
+					noNormalEntriesScratch_.push_back({ packed, key });
 				} else {
-					const std::uint32_t gIdx = findOrAddColorGroup(
-						vSlab, iSlab, static_cast<std::uint8_t>(ds), sub.diffuseArrayIdx, sub.normalArrayIdx);
-					tempGroups[gIdx].packedEntries.push_back(packed);
+					const auto index = findOrAddColorGroup(key);
+					colorGroupsScratch_[index].packedEntries.push_back(packed);
 				}
 			}
 		}
 
-		// Fold no-normal-map submeshes into any existing matching (vSlab, iSlab, ds, diffArrayIdx, *) batch
-		// since PS skips TexNormalArray when normalSlice == 0xFFFFFFFF.
-		for (const PendingBatchEntry& e : noNormalEntries) {
-			std::uint32_t targetGroup = 0xFFFFFFFFu;
-			for (std::uint32_t g = 0u; g < static_cast<std::uint32_t>(tempGroups.size()); ++g) {
-				const auto& m = tempGroups[g].meta;
-				if (m.vSlab == e.vSlab && m.iSlab == e.iSlab && m.doubleSided == e.ds &&
-					m.diffArrayIdx == e.diffArrayIdx) {
-					targetGroup = g;
-					break;
-				}
-			}
-			if (targetGroup == 0xFFFFFFFFu) {
-				targetGroup = findOrAddColorGroup(e.vSlab, e.iSlab, e.ds, e.diffArrayIdx, kInvalidMaterialArrayIdx);
-			}
-			tempGroups[targetGroup].packedEntries.push_back(e.packed);
+		// Meshes without normal maps can now join the first compatible normal-mapped group.
+		for (const auto& entry : noNormalEntriesScratch_) {
+			const auto index = findOrAddColorGroup(entry.key);
+			colorGroupsScratch_[index].packedEntries.push_back(entry.packed);
 		}
 
+		const auto tempGroups = std::span{ colorGroupsScratch_ }.first(groupCount);
 		// Sort groups by descending size so the largest batches always claim the kMaxCompactGroups slots.
 		std::sort(tempGroups.begin(), tempGroups.end(), [](const TempBatchGroup& a, const TempBatchGroup& b) {
 			return a.packedEntries.size() > b.packedEntries.size();
@@ -5732,11 +5713,12 @@ namespace streamlod::adapter
 		}
 	}
 
-	void GpuStaticObjectManager::PrepareBatchedColorPass(ID3D11Device* device, ID3D11DeviceContext* ctx, const RenderView& view, RenderBatches& batch)
+	void GpuStaticObjectManager::PrepareBatchedColorPass(ID3D11Device* device, ID3D11DeviceContext* ctx, const RenderView& view, RenderBatches& batch,
+		bool hasPendingMaterialAssignments)
 	{
 		// Lazily backfill any unassigned submeshes (e.g. if batching was toggled on mid-session).
 		std::uint32_t lazyAssigned = 0u;
-		for (std::uint32_t ds = 0u; ds < 2u && lazyAssigned < 32u; ++ds) {
+		for (std::uint32_t ds = 0u; hasPendingMaterialAssignments && ds < 2u && lazyAssigned < 32u; ++ds) {
 			for (const std::uint32_t packed : drawBuckets_[ds]) {
 				const std::uint32_t s = packed >> 2u;
 				if (s < residentSubmeshes_.size() && residentSubmeshes_[s].materialArrayState == 0u) {
@@ -5753,7 +5735,7 @@ namespace streamlod::adapter
 		if (!batch.vs || !batch.ps)
 			return;
 
-		std::vector<std::uint64_t> groupMaxChunks;
+		auto& groupMaxChunks = groupMaxChunksScratch_;
 		BuildColorGroups(batch, groupMaxChunks);
 		if (compactCandidatesScratch_.empty() || batch.groups.empty() ||
 			!EnsureBatchedMaterialsBuffer(device, static_cast<std::uint32_t>(batchedMaterialsCPU_.size())))
@@ -6129,13 +6111,15 @@ namespace streamlod::adapter
 		DrawCounts counts{};
 		BuildDrawBuckets(view, counts);
 
-		RenderBatches batch;
+		batchGroupsScratch_.clear();
+		groupMaxChunksScratch_.clear();
+		RenderBatches batch{ batchGroupsScratch_ };
 		auto* device = globals::d3d::device;
 		if (device && (!drawBuckets_[0].empty() || !drawBuckets_[1].empty())) {
 			if (view.isDepthPrepass && input.enableOpaqueDepthCompaction)
 				PrepareDepthGroups(device, ctx, batch);
 			else if (!view.isDepthPrepass && input.enableMaterialArrayBatching)
-				PrepareBatchedColorPass(device, ctx, view, batch);
+				PrepareBatchedColorPass(device, ctx, view, batch, counts.hasPendingMaterialAssignments);
 		}
 
 		// Publish the final bucket counts even for empty passes. Reflections

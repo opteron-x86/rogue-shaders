@@ -19,9 +19,40 @@ macro(read_paths_file _var _file_var)
     endif()
 endmacro()
 
-if(MODE STREQUAL "AIO")
-    read_paths_file(FEATURE_PATHS FEATURE_PATHS_FILE)
+if(MODE STREQUAL "AIO" OR MODE STREQUAL "DEPLOY" OR MODE STREQUAL "SHADERS")
+    # Effects 11 still uses its own ProceduralSun.hlsli.
+    file(REMOVE "${AIO_DIR}/Shaders/Features/ProceduralSun.ini")
+    file(REMOVE_RECURSE "${AIO_DIR}/Shaders/ProceduralSun")
+endif()
 
+if(MODE STREQUAL "AIO" OR MODE STREQUAL "DEPLOY")
+    set(_plugin "${AIO_DIR}/SKSE/Plugins/CommunityShaders")
+    set(_scene_packs "Rogue Default PS")
+    file(REMOVE_RECURSE "${_plugin}/AreaLights")
+    foreach(_preset IN LISTS _scene_packs)
+        file(REMOVE "${_plugin}/Presets/${_preset}/Baseline/Upscaling.json")
+    endforeach()
+    foreach(_legacy IN ITEMS
+        "Lumina Native" "Lumina Weather" "Lumina Lighting"
+        "Rogue Native"
+        "Rogue Native - Darker Interiors"
+        "Rogue Lux"
+        "Rogue Weather"
+        "Rogue Look - Filmic"
+        "Rogue Look - Nordic"
+        "Rogue Look - True HDR"
+        "Rogue Quality - Performance"
+        "Rogue Quality - Balanced"
+        "Rogue Quality - Visuals"
+        "Rogue Quality - Cinematic"
+    )
+        file(REMOVE_RECURSE "${_plugin}/Presets/${_legacy}")
+    endforeach()
+    if(MODE STREQUAL "DEPLOY")
+        return()
+    endif()
+
+    read_paths_file(FEATURE_PATHS FEATURE_PATHS_FILE)
     file(
         GLOB_RECURSE _current_aio_sources
         LIST_DIRECTORIES FALSE
@@ -34,7 +65,7 @@ if(MODE STREQUAL "AIO")
         if(EXISTS "${_fpath}")
             file(GLOB_RECURSE _tmp LIST_DIRECTORIES FALSE "${_fpath}/*")
             list(FILTER _tmp EXCLUDE REGEX "/Tests/")
-            list(FILTER _tmp EXCLUDE REGEX "/Shaders/")
+            list(FILTER _tmp EXCLUDE REGEX "/(Shaders|AreaLights)/")
             list(APPEND _current_aio_sources ${_tmp})
         endif()
     endforeach()
@@ -50,8 +81,8 @@ if(MODE STREQUAL "AIO")
                 string(FIND "${_src}" "${_fpath}/" _is_feature_path)
                 if(_is_feature_path EQUAL 0)
                     file(RELATIVE_PATH _rel "${_fpath}" "${_src}")
-                    if(_fpath STREQUAL "${SOURCE_DIR}/features/Light Limit Fix")
-                        string(REGEX REPLACE "^AreaLights/" "SKSE/Plugins/CommunityShaders/AreaLights/" _rel "${_rel}")
+                    if(_fpath STREQUAL "${SOURCE_DIR}/features/Sparse Volumetrics")
+                        string(REGEX REPLACE "^Emitters/" "SKSE/Plugins/CommunityShaders/VolumetricEmitters/" _rel "${_rel}")
                     endif()
                     list(APPEND _current_aio_rels "${_rel}")
                     break()
@@ -60,14 +91,7 @@ if(MODE STREQUAL "AIO")
         endif()
     endforeach()
     if(EXISTS "${SOURCE_DIR}/features/Sparse Volumetrics/Presets/Hearths.json")
-        foreach(
-            _preset
-            IN
-            ITEMS
-                "Rogue Native"
-                "Rogue Native - Darker Interiors"
-                "Rogue Lux"
-        )
+        foreach(_preset IN LISTS _scene_packs)
             list(
                 APPEND _current_aio_rels
                 "SKSE/Plugins/CommunityShaders/Presets/${_preset}/Baseline/SparseVolumetrics.json"
@@ -83,8 +107,8 @@ if(MODE STREQUAL "AIO")
         # Own these shipped trees inside the build staging area only. Keep
         # skipping binaries, generated files and unrelated SKSE plugin data.
         if(
-            _rel MATCHES "^SKSE/Plugins/CommunityShaders/(AreaLights|Presets/Rogue (Native|Native - Darker Interiors|Lux))/"
-            OR (NOT _rel MATCHES "^SKSE/Plugins/" AND NOT _rel MATCHES "^Shaders/")
+            _rel MATCHES "^SKSE/Plugins/CommunityShaders/(VolumetricEmitters|Presets/Rogue Default PS)/"
+            OR NOT _rel MATCHES "^(SKSE/Plugins|Shaders)/"
         )
             list(FIND _current_aio_rels "${_rel}" _idx)
             if(_idx EQUAL -1)
@@ -137,6 +161,9 @@ elseif(MODE STREQUAL "SHADERS")
     set(_stale_shader_files)
     foreach(_existing IN LISTS _aio_shaders)
         file(RELATIVE_PATH _rel "${AIO_DIR}/Shaders" "${_existing}")
+        if(_rel STREQUAL "Effects11/ProceduralSun.hlsli")
+            continue()
+        endif()
         list(FIND _current_shader_rels "${_rel}" _idx)
         if(_idx EQUAL -1)
             list(APPEND _stale_shader_files "${_existing}")
@@ -147,5 +174,5 @@ elseif(MODE STREQUAL "SHADERS")
         file(REMOVE "${_stale}")
     endforeach()
 else()
-    message(FATAL_ERROR "CleanupStaleEntries.cmake MODE must be AIO or SHADERS")
+    message(FATAL_ERROR "CleanupStaleEntries.cmake MODE must be AIO, SHADERS or DEPLOY")
 endif()

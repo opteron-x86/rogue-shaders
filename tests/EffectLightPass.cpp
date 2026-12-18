@@ -1,85 +1,9 @@
 // Standalone C++20 test of the light list consumed by a queued effect pass.
 #include "Features/LightLimitFix/EffectLightPass.h"
-#include "Features/LightLimitFix/InteriorEffects.h"
 
 #include <array>
 #include <cassert>
 #include <iostream>
-
-namespace
-{
-	using namespace LLFInteriorEffects;
-	static_assert(Mask(false, false, false) == 0);
-	static_assert(Mask(true, true, false) == (Glow | LowMist));
-	static_assert(Mask(false, false, true) == Beam);
-	static_assert(TextureLayers(R"(Textures\Effects\GlowSoft01.DDS)") == Glow);
-	constexpr auto shared = TextureLayers("textures/effects/cloudtilelight.dds");
-	static_assert(shared == (LowMist | Beam));
-	static_assert(TextureLayers("textures/effects/cloudtilelight_dim.dds") == Beam);
-	static_assert(TextureLayers("textures/effects/dusttiny.dds") == None);
-	static_assert(TextureLayers("textures/effects/dusttiny_dimmer.dds") == None);
-	static_assert(TextureLayers("textures/effects/cloudtest.dds") == Beam);
-	static_assert(TextureLayers("textures/effects/smokeparticles01.dds") == None);
-	static_assert(TextureLayers("textures/effects/fxfireanim04loop.dds") == None);
-	static_assert(TextureLayers("textures/mod/glowsoft01.dds") == None);
-	static_assert(TextureLayers(R"(textures\effects\GlowSlightFlash.dds)") == Glow);
-	static_assert(TextureLayers(R"(textures\effects\CandleGlow01.dds)") == Glow);
-	static_assert(TextureLayers(R"(textures\effects\CandleFlame01.dds)") == None);
-	static_assert(CandleGlow(R"(textures\effects\CandleGlow01.dds)", "CandleGlow01"));
-	static_assert(!CandleGlow(CandleGlowTexture, "CandleFlame01"));
-	static_assert(!CandleGlow("textures/mod/candleglow01.dds", "CandleGlow01"));
-	static_assert(!CandleGlow("textures/effects/candleflame01.dds", "CandleGlow01"));
-	static_assert(TextureLayers(R"(Textures\EmbersHD\mx_lightglow05.dds)") == FireDisc);
-	static_assert((FireDisc & Mask(true, true, true)) == 0);
-	static_assert(TextureLayers("textures/embershd/mx_fireatlas02.dds") == None);
-	static_assert(TextureLayers("textures/embershd/mx_smoke02.dds") == None);
-	constexpr auto campfire = "clutter/woodfires/campfire01burning.nif";
-	static_assert(EmbersFireDisc("Skyrim.esm", 0x35F49, campfire, "mx_glow01", "Glow01:0"));
-	static_assert(!EmbersFireDisc("Skyrim.esm", 0x35F49, campfire, "Glow01", "Glow01:0"));
-	static_assert(!EmbersFireDisc("Skyrim.esm", 0x35F49, campfire, "mx_glow01", "mx_logs"));
-	static_assert(!EmbersFireDisc("Other.esp", 0x35F49, campfire, "mx_glow01", "Glow01:0"));
-	constexpr auto bowl = R"(Effects\FXFireWithEmbers01_Lite.NIF)";
-	static_assert(EmbersFireDisc("Skyrim.esm", 0xCD823, bowl, "Glow01", "Glow01:0"));
-	static_assert(!EmbersFireDisc("Unrelated.esp", 0xCD823, bowl, "Glow01", "Glow01:0"));
-	static_assert(!EmbersFireDisc("Skyrim.esm", 0xCD823, bowl, "Smoke02", "Glow01:0"));
-	static_assert(!EmbersFireDisc("Skyrim.esm", 0xCD823, bowl, "Glow01", "EmbersPile"));
-	static_assert(!EmbersFireDisc("Skyrim.esm", 0x33DA9, bowl, "Glow01", "Glow01:0"));
-	static_assert(!EmbersFireDisc("Skyrim.esm", 0x1094AB, "effects/fxfiresovngarde.nif", "glow", "glow:0"));
-	static_assert(EmbersFireDisc("Embers XD.esp", 0x19F741, "effects/fxfirewithembers01_brazier.nif", "Glow01", "Glow01:0"));
-	static_assert(EmbersFireDisc("Embers XD.esp", 0x135210, "effects/fxfirepit01.nif", "Glow03", "Glow01:0"));
-	static_assert(!EmbersFireDisc("Embers XD.esp", 0x135210, "effects/fxfirepit01.nif", "Glow04", "Glow01:0"));
-	static_assert(FireGlow(0x33DA4, R"(Effects\FXfireWithEmbers01.nif)", "glow:0"));
-	static_assert(FireGlow(0xCD823, "effects/fxfirewithembers01_lite.nif", "Glow04:0"));
-	static_assert(!FireGlow(0xCD823, "effects/fxfirewithembers01_lite.nif", "Flames02grant07:0"));
-	static_assert(!FireGlow(0x01033DA4, "effects/fxfirewithembers01.nif", "glow:0"));
-	static_assert(!FireGlow(0x33DA4, "other/fxfirewithembers01.nif", "glow:0"));
-	constexpr auto shaft = R"(Effects\Ambient\FXAmbBeamDust01.nif)";
-	static_assert(IsStockEffect(shared & Beam, 0x65121, shaft));
-	static_assert(!IsStockEffect(shared & LowMist, 0x65121, shaft));
-	static_assert(!IsStockEffect(shared & Beam, 0x7776F, "effects/ambient/fxmistlow01long.nif"));
-	static_assert(!IsStockEffect(shared, 0x65128, shaft));
-	static_assert(!IsStockEffect(shared, 0x65121, "effects/ambient/fxambbeamdust05.nif"));
-	static_assert(IsStockEffect(Beam, 0xA696E, "effects/ambient/fxambbeamdustbig_dim02.nif"));
-	static_assert(!IsStockEffect(Beam, 0x01065121, shaft));
-
-	constexpr auto roundGlow = R"(Effects\Ambient\FXGlowFillRndLitBrt.nif)";
-	static_assert(IsStockEffect(Glow, 0x2EB11, roundGlow));
-	static_assert(IsStockEffect(Glow, 0x75DD8, "effects/ambient/fxglowflatrndxdim.nif"));
-	static_assert(IsStockEffect(LowMist, 0x7776F, "effects/ambient/fxmistlow01long.nif"));
-	static_assert(IsStockEffect(LowMist, 0x16442, "effects/ambient/fxmistlow02adjust.nif"));
-	static_assert(IsStockEffect(LowMist, 0xAAEDA, "effects/ambient/fxmistlow01long_inverted.nif"));
-	static_assert(IsStockEffect(Beam, 0xA6C3B, "effects/ambient/fxambbeamslowfog00.nif"));
-	static_assert(IsStockEffect(Beam, 0xA6C4E, "effects/ambient/fxambbeamslowfogbig_dim04.nif"));
-	static_assert(IsStockEffect(Beam, 0xAA8F6, "effects/ambient/fxambbeamslowfogbrt01.nif"));
-	static_assert(!IsStockEffect(Glow, 0x12EB11, roundGlow));
-	static_assert(!IsStockEffect(Glow, 0x0102EB11, roundGlow));
-	static_assert(!IsStockEffect(Glow, 0x2EB11, "effects/mod/fxglowfillrndlitbrt.nif"));
-	static_assert(!IsStockEffect(LowMist, 0x2EB11, roundGlow));
-	static_assert(!IsStockEffect(LowMist, 0x7776F, "effects/ambient/fxmistlow01longwet.nif"));
-	static_assert(!IsStockEffect(Beam, 0xA6C3B, "effects/ambient/fxambbeamslowfog01.nif"));
-	static_assert(!IsStockEffect(Beam, 0xA6C4F, "effects/ambient/fxambbeamslowfogbig_dim05.nif"));
-	static_assert(!IsStockEffect(Beam, 0, ""));
-}
 
 namespace
 {

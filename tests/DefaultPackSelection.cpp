@@ -1,5 +1,6 @@
 // Run from the repository root. Include src, generated headers, CommonLibSSE-NG/include and the nlohmann / ClibUtil headers.
 #include "Presets/DefaultPackSelection.h"
+#include "Utils/FeatureSettingsMigration.h"
 
 #ifndef _WIN32
 #	define SI_NO_CONVERSION
@@ -43,7 +44,7 @@ namespace
 		fs::path data = root / "Data";
 		fs::path shared = data / "SKSE/Plugins/CommunityShaders";
 		fs::path packs = shared / "Presets";
-		fs::path native = packs / kNativePack;
+		fs::path rogue = packs / kDefaultRoguePack;
 		fs::path ini = data / "Shaders/Features";
 
 		Fixture()
@@ -64,17 +65,10 @@ namespace
 				                  id == "Default Post Processing" ? "features/Post Processing" :
 				                                                    "package";
 				const auto source = fs::path(from) / "SKSE/Plugins/CommunityShaders/Presets" / id;
-				if (id == kNativePack) {
-					fs::copy(source, native, fs::copy_options::recursive);
-					fs::copy(source.parent_path() / kDarkInteriors, packs / kDarkInteriors, fs::copy_options::recursive);
-					fs::copy(source.parent_path() / kLuxPack, packs / kLuxPack, fs::copy_options::recursive);
-				} else {
-					fs::create_directories(packs / id / "Baseline");
-					fs::copy_file(source / (std::string(id) + ".json"), packs / id / (std::string(id) + ".json"));
-					fs::copy_file(source / "Baseline/PostProcessing.json", packs / id / "Baseline/PostProcessing.json");
-				}
+				fs::create_directories(packs / id / "Baseline");
+				fs::copy_file(source / (std::string(id) + ".json"), packs / id / (std::string(id) + ".json"));
+				fs::copy_file(source / "Baseline/PostProcessing.json", packs / id / "Baseline/PostProcessing.json");
 			}
-			fs::copy("features/Light Limit Fix/AreaLights", shared / "AreaLights", fs::copy_options::recursive);
 		}
 
 		~Fixture() { fs::remove_all(root); }
@@ -85,7 +79,7 @@ namespace
 				const auto manifest = Read(packs / id / (id + ".json"));
 				if (!manifest)
 					return false;
-				return AssetIssue(id, *manifest, packs / id, data, Read, [&](const std::string& name) {
+				return AssetIssue(id, *manifest, packs / id, Read, [&](const std::string& name) {
 					const auto& versions = FeatureVersions::FEATURE_MINIMAL_VERSIONS;
 					const auto minimum = versions.find(name);
 					return minimum != versions.end() && HasCompatibleVersion<CSimpleIniA>(ini / (name + ".ini"),
@@ -103,9 +97,9 @@ namespace
 		assert(IsCleanProfile(profile, {}));
 		std::ofstream(legacy) << R"({"activePackId":"Lumina Lighting"})";
 		assert(!fixture.Select(IsCleanProfile(fixture.shared, legacy)));
-		assert(fixture.Select(IsCleanProfile(profile, {})) == kNativePack);
+		assert(fixture.Select(IsCleanProfile(profile, {})) == kDefaultRoguePack);
 		for (const auto* file : { "SceneSettings/SceneManager.json", "SceneSettings/TimeOfDay.json",
-				 "SceneSettings/InteriorOnly.json", "SceneSettings/Location.json", "NativeEmitters.json" }) {
+				 "SceneSettings/InteriorOnly.json", "SceneSettings/Location.json" }) {
 			std::ofstream(profile / file) << "{}";
 			assert(!fixture.Select(IsCleanProfile(profile, {})));
 			fs::remove(profile / file);
@@ -122,36 +116,24 @@ namespace
 
 	void TestSelection(const Fixture& fixture)
 	{
-		const auto& [root, data, shared, packs, native, ini] = fixture;
+		static_assert(kDefaultPackIds == std::array<std::string_view, 3>{ "Rogue Default PS", "Default Physical Sky", "Default Post Processing" });
+		const auto& [root, data, shared, packs, rogue, ini] = fixture;
 		assert(!fs::exists(ini / "Effects11.ini") && !fs::exists(packs / "Lumina Lighting"));
-		assert(fixture.Select() == kNativePack);
-		const auto manifest = Read(native / "Rogue Native.json").value();
+		assert(fixture.Select() == kDefaultRoguePack);
+		const auto manifest = Read(rogue / "Rogue Default PS.json").value();
 		assert(manifest.at("backends").at("effects11") == false);
 		assert(!manifest.at("disableAtBoot").contains("Effects11"));
 		assert(!manifest.contains("requiredPlugins") || manifest.at("requiredPlugins").empty());
 
-		static_assert(IsNativePack(kDarkInteriors) && !IsNativePack("Rogue Native - Custom"));
-		const auto dark = packs / kDarkInteriors;
-		const auto darkManifest = Read(dark / (std::string(kDarkInteriors) + ".json")).value();
-		const auto darkIssue = [&]() { return NativeAssetIssue(kDarkInteriors, darkManifest, dark, data, Read); };
-		assert(darkIssue().empty());
-		const auto layer = "InteriorOnly/" + std::string(kDarkInteriors) + "_PostProcessing.json";
-		fs::rename(dark / layer, root / "hidden");
-		assert(darkIssue() == layer);
-		assert(fixture.Select() == kNativePack);
-		fs::rename(root / "hidden", dark / layer);
-		assert(!Choose(true, [](const std::string& id) { return id == kDarkInteriors; }));
-		static_assert(IsNativePack(kLuxPack));
-		const auto lux = packs / kLuxPack;
-		const auto luxManifest = Read(lux / "Rogue Lux.json").value();
-		assert(luxManifest.at("requiredPlugins") == nlohmann::json::array({ "Lux.esp" }));
-		assert(NativeAssetIssue(kLuxPack, luxManifest, lux, data, Read).empty());
-		assert(!Choose(true, [](const std::string& id) { return id == kLuxPack; }));
+		assert(!Choose(true, [](const std::string& id) { return id == "Cabbage CS"; }));
+		const auto installed = [](const std::string&) { return true; };
+		assert(AssetIssue(kDefaultRoguePack, manifest, rogue, Read, installed).empty());
+		assert(AssetIssue(kDefaultRoguePack, json::object(), rogue, Read, installed) == "Rogue Default PS.json");
 
 		const auto removeAndRestore = [&](const fs::path& path) {
 			fs::rename(path, root / "hidden");
 			const auto result = fixture.Select();
-			assert(result != kNativePack);
+			assert(result != kDefaultRoguePack);
 			assert(!fixture.Select(false));
 			fs::rename(root / "hidden", path);
 		};
@@ -160,35 +142,30 @@ namespace
 			removeAndRestore(path);
 			fs::rename(path, root / "original");
 			std::ofstream(path) << "[Info]\nVersion = 0-0-0";
-			assert(fixture.Select() != kNativePack);
+			assert(fixture.Select() != kDefaultRoguePack);
 			fs::remove(path);
 			fs::rename(root / "original", path);
 		}
-		// Earlier packaged binaries must not quietly satisfy Native's new contracts.
+		// Reject earlier packaged binaries below the required feature versions.
 		for (const auto& [name, version] : std::map<std::string, std::string>{
 				 { "LightLimitFix", "3-6-0" }, { "LinearLighting", "1-4-0" }, { "PostProcessing", "1-5-0" },
 				 { "RadianceCascadesGI", "0-4-1" }, { "SceneManager", "1-2-0" }, { "VolumetricLighting", "1-0-0" } }) {
 			const auto path = ini / (name + ".ini");
 			fs::rename(path, root / "original");
 			std::ofstream(path) << "[Info]\nVersion = " << version;
-			assert(fixture.Select() != kNativePack);
+			assert(fixture.Select() != kDefaultRoguePack);
 			fs::remove(path);
 			fs::rename(root / "original", path);
 		}
-		for (const auto* file : { "Rogue Native.json", "Weather/Families.json", "Locations/Rooms.json",
-				 "Baseline/RadianceCascadesGI.json", "Baseline/LightLimitFix.json", "Baseline/PostProcessing.json", "Baseline/VolumetricLighting.json",
-				 "InteriorOnly/Rogue Native_LinearLighting.json", "InteriorOnly/Rogue Native_RadianceCascadesGI.json",
-				 "InteriorOnly/Rogue Native_PostProcessing.json" })
-			removeAndRestore(native / file);
-		for (const auto* file : { "defaults.json", "native.json", "rogue-rooms.json" })
-			removeAndRestore(shared / "AreaLights" / file);
-		fs::rename(shared / "AreaLights", data / "AreaLights");
-		assert(fixture.Select() == kNativePack);
-		for (const auto* text : { "{}", "{", R"({"native":true,"emitters":[]})", R"({"emitters":[{}]})", R"({"native":true,"emitters":[{}]})" }) {
-			std::ofstream(data / "AreaLights/native.json") << text;
-			assert(fixture.Select() == "Default Physical Sky");
-		}
-		fs::copy_file("features/Light Limit Fix/AreaLights/native.json", data / "AreaLights/native.json", fs::copy_options::overwrite_existing);
+		removeAndRestore(rogue / "Rogue Default PS.json");
+		const auto baseline = rogue / "Baseline/PostProcessing.json";
+		removeAndRestore(baseline);
+		const auto original = Read(baseline).value();
+		std::ofstream(baseline) << "{}";
+		assert(AssetIssue(kDefaultRoguePack, manifest, rogue, Read, installed) == "Baseline/PostProcessing.json");
+		assert(fixture.Select() == "Default Physical Sky");
+		std::ofstream(baseline) << original;
+		assert(fixture.Select() == kDefaultRoguePack);
 		for (const auto* text : { "bad", "[Info]", "[Info]\nVersion = bad", "[Info]\nVersion = 0-0-0" }) {
 			std::ofstream(ini / "RadianceCascadesGI.ini") << text;
 			assert(fixture.Select() == "Default Physical Sky");
@@ -202,9 +179,19 @@ namespace
 
 	void TestBootChanges()
 	{
+		BootToggles legacy{ { "ProceduralSun", false } };
+		Util::Settings::MigrateProceduralSunBootToggle(legacy);
+		assert((legacy == BootToggles{ { "PhysicalSky", false } }));
+		legacy = { { "ProceduralSun", false }, { "PhysicalSky", true } };
+		Util::Settings::MigrateProceduralSunBootToggle(legacy);
+		assert((legacy == BootToggles{ { "PhysicalSky", true } }));
+		legacy = { { "ProceduralSun", true } };
+		Util::Settings::MigrateProceduralSunBootToggle(legacy);
+		assert(legacy.empty());
+
 		const BootToggles defaults{ { "Effects11", false }, { "RadianceCascadesGI", true }, { "PhysicalSky", true } };
 		const BootToggles before{ { "Effects11", false }, { "RadianceCascadesGI", true }, { "PhysicalSky", false }, { "Other", true } };
-		const BootToggles native{ { "RadianceCascadesGI", false }, { "PhysicalSky", true } };
+		const BootToggles layer{ { "RadianceCascadesGI", false }, { "PhysicalSky", true } };
 		BootToggles current = before, owned, originals;
 		const auto transition = [&](const BootToggles& next, const BootToggles& explicitChanges = {}) {
 			auto changes = ChangeBootLayer(owned, next, explicitChanges, originals, [&](const auto& name) { return current.at(name); }, [&](const auto& name) { return defaults.at(name); });
@@ -214,25 +201,25 @@ namespace
 			assert(!changes.contains("Other"));
 		};
 
-		transition(native, native);
+		transition(layer, layer);
 		assert(!current.at("Effects11") && !current.at("RadianceCascadesGI"));
 		assert(!originals.contains("Effects11"));
 		originals = json::parse(json(originals).dump()).get<BootToggles>();
 		transition({}, {});
 		assert(current == before && originals.empty());
 
-		transition(native, native);
-		auto stacked = native;
+		transition(layer, layer);
+		auto stacked = layer;
 		stacked.at("PhysicalSky") = false;
 		transition(stacked, { { "PhysicalSky", false } });
 		assert(!current.at("PhysicalSky"));
-		transition(native);
+		transition(layer);
 		assert(current.at("PhysicalSky"));
 		transition({});
 		assert(current == before && originals.empty());
 
 		current.at("Effects11") = true;
-		transition(native, native);
+		transition(layer, layer);
 		assert(current.at("Effects11"));
 		current.at("Effects11") = false;
 		transition({});

@@ -104,7 +104,7 @@ public:
 	std::string_view GetGIBackendName() const override { return "RayTracedGI"; }
 
 	// -----------------------------------------------------------------------
-	// Plug-in Hooks for Milestone 3.2 (UniversalDenoiser) & Milestone 3.3 (OnlineNRC)
+	// External denoiser integration
 	// -----------------------------------------------------------------------
 
 	/** @brief Descriptor passed to an external denoiser callback (e.g. UniversalDenoiser::Denoise). */

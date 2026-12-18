@@ -20,10 +20,14 @@ on:
             - "packs/Detail Maps Pack/**"
             - "tools/package_rogue_native.py"
             - "tools/fetch_fsr_sdk.py"
+            - "tools/fetch_xess_sdk.py"
             - "tools/build_rogue_local.py"
+            - "tools/rogue_agent_bench.py"
             - "tools/rs_trace.py"
             - "cmake/VerifyNativePackage.cmake"
-            - "docs/rogue-native.md"
+            - "cmake/CleanupStaleEntries.cmake"
+            - "docs/rogue-default-ps.md"
+            - "docs/switch-post-processing.md"
             - "docs/native-*.md"
             - "docs/texture-streaming-compatibility.md"
             - "COPYING.txt"
@@ -56,7 +60,8 @@ jobs:
             - name: Validate scene settings and shipped presets
               run: |
                   python -m unittest discover -s tests -p 'test_scene_settings_*.py'
-                  python -m unittest discover -s tests -p 'test_rogue_native.py'
+                  python -m unittest discover -s tests -p 'test_rogue_*.py'
+                  python -m unittest discover -s tests -p 'test_agent_bench.py'
                   python -m unittest discover -s tests -p 'test_rs_trace.py'
                   python -m unittest discover -s tests -p 'test_package_rogue_native.py'
                   python -m unittest discover -s tests -p 'test_texture_streaming_tiled.py'
@@ -76,19 +81,17 @@ jobs:
                       c++ -std=c++20 -UNDEBUG -I src "tests/$name.cpp" -o "$RUNNER_TEMP/$name"
                       "$RUNNER_TEMP/$name" "$@"
                   }
-                  packs="package/SKSE/Plugins/CommunityShaders/Presets"
-                  emitters="features/Light Limit Fix/AreaLights"
                   run_host_test SceneSettingsUndo
                   run_host_test RadianceCascades
                   run_host_test PostProcessingLut
                   run_host_test EffectLightPass
                   run_host_test SnowWinterPerf
-                  run_host_test NativeOverrideFile
-                  run_host_test NativeEmitters "$emitters/native.json" "$emitters/rogue-rooms.json"
-                  run_host_test NativeWeather "$packs/Rogue Native"
-                  "$RUNNER_TEMP/NativeWeather" "$packs/Rogue Native - Darker Interiors"
-                  "$RUNNER_TEMP/NativeWeather" "$packs/Rogue Lux"
-                  run_host_test WeatherFamilies "$packs/Lumina Lighting/Weather/Families.json" "$packs/Lumina Weather/Weather/Families.json"
+                  run_host_test HearthSource
+                  run_host_test WeatherFamilies
+                  run_host_test WeatherContextState
+                  run_host_test BaselineSlotOrder
+                  # Run PostProcessingSelection (magic_enum) and DefaultPackSelection
+                  # (CommonLibSSE-NG and ClibUtil) locally with the plugin dependencies.
 
             - name: Check shader prefetch, detail rules and distant geometry
               run: |

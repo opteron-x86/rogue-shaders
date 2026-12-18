@@ -1,13 +1,57 @@
 // c++ -std=c++20 -O2 tests/RadianceCascades.cpp -o build/test-rcgi && build/test-rcgi
 #include "../src/Features/RadianceCascadesHistory.h"
 #include "../src/Features/RadianceCascadesProxyGrid.h"
+#include <bit>
 #include <cassert>
+#include <cmath>
 #include <cstdio>
 #include <limits>
 #include <random>
 
 namespace
 {
+	void CheckStepJitter()
+	{
+		auto jitter = [](uint32_t px, uint32_t py, uint32_t dx, uint32_t dy, uint32_t frame) {
+			uint32_t h = (px * 73856093u) ^ (py * 19349663u) ^ (dx * 83492791u) ^ (dy * 2654435761u);
+			h = (h ^ (h >> 16)) * 0x7FEB352Du;
+			h = (h ^ (h >> 15)) * 0x846CA68Bu;
+			h ^= h >> 16;
+			const auto phase = (h + (frame & 1023u) * 0x009E377Au) & 0x00FFFFFFu;
+			const float mantissa = std::bit_cast<float>(0x3F000000u | (phase & 0x007FFFFFu));
+			const float result = mantissa - ((phase & 0x00800000u) ? 0.f : 0.5f);
+			assert(result == float(phase) / 16777216.f);
+			return result;
+		};
+		assert(jitter(0, 0, 0, 0, 0) == 0);
+		assert(jitter(0, 0, 0, 0, 1) == 0x9E377Au / 16777216.f);
+		assert(jitter(1, 2, 3, 4, 23) == 0xAEAF98u / 16777216.f);
+		assert(jitter(639, 359, 3, 3, 1023) == 0x8A0AD8u / 16777216.f);
+		assert(jitter(123456789, 987654321, 1234, 6543, UINT32_MAX) == 0x82A7BEu / 16777216.f);
+		assert(jitter(UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX) == 0x55BFCEu / 16777216.f);
+
+		for (unsigned frame : { 0u, 23u, 1023u }) {
+			double sum = 0, sumSq = 0;
+			constexpr unsigned count = 64 * 64 * 4 * 4;
+			for (unsigned i = 0; i < count; ++i) {
+				const auto x = i % 64, y = i / 64 % 64, dx = i / 4096 % 4, dy = i / 16384;
+				const double v = jitter(x, y, dx, dy, frame);
+				assert(std::isfinite(v) && v >= 0 && v < 1);
+				assert(v == jitter(x, y, dx, dy, frame));
+				assert(v == jitter(x, y, dx, dy, frame + 1024));
+				sum += v;
+				sumSq += v * v;
+			}
+			const double mean = sum / count, variance = sumSq / count - mean * mean;
+			assert(mean >= .49 && mean <= .51 && variance >= .078 && variance <= .089);
+			const float origin = jitter(0, 0, 0, 0, frame);
+			assert(jitter(1, 0, 0, 0, frame) != origin);
+			assert(jitter(0, 1, 0, 0, frame) != origin);
+			assert(jitter(0, 0, 1, 0, frame) != origin);
+			assert(jitter(0, 0, 0, 1, frame) != origin);
+		}
+	}
+
 	struct Sphere
 	{
 		struct Vector
@@ -154,6 +198,10 @@ namespace
 		assert(tick() && !tick());
 		key.hideSky = true;
 		assert(tick() && !tick());
+		key.physicalDirLight = true;
+		assert(tick() && !tick());
+		key.physicalDirLight = false;
+		assert(tick() && !tick());
 		key.proxy = false;
 		assert(tick() && !tick());
 		key.postPass = false;
@@ -199,8 +247,9 @@ namespace
 }
 int main()
 {
+	CheckStepJitter();
 	CheckGrid();
 	CheckMasks();
 	CheckHistory();
-	std::puts("RCGI proxy selection and history checks passed");
+	std::puts("RCGI step jitter, proxy selection and history checks passed");
 }

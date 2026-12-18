@@ -15,6 +15,7 @@ struct PackManifest
 	static constexpr const char* kDescriptionKey = "description";
 	static constexpr const char* kNexusUrlKey = "nexusUrl";
 	static constexpr const char* kTagsKey = "tags";
+	static constexpr const char* kSlotKey = "slot";
 	static constexpr const char* kCsVersionKey = "csVersion";
 	static constexpr const char* kRequiredFeaturesKey = "requiredFeatures";
 	static constexpr const char* kRequiredPluginsKey = "requiredPlugins";
@@ -32,6 +33,8 @@ struct PackManifest
 	/// Shown as a link when non-empty.
 	std::string nexusUrl;
 	std::vector<std::string> tags;
+	/// Only one Baseline per non-empty slot can be enabled. Empty slots stack freely.
+	std::string slot;
 	/// Community Shaders version the pack was made for (MAJOR.MINOR.PATCH); empty = unspecified.
 	std::string csVersion;
 	/// Feature short names the pack expects loaded; missing ones surface as warnings in the browser.
@@ -49,6 +52,8 @@ struct PackManifest
 	static PackManifest Read(const nlohmann::json& manifest, std::string_view fallbackName);
 
 	/** @brief Writes version, author, description, tags, csVersion and the requirements, erasing empty ones.
+	 *  Writes a non-empty normalized slot. Re-exporting with a blank slot preserves the existing key.
+	 *  ScenePresetExport copies the slot from the manifest and clears it in PrefillFromName before switching targets.
 	 *  Name, nexusUrl and artwork are left to the caller, which decides how they merge with what the file holds. */
 	void WriteDetails(nlohmann::json& manifest) const;
 };

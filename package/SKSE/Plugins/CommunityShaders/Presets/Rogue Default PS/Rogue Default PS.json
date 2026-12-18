@@ -1,0 +1,49 @@
+{
+    "name": "Rogue Default PS",
+    "author": "Rogue Shaders",
+    "version": "1.0.0",
+    "csVersion": "2.0.3",
+    "type": "CS",
+    "backends": {
+        "effects11": false
+    },
+    "requiredFeatures": [
+        "LightLimitFix",
+        "LinearLighting",
+        "PostProcessing",
+        "SkySync",
+        "SceneManager",
+        "RadianceCascadesGI",
+        "CloudShadows",
+        "WetnessEffects",
+        "Skylighting",
+        "VolumetricLighting",
+        "PhysicalSky",
+        "ExponentialHeightFog"
+    ],
+    "disableAtBoot": {
+        "LightLimitFix": false,
+        "LinearLighting": false,
+        "PostProcessing": false,
+        "SkySync": false,
+        "SceneManager": false,
+        "RadianceCascadesGI": false,
+        "CloudShadows": false,
+        "WetnessEffects": false,
+        "Skylighting": false,
+        "VolumetricLighting": false,
+        "PhysicalSky": false,
+        "ExponentialHeightFog": false,
+        "ImageBasedLighting": false,
+        "RainRefraction": false,
+        "RayTracedGI": true
+    },
+    "tags": [
+        "Physical sky",
+        "Rogue Lux interiors",
+        "Radiance Cascades GI"
+    ],
+    "locationTransitionSeconds": 2.5,
+    "description": "Default Physical Sky exteriors paired with Rogue Lux interiors, tuned for balanced performance.",
+    "cover": "cover.png"
+}

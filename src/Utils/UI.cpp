@@ -2413,15 +2413,6 @@ namespace Util
 		}
 	}
 
-	void SortTableRowsByColumn(std::vector<std::vector<std::string>>& rows, size_t column, bool ascending)
-	{
-		std::sort(rows.begin(), rows.end(), [column, ascending](const auto& a, const auto& b) {
-			if (column >= a.size() || column >= b.size())
-				return false;
-			return ascending ? (a[column] < b[column]) : (a[column] > b[column]);
-		});
-	}
-
 	bool VersionStringLess(const std::string& a, const std::string& b, bool ascending)
 	{
 		const auto parsePart = [](const std::string& part) {

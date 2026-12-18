@@ -317,6 +317,7 @@ namespace
 		ImGui::SameLine();
 		// The buttons are taller than the status text; centre them on its ink rather than hanging below it
 		const float buttonY = ImGui::GetCursorPosY() + Util::GetTextInkCenterY() - buttonSize * 0.5f;
+#if defined(ENABLE_LOOPBACK_SERVER) || !defined(NDEBUG)
 		// Developer mode: the test scene button sits just left of the clear-cache icon
 		if (globals::state->IsDeveloperMode()) {
 			ImGui::SetCursorPos(ImVec2(clearX - style.ItemSpacing.x - buttonSize, buttonY));
@@ -324,6 +325,7 @@ namespace
 				AdvancedSettingsRenderer::RunTestConditions();
 			ImGui::SameLine();
 		}
+#endif
 		ImGui::SetCursorPos(ImVec2(clearX, buttonY));
 		const char* tooltip = T("menu.home.clear_cache_tooltip", "Clear shader cache...");
 		bool clicked;

@@ -102,9 +102,6 @@ struct ShadowmapRasterizerFix : EngineFix
 		postRenderCascadeCallback = a_postCallback;
 	}
 
-	/** @brief Returns the configured directional shadow cascade count (clamped to maxCascades after init). */
-	static uint32_t GetNumCascades() noexcept { return numCascades; }
-
 	/**
 	 * @brief Synchronizes cascade indexing at the start of a BSShadowDirectionalLight::RenderShadowmaps call.
 	 * @param a_descriptorCount Active cascade descriptor count for this render pass (0 falls back to iNumSplits:Display).

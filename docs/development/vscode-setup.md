@@ -35,7 +35,7 @@ Automatically deploy shaders when you save `.hlsl` or `.hlsli` files.
             "commands": [
                 {
                     "match": "\\.(hlsl|hlsli)$",
-                    "notMatch": "[\\\\\\/](build|extern|dist|Tests)[\\\\\\/]",
+                    "notMatch": "[\\\\\\/](build|extern|dist|tests)[\\\\\\/]",
                     "isAsync": true,
                     "cmd": "cmake --build ${workspaceFolder}/build/ALL --target COPY_SHADERS",
                     "runIn": "terminal",
@@ -46,8 +46,9 @@ Automatically deploy shaders when you save `.hlsl` or `.hlsli` files.
         }
     }
     ```
-4. Run `cmake --preset ALL-WITH-AUTO-DEPLOYMENT` once to create the build directory
-5. Save any shader → Auto-deploys in seconds!
+4. Copy `CMakeUserPresets.json.template` to `CMakeUserPresets.json` and set `CommunityShadersOutputDir` to your deployment directory.
+5. Run `cmake --preset ALL-WITH-AUTO-DEPLOYMENT` once to create the build directory
+6. Save any shader → Auto-deploys in seconds!
 
 **Note:** If the build directory doesn't exist, you'll see an error in the terminal. Just run the preset command and try again.
 

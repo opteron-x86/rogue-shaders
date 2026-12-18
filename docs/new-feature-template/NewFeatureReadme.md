@@ -41,8 +41,8 @@ YourFeature yourFeature{};
 ### Class Names
 
 - Replace all `NewFeature` → `YourFeature`
+- Replace all `new_feature` → `your_feature` (in `feature.new_feature.*` i18n keys)
 - Replace all `"New Feature"` → `"Your Feature Name"`
-- Replace all `"NewFeature"` → `"YourFeature"`
 
 ### Metadata
 

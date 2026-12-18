@@ -1,4 +1,5 @@
 #include "Deferred.h"
+#include "Features/SoftBodyProviders.h"
 #include "Features/Upscaling.h"
 #include "FrameAnnotations.h"
 #include "Globals.h"
@@ -89,8 +90,10 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 	case SKSE::MessagingInterface::kPreLoadGame:
 	case SKSE::MessagingInterface::kNewGame:
 		{
+#if defined(ENABLE_LOOPBACK_SERVER) || !defined(NDEBUG)
 			AdvancedSettingsRenderer::ResetDevelopmentConditionsState();
-			WeatherContext::ClearDaylight();
+#endif
+			WeatherContext::RequestReset();
 			if (errors.empty())
 				Feature::ForEachLoadedFeature("GameReset", [](Feature* feature) { feature->GameReset(); });
 			break;
@@ -173,7 +176,9 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 		}
 	case SKSE::MessagingInterface::kPostLoadGame:
 		{
+#if defined(ENABLE_LOOPBACK_SERVER) || !defined(NDEBUG)
 			AdvancedSettingsRenderer::ResetDevelopmentConditionsState();
+#endif
 			if (errors.empty())
 				Feature::ForEachLoadedFeature("GameLoaded", [](Feature* feature) { feature->GameLoaded(); });
 			break;
@@ -200,6 +205,8 @@ bool Load()
 	I18n::GetSingleton()->Init();
 
 	state->Load();
+	if (state->IsFeatureDisabled("SoftBody"))
+		SoftBodyProviders::NotifyDisabledAtBoot();
 	state->shaderDebugInfoAtStartup = state->enableShaderDebugInfo;
 	state->LoadTheme();  // Load the active theme preset
 

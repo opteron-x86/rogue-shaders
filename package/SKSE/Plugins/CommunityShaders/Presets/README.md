@@ -1,14 +1,15 @@
 # Unified Presets
 
-**Rogue Native** includes its own lighting, room profiles, camera and weather settings.
-The game selects the weather. RS blends the family's settings with the time of day and
-passes daylight through supported windows. A clean profile prefers the bundled pack.
-For an existing profile choose **Presets → Rogue Native → Apply Preset**.
-See the [Rogue Native guide](../../../../../docs/rogue-native.md) for setup and authoring.
+**Rogue Default PS** pairs Default Physical Sky exteriors with room-specific lighting and exposure.
+It uses per-weather files, runs Volumetric Lighting indoors only and requires no lighting plugin.
+Applying it preserves your upscaling and frame generation settings.
+
+Rogue Shaders selects it automatically on a fresh profile. On an existing profile choose
+**Presets → Rogue Default PS → Apply Preset**. You can replace it with a third-party scene preset.
 
 Drop packs under this folder as `Presets/<PackId>/`.
 
-Metadata (`<PackId>.json` or `preset.json`) is **optional**. The classic and nested ENB layouts below require a separate Effects 11 installation. The standalone Rogue Native package uses only the CS pipeline.
+Metadata (`<PackId>.json` or `preset.json`) is **optional**. The classic and nested ENB layouts below require a separate Effects 11 installation. Rogue Default PS uses the CS pipeline.
 
 ## Supported layouts
 
@@ -64,16 +65,13 @@ Presets/MyModpack/
   logo.png / cover.png / gallery/
 ```
 
-- Baseline sits **beneath** the Scene Manager and is independent of the active pack: applying a Baseline-only pack never replaces the active Effects 11 / CS pack, and several Baseline packs can be enabled at once (the one applied last wins conflicts).
+- Baseline sits **beneath** the Scene Manager. Applying a Baseline-only pack leaves the active Effects 11 / CS pack in place. By default, Baseline packs stack and the last one applied wins conflicts.
+- Only Baseline packs use `"slot"`. Add `"slot": "look"` to a Baseline pack's manifest to list it under **Post-Processing Looks**. Applying a pack replaces the previous selection in the same slot. Different slots can coexist. Slotted packs load after all unslotted baselines, so your look still takes priority when you switch CS packs. Slot names ignore surrounding whitespace and ASCII case.
 - It is not limited by the Scene Manager black/whitelists. Any setting a feature saves to `SettingsUser.json` can be set. Only per-feature files are read, so Menu, Advanced (compiler threads, log level, ...) and other global keys cannot be shipped this way; files that name an unknown feature, an unknown setting key or a value of the wrong type are skipped and reported under Feature Issues.
 - Enabled Baseline packs are remembered in the `Presets` section of `SettingsUser.json` and re-applied every launch, so the values win over saved settings until the user changes a setting themselves (their change is kept as a delta; a change back to the pack's own value is not, so removing the pack later takes that setting with it). **Remove Baseline** stops applying the pack right away: the settings it set fall back to the layers beneath, and the user's own changes stay.
 - Per-file `_metadata` holds `version` and `description`; `"enabled": false` keeps the file from loading.
 - Files left in `CommunityShaders/Overrides/` by older versions are no longer read; move them into a pack's `Baseline/` folder.
 - Author one from **Export Overwrite** (feature header or Scene Manager): tick _Save as Baseline preset pack_ and the selected settings are written to `Presets/<Mod Name>/Baseline/<Feature>.json` with a starter manifest.
-
-## Default packs
-
-On a new profile, Rogue Shaders tries `Rogue Native` first, then `Default Physical Sky` and `Default Post Processing` if required files are missing. Choose `Rogue Native - Darker Interiors` or `Rogue Lux` in the Presets menu. Existing settings take priority on profiles you’ve already used.
 
 ## Discovery
 

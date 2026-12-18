@@ -14,6 +14,11 @@ Texture2D<float4> NearCascadeAtlas : register(t0);
 Texture2D<float4> FarCascadeAtlas : register(t1);
 Texture2D<float> NearProbeDepth : register(t2);
 Texture2D<float> FarProbeDepth : register(t3);
+#ifdef RCGI_SEPARATE_AO
+Texture2D<float> NearCascadeAo : register(t4);
+Texture2D<float> FarCascadeAo : register(t5);
+RWTexture2D<unorm float> OutMergedAo : register(u2);
+#endif
 
 #if defined(PHYSICAL_SKY)
 Texture2D<float4> PhysSkySvLut : register(t16);
@@ -40,7 +45,7 @@ float3 EvaluateExteriorSkyFallback(uint2 dirCoord)
 	const float upMask = smoothstep(-0.15, 0.15, rayDirWS.z);
 	float3 skyColor = 0.0;
 #if defined(PHYSICAL_SKY)
-	if (EnablePhysicalSky != 0u) {
+	if ((EnablePhysicalSky & RadianceCascades::kPhysicalSkyLutBit) != 0u) {
 		skyColor = RadianceCascades::SamplePhysicalSkyLUT(PhysSkySvLut, SamplerSkyWrapLinear, rayDirWS);
 	} else
 #endif
@@ -76,16 +81,29 @@ float3 EvaluateExteriorSkyFallback(uint2 dirCoord)
 	const float4 nearSample = NearCascadeAtlas.Load(int3(dtid, 0));
 	const float nearStdZ = NearProbeDepth.Load(int3(probeCoord, 0)).x;
 #endif
-	const float nearTrans = saturate(nearSample.a);
-
-	// Fully occluded near interval needs no far-cascade lookup.
-	if (nearTrans <= 1e-4) {
+	const bool opaque = nearSample.a <= 1e-4;
+	const float nearTrans = opaque ? 0.0 : saturate(nearSample.a);
+#ifdef RCGI_SEPARATE_AO
+	const float nearAo = NearCascadeAo.Load(int3(dtid, 0));
+	// A world continuation can stop light while a coarser screen interval still contributes AO.
+	const bool hasFarAo = CascadeIndex + 1u < NearFieldCascades;
+	const bool needsFarAo = hasFarAo && nearAo > 1e-4;
+#else
+	const bool needsFarAo = false;
+#endif
+	if (opaque && !needsFarAo) {
+#ifdef RCGI_SEPARATE_AO
+		OutMergedAo[dtid] = nearAo;
+#endif
 		OutMergedCascade[dtid] = float4(RadianceCascades::SanitizeFloat3(nearSample.rgb), 0.0);
 		return;
 	}
 
 	if (nearStdZ >= 1.0 - RadianceCascades::kSkyDepthEpsilon) {
 		OutMergedCascade[dtid] = float4(0.0, 0.0, 0.0, 1.0);
+#ifdef RCGI_SEPARATE_AO
+		OutMergedAo[dtid] = 1.0;
+#endif
 		return;
 	}
 	const float nearLinZ = RadianceCascades::StandardDepthToLinear(nearStdZ);
@@ -210,6 +228,9 @@ float3 EvaluateExteriorSkyFallback(uint2 dirCoord)
 			OutMergedCascade[dtid] = float4(
 				RadianceCascades::SanitizeFloat3(max(nearSample.rgb + nearTrans * skyFallback, 0.0)),
 				saturate(RadianceCascades::SanitizeFloat(nearTrans)));
+#ifdef RCGI_SEPARATE_AO
+			OutMergedAo[dtid] = nearAo;
+#endif
 			return;
 		}
 	}
@@ -221,12 +242,21 @@ float3 EvaluateExteriorSkyFallback(uint2 dirCoord)
 	}
 
 	float4 farMerged = 0.0;
+#ifdef RCGI_SEPARATE_AO
+	float farAo = 0.0;
+#endif
 #ifdef RCGI_REDUCED_INPUT
 	const uint2 tileOrigin = dirCoord * NextProbeGridDim;
 	[unroll] for (uint p = 0u; p < 4u; ++p)
 	{
-		if (spatialWeights[p] > 1e-5)
-			farMerged += FarCascadeAtlas.Load(int3(tileOrigin + farProbes[p], 0)) * spatialWeights[p];
+		if (spatialWeights[p] > 1e-5) {
+			const int3 coord = int3(tileOrigin + farProbes[p], 0);
+			farMerged += FarCascadeAtlas.Load(coord) * spatialWeights[p];
+#	ifdef RCGI_SEPARATE_AO
+			if (hasFarAo)
+				farAo += FarCascadeAo.Load(coord) * spatialWeights[p];
+#	endif
+		}
 	}
 #else
 	// Direct 16-tap reference and fallback if the reduced-input shaders are unavailable.
@@ -242,7 +272,12 @@ float3 EvaluateExteriorSkyFallback(uint2 dirCoord)
 			[unroll] for (uint p = 0u; p < 4u; ++p)
 			{
 				if (spatialWeights[p] > 1e-5) {
-					spatialAccum += FarCascadeAtlas.Load(int3(tileOrigin + farProbes[p], 0)) * spatialWeights[p];
+					const int3 coord = int3(tileOrigin + farProbes[p], 0);
+					spatialAccum += FarCascadeAtlas.Load(coord) * spatialWeights[p];
+#	ifdef RCGI_SEPARATE_AO
+					if (hasFarAo)
+						farAo += FarCascadeAo.Load(coord) * (0.25 * spatialWeights[p]);
+#	endif
 				}
 			}
 			farMerged += spatialAccum * 0.25;
@@ -257,6 +292,13 @@ float3 EvaluateExteriorSkyFallback(uint2 dirCoord)
 	                           saturate(farMerged.a);
 	const float3 mergedRadiance = nearSample.rgb + nearTrans * farMerged.rgb;
 	const float mergedTrans = nearTrans * farTrans;
+#ifdef RCGI_SEPARATE_AO
+	// World-only levels have implicit unit visibility and no companion texture.
+	farAo = hasFarAo ? saturate(farAo) : 1.0;
+	if (useFallbackTransmittance)
+		farAo = lerp(1.0, farAo, exp(-fallbackRelDiff * 1.5));
+	OutMergedAo[dtid] = nearAo * farAo;
+#endif
 
 	OutMergedCascade[dtid] = float4(
 		RadianceCascades::SanitizeFloat3(max(mergedRadiance, 0.0)),

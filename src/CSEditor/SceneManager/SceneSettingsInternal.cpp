@@ -6,6 +6,7 @@
 #include "SceneSettingsPolicy.h"
 #include "Utils/FileSystem.h"
 #include "Utils/Format.h"
+#include "Utils/JsonHash.h"
 #include "Utils/Logging.h"
 #include "Utils/SettingsCatalog.h"
 
@@ -25,19 +26,9 @@ namespace SceneSettingsInternal
 {
 	void HashSceneSettingValue(size_t& signature, const json& value)
 	{
-		CombineHash(signature, static_cast<size_t>(value.type()));
-		if (value.is_boolean())
-			CombineHash(signature, std::hash<bool>{}(value.get<bool>()));
-		else if (value.is_number_unsigned())
-			CombineHash(signature, std::hash<std::uint64_t>{}(value.get<std::uint64_t>()));
-		else if (value.is_number_integer())
-			CombineHash(signature, std::hash<std::int64_t>{}(value.get<std::int64_t>()));
-		else if (value.is_number_float())
-			CombineHash(signature, std::hash<double>{}(value.get<double>()));
-		else if (value.is_string())
-			CombineHash(signature, std::hash<std::string_view>{}(value.get_ref<const std::string&>()));
-		else if (SceneBlend::IsValid(value))
-			CombineHash(signature, std::hash<std::string>{}(value.dump()));
+		Util::JsonHash hash;
+		hash.AddJson(value);
+		CombineHash(signature, static_cast<size_t>(hash.value));
 	}
 
 	bool IsSceneSettingPrimitive(const json& value)

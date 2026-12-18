@@ -59,7 +59,7 @@ public:
 	static bool GlyphIconButton(const char* id, Icons::GlyphRef glyph, float glyphBox, const char* tooltip, bool active = false,
 		const char* caption = nullptr, float padding = -1.0f);
 
-	/** @brief "Community Shaders <version>", as the header title shows it. */
+	/** @brief Returns the plugin display name and version shown in the header. */
 	static std::string GetTitleText();
 
 	/** @brief The build label shown after the title on development builds; empty on release builds. */

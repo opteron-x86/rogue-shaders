@@ -50,9 +50,6 @@ struct Border : public PostProcessFeature
 	/// @brief Records whether Camera's finish pass already rendered this border for the current frame.
 	void SetFusedInCamera(bool fused) { fusedInCamera = fused; }
 
-	/// @brief Returns whether the border was fused into Camera for the current frame.
-	[[nodiscard]] bool IsFusedInCamera() const { return fusedInCamera; }
-
 	/// Clear the copied frame-generation vectors after the border color is committed.
 	void ClearMotionVectorsForFrameGen();
 

@@ -3,9 +3,12 @@
 #include "Globals.h"
 #include "SceneSettingsManager.h"
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cassert>
+#include <cmath>
 
 namespace
 {
@@ -28,6 +31,14 @@ namespace
 	float lastRawPct = 1.0f;
 	float lastEasedPct = 1.0f;
 	bool accelerateSnapshotRestored = false;
+
+	// Publish the pair together. A render-thread reset must leave the hook's restoration data intact.
+	struct CapturedBlend
+	{
+		float raw = 1.f;
+		float eased = 1.f;
+	};
+	std::atomic<CapturedBlend> capturedBlend{};
 
 	/// The engine keeps the blend at the moment acceleration began in CommonLib's lastMoonPhaseUpdate slot.
 	float GetAccelerateSnapshot(const RE::Sky* sky) { return std::bit_cast<float>(sky->lastMoonPhaseUpdate); }
@@ -88,5 +99,21 @@ namespace WeatherTransition
 		lastRawPct = sky->currentWeatherPct;
 		lastEasedPct = globals::sceneSettingsManager->EaseTransition(lastRawPct);
 		sky->currentWeatherPct = lastEasedPct;
+		capturedBlend.store({ lastRawPct, lastEasedPct }, std::memory_order_release);
+	}
+
+	float GetRawBlend()
+	{
+		const auto* sky = globals::game::sky;
+		const auto blend = capturedBlend.load(std::memory_order_acquire);
+		const float pct = sky ? sky->currentWeatherPct : 1.f;
+		if (!std::isfinite(pct))
+			return 1.f;
+		return std::clamp(pct == blend.eased && std::isfinite(blend.raw) ? blend.raw : pct, 0.f, 1.f);
+	}
+
+	void Reset()
+	{
+		capturedBlend.store({}, std::memory_order_release);
 	}
 }

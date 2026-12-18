@@ -1489,16 +1489,16 @@ class SceneSettingsCatalogGeneratorTests(unittest.TestCase):
         self.assertEqual(binding.numeric_transform, "Log2")
         self.assertEqual((binding.minimum, binding.maximum), (0.0625, 16.0))
 
-    def test_lumina_exposure_settings_are_bound(self):
-        pack = REPO_ROOT / "package/SKSE/Plugins/CommunityShaders/Presets/Lumina Native"
+    def test_default_ps_exposure_settings_are_bound(self):
+        pack = REPO_ROOT / "package/SKSE/Plugins/CommunityShaders/Presets/Rogue Default PS"
         baseline = json.loads((pack / "Baseline/PostProcessing.json").read_text(encoding="utf-8"))
-        interior = json.loads((pack / "InteriorOnly/Lumina Native_PostProcessing.json").read_text(encoding="utf-8"))
+        interior = json.loads((pack / "InteriorOnly/Rogue Default PS_PostProcessing.json").read_text(encoding="utf-8"))
         self.assertEqual(interior["_feature"], "PostProcessing")
         meter = "Histogram Auto Exposure"
         controls = baseline[meter]["settings"]
-        self.assertTrue(controls["UseEVAdaptation"])
-        self.assertGreater(controls["AdaptSpeed"], controls["DarkAdaptSpeed"])
-        self.assertGreater(interior[meter]["settings"]["HighlightSuppression"], controls["HighlightSuppression"])
+        self.assertTrue(baseline[meter]["enabled"])
+        self.assertGreater(controls["AdaptSpeed"], 0)
+        self.assertLess(interior[meter]["settings"]["ExposureCompensation"], controls["ExposureCompensation"])
         for settings in (controls, interior[meter]["settings"]):
             for name, value in settings.items():
                 if isinstance(value, list):
@@ -1528,68 +1528,9 @@ class SceneSettingsCatalogGeneratorTests(unittest.TestCase):
                         self.assertIn(flag, entry["flags"])
                     self.assertLess(entry["minimum"], entry["maximum"])
 
-    def test_lumina_weather_families_are_numeric_and_bound(self):
-        packs = REPO_ROOT / "package/SKSE/Plugins/CommunityShaders/Presets"
-        pack = packs / "Lumina Weather"
-        native = packs / "Lumina Native"
-        for file in (native / "Baseline").glob("*.json"):
-            self.assertEqual(file.read_bytes(), (pack / "Baseline" / file.name).read_bytes())
-        self.assertEqual((native / "InteriorOnly/Lumina Native_PostProcessing.json").read_bytes(),
-                         (pack / "InteriorOnly/Lumina Weather_PostProcessing.json").read_bytes())
-        manifest = json.loads((pack / "Weather/Families.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["feature"], "PostProcessing")
-        self.assertEqual(manifest["path"], ["Histogram Auto Exposure", "settings"])
-        self.assertEqual(manifest["requires"], ["NAT-ENB.esp", "NAT-CS.esp"])
-        self.assertEqual(manifest["excludes"], ["NAT-CS.ENB.esp"])
-        seen = set()
-        windows = set()
-        for family, group in manifest["families"].items():
-            for key, peer in group["forms"].items():
-                self.assertRegex(key, r"^0x[0-9A-F]{1,6}~(Skyrim\.esm|NAT-ENB\.esp|Dawnguard\.esm|Update\.esm)$")
-                self.assertNotIn(key, seen)
-                seen.add(key)
-                if peer:
-                    self.assertRegex(peer, r"^0x[0-9A-F]{1,6}~Helios(?:_NAT III)?\.esp$")
-                    self.assertNotIn(peer, windows)
-                    windows.add(peer)
-                    self.assertIn("window", group)
-            for mode in ("exterior", "window"):
-                for period, controls in group.get(mode, {}).items():
-                    for key, value in controls.items():
-                        with self.subTest(family=family, mode=mode, period=period, setting=key):
-                            entry = self.entries_by_id[(manifest["feature"], "/".join(manifest["path"]), key)]
-                            for flag in ("Persisted", "SceneControllable", "Transitionable"):
-                                self.assertIn(flag, entry["flags"])
-                            self.assertTrue(math.isfinite(value))
-                            self.assertLessEqual(entry["minimum"], value)
-                            self.assertLessEqual(value, entry["maximum"])
-                            if mode == "window":
-                                self.assertEqual(key, "ExposureCompensation")
-                                self.assertLessEqual(abs(value), 0.06)
-        self.assertEqual((len(manifest["families"]), len(seen), len(windows)), (9, 72, 19))
-        self.assertEqual({p for p in windows if p.endswith("~Helios.esp")}, {"0xAA1~Helios.esp"})
-
-    def test_lumina_lighting_addresses_and_fallbacks(self):
-        packs = REPO_ROOT / "package/SKSE/Plugins/CommunityShaders/Presets"
-        pack = packs / "Lumina Lighting"
-
-        def read(file):
-            return json.loads(file.read_text(encoding="utf-8"))
-
-        manifest = read(pack / "Weather/Families.json")
-        original = read(packs / "Lumina Weather/Weather/Families.json")
-        meta = read(pack / "Lumina Lighting.json")
-        self.assertIn("RadianceCascadesGI", meta["requiredFeatures"])
-        self.assertFalse(meta["backends"]["effects11"])
-        self.assertFalse((pack / "Baseline/RadianceCascadesGI.json").exists())
-        self.assertEqual(manifest["version"], 2)
-        for key in ("requires", "excludes"):
-            self.assertEqual(manifest[key], original[key])
-        self.assertEqual(manifest["families"].keys(), original["families"].keys())
-        controls = manifest["controls"]
-        self.assertEqual(len(controls), 12)
-        self.assertEqual({v[-1] for v in controls.values() if v[0] == "RadianceCascadesGI"},
-                         {"GIStrength", "GISaturation", "SkyRadianceWeight"})
+    def test_linear_lighting_weather_controls(self):
+        baseline = REPO_ROOT / "package/SKSE/Plugins/CommunityShaders/Presets/Rogue Default PS/Baseline/LinearLighting.json"
+        defaults = json.loads(baseline.read_text(encoding="utf-8"))
         policy = (REPO_ROOT / "src/CSEditor/SceneManager/SceneSettingsPolicy.h").read_text(encoding="utf-8")
 
         def paths(section):
@@ -1598,73 +1539,33 @@ class SceneSettingsCatalogGeneratorTests(unittest.TestCase):
 
         allowed = paths("kTimeOfDayFeatureWhitelist")
         blocked = paths("kSettingBlacklist")
-        # Lumina still drives just two controls. The shared policy also permits the native pack's
-        # additional lighting controls, including rolloff for authored timelines.
-        self.assertCountEqual([p for p in controls.values() if p[0] == "LinearLighting"],
-                              [["LinearLighting", "directionalLightMult"], ["LinearLighting", "weatherFogDistance"]])
         linear = {"ambientMult", "directionalLightMult", "directionalSaturation", "ambientSaturation",
                   "weatherFogDistance", "weatherFogFalloff", "volumetricLightMult", "volumetricLightRolloff"}
         self.assertCountEqual([p for p in allowed if p[0] == "LinearLighting"],
                               [["LinearLighting", name] for name in linear])
 
-        def validate(address, value, weather=True):
-            if weather:
-                self.assertTrue(any(address[:len(p)] == p for p in allowed), address)
-            self.assertFalse(any(address[:len(p)] == p for p in blocked), address)
-            entry = self.entries_by_id[(address[0], "/".join(address[1:-1]), address[-1])]
-            for flag in ("Persisted", "SceneControllable", "Transitionable"):
-                self.assertIn(flag, entry["flags"])
-            self.assertIsInstance(value, float)
-            self.assertTrue(math.isfinite(value))
-            self.assertLessEqual(entry["minimum"], value)
-            self.assertLessEqual(value, entry["maximum"])
-
-        native = read(packs / "Rogue Native/Baseline/LinearLighting.json")
         for name in linear:
             with self.subTest(linear=name):
-                validate(["LinearLighting", name], native[name])
-
-        for family, group in manifest["families"].items():
-            old = original["families"][family]
-            self.assertEqual(old["forms"], group["forms"])
-            self.assertEqual(set(group["exterior"]["base"]), set(controls))
-            self.assertLess(group["exterior"]["Night"]["SkyRadianceWeight"],
-                            group["exterior"]["base"]["SkyRadianceWeight"])
-            self.assertEqual("window" in group, "window" in old)
-            for mode in ("exterior", "window"):
-                for period, values in group.get(mode, {}).items():
-                    for alias, value in old[mode].get(period, {}).items():
-                        self.assertEqual(values[alias], value)
-                    for alias, value in values.items():
-                        with self.subTest(family=family, mode=mode, period=period, control=alias):
-                            validate(controls[alias], value)
-                            if mode == "window":
-                                self.assertIn(alias, {"GIStrength", "GISaturation", "ExposureCompensation"})
-        room = read(pack / "InteriorOnly/Lumina Lighting_RadianceCascadesGI.json")
-        self.assertEqual(room["_feature"], "RadianceCascadesGI")
-        self.assertEqual(set(room) - {"_metadata", "_feature"},
-                         {"GIStrength", "GISaturation", "InteriorFallbackWeight"})
-        for key, value in room.items():
-            if not key.startswith("_"):
-                validate([room["_feature"], key], value, weather=False)
-        self.assertLess(room["InteriorFallbackWeight"], 0.35)
-        self.assertEqual(read(pack / "Baseline/LinearLighting.json")["weatherFogDistance"], 1.)
-        post = read(pack / "Baseline/PostProcessing.json")
-        self.assertTrue(post["COD Bloom"]["enabled"])
-        self.assertEqual(post["COD Bloom"]["settings"]["BlendFactor"], 0.)
-        self.assertFalse(post["enable_effects11_post_pass"])
-        self.assertFalse(post["Physical Glare"]["enabled"])
-        self.assertEqual(post["Histogram Auto Exposure"],
-                         read(packs / "Lumina Weather/Baseline/PostProcessing.json")["Histogram Auto Exposure"])
+                address = ["LinearLighting", name]
+                self.assertFalse(any(address[:len(p)] == p for p in blocked), address)
+                entry = self.entries_by_id[("LinearLighting", "", name)]
+                for flag in ("Persisted", "SceneControllable", "Transitionable"):
+                    self.assertIn(flag, entry["flags"])
+                self.assertLess(entry["minimum"], entry["maximum"])
+                if name not in defaults:
+                    continue
+                value = defaults[name]
+                self.assertIsInstance(value, float)
+                self.assertTrue(math.isfinite(value))
+                self.assertLessEqual(entry["minimum"], value)
+                self.assertLessEqual(value, entry["maximum"])
 
     def test_catalog_satisfies_the_build_time_minimum(self):
         GENERATOR.validate_entries(self.entries, *CMAKE_CATALOG_FLOORS, FEATURE_FLOORS)
 
     def test_placed_lighting_controls_are_available_to_scene_profiles(self):
-        for key in ("PreservePlacedLighting", "PlacedLightShadows", "IgnoreCSLightWindows", "FocusCandlelight", "HideEmbersGlow"):
-            with self.subTest(key=key):
-                entry = self.entries_by_id[("LightLimitFix", "", key)]
-                self.assertIn(CONTROLLABLE_FLAG, entry["flags"])
+        entry = self.entries_by_id[("LightLimitFix", "", "PlacedLightShadows")]
+        self.assertIn(CONTROLLABLE_FLAG, entry["flags"])
 
     def test_fire_switches_are_available_to_scene_profiles(self):
         for key in ("ReplaceHearths", "ReplaceTorchFlames", "ReplaceCandleFlames", "HearthSmoke"):
@@ -1676,7 +1577,7 @@ class SceneSettingsCatalogGeneratorTests(unittest.TestCase):
         # so only the per-feature floor can catch each missing control.
         for feature, path, key in (
             ("PostProcessing", "Histogram Auto Exposure/settings", "HighlightSuppression"),
-            ("LightLimitFix", "", "NativeWindowIntensity"),
+            ("LightLimitFix", "", "PlacedLightShadows"),
             ("SparseVolumetrics", "", "ReplaceTorchFlames"),
             ("LinearLighting", "", "ambientSaturation"),
             ("RadianceCascadesGI", "", "InteriorCacheWeight"),

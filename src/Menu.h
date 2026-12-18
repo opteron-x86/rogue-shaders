@@ -269,8 +269,6 @@ public:
 			return roles;
 		}();
 
-		bool UseSimplePalette = false;      // DEPRECATED: No longer affects behavior. UI now shows both Simple and Advanced controls.
-		bool ShowActionIcons = true;        // obsolete: still read from JSON so old configs load, but ignored; header icons always show
 		bool UseMonochromeIcons = false;    // whether to use monochrome (white) action icons with text color tinting
 		bool UseMonochromeLogo = false;     // whether to use monochrome CS logo
 		bool ShowFooter = true;             // whether to show the status bar (status, GPU, game version) at the bottom
@@ -570,7 +568,6 @@ public:
 		float thumbstickX = 0.0f;
 		float thumbstickY = 0.0f;
 		[[nodiscard]] constexpr bool IsPressed() const noexcept { return value > 0.0F; }
-		[[nodiscard]] constexpr bool IsRepeating() const noexcept { return heldDownSecs > 0.0F; }
 		[[nodiscard]] constexpr bool IsDown() const noexcept { return IsPressed() && (heldDownSecs == 0.0F); }
 	};
 

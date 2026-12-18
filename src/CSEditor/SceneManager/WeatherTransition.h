@@ -9,4 +9,10 @@ namespace WeatherTransition
 
 	/** @brief Remembers the engine's raw blend and replaces it with the eased one. */
 	void AfterUpdate(RE::Sky* sky);
+
+	/// Linear progress for the last eased blend, or the engine value if the sky changed since capture.
+	float GetRawBlend();
+
+	/// Invalidate the render thread's capture when loading a scene.
+	void Reset();
 }

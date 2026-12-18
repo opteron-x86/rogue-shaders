@@ -62,17 +62,18 @@ void RenderDoc::Load()
 	// Load RenderDoc only from our expected location. Do not fall back to system PATH.
 	std::filesystem::path renderdocPath = GetRenderDocDllPath();
 	if (renderdocPath.empty() || !std::filesystem::exists(renderdocPath)) {
-		logger::debug("[RenderDoc] renderdoc.dll not found at expected path: {}", renderdocPath.string());
+		logger::warn("[RenderDoc] Capture is enabled, but renderdoc.dll was not found at expected path: {}", renderdocPath.string());
 		return;
 	}
 
 	std::wstring widePath = renderdocPath.wstring();
 	HMODULE moduleHandle = LoadLibraryW(widePath.c_str());
+	const DWORD err = GetLastError();
 	logger::debug("[RenderDoc] Attempting to load renderdoc.dll from {}", renderdocPath.string());
 
 	renderDocModule = moduleHandle;
 	if (!renderDocModule) {
-		logger::debug("[RenderDoc] Failed to load renderdoc.dll from {}", renderdocPath.string());
+		logger::warn("[RenderDoc] Failed to load renderdoc.dll from {} (Win32 error {})", renderdocPath.string(), err);
 		return;
 	}
 

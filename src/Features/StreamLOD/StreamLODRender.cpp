@@ -1,7 +1,6 @@
 #include "Features/StreamLOD.h"
 
 #include "Buffer.h"
-#include "Features/RemoteControl/DevFlags.h"
 #include "FrameTrace.h"
 #include "Globals.h"
 #include "Profiler.h"
@@ -1161,11 +1160,6 @@ void StreamLOD::RenderReflections(RE::NiCamera* reflectionCamera)
 	}
 	if (prepassDepthFrame_ == frame)
 		++reflectionCallsAfterPrepass_;
-
-	// Candidate trim: draw distant LOD into the first reflection render of a frame only.
-	if (DEV_FLAG("streamlod.refl.oncePerFrame") && reflectionRenderedFrame_ == frame)
-		return;
-	reflectionRenderedFrame_ = frame;
 
 	const bool reverseZ = streamlod::host::IsReverseZActive();
 	if (settings.EnableTreeImpostors ||

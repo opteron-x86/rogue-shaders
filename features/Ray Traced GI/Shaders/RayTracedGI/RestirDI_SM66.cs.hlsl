@@ -1,14 +1,14 @@
 // Pass 2 — ReSTIR Direct Illumination with Histogram Stratification (DX12 SM 6.6 Inline Ray Tracing).
 //
 // Implements clean-room spatio-temporal Resampled Importance Sampling (ReSTIR DI) over
-// LightLimitFix's active clustered lights, LTC area emitters, and directional sun/moon:
+// active scene lights, particle lights, and the directional sun or moon.
 //   1. Candidate resampling using Eric Heitz's SIGGRAPH 2025 Histogram Stratification
 //      (stratified log-weight target-PDF buckets reducing reservoir selection variance).
 //   2. Inline DXR 1.1 RayQuery visibility ray toward the selected light's jittered emitter
 //      sphere/disk for soft physically accurate multi-light shadows.
 //   3. Motion-reprojected temporal reservoir reuse with depth & normal disocclusion checks.
 //   4. Direct-light bounce injection into the persistent SHaRC spatial hash cache so local
-//      torches, campfires, spells, and area lights generate true multi-bounce GI.
+//      torches, campfires, and spells generate true multi-bounce GI.
 
 #include "RayTracedGI_SM66.hlsli"
 

@@ -1,13 +1,22 @@
 #include "SceneSettingsManager.h"
 
+#include <array>
+#include <cmath>
 #include <imgui.h>
 
 #include "SceneSettingsInternal.h"
 #include "Utils/Form.h"
-#include "Utils/NativeDaylight.h"
 #include "Utils/UI.h"
 
 using namespace SceneSettingsInternal;
+
+namespace
+{
+	std::array<float, 3> Mix(const std::array<float, 3>& a, const std::array<float, 3>& b, float fraction)
+	{
+		return { std::lerp(a[0], b[0], fraction), std::lerp(a[1], b[1], fraction), std::lerp(a[2], b[2], fraction) };
+	}
+}
 
 void SceneSettingsManager::DrawWeatherLighting()
 {
@@ -97,11 +106,11 @@ void SceneSettingsManager::DrawWeatherLighting()
 	const auto fromWindow = GetWindowTransmission(outgoing);
 	const auto toWindow = GetWindowTransmission(incoming);
 	if (fromWindow && toWindow) {
-		const auto color = WeatherContext::Native::Mix(*fromWindow, *toWindow, percent * 0.01f);
+		const auto color = Mix(*fromWindow, *toWindow, percent * 0.01f);
 		ImGui::TextDisabled("%s   RGB %.2f / %.2f / %.2f", T("feature.scene_manager.window_transmission", "Window transmission"),
 			color[0], color[1], color[2]);
 		Util::AddTooltip(T("feature.scene_manager.window_transmission_hint",
-			"Linear multipliers for glass and window light in the preview weather. Daylight intensity follows the local sunrise and sunset separately."));
+			"RGB transmission values stored in the weather families, blended at the preview weight."));
 	}
 
 	SceneContextId context{ .type = SceneContextType::Weather, .weatherId = incoming };
