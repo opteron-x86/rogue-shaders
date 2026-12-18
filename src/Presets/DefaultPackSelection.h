@@ -23,6 +23,11 @@ namespace DefaultPackSelection
 	{
 		return id == kNativePack || id == kDarkInteriors || id == kLuxPack || id == kWeatherPack;
 	}
+	// Packs owned by Rogue Shaders that ship no Effects 11 payload and may defer switching to Post Processing.
+	constexpr bool UsesPostProcessingPipeline(std::string_view id)
+	{
+		return IsNativePack(id) || id == kHybridPack;
+	}
 
 	// Darker Interiors, Lux and Weather are explicit choices only.
 	inline constexpr std::array<std::string_view, 3> kDefaultPackIds{

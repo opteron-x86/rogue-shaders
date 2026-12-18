@@ -181,6 +181,8 @@ void LightLimitFix::UpdatePlacedShadows(RE::ShadowSceneNode* a_scene, uint32_t a
 	placedShadowScan = frame;
 	placedBudget = a_budget;
 
+	const auto* player = RE::PlayerCharacter::GetSingleton();
+	const auto anchor = player ? player->GetPosition() : eyePositionCached;
 	const auto& state = a_scene->GetRuntimeData();
 	struct Source
 	{
@@ -215,10 +217,10 @@ void LightLimitFix::UpdatePlacedShadows(RE::ShadowSceneNode* a_scene, uint32_t a
 			continue;
 
 		const auto id = ref->GetFormID();
-		// A fixed anchor and generous retention margin keep camera turns
+		// A fixed anchor (player position) and generous retention margin keep camera turns
 		// and flame flicker from continuously reallocating the same maps.
 		const auto retained = std::ranges::any_of(placedShadows, [id](const auto& s) { return s.ref == id; });
-		const auto score = center.GetSquaredDistance(eyePositionCached) * (retained ? 0.64f : 1.f);
+		const auto score = center.GetSquaredDistance(anchor) * (retained ? 0.64f : 1.f);
 		if (std::isfinite(score))
 			sources.push_back({ id, data->lighFormId, center, data->radius,
 				ProjectionRadius(data->radius, data->flags.any(LightFlags::InverseSquare)), score });

@@ -109,7 +109,7 @@ public:
 		Disabled = (1 << 9),
 		InverseSquare = (1 << 10),
 		Linear = (1 << 11),
-		DepthOnly = (1 << 13),      // Projection for an existing source. Never add its color.
+		DepthOnly = (1 << 13),  // Projection for an existing source. Never add its color.
 	};
 
 	struct PositionOpt

@@ -517,7 +517,7 @@ void UnifiedPresetCatalog::SetActivePackId(const std::string& id)
 
 std::string UnifiedPresetCatalog::GetActiveEffects11PresetId() const
 {
-	return activePackId.empty() || IsNativePack(activePackId) ? std::string() : GetEffects11PresetId(activePackId);
+	return activePackId.empty() || DefaultPackSelection::UsesPostProcessingPipeline(activePackId) ? std::string() : GetEffects11PresetId(activePackId);
 }
 
 bool UnifiedPresetCatalog::UsePackPipeline(PostProcessingMode::Mode mode, bool allowDeferred)
@@ -847,7 +847,7 @@ bool UnifiedPresetCatalog::ApplyPack(const std::string& id, bool saveEffects11Cu
 		activePackId = id;
 		using PostProcessingMode::Mode;
 		if (!(pack->IsE11() && effectsSelected && UsePackPipeline(Mode::Effects11, !effectsLoaded)))
-			UsePackPipeline(Mode::PostProcessing, IsNativePack(id) || id == DefaultPackSelection::kHybridPack);
+			UsePackPipeline(Mode::PostProcessing, DefaultPackSelection::UsesPostProcessingPipeline(id));
 	}
 	auto reapplied = pack->disableAtBoot;
 	if (pack->hasBaseline) {
