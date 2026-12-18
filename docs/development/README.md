@@ -15,7 +15,7 @@
 ### Common Tasks
 
 - **Fast shader deployment:** `cmake --build build/ALL --target COPY_SHADERS`
-- **Full build with deployment:** `.\BuildRelease.bat ALL-WITH-AUTO-DEPLOYMENT`
+- **Full build with deployment:** `cmake --preset ALL-WITH-AUTO-DEPLOYMENT` then `cmake --build build/ALL --config Release --target DEPLOY_ALL`
 - **Validate shader permutations:** `hlslkit-compile` (see `.claude/CLAUDE.md` "Shader validation")
 - **Create a worktree with submodules + local preset:** `pwsh ./tools/new-worktree.ps1 -Name my-branch`
 - **Install optional git alias:** `pwsh ./tools/install-worktree-alias.ps1`
@@ -23,7 +23,7 @@
 ### Build Presets
 
 - `ALL` - Standard build (no auto-deployment)
-- `ALL-WITH-AUTO-DEPLOYMENT` - Build + deploy to game directory
+- `ALL-WITH-AUTO-DEPLOYMENT` - Configure only. Copy `CMakeUserPresets.json.template` to `CMakeUserPresets.json` and set `CommunityShadersOutputDir`. `BuildRelease.bat` needs a matching build preset.
 - `Dev` - Optimized DLL + AIO folder (`BuildDev.bat`)
 - `Dev-Fast` - Fastest iteration: Ninja, /Od, DLL only (`BuildDevFast.bat`)
 
@@ -33,6 +33,7 @@ See `CMakePresets.json` for all available presets.
 
 - **Cross-compile & MO2 deploy:** `python3 tools/build_rogue_local.py --deploy "<MO2 Mod Path>"` (pass `--no-deploy` to compile only; `--include-alpha` and `--enable-loopback-server` are OFF by default so shipping builds exclude experimental Alpha features and link zero `WS2_32.dll` imports).
 - **AMD FidelityFX SDK 2.x (FSR 3.1 / 4.x + Frame Generation):** `python3 tools/fetch_fsr_sdk.py --dest "<MO2 Mod Path>" --with-framegen` (verify existing install with `--verify`).
+- **Intel XeSS:** `python3 tools/fetch_xess_sdk.py --dest "<MO2 Mod Path>"`
 - **Microsoft DXC (`dxcompiler.dll` + `dxil.dll`):** `python3 tools/fetch_dxc.py --dest "<MO2 Mod Path>"` (verify existing install with `--verify`).
 - **CMake loopback gate:** `ENABLE_LOOPBACK_SERVER` defaults to `OFF` on shipping presets (`ALL`, `ALL-VS2022`, `ALL-DEBUG`, `PR`) and `ON` on `Dev-Fast`.
 
@@ -49,7 +50,7 @@ Use `tools/new-worktree.ps1` when creating a new worktree for development. The s
 Examples:
 
 - `pwsh ./tools/new-worktree.ps1 -Name reproj_fixes`
-- `pwsh ./tools/new-worktree.ps1 -Name shader-debug -StartPoint dev`
+- `pwsh ./tools/new-worktree.ps1 -Name shader-debug -StartPoint main`
 - `pwsh ./tools/new-worktree.ps1 -Name clean-build -NoSubmodules`
 
 If you want a Git-native command, install the optional repo-local alias:

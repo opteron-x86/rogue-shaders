@@ -2,7 +2,7 @@
 
 ## Build
 
-Windows-only (Visual Studio + Windows SDK). From WSL, run build commands through PowerShell:
+Build on Windows with Visual Studio and the Windows SDK, or cross-compile on Linux with `clang-cl`. From WSL, run build commands through PowerShell:
 
 ```bash
 powershell.exe -Command "./BuildRelease.bat [BUILD_PRESET]"
@@ -22,7 +22,7 @@ Generic form: `./BuildRelease.bat [BUILD_PRESET] [CONFIGURE_PRESET]` (configure 
 
 When asked to check that a C++ change compiles, use `./BuildDevFast.bat`.
 
-**Linux cross-compilation & shipping flags**: On Linux hosts, cross-compile and deploy to MO2 via `python3 tools/build_rogue_local.py --deploy "<MO2 Mod Path>"` (or `--no-deploy`). Shipping builds default to `ENABLE_LOOPBACK_SERVER=OFF` (zero `WS2_32.dll` imports; opt in with `--enable-loopback-server` or `Dev-Fast`) and exclude non-CORE `Alpha`/`Unreleased` features unless `--include-alpha` is passed.
+**Linux cross-compilation & shipping flags**: On Linux hosts, cross-compile and deploy to MO2 via `python3 tools/build_rogue_local.py --deploy "<MO2 Mod Path>"` (or `--no-deploy`). Set `RS_BS_ROOT` and `RS_XWIN_ROOT` to your Bottled-Shaders checkout and local xwin sysroot. Use `RS_CS_BASE_7Z` for the CS v2.0.3 AIO archive on fresh deployments and `RS_MO2_MOD` for the default destination. The Linux builder defaults to `ENABLE_LOOPBACK_SERVER=OFF` (opt in with `--enable-loopback-server`) and skips non-CORE `Alpha`/`Unreleased` assets unless `--include-alpha` is passed. CMake AIO staging iterates all feature directories.
 
 Formatting: `pre-commit run --all-files` (clang-format, prettier, gersemi), or `cmake --build ./build/ALL --target FORMAT_CODE` for C++/HLSL only.
 
@@ -80,13 +80,13 @@ Unreleased = True
 
 - Truthy values: `true`, `1`, `yes`, `on` (case-insensitive). `Alpha` takes precedence over `Beta`.
 - `Unreleased` is independent of the stage: it only hides the feature until its `.ini` is installed, and is only ever set or cleared by hand.
-- Flag lines must start the line. `Alpha`/`Beta` are parsed by both `CMakeLists.txt` and `tools/feature_version_audit.py`; **keep these two regexes in sync**. `Unreleased` is parsed by CMake only.
+- Flag lines must start the line. `Alpha`/`Beta` are parsed by `CMakeLists.txt`, `tools/feature_version_audit.py` and `tools/build_rogue_local.py` (lines 35–38). **Keep all three regex parsers in sync.** CMake and the Linux builder also parse `Unreleased`.
 - `GetReleaseStage()` is not cached: resolve it once and pass it around.
 - `IsDisabledByDefault()` defaults to true only for CORE features at a non-Release stage, unless an opt-in feature explicitly overrides it (e.g. `SoftBody`). Do not add a redundant `IsDisabledByDefault` override on a feature that already carries a stage flag.
 
 Versioning (enforced by `tools/feature_version_audit.py`):
 
-- Pre-release features use `0.x`. Entering pre-release: Beta starts at `0-2-0`, Alpha at `0-1-0`.
+- Pre-release features normally use `0.x`. Dynamic LOD is an exception (`Version = 1-6-0`, `Beta = True`). Entering pre-release: Beta starts at `0-2-0`, Alpha at `0-1-0`.
 - `alpha -> beta` bumps the minor and resets the patch. Within a stage, normal semver inside `0.x`.
 - A breaking change (`feat!:` / `BREAKING CHANGE:`) on a pre-release feature promotes it to `1-0-0` and strips the Alpha/Beta flag (`--apply-bumps` does both). `Unreleased` is left alone; clear it by hand when the feature ships.
 - Stage transitions are exact-match enforced and may lower the version (e.g. release `1.x` -> beta `0-2-0`).
@@ -160,16 +160,8 @@ When editing non-English files: translate values only, never keys; keep placehol
 
 Conventional commits, `type(scope): description`, title ≤ 50 chars, body wrapped at 72. Types: `feat`, `fix`, `refactor`, `docs`, `style`, `test`, `chore`.
 
-These drive semantic-release: `feat:` → minor bump, `fix:` → patch, `feat!:` / `BREAKING CHANGE:` → major; the other types release nothing on their own, except `chore:` and `refactor:`, which cut a patch on `hotfix/X.Y.x`. Pick the type for its version impact: a refactor mislabeled `feat:` forces a minor bump.
+**PRs target `main`.** The fork runs PR checks and build workflows. `.github/workflows/release-build.yaml` builds artifacts on `v*` tag pushes, release creation or publication, and manual dispatch. There is no semantic-release or hotfix branch automation.
 
-**PRs target `dev`.** `main` is updated only by the release workflows.
+Do not force-push or rebase `main`, create `v*` tags or bump `VERSION` in `CMakeLists.txt` without explicit user direction.
 
-Do not, without explicit user direction:
-
-- Force-push or rebase `main` or `dev`, or force-reset `hotfix/X.Y.x` by hand (the release workflow does that).
-- Create tags matching `v*` (semantic-release owns them).
-- Bump `VERSION` in `CMakeLists.txt` outside the release workflow.
-- PR a feature branch into `main`.
-- Run `Release: Semantic Version` on `hotfix/X.Y.x` for the current line; it fails as out of range. Use `ff_target` into `main` instead.
-
-Contribution guidelines: [`CONTRIBUTING.md`](../CONTRIBUTING.md) (upstream Community Shaders release process reference: [Developers wiki: Patch Release Process](https://github.com/community-shaders/skyrim-community-shaders/wiki/Developers#patch-release-process-any-line)).
+Contribution guidelines are in [`CONTRIBUTING.md`](../CONTRIBUTING.md).

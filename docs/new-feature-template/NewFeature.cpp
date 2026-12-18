@@ -9,7 +9,9 @@
 #include "NewFeature.h"
 
 #include "Globals.h"
+#include "I18n/I18n.h"
 #include "State.h"
+#include "Utils/D3D.h"
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	NewFeature::Settings,
@@ -36,11 +38,11 @@ void NewFeature::SaveSettings(json& o_json)
 
 void NewFeature::DrawSettings()
 {
-	ImGui::SeparatorText("Cheese");
-	ImGui::ColorEdit3("Color A", &settings.ColorA.x);
+	ImGui::SeparatorText(T("feature.new_feature.cheese", "Cheese"));
+	ImGui::ColorEdit3(T("feature.new_feature.color_a", "Color A"), &settings.ColorA.x);
 	uint step = 1;
-	ImGui::InputScalarN("Id A", ImGuiDataType_U32, &settings.IdA[0], 2, &step, NULL, "%u annoying uints");
-	ImGui::InputFloat2("UV A", &settings.UvA.x);
+	ImGui::InputScalarN(T("feature.new_feature.id_a", "Id A"), ImGuiDataType_U32, &settings.IdA[0], 2, &step, nullptr, "%u");
+	ImGui::InputFloat2(T("feature.new_feature.uv_a", "UV A"), &settings.UvA.x);
 }
 
 void NewFeature::SetupResources()
@@ -50,7 +52,7 @@ void NewFeature::SetupResources()
 
 	logger::debug("Creating buffers...");
 	{
-		cheeseCb = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<CbData>());
+		cheeseCb = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<CbData>(), "NewFeature::CheeseCB");
 	}
 
 	logger::debug("Creating textures...");
@@ -88,7 +90,7 @@ void NewFeature::SetupResources()
 		srvDesc.Format = uavDesc.Format = texDesc.Format;
 
 		{
-			cheeseTex = eastl::make_unique<Texture2D>(texDesc);
+			cheeseTex = eastl::make_unique<Texture2D>(texDesc, "NewFeature::CheeseTexture");
 			cheeseTex->CreateSRV(srvDesc);
 			cheeseTex->CreateUAV(uavDesc);
 		}
@@ -106,6 +108,8 @@ void NewFeature::SetupResources()
 			.MaxLOD = D3D11_FLOAT32_MAX
 		};
 		DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, cheeseSampler.put()));
+		// Wrappers name their views automatically. Name raw D3D11 objects after creation.
+		Util::SetResourceName(cheeseSampler.get(), "NewFeature::CheeseSampler");
 	}
 
 	CompileShaders();
