@@ -1,9 +1,0 @@
-{
-    "_feature": "RadianceCascadesGI",
-    "_metadata": {
-        "description": "Use the surfaces in the room for color and keep fallback fill low."
-    },
-    "GIStrength": 1.02,
-    "GISaturation": 0.9,
-    "InteriorFallbackWeight": 0.21
-}

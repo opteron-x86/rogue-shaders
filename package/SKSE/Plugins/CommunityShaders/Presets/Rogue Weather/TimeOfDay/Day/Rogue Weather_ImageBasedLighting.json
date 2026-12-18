@@ -1,7 +1,0 @@
-{
-    "DALCAmount": 1.0,
-    "_feature": "ImageBasedLighting",
-    "_metadata": {
-        "description": "Rogue Weather ambient lighting (Day)"
-    }
-}

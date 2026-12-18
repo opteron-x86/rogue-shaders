@@ -1489,16 +1489,16 @@ class SceneSettingsCatalogGeneratorTests(unittest.TestCase):
         self.assertEqual(binding.numeric_transform, "Log2")
         self.assertEqual((binding.minimum, binding.maximum), (0.0625, 16.0))
 
-    def test_rogue_native_exposure_settings_are_bound(self):
-        pack = REPO_ROOT / "package/SKSE/Plugins/CommunityShaders/Presets/Rogue Native"
+    def test_default_ps_exposure_settings_are_bound(self):
+        pack = REPO_ROOT / "package/SKSE/Plugins/CommunityShaders/Presets/Rogue Default PS"
         baseline = json.loads((pack / "Baseline/PostProcessing.json").read_text(encoding="utf-8"))
-        interior = json.loads((pack / "InteriorOnly/Rogue Native_PostProcessing.json").read_text(encoding="utf-8"))
+        interior = json.loads((pack / "InteriorOnly/Rogue Default PS_PostProcessing.json").read_text(encoding="utf-8"))
         self.assertEqual(interior["_feature"], "PostProcessing")
         meter = "Histogram Auto Exposure"
         controls = baseline[meter]["settings"]
-        self.assertTrue(controls["UseEVAdaptation"])
-        self.assertGreater(controls["AdaptSpeed"], controls["DarkAdaptSpeed"])
-        self.assertGreater(interior[meter]["settings"]["HighlightSuppression"], controls["HighlightSuppression"])
+        self.assertTrue(baseline[meter]["enabled"])
+        self.assertGreater(controls["AdaptSpeed"], 0)
+        self.assertLess(interior[meter]["settings"]["ExposureCompensation"], controls["ExposureCompensation"])
         for settings in (controls, interior[meter]["settings"]):
             for name, value in settings.items():
                 if isinstance(value, list):
@@ -1528,9 +1528,9 @@ class SceneSettingsCatalogGeneratorTests(unittest.TestCase):
                         self.assertIn(flag, entry["flags"])
                     self.assertLess(entry["minimum"], entry["maximum"])
 
-    def test_rogue_native_linear_lighting_weather_controls(self):
-        baseline = REPO_ROOT / "package/SKSE/Plugins/CommunityShaders/Presets/Rogue Native/Baseline/LinearLighting.json"
-        native = json.loads(baseline.read_text(encoding="utf-8"))
+    def test_linear_lighting_weather_controls(self):
+        baseline = REPO_ROOT / "package/SKSE/Plugins/CommunityShaders/Presets/Rogue Default PS/Baseline/LinearLighting.json"
+        defaults = json.loads(baseline.read_text(encoding="utf-8"))
         policy = (REPO_ROOT / "src/CSEditor/SceneManager/SceneSettingsPolicy.h").read_text(encoding="utf-8")
 
         def paths(section):
@@ -1551,7 +1551,10 @@ class SceneSettingsCatalogGeneratorTests(unittest.TestCase):
                 entry = self.entries_by_id[("LinearLighting", "", name)]
                 for flag in ("Persisted", "SceneControllable", "Transitionable"):
                     self.assertIn(flag, entry["flags"])
-                value = native[name]
+                self.assertLess(entry["minimum"], entry["maximum"])
+                if name not in defaults:
+                    continue
+                value = defaults[name]
                 self.assertIsInstance(value, float)
                 self.assertTrue(math.isfinite(value))
                 self.assertLessEqual(entry["minimum"], value)

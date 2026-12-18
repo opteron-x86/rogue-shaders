@@ -1,8 +1,0 @@
-{
-    "CascadeCount": 4,
-    "NearFieldCascades": 1,
-    "RaySteps": 8,
-    "BaseProbeSpacing": 6,
-    "EnableSpecularGI": false,
-    "UseWorldSceneProxy": false
-}

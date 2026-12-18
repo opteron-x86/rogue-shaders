@@ -82,6 +82,57 @@ class CaptureSceneTests(unittest.TestCase):
             bench._apply_capture_scene(self.client, {"fov": 777})
 
 
+@patch.object(bench, "collect_profiler_snapshot", return_value={})
+@patch("sys.stdout", new_callable=io.StringIO)
+class BufferDirectoryTests(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        self.out = self.root / "reports" / "trial..1"
+        self.client = Mock(spec=bench.RogueClient)
+        self.client.base_url = "http://localhost"
+        self.client.call_tool.return_value = {}
+
+    def requests(self):
+        return [c.args[1] for c in self.client.call_tool.call_args_list if c.args[0] == "rogue.buffers"]
+
+    def test_capture_uses_safe_folder_and_returned_manifest_location(self, *_):
+        args = bench.build_parser().parse_args(["capture", "--output-dir", r"C:\tmp\test run", "--prefix", "../frame"])
+        self.client.call_tool.side_effect = [{"outputDir": str(self.root)}, {}]
+        self.assertEqual(bench.cmd_capture(self.client, args), 0)
+        request, = self.requests()
+        self.assertEqual(request["outputDir"], "test_run")
+        self.assertEqual(request["prefix"], "frame")
+        self.assertTrue((self.root / "frame_manifest.json").is_file())
+
+    def test_ab_reads_returned_png_paths_and_writes_local_report(self, *_):
+        args = bench.build_parser().parse_args(["ab-diff", "--feature", "SkySync", "--output-dir", str(self.out)])
+        png = self.root / "capture.png"
+        bench.save_png_rgb(png, 16, 16, bytes(16 * 16 * 3))
+        capture = {"outputDir": str(self.root), "buffers": {"hdr": {"png": str(png)}}}
+        self.client.call_tool.side_effect = [{}, [], capture, capture]
+        self.assertEqual(bench.cmd_ab_diff(self.client, args), 0)
+        self.assertEqual([req["outputDir"] for req in self.requests()], ["trial_1", "trial_1"])
+        report = json.loads((self.out / "ab_report.json").read_text())
+        self.assertEqual(report["outputDir"], str(self.out))
+        self.assertTrue(report["buffers"]["hdr"]["identical"])
+        self.assertTrue((self.out / "diff_hdr.png").is_file())
+
+    def test_benchmark_keeps_scene_names_in_local_reports(self, *_):
+        scenes = self.root / "scenes.json"
+        names = ["noon_clear", r"..\..\rain/storm", "C:/sun", "..", "CON", "Rain Storm"]
+        scenes.write_text(json.dumps([{"name": name} for name in names]))
+        args = bench.build_parser().parse_args(["benchmark", "--scenes", str(scenes), "--output-dir", str(self.out)])
+        self.assertEqual(bench.cmd_benchmark(self.client, args), 0)
+        self.assertEqual([req["outputDir"] for req in self.requests()],
+                         ["trial_1/noon_clear", "trial_1/rain_storm", "trial_1/C_sun", "trial_1/capture",
+                          "trial_1/_CON", "trial_1/Rain_Storm_2"])
+        report = json.loads((self.out / "benchmark_summary.json").read_text())
+        self.assertEqual(report["outputDir"], str(self.out))
+        self.assertEqual([scene["name"] for scene in report["scenes"]], names)
+
+
 class WeatherMatrixTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -181,13 +232,10 @@ class WeatherMatrixTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(argparse.ArgumentTypeError):
                 bench._parse_hours(value)
 
-    def test_native_manifest_and_filter(self):
-        manifest = (Path(__file__).resolve().parents[1] / "package/SKSE/Plugins/CommunityShaders/Presets"
-                    / "Rogue Native/Weather/Families.json")
-        families = bench._load_weather_families(manifest, None)
-        self.assertEqual(families, bench._load_weather_families(None, None))
-        self.assertEqual(list(families), list(json.loads(manifest.read_text(encoding="utf-8"))["families"]))
-        self.assertEqual(bench._load_weather_families(manifest, "Clear, Rain,Ash storm"), {
+    def test_builtin_weather_samples_and_filter(self):
+        families = bench._load_weather_families(None, None)
+        self.assertEqual(len(families), 11)
+        self.assertEqual(bench._load_weather_families(None, "Clear, Rain,Ash storm"), {
             "Clear": "0x10A230~Skyrim.esm", "Rain": "0x10A231~Skyrim.esm", "Ash storm": "0x32336~Dragonborn.esm",
         })
         self.assertEqual(bench._weather_spec(families["Ash storm"]), "0x04032336")

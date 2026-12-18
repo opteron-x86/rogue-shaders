@@ -1,8 +1,0 @@
-{
-    "Enabled": true,
-    "Amplitude": 40.0,
-    "BaseSpeed": 0.2,
-    "WindSpeedGain": 0.7,
-    "Flutter": 0.25,
-    "GustStrengthStorm": 2.0
-}

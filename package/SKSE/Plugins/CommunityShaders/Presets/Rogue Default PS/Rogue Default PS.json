@@ -44,6 +44,6 @@
         "Radiance Cascades GI"
     ],
     "locationTransitionSeconds": 2.5,
-    "description": "Default Physical Sky exteriors paired with Rogue Lux interiors, tuned for high performance.",
+    "description": "Default Physical Sky exteriors paired with Rogue Lux interiors, tuned for balanced performance.",
     "cover": "cover.png"
 }

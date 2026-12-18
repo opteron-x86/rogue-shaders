@@ -96,7 +96,7 @@ This makes the framework **feature-agnostic**: a feature exposes scene-controlla
 persisting them and drawing them with a recognized ImGui call. There is no registration API and no
 per-feature code to write. This is what replaced the deleted `WeatherVariableRegistry`.
 
-The catalog contains **1,536 entries**, including **1,332 scene-controllable settings** across **52 features**.
+The catalog contains **1,518 entries**, including **1,314 scene-controllable settings** across **52 scene-controllable features** (53 total, including hidden-only Screenshot).
 
 A non-primitive member persisted under its own JSON key fails the build unless its type is listed in
 `UNCATALOGED_PERSISTED_AGGREGATE_TYPES`. Generic type names are qualified there (`PostProcessing::Settings`,
@@ -381,10 +381,10 @@ Rooted at `Util::PathHelpers::GetSceneSettingsPath()` = `<CommunityShaders>/Scen
 | `Weather/<SPID>/`                      | Per-weather overwrites, folder keyed by `Util::FormIdToSpid`.                      |
 | `Locations/<form key>/`                | Every location target type shares one tree; the target's type comes from its form. |
 
-Preset packs can also supply `Weather/Families.json` (versions 1–3; `Rogue Native*` and `Rogue Lux` use v2
-for shared exterior defaults and period overrides, while `Rogue Weather` uses v3 to add channels, fallbacks,
-biomes, altitude, and severity) and `Locations/Rooms.json` for profiles assigned to interior cells. See
-[Rogue Weather](../rogue-weather.md#author-weather-profiles) for a worked example.
+Preset packs can supply `Weather/Families.json` (versions 1–3) to share exterior defaults and period overrides.
+Version 3 adds channels, fallbacks, biomes, altitude and severity. See the [compiler tests](../../tests/WeatherFamilies.cpp)
+for examples. [Rogue Default PS](../rogue-default-ps.md) uses per-weather files directly and assigns interior
+profiles with `Locations/Rooms.json`.
 
 A weather or location folder holds its flat set directly and its per-period set in `<Period>/` subfolders
 (`ForEachOverwriteSetDir`). The saved mode is written as `timeOfDayEnabled`; the older view-only
