@@ -199,8 +199,9 @@ that reference's translation using `1 Skyrim unit = 0.01428 m`. The original
 NIF's local Z range (-10190.08 to 105101.46 units), placed at Z=43113.67,
 gives a 1646.36 m span; its base also subtracts Solstheim's 256-unit
 atmosphere zero. The instance uses that span instead of the former 4500 m.
-Its Modeling channels carry separate multiscale coverage and top/bottom types; the height map provides broad support from the vent to the canopy. Its NDF resources are locally authored; no original mesh is bundled. The generator is
-`tools/generate-red-mountain-ndf.py` (NumPy and Pillow required). Large Modeling
+Its Modeling channels carry separate multiscale coverage and top/bottom types; the height map provides broad support from the vent to the canopy. Its NDF resources are locally authored; no original mesh is bundled. The repository includes
+`Height.dds`, `Modeling.dds` and `Instance.json` under `Storms/RedMountain/`.
+The generator `tools/generate-red-mountain-ndf.py` is not tracked in this repository. Large Modeling
 top-type brushes are calibrated through `NubisVerticalProfile.dds`, rather than
 treating type as a linear height. Coverage and bottom-type fields have independent
 variation; the Height support extends outside their footprint to remain stable

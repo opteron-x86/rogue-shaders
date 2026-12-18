@@ -34,7 +34,7 @@ Install the standalone package as one mod and enable `TerrainHelper.esp`. Launch
 
 The preset lights original fixtures and windows, responds to time and weather, and uses Radiance Cascades GI and native post processing. Skyrim supplies the weather records and the weather schedule. The standalone package runs without a lighting overhaul, an external LUT, ENB or Effects 11.
 
-See the [setup and tuning guide](docs/rogue-native.md) for runtime requirements, compatibility notes, authoring and removal.
+See the [setup and tuning guide](docs/rogue-native.md) for runtime requirements, compatibility notes, authoring and removal. For Physical Sky, switch to [Rogue Weather](docs/rogue-weather.md). Pair any scene pack with a [`Rogue Look - *`](docs/rogue-weather.md#choose-a-look) for color grading and a [`Rogue Quality - *`](docs/rogue-weather.md#choose-a-quality-tier) for performance.
 
 ## Key Features & Release Tiers
 
@@ -52,10 +52,10 @@ Light Limit Fix, TruePBR, Linear Lighting, Physical Sky (`Beta`), Sky Sync, Unif
 
 ### Opt-In Experimental Features
 
-- **Sparse Volumetrics**
-- **Ray Traced GI**
+- **Sparse Volumetrics** (`Beta`)
+- **Ray Traced GI** (`Alpha`)
 
-Experimental `Alpha` features are excluded from default shipping packages and disabled by default (`Enabled = false`); developers can include them locally with `--include-alpha` or individual CMake targets.
+The Linux builder skips non-CORE features marked `Alpha` or `Unreleased` by default. Pass `--include-alpha` to deploy them. CMake AIO staging includes all feature directories.
 
 ## User Requirements & Optional SDKs
 
@@ -64,6 +64,10 @@ Experimental `Alpha` features are excluded from default shipping packages and di
 - **Optional — AMD FidelityFX SDK 2.x Signed DLLs (FSR 3.1 / 4.x + Frame Generation):**
   ```bash
   python3 tools/fetch_fsr_sdk.py --dest "<ModFolder>" --with-framegen
+  ```
+- **Optional — Intel XeSS SDK:**
+  ```bash
+  python3 tools/fetch_xess_sdk.py --dest "<ModFolder>"
   ```
 - **Optional — Microsoft DirectXShaderCompiler (`dxcompiler.dll` + `dxil.dll` for DX12 SM 6.6 compute shaders):**
   ```bash
@@ -86,7 +90,8 @@ Experimental `Alpha` features are excluded from default shipping packages and di
 
 ### Linux Cross-Compilation
 
-- `clang-cl`, `lld-link`, `ninja`, `python3`, `git`, and a local `xwin` Windows SDK / MSVC CRT sysroot (managed automatically by [`tools/build_rogue_local.py`](tools/build_rogue_local.py)).
+- Install `clang-cl`, `lld-link`, `ninja`, `python3` and `git`. Set `RS_BS_ROOT` to your Bottled-Shaders checkout and `RS_XWIN_ROOT` to an existing xwin Windows SDK / MSVC CRT sysroot. [The builder](tools/build_rogue_local.py) does not download xwin.
+- For a fresh deployment, install `7z` and point `RS_CS_BASE_7Z` at the Community Shaders v2.0.3 AIO archive. Select the MO2 mod folder with `--deploy` or `RS_MO2_MOD`.
 
 ## Build Instructions
 
@@ -111,10 +116,10 @@ cmake --preset ALL
 cmake --build --preset ALL
 
 # Install an AIO package to $MOD_FOLDER
-cmake --install --preset ALL -- --prefix $MOD_FOLDER
+cmake --install build/ALL --config Release --prefix "$MOD_FOLDER"
 ```
 
-Convenience wrappers in the repository root capture common presets from [`CMakePresets.json`](CMakePresets.json) (`ALL`, `ALL-VS2022`, `ALL-DEBUG`, `Dev`, `Dev-Fast`, `PR`):
+Convenience wrappers in the repository root capture common presets from [`CMakePresets.json`](CMakePresets.json) (`ALL`, `ALL-VS2022`, `Debug` (configures `ALL-DEBUG`), `Dev`, `Dev-Fast`, `PR`):
 
 ```pwsh
 .\BuildRelease.bat   # Shipping build (ALL preset, /O2 /GL /LTCG, full PDB, AIO package)
@@ -126,17 +131,17 @@ Convenience wrappers in the repository root capture common presets from [`CMakeP
 Supported packaging targets include `AIO_ZIP_PACKAGE`, `Package-AIO-Manual`, `Package-Core`, `Package-<Feature>`, and `AIO`:
 
 ```pwsh
-# Automated AIO zip (requires AIO_ZIP_TO_DIST=ON)
+# Automated AIO archive (requires AIO_ZIP_TO_DIST=ON)
 cmake --build ./build/ALL --config Release --target AIO_ZIP_PACKAGE
 
-# Manual AIO package (install + tar)
+# Manual AIO archive
 cmake --build ./build/ALL --config Release --target Package-AIO-Manual
 
 # Core package in ./dist/
 cmake --build ./build/ALL --config Release --target Package-Core
 
-# Single feature package in ./dist/ (example: GrassLighting)
-cmake --build ./build/ALL --config Release --target Package-GrassLighting
+# Single feature package in ./dist/ (example: Skylighting)
+cmake --build ./build/ALL --config Release --target Package-Skylighting
 ```
 
 See [`.claude/CLAUDE.md`](.claude/CLAUDE.md) for additional build wrapper and shader validation details.
@@ -147,13 +152,14 @@ Copy [`CMakeUserPresets.json.template`](CMakeUserPresets.json.template) to `CMak
 
 - `ENABLE_LOOPBACK_SERVER` — Default **`OFF`** in shipping presets (`ALL`, `ALL-VS2022`, `ALL-DEBUG`, `PR`) so `LoopbackServer.cpp` is excluded and zero WinSock (`WS2_32.dll`) imports are linked. Set `ON` (or use `Dev-Fast`) only for opt-in developer tooling.
 - `AUTO_PLUGIN_DEPLOYMENT` — Default `OFF`. Set `ON` and configure `CommunityShadersOutputDir` (semicolon-separated paths supported) for automatic deployment.
-- `ZIP_TO_DIST` / `AIO_ZIP_TO_DIST` — Default `ON`. Controls automatic 7z packaging to `./dist/`.
+- `ZIP_TO_DIST` / `AIO_ZIP_TO_DIST` — Default `ON`. Individual packages in `./dist/` use ZIP. AIO uses 7z when available and ZIP otherwise.
 - `TRACY_SUPPORT` — Default `OFF`. Enables Tracy profiler integration (clean the build directory when toggling).
 
-When using a custom preset, pass it to `BuildRelease.bat`:
+The template defines `ALL-WITH-AUTO-DEPLOYMENT` only as a configure preset. Set `CommunityShadersOutputDir` in your copy, then run the following commands. To use that name with `BuildRelease.bat`, add a matching build preset first.
 
 ```pwsh
-.\BuildRelease.bat ALL-WITH-AUTO-DEPLOYMENT
+cmake --preset ALL-WITH-AUTO-DEPLOYMENT
+cmake --build build/ALL --config Release --target DEPLOY_ALL
 ```
 
 ### Build a standalone Rogue Native archive
@@ -165,14 +171,14 @@ python3 tools/package_rogue_native.py --dll build/local-clang-cl/CommunityShader
 cmake -DARCHIVE=build/Rogue-Native.zip -P cmake/VerifyNativePackage.cmake
 ```
 
-To include the full optional FSR SDK, pass `--fidelityfx <ModFolder>/Shaders/Upscaling/FidelityFX` after fetching it with `--with-framegen`. The packager checks its manifest and DLL hashes.
+To include the full optional FSR SDK, pass `--fidelityfx <ModFolder>/Shaders/Upscaling/FidelityFX` after fetching it with `--with-framegen`. For Intel XeSS, fetch the SDK with `tools/fetch_xess_sdk.py` and pass `--xess <ModFolder>/Shaders/Upscaling/XeSS`. The packager verifies SDK manifests and DLL hashes.
 
 ### Linux Cross-Compile & MO2 Deployment
 
 Build and deploy the universal SE/AE DLL and AIO shaders directly from Linux using [`tools/build_rogue_local.py`](tools/build_rogue_local.py):
 
 ```bash
-# Default shipping build (ENABLE_LOOPBACK_SERVER=OFF, Alpha/Unreleased features excluded)
+# Default Linux deployment skips non-CORE Alpha/Unreleased assets. CMake AIO stages all features.
 python3 tools/build_rogue_local.py --deploy "<MO2 Mod Path>"
 
 # Compile only without modifying MO2
@@ -186,30 +192,17 @@ Fetched AMD FidelityFX SDK 2.x DLLs already present in the target MO2 folder are
 
 ```bash
 python3 tools/fetch_fsr_sdk.py --dest "<MO2 Mod Path>" --with-framegen
+python3 tools/fetch_xess_sdk.py --dest "<MO2 Mod Path>"
 python3 tools/fetch_dxc.py --dest "<MO2 Mod Path>"
-```
-
-### Build with Docker (Windows Containers)
-
-```pwsh
-& 'C:\Program Files\Docker\Docker\DockerCli.exe' -SwitchWindowsEngine
-docker build -t rogue-shaders .
-docker run -it --rm -v .:C:/rogue-shaders rogue-shaders:latest
-```
-
-If you encounter `Access violation` errors during the container build, add `--isolation=process`:
-
-```pwsh
-docker run -it --rm --isolation=process -v .:C:/rogue-shaders rogue-shaders:latest
 ```
 
 ## Repository Tooling (`tools/`)
 
 | Category | Tools | Purpose |
 | --- | --- | --- |
-| **Build & SDK Helpers** | `build_rogue_local.py`, `fetch_fsr_sdk.py`, `fetch_dxc.py`, `new-worktree.ps1`, `install-worktree-alias.ps1`, `update-cmake-version.ps1` | Linux cross-compilation & MO2 deployment, signed FidelityFX SDK 2.x & DXC fetch/verification, git worktree helpers |
-| **CI, i18n & Shader Validation** | `extract-i18n.py`, `sort-i18n.py`, `check-hardcoded-ui-strings.py`, `check-debug-sections.py`, `feature_version_audit.py`, `verify-shader-refactor.ps1`, `verify-shader-refactor.sh`, `taa-renderdoc-ab.py` | Translation extraction/sorting, UI string & Debug section lints, feature INI version audits, DXBC & RenderDoc shader verification |
-| **Dev & Experimental Utilities** | `rogue_agent_bench.py`, `train_neural_cloud_mlp.py`, `analyze-cloud-lighting.py`, `generate-aerosol-data.py`, `test-local-ndf-composition.py`, `validate-local-ndf.py` | Optional loopback/devbench automation client, offline cloud training and analysis scripts |
+| **Build & SDK Helpers** | `build_rogue_local.py`, `fetch_fsr_sdk.py`, `fetch_dxc.py`, `new-worktree.ps1`, `install-worktree-alias.ps1`, `fetch_xess_sdk.py`, `package_rogue_native.py` | Linux cross-compilation & MO2 deployment, standalone packaging, FidelityFX, XeSS and DXC verification, git worktree helpers |
+| **CI, i18n & Shader Validation** | `extract-i18n.py`, `sort-i18n.py`, `check-hardcoded-ui-strings.py`, `check-debug-sections.py`, `feature_version_audit.py`, `verify-shader-refactor.ps1`, `verify-shader-refactor.sh`, `taa-renderdoc-ab.py`, `softbody-shader-check.py` | Translation extraction/sorting, UI string & Debug section lints, feature INI version audits, DXBC & RenderDoc shader verification |
+| **Dev & Experimental Utilities** | `rogue_agent_bench.py`, `rs_trace.py`, `analyze-cloud-lighting.py`, `generate-aerosol-data.py`, `test-local-ndf-composition.py`, `validate-local-ndf.py` | Optional loopback/devbench automation client, frame trace and cloud analysis |
 
 ## Debugging
 

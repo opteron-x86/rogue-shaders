@@ -56,7 +56,7 @@ Physical Sky and Exponential Height Fog use their own controls.
 
 ## Optional flames
 
-In **Lighting → Sparse Volumetrics**, keep **Replace wood fires and braziers** on. All three Rogue presets use the same flame settings in the preview archive built with `--include-hearths`. Light Limit Fix must be loaded. The preview supports the flat-screen DX11 path.
+In **Lighting → Sparse Volumetrics**, keep **Replace wood fires and braziers** on. The standalone package includes hearth replacement by default for all four scene packs — **Rogue Native**, **Rogue Native - Darker Interiors**, **Rogue Lux** and **Rogue Weather**. Keep Light Limit Fix loaded and use the flat-screen DX11 path.
 
 - Recognized braziers, hearths, campfires, cooking fires, giant fires and forges get wind-driven flames. Giant fires follow the taper of the wood, including the shorter Embers XD pile. The first frame of a newly visible wood fire can show its original effect.
 - **Replace carried and mounted torch flames** follows the live torch in either camera view. The flame wraps around the cloth as the shaft tilts. It also covers dropped torches and supported wall mounts.

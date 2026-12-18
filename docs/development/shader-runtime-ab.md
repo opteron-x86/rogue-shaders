@@ -50,15 +50,15 @@ $fxc = (Get-Command fxc.exe).Source
 $inc = "package/Shaders"; $sh = "package/Shaders/ISTemporalAA.hlsl"
 $defs = @("/D","PSHADER=1")            # add "/D","VR=1" and/or "/D","HDR_OUTPUT=1" to match the build
 # Baseline A' = the DEPLOYED shader (extract the shipping ref to a temp file; UTF-8, not PS UTF-16)
-[IO.File]::WriteAllLines("$env:TEMP\taa_A.hlsl", (git show origin/dev:$sh))
+[IO.File]::WriteAllLines("$env:TEMP\taa_A.hlsl", (git show origin/main:$sh))
 & $fxc /nologo /T ps_5_0 /E main @defs /I $inc "$env:TEMP\taa_A.hlsl" /Fo "$env:TEMP\taa_A.dxbc"
 # Candidate B = the refactored working tree
 & $fxc /nologo /T ps_5_0 /E main @defs /I $inc $sh /Fo "$env:TEMP\taa_B.dxbc"
 ```
 
-**Baseline = the refactor's BASE, not blindly `origin/dev`.** If your refactor is _stacked_ on a
-fix/feature not yet on `dev` (e.g. a VR fix the restructure sits on top of), compiling A′ from
-`dev` makes `baseline_vs_live` measure _that fix's effect_, not the compiler noise floor — you'll
+**Baseline = the refactor's BASE, not blindly `origin/main`.** If your refactor is _stacked_ on a
+fix/feature not yet on `main` (e.g. a VR fix the restructure sits on top of), compiling A′ from
+`main` makes `baseline_vs_live` measure _that fix's effect_, not the compiler noise floor — you'll
 see a huge "floor" (e.g. ~0.22 instead of ~0.001) and a meaningless `EQUIVALENT`. Use the
 refactor's **parent commit** (`git show <refactor-base>:$sh`) so A′ and B differ only by the
 restructure.
@@ -125,7 +125,7 @@ a small **noise floor** (`baseline_vs_live.mean_abs`, e.g. ~2e-4 on a 10-bit RT)
 - `noise_floor_mean` — the baseline residue.
 - `verdict`: `EQUIVALENT` if `candidate_vs_live.mean_abs ≤ 3× the floor`, else `DIFFERS`.
 
-Validated on the SE main menu (TAA on, HDR/frame-gen off): the pre-rename `dev` shader read
+Validated on the SE main menu (TAA on, HDR/frame-gen off): the pre-rename baseline shader read
 `EQUIVALENT` (mean = floor), a deliberately ×0.5 shader read `DIFFERS` (mean ≈ 83× floor, 61%
 of samples). If `baseline_vs_live.mean_abs` is _large_ (not a tiny floor), the permutation is
 wrong (e.g. `HDR_OUTPUT` mismatch) — fix step 1 before trusting the candidate.
@@ -178,7 +178,7 @@ These transfer to any GPU-shader RE/validation work, not just TAA:
   capture a frame in it. _(TAA: a static menu read `EQUIVALENT` even with a real motion-path bug;
   only an in-game motion frame exposed it.)_
 - **Baseline against the change's true parent, not a distant branch.** If your work is stacked on
-  an unmerged fix, diffing against `dev` folds that fix into the "floor" → a huge bogus residue and
+  an unmerged fix, diffing against `main` folds that fix into the "floor" → a huge bogus residue and
   a meaningless verdict. Compile the baseline from the immediate parent commit.
 - **Confirm which source you compiled.** A wrong-branch/ref compile silently validates the deployed
   shader against itself and always reports `EQUIVALENT`. Check `git branch`/the ref first.

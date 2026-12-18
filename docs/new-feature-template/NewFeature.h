@@ -1,14 +1,13 @@
 
 /*
-* This file defines a new feature template for Community Shader.
+* This file defines a new feature template for Community Shaders.
 * Copy the .h and .cpp files to src/Features and rename them to your feature's name.
-* Replace all NewFeature occurances in both files as well, and change the metadata accordingly.
+* Replace all NewFeature occurrences in both files as well, and change the metadata accordingly.
 * Don't forget to add the feature singleton to src/Feature.cpp, Globals.h & Globals.cpp
 * and copy and rename the "New Feature" folder and contents to features/ so it gets registered.
 *
-* The naming and coding style are adapted to my personal practice,
-* but we don't really have a strict, solidified guideline on that.
-* So take your liberties within reason.
+* Follow .claude/CLAUDE.md and format with the repository's .clang-format.
+* Localize UI strings with T(...) and name D3D11 resources for RenderDoc.
 *
 * Cheers,
 * ProfJack

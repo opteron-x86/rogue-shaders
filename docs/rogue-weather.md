@@ -16,9 +16,18 @@ Rogue Weather uses Scene Manager v3 for OPAC aerosols, region modifiers, altitud
 
 In **Presets → Post-Processing Looks**, select a Rogue Look and click **Apply Preset**. The selection replaces the previous look and leaves the weather pack active. **Remove Baseline** on the selected look restores Rogue Weather’s built-in Filmic grade, subject to your own edits.
 
-- **Filmic** uses OpenDRT, warm highlights, slightly cool shadows and dithering without film grain.
-- **Nordic** cools the midtones, reduces saturation and adds fine grain and a faint vignette.
-- **True HDR** requires an HDR-capable monitor, Windows HDR and borderless windowed mode. HDR Display starts at 203 nits paper white, 1,000 nits peak and 1× UI brightness. Match peak brightness to your panel. OpenDRT follows HDR Display automatically. Check HDR on the display itself, since an SDR screenshot cannot show the full highlight range.
+- **Rogue Look - Filmic** uses OpenDRT, warm highlights, slightly cool shadows and dithering without film grain.
+- **Rogue Look - Nordic** cools the midtones, reduces saturation and adds fine grain and a faint vignette.
+- **Rogue Look - True HDR** requires an HDR-capable monitor, Windows HDR and borderless windowed mode. HDR Display starts at 203 nits paper white, 1,000 nits peak and 1× UI brightness. Match peak brightness to your panel. OpenDRT follows HDR Display automatically. Check HDR on the display itself, since an SDR screenshot cannot show the full highlight range.
+
+## Choose a quality tier
+
+In **Presets → Quality & Performance Tiers**, apply one of four packs. They share `"slot": "quality"`, so switching tiers replaces only the previous tier. Your scene pack, its Physical Sky selection and your **Rogue Look** stay active.
+
+- **Rogue Quality - Performance** reduces GI and cloud sampling and disables eight post-processing effects.
+- **Rogue Quality - Balanced** keeps bloom and local exposure.
+- **Rogue Quality - Visuals** adds glossy GI, glare, lens flare and sun rays while leaving depth of field and motion blur off.
+- **Rogue Quality - Cinematic** uses five GI cascades, finer cloud steps, Physical Lens and autofocus depth of field.
 
 ## Author weather profiles
 
