@@ -80,7 +80,7 @@ Unreleased = True
 
 - Truthy values: `true`, `1`, `yes`, `on` (case-insensitive). `Alpha` takes precedence over `Beta`.
 - `Unreleased` is independent of the stage: it only hides the feature until its `.ini` is installed, and is only ever set or cleared by hand.
-- Flag lines must start the line. `Alpha`/`Beta` are parsed by `CMakeLists.txt`, `tools/feature_version_audit.py` and `tools/build_rogue_local.py` (lines 35–38). **Keep all three regex parsers in sync.** CMake and the Linux builder also parse `Unreleased`.
+- Flag lines must start the line. `Alpha`/`Beta` are parsed by `CMakeLists.txt`, `tools/feature_version_audit.py` and `tools/build_rogue_local.py` (`_ALPHA_RE`/`_BETA_RE`/`_UNRELEASED_RE`). **Keep all three regex parsers in sync.** CMake and the Linux builder also parse `Unreleased`.
 - `GetReleaseStage()` is not cached: resolve it once and pass it around.
 - `IsDisabledByDefault()` defaults to true only for CORE features at a non-Release stage, unless an opt-in feature explicitly overrides it (e.g. `SoftBody`). Do not add a redundant `IsDisabledByDefault` override on a feature that already carries a stage flag.
 
@@ -160,7 +160,7 @@ When editing non-English files: translate values only, never keys; keep placehol
 
 Conventional commits, `type(scope): description`, title ≤ 50 chars, body wrapped at 72. Types: `feat`, `fix`, `refactor`, `docs`, `style`, `test`, `chore`.
 
-**PRs target `main`.** The fork runs PR checks and build workflows. `.github/workflows/release-build.yaml` builds artifacts on `v*` tag pushes, release creation or publication, and manual dispatch. There is no semantic-release or hotfix branch automation.
+**PRs target `main`.** The fork runs PR checks and build workflows. `.github/workflows/release-build.yaml` runs on `v*` and `rs-*` tag pushes, release creation, and manual dispatch (`rs-*` tags upload workflow artifacts only and never modify GitHub releases; `v*` and non-`rs-*` manual dispatches can create/update releases). There is no semantic-release or hotfix branch automation.
 
 Do not force-push or rebase `main`, create `v*` tags or bump `VERSION` in `CMakeLists.txt` without explicit user direction.
 
