@@ -1,6 +1,6 @@
 # RenderDoc Runtime DLL
 
-This directory contains the RenderDoc runtime library for frame capture functionality.
+`renderdoc.dll` is **not** bundled in this repository or in curated release packages. Download it locally only if you need in-game RenderDoc frame capture.
 
 ## Version
 
@@ -23,8 +23,7 @@ For example, for v1.43:
 1. Download the Windows x64 installer (MSI) from the link above
 2. Install RenderDoc or extract the MSI using a tool like 7-Zip
 3. Copy `renderdoc.dll` from the installation directory (typically `C:\Program Files\RenderDoc\`)
-4. Place it in this directory (`features/RenderDoc/Renderdoc/`)
-5. The DLL will be deployed with Community Shaders mod package
+4. Copy `renderdoc.dll` into your game/mod's `Data/Renderdoc/` folder (or locally into `features/Developer Tools/Renderdoc/` for CMake AIO builds; this file is gitignored)
 
 ## License
 
