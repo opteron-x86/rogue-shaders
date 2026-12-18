@@ -774,6 +774,10 @@ def main() -> int:
     args = parser.parse_args()
     if not args.no_deploy and args.deploy is None:
         parser.error("Specify --deploy PATH, set RS_MO2_MOD, or use --no-deploy.")
+    if not args.no_deploy and (args.fresh_base or not (args.deploy / "Shaders" / "Upscaling").is_dir()):
+        archive = required_path("RS_CS_BASE_7Z", "the base CS v2.0.3 AIO archive for a fresh deployment")
+        if not archive.is_file():
+            parser.error(f"RS_CS_BASE_7Z archive missing: {archive}")
 
     sysroot = REPO_ROOT / ".local-sysroot"
     ensure_sysroot_and_codegen(sysroot)

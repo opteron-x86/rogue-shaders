@@ -76,12 +76,16 @@ jobs:
     release:
         name: Create or Update Release Artifacts
         needs: [build, feature-audit]
+        # Only v* releases and explicit manual dispatches publish the raw CMake
+        # AIO to a GitHub release. Hand-curated rs-* preview tags still run the
+        # build and feature-audit jobs above and expose workflow artifacts only,
+        # so removeArtifacts/prerelease settings cannot clobber a preview.
         if: >
             always() && !cancelled() &&
             needs.build.outputs.cpp-built == 'true' &&
+            !startsWith(github.ref, 'refs/tags/rs-') &&
             (github.event_name == 'workflow_dispatch' ||
-             startsWith(github.ref, 'refs/tags/v') ||
-             startsWith(github.ref, 'refs/tags/rs-'))
+             startsWith(github.ref, 'refs/tags/v'))
         runs-on: windows-2025
         outputs:
             release_tag: ${{ steps.combined_notes.outputs.release_tag }}
