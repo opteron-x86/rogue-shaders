@@ -18,6 +18,8 @@ namespace
 			return " Look\t";
 		if (id == "Warm")
 			return "look";
+		if (id.starts_with("Rogue Quality - "))
+			return "quality";
 		if (id == "Ambient")
 			return "audio";
 		if (id == "Textures")
@@ -69,6 +71,15 @@ namespace
 		assert(NormalizeSlot("  LoOK\n") == "look");
 		assert(NormalizeSlot("\t \v\f").empty());
 	}
+
+	void TestLookAndQuality()
+	{
+		Ids ids{ "Rogue Weather", "Warm", "Rogue Quality - Performance" };
+		EnableBaselineWithSlot(ids, "Rogue Look - Nordic", SlotOf);
+		assert(ids == Ids({ "Rogue Weather", "Rogue Quality - Performance", "Rogue Look - Nordic" }));
+		EnableBaselineWithSlot(ids, "Rogue Quality - Balanced", SlotOf);
+		assert(ids == Ids({ "Rogue Weather", "Rogue Look - Nordic", "Rogue Quality - Balanced" }));
+	}
 }
 
 int main()
@@ -76,5 +87,6 @@ int main()
 	TestStackAndSwap();
 	TestSwitchCS();
 	TestSavedOrder();
+	TestLookAndQuality();
 	std::cout << "PASS: Baseline slots, CS switches and saved layer order\n";
 }

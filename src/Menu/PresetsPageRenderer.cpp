@@ -98,9 +98,11 @@ namespace
 
 	const char* SlotTooltip(std::string_view slot)
 	{
-		return slot == "look" ?
-		           T("menu.presets.look_tooltip", "Applying a look replaces the active look. It stays active when you switch CS or Effects 11 presets.") :
-		           T("menu.presets.slot_tooltip", "Only one preset in this group can be active. Applying another replaces it.");
+		if (slot == "look")
+			return T("menu.presets.look_tooltip", "Applying a look replaces the active look. It stays active when you switch CS or Effects 11 presets.");
+		if (slot == "quality")
+			return T("menu.presets.quality_tooltip", "Only one quality tier can be active. Tunes post-processing and rendering cost without changing your weather or look.");
+		return T("menu.presets.slot_tooltip", "Only one preset in this group can be active. Applying another replaces it.");
 	}
 
 	void ApplyPack(const UnifiedPresetCatalog::PackInfo& pack)
@@ -547,6 +549,8 @@ void PresetsPageRenderer::RenderList(float width)
 			currentGroup = slot;
 			if (slot == "look")
 				ImGui::SeparatorText(T("menu.presets.looks", "Post-Processing Looks"));
+			else if (slot == "quality")
+				ImGui::SeparatorText(T("menu.presets.quality_tiers", "Quality & Performance Tiers"));
 			else {
 				const auto label = I18n::GetSingleton()->Format("menu.presets.baseline_group",
 					{ { "slot", pack.slot } }, "Baseline group · {slot}");

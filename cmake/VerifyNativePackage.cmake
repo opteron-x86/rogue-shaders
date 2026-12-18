@@ -22,12 +22,24 @@ set(required_files
 set(native_paths "AreaLights/" "${plugin}/AreaLights/")
 set(scene_packs "Rogue Native" "Rogue Native - Darker Interiors" "Rogue Lux" "Rogue Weather")
 set(look_packs "Rogue Look - Filmic" "Rogue Look - Nordic" "Rogue Look - True HDR")
-foreach(title IN LISTS scene_packs look_packs)
+set(quality_packs
+    "Rogue Quality - Performance"
+    "Rogue Quality - Balanced"
+    "Rogue Quality - Visuals"
+    "Rogue Quality - Cinematic"
+)
+foreach(title IN LISTS scene_packs look_packs quality_packs)
     set(preset "${plugin}/Presets/${title}")
     list(APPEND native_paths "${preset}/")
     file(GLOB_RECURSE pack_files RELATIVE "${root}/package" "${root}/package/${preset}/*")
     list(APPEND expected ${pack_files})
     list(APPEND required_files "${preset}/${title}.json" "${preset}/Baseline/PostProcessing.json")
+    if(title IN_LIST quality_packs)
+        foreach(feature IN ITEMS RadianceCascadesGI PhysicalSky ViewAtmosphere)
+            list(APPEND required_files "${preset}/Baseline/${feature}.json")
+        endforeach()
+        continue()
+    endif()
     if(title IN_LIST look_packs)
         if(title STREQUAL "Rogue Look - True HDR")
             list(APPEND required_files "${preset}/Baseline/HDRDisplay.json")

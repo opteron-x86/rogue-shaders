@@ -1,0 +1,45 @@
+{
+    "COD Bloom": {
+        "enabled": true
+    },
+    "Local Exposure": {
+        "enabled": true,
+        "settings": {
+            "Strength": 0.65,
+            "BlurredLuminanceKernelSize": 35.0
+        }
+    },
+    "Lens Flare": {
+        "enabled": true,
+        "settings": {
+            "FFTResolution": 256,
+            "Intensity": 0.18,
+            "ThresholdEV": 3.5
+        }
+    },
+    "Physical Glare": {
+        "enabled": true,
+        "settings": {
+            "FFTResolution": 512,
+            "Intensity": 0.08,
+            "ThresholdEV": 8.0
+        }
+    },
+    "Physical Lens": {
+        "enabled": false
+    },
+    "Depth of Field": {
+        "enabled": false
+    },
+    "Motion Blur": {
+        "enabled": false
+    },
+    "Sun Rays": {
+        "enabled": true,
+        "settings": {
+            "Quality": 1,
+            "SunIntensity": 0.65,
+            "MoonIntensity": 0.35
+        }
+    }
+}

@@ -1,0 +1,30 @@
+{
+    "COD Bloom": {
+        "enabled": true
+    },
+    "Local Exposure": {
+        "enabled": true,
+        "settings": {
+            "Strength": 0.6,
+            "BlurredLuminanceKernelSize": 35.0
+        }
+    },
+    "Lens Flare": {
+        "enabled": false
+    },
+    "Physical Glare": {
+        "enabled": false
+    },
+    "Physical Lens": {
+        "enabled": false
+    },
+    "Depth of Field": {
+        "enabled": false
+    },
+    "Motion Blur": {
+        "enabled": false
+    },
+    "Sun Rays": {
+        "enabled": false
+    }
+}
