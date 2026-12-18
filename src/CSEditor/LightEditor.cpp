@@ -1955,10 +1955,13 @@ void LightEditor::GatherLights()
 		if (!niLight)
 			return;
 
+		const auto runtimeData = LLFCommon::RuntimeLightDataExt::Get(niLight);
+		if (runtimeData && runtimeData->flags.any(LightLimitFix::LightFlags::DepthOnly))
+			return;
+
 		LightInfo info;
 		RE::TESObjectLIGH* ligh = nullptr;
 
-		const auto runtimeData = LLFCommon::RuntimeLightDataExt::Get(niLight);
 		const auto refr = niLight->GetUserData();
 		if (refr) {
 			if (refr->IsDisabled())
@@ -2095,11 +2098,13 @@ void LightEditor::GatherAttachedBulbs(RE::TESObjectREFR* refr)
 		auto* niLight = bsLight->light.get();
 		if (!niLight)
 			return;
+		const auto runtimeData = LLFCommon::RuntimeLightDataExt::Get(niLight);
+		if (runtimeData && runtimeData->flags.any(LightLimitFix::LightFlags::DepthOnly))
+			return;
 		auto* owner = niLight->GetUserData();
 		if (owner != refr)
 			return;
-		// Count every light owned by this ref (not just LP bulbs) so the index matches the main Lights
-		// combo, which increments per owner over all its lights.
+		// Match GatherLights by counting all remaining lights for this owner before filtering for LP bulbs.
 		const uint32_t ownerIndex = running[owner]++;
 		const auto parsed = ParseLPLightName(niLight->name.c_str());
 		if (!parsed.isLPLight)

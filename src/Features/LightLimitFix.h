@@ -13,14 +13,15 @@ struct LightLimitFix : OverlayFeature
 	static constexpr uint32_t LTC_AMP_PS_SLOT = 124;
 
 	// Copied during a scan. No engine room, scene-graph or reference pointers survive the scan.
-	struct NativeRoom
+	struct RoomBox
 	{
 		RE::NiPoint3 center{};
-		RE::NiPoint3 axes[3]{};  // World-space axes divided by half extent.
+		RE::NiPoint3 axes[3]{};  // World-space unit axes.
+		float invExtents[3]{};  // Inverse half extents.
 	};
 
 	static constexpr uint32_t kMaxRoomProbes = 16;
-	using RoomProbes = std::array<NativeRoom, kMaxRoomProbes>;
+	using RoomProbes = std::array<RoomBox, kMaxRoomProbes>;
 
 	/** @brief Copies the closest validated room boxes, nearest first. No engine objects cross threads. */
 	uint32_t GetActiveRoomProbes(RoomProbes& a_out) const;
@@ -28,7 +29,7 @@ struct LightLimitFix : OverlayFeature
 private:
 	void RefreshRoomProbes();
 	// The prepass owns the scan cache. Readers only see a complete bounded snapshot.
-	std::vector<NativeRoom> probeRooms;
+	std::vector<RoomBox> probeRooms;
 	RE::FormID probeCell = 0;
 	uint32_t probeScanFrame = 0;
 	mutable std::mutex probeMutex;

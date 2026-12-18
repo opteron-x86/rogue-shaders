@@ -10,10 +10,10 @@
 
 namespace
 {
-	using NativeRoom = LightLimitFix::NativeRoom;
+	using RoomBox = LightLimitFix::RoomBox;
 	constexpr uint32_t kRoomProbeScanInterval = 15;
 
-	bool ReadBounds(RE::BSMultiBoundRoom& a_node, NativeRoom& a_room)
+	bool ReadBounds(RE::BSMultiBoundRoom& a_node, RoomBox& a_room)
 	{
 		const auto& bound = a_node.GetRuntimeData().multiBound;
 		if (!bound || !bound->data)
@@ -39,7 +39,7 @@ namespace
 				bool valid = true;
 				for (int i = 0; i < 3; ++i) {
 					const auto& m = rotation.entry;
-					const auto axis = transpose ? RE::NiPoint3{ m[i][0], m[i][1], m[i][2] } : RE::NiPoint3{ m[0][i], m[1][i], m[2][i] };
+					auto axis = transpose ? RE::NiPoint3{ m[i][0], m[i][1], m[i][2] } : RE::NiPoint3{ m[0][i], m[1][i], m[2][i] };
 					const float extent = size[i] * scale;
 					if (!(std::abs(axis.SqrLength() - 1.0f) < 0.01f) ||
 						!shape->GetWithinPoint(a_room.center + axis * (0.98f * extent)) ||
@@ -47,7 +47,9 @@ namespace
 						valid = false;
 						break;
 					}
-					a_room.axes[i] = axis * (1.0f / extent);
+					axis.Unitize();
+					a_room.axes[i] = axis;
+					a_room.invExtents[i] = 1.0f / extent;
 				}
 				if (valid)
 					return true;
@@ -56,7 +58,7 @@ namespace
 		return false;
 	}
 
-	void GetRooms(std::vector<NativeRoom>& a_probes)
+	void GetRooms(std::vector<RoomBox>& a_probes)
 	{
 		a_probes.clear();
 		const auto* sm = globals::game::smState;
@@ -66,7 +68,7 @@ namespace
 			return;
 		a_probes.reserve(graph->rooms.size());
 		for (const auto& node : graph->rooms) {
-			NativeRoom room{};
+			RoomBox room{};
 			if (node && ReadBounds(*node, room))
 				a_probes.push_back(room);
 		}
@@ -106,7 +108,7 @@ void LightLimitFix::RefreshRoomProbes()
 	const auto eye = Util::GetEyePosition();
 	RoomProbes nearest{};
 	const auto end = std::partial_sort_copy(probeRooms.begin(), probeRooms.end(), nearest.begin(), nearest.end(),
-		[&eye](const NativeRoom& a, const NativeRoom& b) {
+		[&eye](const RoomBox& a, const RoomBox& b) {
 			return a.center.GetSquaredDistance(eye) < b.center.GetSquaredDistance(eye);
 		});
 	std::scoped_lock lock(probeMutex);

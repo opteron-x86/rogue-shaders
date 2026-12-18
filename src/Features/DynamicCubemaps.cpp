@@ -41,9 +41,7 @@ DynamicCubemaps::SharedData DynamicCubemaps::GetCommonBufferData(bool a_inWorld)
 		probes[i].center = { center.x, center.y, center.z, 0.f };
 		for (uint j = 0; j < 3; ++j) {
 			const auto& axis = rooms[i].axes[j];
-			const float invExtent = std::sqrt(axis.SqrLength());
-			const auto unit = axis * (1.f / invExtent);
-			probes[i].axes[j] = { unit.x, unit.y, unit.z, invExtent };
+			probes[i].axes[j] = { axis.x, axis.y, axis.z, rooms[i].invExtents[j] };
 		}
 	}
 	roomProbesSB->Update(probes.data(), sizeof(probes));

@@ -14,7 +14,7 @@
  *
  * Traces near-field cascades (0-2) against the shared Hi-Z depth pyramid and prefiltered linear
  * radiance, hands off mid/far-field cascades (3-5) to Skylighting's 3D visibility volume,
- * optional StreamLOD WorldSceneProxy geometry, and PhysicalSky / DynamicCubemaps sky radiance,
+ * optional Dynamic LOD WorldSceneProxy geometry, and PhysicalSky / DynamicCubemaps sky radiance,
  * then merges cascades far-to-near with exact transmittance composition into DeferredCompositeCS's
  * unified t10-t13 GI contract (AO, L1 SH Y, CoCg, Glossy Specular).
  */
@@ -92,7 +92,7 @@ public:
 	std::string_view GetGIBackendName() const override { return "RadianceCascadesGI"; }
 
 	/**
-	 * @brief Optional far-field world geometry snapshot bound to t25-t27 when StreamLOD's WorldSceneProxy is active.
+	 * @brief Optional far-field world geometry snapshot bound to t25-t27 when Dynamic LOD's WorldSceneProxy is active.
 	 *
 	 * Layout mirrors streamlod::WorldSceneProxySnapshot so Phase 2A integration connects
 	 * StreamLOD::GetWorldSceneProxy() directly without duplicating proxy structures.
@@ -285,7 +285,7 @@ public:
 	eastl::unique_ptr<Texture2D> texCascadeMerged;
 	// Quarter-size angular averages, or a second full atlas for the direct merge reference.
 	eastl::unique_ptr<Texture2D> texCascadeAux;
-	// Screen-only visibility mirrors the transport atlas layout while world proxies are active.
+	// Screen-only visibility is allocated on demand and retained with the transport atlases.
 	struct VisibilityAtlases
 	{
 		eastl::unique_ptr<Texture2D> trace, merged, aux;
