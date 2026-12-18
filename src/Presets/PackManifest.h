@@ -52,7 +52,8 @@ struct PackManifest
 	static PackManifest Read(const nlohmann::json& manifest, std::string_view fallbackName);
 
 	/** @brief Writes version, author, description, tags, csVersion and the requirements, erasing empty ones.
-	 *  Writes a non-empty normalized slot. A blank slot preserves the existing key because the export form has no slot field.
+	 *  Writes a non-empty normalized slot. Re-exporting with a blank slot preserves the existing key.
+	 *  ScenePresetExport copies the slot from the manifest and clears it in PrefillFromName before switching targets.
 	 *  Name, nexusUrl and artwork are left to the caller, which decides how they merge with what the file holds. */
 	void WriteDetails(nlohmann::json& manifest) const;
 };

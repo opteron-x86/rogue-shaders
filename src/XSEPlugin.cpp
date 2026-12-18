@@ -90,7 +90,9 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 	case SKSE::MessagingInterface::kPreLoadGame:
 	case SKSE::MessagingInterface::kNewGame:
 		{
+#if defined(ENABLE_LOOPBACK_SERVER) || !defined(NDEBUG)
 			AdvancedSettingsRenderer::ResetDevelopmentConditionsState();
+#endif
 			WeatherContext::RequestReset();
 			if (errors.empty())
 				Feature::ForEachLoadedFeature("GameReset", [](Feature* feature) { feature->GameReset(); });
@@ -174,7 +176,9 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 		}
 	case SKSE::MessagingInterface::kPostLoadGame:
 		{
+#if defined(ENABLE_LOOPBACK_SERVER) || !defined(NDEBUG)
 			AdvancedSettingsRenderer::ResetDevelopmentConditionsState();
+#endif
 			if (errors.empty())
 				Feature::ForEachLoadedFeature("GameLoaded", [](Feature* feature) { feature->GameLoaded(); });
 			break;

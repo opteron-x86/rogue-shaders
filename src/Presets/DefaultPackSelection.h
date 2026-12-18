@@ -14,25 +14,21 @@ namespace DefaultPackSelection
 {
 	using BootToggles = std::unordered_map<std::string, bool>;
 
-	inline constexpr std::string_view kNativePack = "Rogue Native";
-	inline constexpr std::string_view kDarkInteriors = "Rogue Native - Darker Interiors";
-	inline constexpr std::string_view kLuxPack = "Rogue Lux";
-	inline constexpr std::string_view kWeatherPack = "Rogue Weather";
-	inline constexpr std::string_view kHybridPack = "Rogue Default PS";
-	constexpr bool IsNativePack(std::string_view id)
+	inline constexpr std::string_view kDefaultRoguePack = "Rogue Default PS";
+	inline constexpr std::array<std::string_view, 3> kDefaultPackIds{
+		kDefaultRoguePack, "Default Physical Sky", "Default Post Processing"
+	};
+
+	constexpr bool IsDefaultPackId(std::string_view id)
 	{
-		return id == kNativePack || id == kDarkInteriors || id == kLuxPack || id == kWeatherPack;
-	}
-	// Packs owned by Rogue Shaders that ship no Effects 11 payload and may defer switching to Post Processing.
-	constexpr bool UsesPostProcessingPipeline(std::string_view id)
-	{
-		return IsNativePack(id) || id == kHybridPack;
+		return std::ranges::find(kDefaultPackIds, id) != kDefaultPackIds.end();
 	}
 
-	// Darker Interiors, Lux and Weather are explicit choices only.
-	inline constexpr std::array<std::string_view, 3> kDefaultPackIds{
-		kNativePack, "Default Physical Sky", "Default Post Processing"
-	};
+	// Shipped defaults have no Effects 11 payload. Keep the user's preset even if Post Processing must wait for restart.
+	constexpr bool UsesPostProcessingPipeline(std::string_view id)
+	{
+		return IsDefaultPackId(id);
+	}
 
 	// An empty profile directory is normal on first run. A settings file, even
 	// an unreadable one, or an earlier standalone scene edit is user state.
@@ -71,43 +67,6 @@ namespace DefaultPackSelection
 		}
 	}
 
-	template <class ReadObject>
-	std::string NativeAssetIssue(std::string_view id, const nlohmann::json& manifest, const std::filesystem::path& pack,
-		ReadObject read)
-	{
-		const auto requirements = manifest.find("requiredFeatures");
-		const auto boot = manifest.find("disableAtBoot");
-		if (requirements == manifest.end() || !requirements->is_array() || boot == manifest.end() || !boot->is_object())
-			return std::string(id) + ".json";
-		for (const auto* name : { "LightLimitFix", "LinearLighting", "PostProcessing", "SkySync", "SceneManager",
-				 "RadianceCascadesGI", "CloudShadows", "WetnessEffects", "Skylighting", "VolumetricLighting" }) {
-			if (std::find(requirements->begin(), requirements->end(), name) == requirements->end() ||
-				!boot->contains(name) || boot->at(name) != false)
-				return std::string(id) + ".json";
-			if (std::string_view(name) == "SceneManager")
-				continue;
-			const std::string path = "Baseline/" + std::string(name) + ".json";
-			const auto baseline = read(pack / path);
-			if (!baseline || baseline->empty())
-				return path;
-		}
-		for (const auto* feature : { "RadianceCascadesGI", "LinearLighting", "PostProcessing" }) {
-			const auto path = "InteriorOnly/" + std::string(id) + "_" + feature + ".json";
-			const auto layer = read(pack / path);
-			if (!layer || !layer->contains("_feature") || layer->at("_feature") != feature)
-				return path;
-		}
-		const auto hasEntries = [&](const char* path, const char* key) {
-			const auto layer = read(pack / path);
-			return layer && layer->contains(key) && layer->at(key).is_object() && !layer->at(key).empty();
-		};
-		if (!hasEntries("Weather/Families.json", "families"))
-			return "Weather/Families.json";
-		if (!hasEntries("Locations/Rooms.json", "profiles"))
-			return "Locations/Rooms.json";
-		return {};
-	}
-
 	/** @brief A missing or incompatible file, or empty when this shipped default can be selected. */
 	template <class ReadObject, class HasFeature>
 	std::string AssetIssue(std::string_view id, const nlohmann::json& manifest, const std::filesystem::path& pack,
@@ -123,8 +82,6 @@ namespace DefaultPackSelection
 			if (!installed(name))
 				return "Shaders/Features/" + name + ".ini";
 		}
-		if (IsNativePack(id))
-			return NativeAssetIssue(id, manifest, pack, read);
 		const auto baseline = read(pack / "Baseline/PostProcessing.json");
 		return baseline && !baseline->empty() ? "" : "Baseline/PostProcessing.json";
 	}

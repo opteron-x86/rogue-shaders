@@ -418,9 +418,11 @@ void RemoteControl::DrawDevBenchPanel()
 #	endif
 #endif
 
+#if defined(ENABLE_LOOPBACK_SERVER) || !defined(NDEBUG)
 		if (Util::Button(T("menu.advanced.development_conditions", "Development Conditions")))
 			AdvancedSettingsRenderer::RunDevelopmentConditions();
 		Util::AddTooltip(AdvancedSettingsRenderer::GetDevelopmentConditionsTooltip());
+#endif
 	}
 
 	// Shared tool catalog (live from RemoteToolsRegistry)

@@ -703,6 +703,7 @@ void AdvancedSettingsRenderer::RenderDeveloperSection()
 	}
 }
 
+#if defined(ENABLE_LOOPBACK_SERVER) || !defined(NDEBUG)
 /** @brief True while in a loaded game (not the main menu) with a menu open, the things the console needs. */
 static bool CanRunConsoleCommands()
 {
@@ -711,7 +712,6 @@ static bool CanRunConsoleCommands()
 	return ui && !ui->menuStack.empty() && !ui->IsMenuOpen(RE::MainMenu::MENU_NAME) && player && player->GetParentCell();
 }
 
-#if defined(ENABLE_LOOPBACK_SERVER) || !defined(NDEBUG)
 void AdvancedSettingsRenderer::RunTestConditions()
 {
 	if (!CanRunConsoleCommands())
@@ -737,7 +737,6 @@ const char* AdvancedSettingsRenderer::GetTestConditionsTooltip()
 		"  fw 81a - force weather 81A\n"
 		"Only runs in a loaded game (not the main menu) while a menu is open.");
 }
-#endif
 
 namespace
 {
@@ -786,6 +785,7 @@ const char* AdvancedSettingsRenderer::GetDevelopmentConditionsTooltip()
 		"  fAutoVanityModeDelay - stops the idle camera spin\n"
 		"Only runs in a loaded game (not the main menu) while a menu is open.");
 }
+#endif
 
 void AdvancedSettingsRenderer::RenderTestingSection()
 {
@@ -800,15 +800,15 @@ void AdvancedSettingsRenderer::RenderTestingSection()
 		ImGui::Spacing();
 		FeatureIssues::Test::DrawDeveloperModeTestingUI();
 
-		ImGui::Spacing();
 #if defined(ENABLE_LOOPBACK_SERVER) || !defined(NDEBUG)
+		ImGui::Spacing();
 		if (Util::LabeledButton("##TestConditions", Icons::TI(MenuIcons::kTestScene), T("menu.advanced.test_conditions", "Test Conditions")))
 			RunTestConditions();
 		Util::AddTooltip(GetTestConditionsTooltip());
-#endif
 
 		if (Util::LabeledButton("##DevelopmentConditions", Icons::TI(MenuIcons::kTestScene), T("menu.advanced.development_conditions", "Development Conditions")))
 			RunDevelopmentConditions();
 		Util::AddTooltip(GetDevelopmentConditionsTooltip());
+#endif
 	}
 }

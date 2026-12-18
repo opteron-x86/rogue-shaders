@@ -21,8 +21,6 @@ namespace WeatherContext
 		History history;
 		Snapshot snapshot;
 		State published;
-		std::array<float, 3> publishedSunTransmittance = published.sunTransmittance;
-		std::optional<std::array<float, 3>> liveSunTransmittance;
 		Sun sun;
 		Optics optics;
 		std::atomic_bool resetPending = false;
@@ -52,7 +50,6 @@ namespace WeatherContext
 	{
 		Get();
 		state.Sanitize();
-		publishedSunTransmittance = state.sunTransmittance;
 		published = std::move(state);
 	}
 
@@ -60,8 +57,6 @@ namespace WeatherContext
 	{
 		const float altitude = Get().altitude;
 		published.altitudeMeters = std::isfinite(altitude) ? Util::Units::GameUnitsToMeters(altitude) : 0.f;
-		published.hasPhysicalTransmittance = liveSunTransmittance.has_value();
-		published.sunTransmittance = liveSunTransmittance.value_or(publishedSunTransmittance);
 		return published;
 	}
 
@@ -70,8 +65,6 @@ namespace WeatherContext
 		WeatherTransition::Reset();
 		history = {};
 		published = {};
-		publishedSunTransmittance = published.sunTransmittance;
-		liveSunTransmittance.reset();
 		snapshotFrame.reset();
 		sunFrame.reset();
 		opticsFrame.reset();
@@ -90,8 +83,6 @@ namespace WeatherContext
 			history = {};
 		snapshotFrame = frame;
 		snapshot = {};
-		if (!globals::state->isMapMenuOpen)
-			liveSunTransmittance.reset();
 		snapshot.hour = Util::Climate::GetCurrentGameHour();
 		snapshot.interior = interior;
 		const auto& physicalSky = globals::features::physicalSky;
@@ -140,8 +131,6 @@ namespace WeatherContext
 				}
 			}
 		}
-		if (!globals::state->isMapMenuOpen && !snapshot.interior && !snapshot.interiorCell)
-			liveSunTransmittance = physicalSky.GetSunTransmittance();
 		return snapshot;
 	}
 

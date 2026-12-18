@@ -5,6 +5,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 
 namespace Util::Settings
 {
@@ -63,8 +64,11 @@ namespace Util::Settings
 		"sunDiskAngularRadius", "diskIntensity", "edgeSoftness", "haloEnabled", "haloAngularWidth",
 		"haloIntensity", "haloFalloff", "cloudOcclusionStrength"
 	};
+	inline constexpr FeatureMerge proceduralSunMerge{
+		"Procedural Sun", "ProceduralSun", "Physical Sky", "PhysicalSky", "enableVanillaSkySunDisc", sunFields, "enabled", "vanillaSun"
+	};
 	inline constexpr FeatureMerge featureMerges[] = {
-		{ "Procedural Sun", "ProceduralSun", "Physical Sky", "PhysicalSky", "enableVanillaSkySunDisc", sunFields, "enabled", "vanillaSun" },
+		proceduralSunMerge,
 		{ "Hair Backlighting", "HairBacklighting", "Hair Specular", "HairSpecular", "EnableBacklighting", backlightingFields },
 		{ "Vanilla Fresnel", "VanillaFresnel", "Extended Materials", "ExtendedMaterials", "EnableVanillaFresnel", fresnelFields }
 	};
@@ -76,6 +80,13 @@ namespace Util::Settings
 			if (name == merge.shortName || name == merge.section)
 				return &merge;
 		return nullptr;
+	}
+
+	/** @brief Legacy packs that enable the sun need its parent shader. An explicit parent boot flag wins. */
+	inline void MigrateProceduralSunBootToggle(std::unordered_map<std::string, bool>& boot)
+	{
+		if (auto sun = boot.extract(proceduralSunMerge.shortName); !sun.empty() && !sun.mapped())
+			boot.try_emplace(proceduralSunMerge.parentName, false);
 	}
 
 	/** @brief Migrate before layering defaults. Explicit parent values always win, including zero. */
@@ -111,7 +122,7 @@ namespace Util::Settings
 					merge.Import(*shortSection, parent);
 				// A formerly independent sun can be on even when the physical atmosphere was
 				// disabled at boot. Load its shader define, keeping the atmosphere off at runtime.
-				if (merge.shortName == std::string_view("ProceduralSun") && !disabled &&
+				if (merge.shortName == std::string_view(proceduralSunMerge.shortName) && !disabled &&
 					boot != settings.end() && boot->is_object() && boot->contains(merge.parentName) && boot->at(merge.parentName) == true) {
 					const auto group = parent.find(merge.group);
 					if (group != parent.end() && group->is_object()) {

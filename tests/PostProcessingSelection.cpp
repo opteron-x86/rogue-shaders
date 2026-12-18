@@ -10,6 +10,12 @@ using nlohmann::json;
 
 int main()
 {
+	static_assert(DefaultPackSelection::UsesPostProcessingPipeline("Rogue Default PS"));
+	static_assert(DefaultPackSelection::UsesPostProcessingPipeline("Default Physical Sky"));
+	static_assert(DefaultPackSelection::UsesPostProcessingPipeline("Default Post Processing"));
+	static_assert(!DefaultPackSelection::UsesPostProcessingPipeline("Cabbage CS"));
+	static_assert(!DefaultPackSelection::UsesPostProcessingPipeline("e11:Nordic"));
+
 	const auto empty = json::object();
 	const auto automatic = Selection::Read(empty, std::nullopt, 0, "");
 	assert(!automatic.mode && !automatic.preset);
@@ -37,11 +43,11 @@ int main()
 		saved.Write(next, 29);
 		assert(next == settings);
 
-		// Apply Weather or Rogue Default PS while Post Processing is disabled, save during fallback and restart.
-		for (const auto* packName : { "Rogue Weather", "Rogue Default PS" }) {
+		// Apply each shipped default while Post Processing is disabled, save during fallback and restart.
+		for (const auto packName : DefaultPackSelection::kDefaultPackIds) {
 			const bool usesPP = DefaultPackSelection::UsesPostProcessingPipeline(packName);
 			assert(usesPP);
-			const auto packPreset = usesPP ? "" : std::string("pack:") + packName;
+			const auto packPreset = usesPP ? "" : "pack:" + std::string(packName);
 			const auto deferred = Selection::Read(next, Mode::PostProcessing, 30, packPreset);
 			assert(deferred.mode == Mode::PostProcessing && deferred.preset == id);
 			assert(deferred.Resolve(false, true, id) == Mode::Effects11);
