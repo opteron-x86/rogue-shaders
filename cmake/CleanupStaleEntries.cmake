@@ -19,13 +19,21 @@ macro(read_paths_file _var _file_var)
     endif()
 endmacro()
 
-if(MODE STREQUAL "AIO")
-    read_paths_file(FEATURE_PATHS FEATURE_PATHS_FILE)
-
-    foreach(_legacy IN ITEMS "Lumina Native" "Lumina Weather" "Lumina Lighting")
-        file(REMOVE_RECURSE "${AIO_DIR}/SKSE/Plugins/CommunityShaders/Presets/${_legacy}")
+if(MODE STREQUAL "AIO" OR MODE STREQUAL "DEPLOY")
+    set(_plugin "${AIO_DIR}/SKSE/Plugins/CommunityShaders")
+    set(_scene_packs "Rogue Native" "Rogue Native - Darker Interiors" "Rogue Lux" "Rogue Weather" "Rogue Default PS")
+    file(REMOVE_RECURSE "${_plugin}/AreaLights")
+    foreach(_preset IN LISTS _scene_packs)
+        file(REMOVE "${_plugin}/Presets/${_preset}/Baseline/Upscaling.json")
     endforeach()
+    foreach(_legacy IN ITEMS "Lumina Native" "Lumina Weather" "Lumina Lighting")
+        file(REMOVE_RECURSE "${_plugin}/Presets/${_legacy}")
+    endforeach()
+    if(MODE STREQUAL "DEPLOY")
+        return()
+    endif()
 
+    read_paths_file(FEATURE_PATHS FEATURE_PATHS_FILE)
     file(
         GLOB_RECURSE _current_aio_sources
         LIST_DIRECTORIES FALSE
@@ -38,7 +46,7 @@ if(MODE STREQUAL "AIO")
         if(EXISTS "${_fpath}")
             file(GLOB_RECURSE _tmp LIST_DIRECTORIES FALSE "${_fpath}/*")
             list(FILTER _tmp EXCLUDE REGEX "/Tests/")
-            list(FILTER _tmp EXCLUDE REGEX "/Shaders/")
+            list(FILTER _tmp EXCLUDE REGEX "/(Shaders|AreaLights)/")
             list(APPEND _current_aio_sources ${_tmp})
         endif()
     endforeach()
@@ -54,9 +62,7 @@ if(MODE STREQUAL "AIO")
                 string(FIND "${_src}" "${_fpath}/" _is_feature_path)
                 if(_is_feature_path EQUAL 0)
                     file(RELATIVE_PATH _rel "${_fpath}" "${_src}")
-                    if(_fpath STREQUAL "${SOURCE_DIR}/features/Light Limit Fix")
-                        string(REGEX REPLACE "^AreaLights/" "SKSE/Plugins/CommunityShaders/AreaLights/" _rel "${_rel}")
-                    elseif(_fpath STREQUAL "${SOURCE_DIR}/features/Sparse Volumetrics")
+                    if(_fpath STREQUAL "${SOURCE_DIR}/features/Sparse Volumetrics")
                         string(REGEX REPLACE "^Emitters/" "SKSE/Plugins/CommunityShaders/VolumetricEmitters/" _rel "${_rel}")
                     endif()
                     list(APPEND _current_aio_rels "${_rel}")
@@ -66,15 +72,7 @@ if(MODE STREQUAL "AIO")
         endif()
     endforeach()
     if(EXISTS "${SOURCE_DIR}/features/Sparse Volumetrics/Presets/Hearths.json")
-        foreach(
-            _preset
-            IN
-            ITEMS
-                "Rogue Native"
-                "Rogue Native - Darker Interiors"
-                "Rogue Lux"
-                "Rogue Weather"
-        )
+        foreach(_preset IN LISTS _scene_packs)
             list(
                 APPEND _current_aio_rels
                 "SKSE/Plugins/CommunityShaders/Presets/${_preset}/Baseline/SparseVolumetrics.json"
@@ -90,7 +88,7 @@ if(MODE STREQUAL "AIO")
         # Own these shipped trees inside the build staging area only. Keep
         # skipping binaries, generated files and unrelated SKSE plugin data.
         if(
-            _rel MATCHES "^SKSE/Plugins/CommunityShaders/(AreaLights|VolumetricEmitters|Presets/Rogue (Native|Native - Darker Interiors|Lux|Weather|Look - (Filmic|Nordic|True HDR)))/"
+            _rel MATCHES "^SKSE/Plugins/CommunityShaders/(VolumetricEmitters|Presets/Rogue (Native|Native - Darker Interiors|Lux|Weather|Default PS|Look - (Filmic|Nordic|True HDR)))/"
             OR _rel MATCHES "^SKSE/Plugins/CommunityShaders/Presets/Rogue Quality - (Performance|Balanced|Visuals|Cinematic)/"
             OR (NOT _rel MATCHES "^SKSE/Plugins/" AND NOT _rel MATCHES "^Shaders/")
         )

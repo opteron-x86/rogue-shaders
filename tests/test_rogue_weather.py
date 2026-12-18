@@ -57,6 +57,53 @@ class RogueWeatherTests(SceneSettingChecks):
         cls.data = json.loads((WEATHER / "Weather/Families.json").read_text(encoding="utf-8"),
                               object_pairs_hook=unique_object)
 
+    def test_default_ps_hybrid(self):
+        pack = PACK.with_name("Rogue Default PS")
+        lux = PACK.with_name("Rogue Lux")
+        manifest = read(pack / f"{pack.name}.json")
+        self.assertEqual((manifest["name"], manifest["author"], manifest["version"], manifest["type"]),
+                         (pack.name, "Rogue Shaders", "1.0.0", "CS"))
+        self.assertEqual(manifest["backends"], {"effects11": False})
+        self.assertFalse(manifest.get("requiredPlugins"))
+        features = read(WEATHER / "Rogue Weather.json")["requiredFeatures"]
+        self.assertEqual(manifest["requiredFeatures"], features)
+        boot = dict.fromkeys(features + ["RainRefraction", "ImageBasedLighting"], False)
+        self.assertEqual(manifest["disableAtBoot"], dict(boot, RayTracedGI=True))
+        cover = (pack / "cover.png").read_bytes()
+        self.assertTrue(cover.startswith(bytes.fromhex("89504e470d0a1a0a")))
+        self.assertNotEqual(cover, (WEATHER / "cover.png").read_bytes())
+        baseline = pack / "Baseline"
+        copied = {"PhysicalSky", "ViewAtmosphere", "ExponentialHeightFog", "ImageBasedLighting",
+                  "LinearLighting", "Skylighting", "SkySync", "RainRefraction"}
+        self.assertEqual({p.stem for p in baseline.iterdir()}, copied | {
+            "LightLimitFix", "PostProcessing", "VolumetricLighting", "RadianceCascadesGI", "ScreenSpaceGI"})
+        for key in copied:
+            self.assertEqual((baseline / f"{key}.json").read_bytes(), (SKY / "Baseline" / f"{key}.json").read_bytes())
+        self.assertEqual(read(baseline / "PhysicalSky.json")["marchStepScale"], 1.5)
+        self.assertAlmostEqual(read(baseline / "Skylighting.json")["MinDiffuseVisibility"], 0.01)
+        self.assertEqual(read(baseline / "VolumetricLighting.json"), {"ExteriorEnabled": False, "InteriorEnabled": True})
+        gi = read(baseline / "RadianceCascadesGI.json")
+        self.assertIs(gi["PreferDX12Compute"], True)
+        self.assertEqual((gi["RaySteps"], gi["InteriorFallbackWeight"]), (8, 0.21))
+        for effect in ("Lens Flare", "Vignette"):
+            self.assertIs(read(baseline / "PostProcessing.json")[effect]["enabled"], False)
+        for folder, pattern, count in (("Weather", "0x*/*.json", 82), ("TimeOfDay", "*/*.json", 6),
+                                       ("Locations", "0x*/*.json", 14)):
+            paths = list((pack / folder).glob(pattern))
+            self.assertEqual(len(paths), count)
+            for path in paths:
+                self.assertEqual(path.stem, f"{pack.name}_{read(path)['_feature']}")
+                original = SKY / folder / path.parent.name / path.name.replace(pack.name, SKY.name)
+                self.assertEqual(path.read_bytes(), original.read_bytes())
+        self.assertFalse((pack / "Weather/Families.json").exists())
+        self.assertEqual((pack / "Locations/Rooms.json").read_bytes(), (lux / "Locations/Rooms.json").read_bytes())
+        self.assertEqual(len(list((pack / "InteriorOnly").glob("*.json"))), 5)
+        for feature in ("ImageBasedLighting", "ExponentialHeightFog", "LinearLighting", "PostProcessing", "RadianceCascadesGI"):
+            source = SKY if feature in ("ImageBasedLighting", "ExponentialHeightFog") else lux
+            path = pack / "InteriorOnly" / f"{pack.name}_{feature}.json"
+            self.assertEqual(path.read_bytes(), (source / "InteriorOnly" / f"{source.name}_{feature}.json").read_bytes())
+            self.assertEqual(read(path)["_feature"], feature)
+
     def test_manifest_and_atmosphere(self):
         manifest = read(WEATHER / "Rogue Weather.json")
         native = read("Rogue Native.json")
@@ -223,6 +270,9 @@ class RogueWeatherTests(SceneSettingChecks):
                     for p in (pack / "InteriorOnly").glob("*.json")}
 
         weather = interiors(WEATHER)
+        fog = json.loads(weather.pop("ExponentialHeightFog.json"))
+        self.assertEqual(fog["_feature"], "ExponentialHeightFog")
+        self.assertEqual(dict(leaves(fog)), {("enabled",): 0})
         ibl = json.loads(weather.pop("ImageBasedLighting.json"))
         self.assertEqual(ibl["_feature"], "ImageBasedLighting")
         self.assertEqual(dict(leaves(ibl)), {("EnableIBL",): 0})

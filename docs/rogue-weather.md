@@ -12,6 +12,12 @@ For naturally darker nights, Rogue Weather combines dynamic sky IBL (`EnableIBL:
 
 Rogue Weather uses Scene Manager v3 for OPAC aerosols, region modifiers, altitude scaling and flat cloud overrides alongside period settings. Radiance Cascades GI starts with `EnableNRCFallback` set to `false` to save GPU time.
 
+## Rogue Default PS
+
+For faster cloud rendering, choose **End → Presets → Rogue Default PS → Apply Preset** and restart if prompted. This pack pairs Default Physical Sky exteriors with [Rogue Lux](rogue-lux.md) interior lighting, exposure and room profiles. It requires no Lux plugin. It uses per-weather files directly and skips the Rogue Weather family settings.
+
+Clouds start at a step scale of 1.5. Volumetric Lighting runs indoors only. Radiance Cascades GI prefers DX12 compute and traces eight steps. Local shadows, lens flare and vignette start off. Both sky packs disable exterior height fog indoors and preserve your upscaling and frame generation settings.
+
 ## Choose a look
 
 In **Presets → Post-Processing Looks**, select a Rogue Look and click **Apply Preset**. The selection replaces the previous look and leaves the weather pack active. **Remove Baseline** on the selected look restores Rogue Weather’s built-in Filmic grade, subject to your own edits.
@@ -22,7 +28,7 @@ In **Presets → Post-Processing Looks**, select a Rogue Look and click **Apply 
 
 ## Choose a quality tier
 
-In **Presets → Quality & Performance Tiers**, apply one of four packs. They share `"slot": "quality"`, so switching tiers replaces only the previous tier. Your scene pack, its Physical Sky selection and your **Rogue Look** stay active.
+In **Presets → Quality & Performance Tiers**, apply one of four packs. They share `"slot": "quality"`, so switching tiers replaces only the previous tier. Your scene pack, its Physical Sky selection and your **Rogue Look** stay active. Performance and Balanced use a cloud step scale of 1.5. Visuals uses 1.0 and Cinematic uses 0.8. Smaller steps sample clouds more often.
 
 - **Rogue Quality - Performance** reduces GI and cloud sampling and disables eight post-processing effects.
 - **Rogue Quality - Balanced** keeps bloom and local exposure.
@@ -31,7 +37,7 @@ In **Presets → Quality & Performance Tiers**, apply one of four packs. They sh
 
 ## Author weather profiles
 
-Make a copy of `SKSE/Plugins/CommunityShaders/Presets/Rogue Weather` and edit its `Weather/Families.json`. Each family has an `exterior.base` shared by all periods. Dawn, Sunrise, Day, Sunset, Dusk and Night can override individual settings. For example, Clear and Broken clouds reduce daytime haze, and Snowfall lowers aerosol loading at sunset. With Physical Sky active, the family’s RGB `windowTransmission` multiplies live zenith sky transmission to scale window light. With Physical Sky inactive, `windowTransmission` scales window light on its own.
+Make a copy of `SKSE/Plugins/CommunityShaders/Presets/Rogue Weather` and edit its `Weather/Families.json`. Each family has an `exterior.base` shared by all periods. Dawn, Sunrise, Day, Sunset, Dusk and Night can override individual settings. For example, Clear and Broken clouds reduce daytime haze, and Snowfall lowers aerosol loading at sunset.
 
 The weather profiles and `InteriorOnly` leave the look’s grade alone. The separate `Locations/Rooms.json` matches Rogue Native exactly. Its 17 profiles override temperature (`exposureTemperatureTint.y`) and saturation (`oklchSaturation.x`) in 515 cells. Other look settings still apply there.
 

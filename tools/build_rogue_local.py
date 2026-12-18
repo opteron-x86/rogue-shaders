@@ -19,7 +19,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 # Only CS packs receive the shared hearth baseline.
-ROGUE_PACK_NAMES = ("Rogue Native", "Rogue Native - Darker Interiors", "Rogue Lux", "Rogue Weather")
+ROGUE_PACK_NAMES = ("Rogue Native", "Rogue Native - Darker Interiors", "Rogue Lux", "Rogue Weather", "Rogue Default PS")
 ROGUE_LOOK_PACK_NAMES = ("Rogue Look - Filmic", "Rogue Look - Nordic", "Rogue Look - True HDR")
 ROGUE_QUALITY_PACK_NAMES = ("Rogue Quality - Performance", "Rogue Quality - Balanced",
                             "Rogue Quality - Visuals", "Rogue Quality - Cinematic")
@@ -666,8 +666,9 @@ def deploy_to_mo2(
     if pkg.is_dir():
         shutil.copytree(pkg, deploy_dir, dirs_exist_ok=True, copy_function=copy_preserving_fsr,
                         ignore=lambda folder, names: LEGACY_PRESET_NAMES if Path(folder) == pkg / preset_path else ())
-    for name in LEGACY_PRESET_NAMES:
-        legacy = presets / name
+    for name in ROGUE_PACK_NAMES:
+        (presets / name / "Baseline/Upscaling.json").unlink(missing_ok=True)
+    for legacy in (presets.parent / "AreaLights", *(presets / name for name in LEGACY_PRESET_NAMES)):
         if legacy.is_symlink():
             legacy.unlink()
         elif legacy.is_dir():
@@ -693,13 +694,6 @@ def deploy_to_mo2(
                 shutil.copytree(src_sub, deploy_dir / sub, dirs_exist_ok=True, copy_function=copy_preserving_fsr)
         if feat_dir.name == "Terrain Helper":
             shutil.copy2(feat_dir / "TerrainHelper.esp", deploy_dir / "TerrainHelper.esp")
-        area_lights_dir = feat_dir / "AreaLights"
-        if area_lights_dir.is_dir():
-            shutil.copytree(
-                area_lights_dir,
-                deploy_dir / "SKSE" / "Plugins" / "CommunityShaders" / "AreaLights",
-                dirs_exist_ok=True,
-            )
         emitters_dir = feat_dir / "Emitters"
         if emitters_dir.is_dir():
             shutil.copytree(

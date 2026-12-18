@@ -70,22 +70,29 @@ class SceneSettingChecks(unittest.TestCase):
 
 
 class RogueNativeTests(SceneSettingChecks):
-    def test_reviewed_placed_lights(self):
-        path = ROOT / "features/Light Limit Fix/AreaLights/rogue-rooms.json"
-        groups = json.loads(path.read_text(encoding="utf-8"))["placed_lights"]
-        by_ref = {ref: (g["cell"], g["base"], g["role"]) for g in groups for ref in g["match_refs"]}
-        self.assertEqual(len(by_ref), sum(len(g["match_refs"]) for g in groups))
-        for cell, count in (("165A3", 25), ("16A04", 44), ("16789", 6)):
-            self.assertEqual(sum(c == f"0x{cell}~Skyrim.esm" for c, _, _ in by_ref.values()), count)
-        for ref, room, base, source in (
-            ("DCB9F", "165A3", "7BA11", "daylight"), ("DCBB3", "165A3", "7BA11", "daylight"),
-            ("DCB9B", "165A3", "7BA11", "daylight"), ("DCDCE", "165A3", "B9BE7", "unlit"),
-            ("DCD45", "165A3", "B9BE7", "candle"), ("1620A", "16A04", "3611F", "candle"),
-            ("16139", "16A04", "CE016", "sky_fill"), ("CBA83", "16789", "CB92C", "candle"),
-            ("CBA85", "16789", "10F52E", "daylight"),
-        ):
-            self.assertEqual(by_ref[f"0x{ref}~Skyrim.esm"], (f"0x{room}~Skyrim.esm", f"0x{base}~Skyrim.esm", source))
-        self.assertNotIn("0xCBA82~Skyrim.esm", by_ref)  # Hearth uses the same base as the horn stand.
+    def test_shipped_presets_leave_upscaling_and_retired_lighting_controls_alone(self):
+        removed = {
+            "EnableLTCAreaLights", "LTCAreaLightIntensity", "LTCAreaLightMaxDistance", "EnableNativeEmitters",
+            "PreservePlacedLighting", "FocusCandlelight", "IgnoreCSLightWindows", "NativeEmitterBudget",
+            "NativeWindowIntensity", "NativeFireIntensity", "EnableNativeFixtureShadows", "NativeDaylightBlend",
+            "NativeRoomFill", "NativeCandleIntensity", "HideInteriorGlows", "HideEmbersGlow",
+            "HideInteriorLowMist", "HideInteriorBeams",
+        }
+        self.assertFalse(list(PACK.parent.glob("Rogue */Baseline/Upscaling.json")))
+        for path in PACK.parent.rglob("*.json"):
+            with self.subTest(path=path):
+                def check_keys(obj):
+                    self.assertFalse(removed.intersection(obj))
+                    return obj
+
+                json.loads(path.read_text(encoding="utf-8"), object_hook=check_keys)
+        for root in (PACK, DARK, LUX, PACK.with_name("Rogue Weather"), PACK.with_name("Rogue Default PS")):
+            lights = read(root / "Baseline/LightLimitFix.json")
+            self.assertIs(lights["EnableLTCPointLights"], True)
+            self.assertIs(lights["EnableLocalShadows"], root == LUX)
+            self.assertEqual(lights["PlacedLightShadows"], 6 if root == LUX else 0)
+            for room in read(root / "Locations/Rooms.json")["profiles"].values():
+                self.assertNotIn("LightLimitFix", room["settings"])
 
     def test_weather_uses_allowed_controls(self):
         for root in (PACK, LUX):
@@ -147,14 +154,6 @@ class RogueNativeTests(SceneSettingChecks):
             self.assertEqual(paths, {p.name for p in (DARK / folder).glob("*.json")})
             for name in paths:
                 original, alternate = (read(root / folder / name) for root in (PACK, DARK))
-                if name == "LightLimitFix.json":
-                    self.assertTrue(original["HideInteriorGlows"] and original["HideInteriorLowMist"])
-                    self.assertTrue(original["EnableNativeFixtureShadows"])
-                    self.assertEqual(original["NativeDaylightBlend"], 1.0)
-                    for key in ("NativeCandleIntensity", "NativeRoomFill"):
-                        self.assertTrue(0 < alternate.pop(key) < original.pop(key) <= 1, key)
-                    self.assertFalse(original.pop("HideInteriorBeams"))
-                    self.assertTrue(alternate.pop("HideInteriorBeams"))
                 self.assertEqual(original, alternate, name)
         self.assertFalse(any(DARK.rglob("SettingsUser.json")))
         self.assertFalse(any(DARK.rglob("NativeEmitters.json")))
@@ -169,7 +168,6 @@ class RogueNativeTests(SceneSettingChecks):
                 old, new = normal[key]["settings"], room["settings"]
                 self.assertLess(new["LinearLighting"]["ambientMult"], old["LinearLighting"]["ambientMult"])
                 self.assertGreaterEqual(new["LinearLighting"]["pointLightMult"], 1.0)
-                self.assertGreaterEqual(new["LightLimitFix"]["NativeFireIntensity"], 0.9)
                 self.assertLess(new["RadianceCascadesGI"]["InteriorFallbackWeight"],
                                 old["RadianceCascadesGI"]["InteriorFallbackWeight"])
                 hist = new["PostProcessing"]["Histogram Auto Exposure"]["settings"]
@@ -178,9 +176,8 @@ class RogueNativeTests(SceneSettingChecks):
         for room in ("Crypts", "Mines", "Nordic ruins", "Deep caverns"):
             s = darker[room]["settings"]
             self.assertLess(s["LinearLighting"]["ambientMult"], darker["Homes"]["settings"]["LinearLighting"]["ambientMult"])
-            self.assertEqual(s["LightLimitFix"]["NativeWindowIntensity"], 0.0)
 
-    def test_lux_leaves_window_and_room_sources_to_the_plugin(self):
+    def test_lux_requirements_and_room_profiles(self):
         manifest = read(LUX / "Rogue Lux.json")
         self.assertEqual(manifest["name"], LUX.name)
         self.assertEqual(manifest["requiredPlugins"], ["Lux.esp"])
@@ -192,14 +189,8 @@ class RogueNativeTests(SceneSettingChecks):
         self.assertTrue(gi["Enabled"] and gi["EnableInteriorCache"])
         self.assertEqual(gi["AOPower"], 1.0)
         lights = read(LUX / "Baseline/LightLimitFix.json")
-        for flag in ("EnableNativeEmitters", "PreservePlacedLighting", "IgnoreCSLightWindows",
-                     "EnableLocalShadows", "EnableNativeFixtureShadows", "FocusCandlelight"):
-            self.assertTrue(lights[flag], flag)
-        self.assertFalse(lights["HideInteriorBeams"])
-        self.assertEqual(lights["NativeWindowIntensity"], 0.0)
-        self.assertEqual(lights["NativeDaylightBlend"], 0.0)
-        self.assertLessEqual(10 + lights["PlacedLightShadows"], lights["LocalShadowSlots"])
-        self.assertTrue(0 < lights["NativeCandleIntensity"] < 1.0)
+        self.assertEqual(lights["LocalShadowSlots"], 16)
+        self.assertEqual(lights["LocalShadowFilterScale"], 1.08)
         rooms = read(LUX / "Locations/Rooms.json")["profiles"]
         stock = read("Locations/Rooms.json")["profiles"]
         self.assertEqual(rooms.keys(), stock.keys())
@@ -218,7 +209,6 @@ class RogueNativeTests(SceneSettingChecks):
         for pack in (PACK, DARK):
             for profile in read(pack / "Locations/Rooms.json")["profiles"].values():
                 self.assertNotIn("newCellKeywords", profile)
-            self.assertFalse(read(pack / "Baseline/LightLimitFix.json").get("PreservePlacedLighting"))
             self.assertFalse(read(pack / (pack.name + ".json")).get("requiredPlugins"))
 
     def test_skin_is_shared_and_respects_personal_wetness_and_texture_settings(self):
@@ -265,7 +255,6 @@ class RogueNativeTests(SceneSettingChecks):
         self.assertTrue(gi["Enabled"] and gi["EnableInteriorCache"])
         self.assertEqual(gi["AOPower"], 1.0)
         self.assertFalse(gi["EnableVanillaSSAO"])
-        self.assertTrue(read("Baseline/LightLimitFix.json")["EnableNativeEmitters"])
         self.assertFalse(any(PACK.rglob("SettingsUser.json")))
         self.assertFalse(any(PACK.rglob("NativeEmitters.json")))
 

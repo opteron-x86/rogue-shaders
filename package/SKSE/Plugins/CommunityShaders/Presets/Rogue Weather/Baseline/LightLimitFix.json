@@ -1,23 +1,9 @@
 {
-    "EnableLTCAreaLights": true,
     "EnableLTCPointLights": true,
-    "EnableNativeEmitters": true,
-    "NativeEmitterBudget": 12,
-    "NativeWindowIntensity": 1.0,
-    "NativeFireIntensity": 1.0,
-    "EnableNativeFixtureShadows": true,
-    "NativeDaylightBlend": 1.0,
-    "NativeRoomFill": 0.48,
-    "NativeCandleIntensity": 0.55,
-    "LTCAreaLightIntensity": 1.0,
-    "LTCAreaLightMaxDistance": 2304.0,
-    "EnableLocalShadows": true,
+    "EnableLocalShadows": false,
     "LocalShadowFilterScale": 1.0,
     "LocalShadowResolution": 0,
     "LocalShadowSamples": 8,
     "LocalShadowSlots": 16,
-    "HideInteriorGlows": true,
-    "HideEmbersGlow": true,
-    "HideInteriorLowMist": true,
-    "HideInteriorBeams": false
+    "PlacedLightShadows": 0
 }
