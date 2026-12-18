@@ -1,4 +1,4 @@
-// Pass Weather/Families.json from Rogue Weather or Lumina. NativeWeather.cpp covers Rogue Native and Rogue Lux.
+// Pass Weather/Families.json from Rogue Weather. NativeWeather.cpp covers Rogue Native and Rogue Lux.
 #include "CSEditor/SceneManager/WeatherFamilies.h"
 #include "Utils/SceneBlend.h"
 #include "Utils/WeatherContext.h"
