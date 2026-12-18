@@ -34,6 +34,10 @@ ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = "SKSE/Plugins/CommunityShaders"
 LUX_PACK = "Rogue Lux"
 WEATHER_PACK = "Rogue Weather"
+HYBRID_PACK = "Rogue Default PS"
+HYBRID_BASELINES = ("PhysicalSky", "ViewAtmosphere", "ExponentialHeightFog", "ImageBasedLighting",
+                    "LinearLighting", "Skylighting", "VolumetricLighting", "SkySync", "RainRefraction",
+                    "PostProcessing", "RadianceCascadesGI", "ScreenSpaceGI", "LightLimitFix")
 HDR_LOOK = "Rogue Look - True HDR"
 PACK_NAMES = ROGUE_PACK_NAMES
 PACKS = {f"{PLUGIN}/Presets/{name}": name for name in PACK_NAMES}
@@ -68,7 +72,7 @@ RUNTIME = {p.casefold(): p for p in ("Interface", "Shaders", "SKSE", "meshes", "
 PRESETS = {"default physical sky", "default post processing",
            *(name.casefold() for name in (*PACK_NAMES, *ROGUE_LOOK_PACK_NAMES, *ROGUE_QUALITY_PACK_NAMES))}
 DOCS = ("rogue-native.md", "rogue-lux.md", "rogue-weather.md", "switch-post-processing.md",
-        "native-lighting.md", "native-rcgi.md", "native-post-processing.md",
+        "native-rcgi.md", "native-post-processing.md",
         "texture-streaming-compatibility.md")
 NOTICES = {
     "TRADEMARKS.md": "TRADEMARKS.md",
@@ -80,7 +84,7 @@ NATIVE_FEATURES = ("LightLimitFix", "LinearLighting", "PostProcessing", "SkySync
                    "RadianceCascadesGI", "CloudShadows", "WetnessEffects", "Skylighting", "VolumetricLighting")
 PERSONAL = {"meta.ini", "settingsuser.json", "settingsprofile.json", "scenemanager.json", "nativeemitters.json",
             "featuredefaults.json", "communityshaders_imgui.ini", "imgui.ini", "enbseries.ini", "enblocal.ini"}
-EXCLUDED = {"effects11", "enbseries", "renderdoc", "shadercache", "scenesettings", "profiles", "tests", "__pycache__"}
+EXCLUDED = {"arealights", "effects11", "enbseries", "renderdoc", "shadercache", "scenesettings", "profiles", "tests", "__pycache__"}
 # The optional runtime contains only RS support assets. Never walk an
 # installed effects directory or include an injector or a user's shaders.
 EFFECTS11_ASSETS = (
@@ -111,12 +115,8 @@ def verify_plugin_payload(image: bytes, name: str) -> None:
     # Check serialized keys. Optimized string_view comparisons can split the
     # longer preset name across constants. Validate both IDs in validate_pack.
     if not all(marker in image for marker in (b"Community Shaders", b"SKSEPlugin_Load", b"SKSEPlugin_Version",
-                                              b"NativeWindowIntensity", b"EnableInteriorCache", b"HideInteriorGlows",
-                                              b"HideInteriorLowMist", b"HideInteriorBeams", b"Rogue Native",
-                                              b"EnableNativeFixtureShadows", b"NativeDaylightBlend",
-                                              b"NativeCandleIntensity", b"NativeRoomFill", b"PreservePlacedLighting",
-                                              b"IgnoreCSLightWindows", b"PlacedLightShadows", b"FocusCandlelight",
-                                              b"UseMillimeterDiffusion", b"EyeSocketOcclusion", b"HideEmbersGlow",
+                                              b"EnableInteriorCache", b"Rogue Native", b"PlacedLightShadows",
+                                              b"EnableLTCPointLights", b"UseMillimeterDiffusion", b"EyeSocketOcclusion",
                                               b"EnableWaterOptics", b"EnableCurrentDetail")):
         raise ValueError("Expected a Community Shaders SKSE plugin with Rogue Native support")
     if b"LoopbackServer: listening" in image or b"ws2_32.dll" in image.lower():
@@ -209,6 +209,10 @@ def check_paths(names: Iterable[str]) -> None:
     """Windows and mod managers collapse path spellings that Linux can keep separate."""
     spellings = {}
     for name in names:
+        folded = name.casefold()
+        if ("arealights" in folded.split("/") or
+                re.search(r"/presets/rogue [^/]+/baseline/upscaling[.]json$", folded)):
+            raise ValueError(f"Obsolete package entry {name}")
         parts = name.split("/")
         for index, part in enumerate(parts, 1):
             if (not part or part.endswith((" ", ".")) or re.search(r'[\x00-\x1f<>:"\\|?*]', part)
@@ -234,7 +238,7 @@ def release_asset(dest: str, replace_sdk: bool) -> bool:
         if parts[:3] == ["skse", "plugins", "communityshaders"] and len(parts) > 4:
             if parts[3] == "presets" and parts[4] not in PRESETS | {"readme.md"}:
                 return False
-            if parts[3] not in ("licenses", "presets", "themes", "translations", "unifiedwatercache", "arealights"):
+            if parts[3] not in ("licenses", "presets", "themes", "translations", "unifiedwatercache"):
                 raise ValueError(f"Unexpected plugin data {dest}")
             if parts[3] == "unifiedwatercache" and parts[4:] != ["tamriel_precache.wpc"]:
                 raise ValueError(f"Unexpected cache {dest}")
@@ -296,7 +300,6 @@ def validate_files(files: Files) -> None:
     required += [f"Interface/CommunityShaders/Icons/glyphs/{n}" for n in (
         "fa-solid-900.ttf", "game-icons.ttf", "tabler-icons.ttf",
         "Font-Awesome-LICENSE.txt", "Game-Icons-LICENSE.txt", "Tabler-Icons-LICENSE.txt")]
-    required += [f"{PLUGIN}/AreaLights/{n}.json" for n in ("defaults", "native", "rogue-rooms")]
     required += ["Shaders/Water.hlsl", "Shaders/Effect.hlsl", "Shaders/Features/WaterEffects.ini",
                  "Shaders/WaterEffects/WaterOptics.hlsli", "Shaders/WaterEffects/WaterCaustics.hlsli"]
     required += [f"Shaders/ViewAtmosphere/{stage}.cs.hlsl"
@@ -310,11 +313,17 @@ def validate_files(files: Files) -> None:
     required += [f"Shaders/SubsurfaceScattering/{n}" for n in (
         "DiffuseExtractionCS.hlsl", "SeparableSSSCS.hlsl", "SSSCommon.hlsli", "MillimeterDiffusion.hlsli")]
     baselines = (*NATIVE_FEATURES, "WaterEffects", "Skin", "SubsurfaceScattering", "ScreenSpaceGI",
-                 "Upscaling", "ExponentialHeightFog", "ImageBasedLighting", "PhysicalSky")
+                 "ExponentialHeightFog", "ImageBasedLighting", "PhysicalSky")
     for pack, title in PACKS.items():
+        if title == HYBRID_PACK:
+            validate_hybrid(files, pack)
+            continue
         required += [f"{pack}/{n}" for n in (f"{title}.json", "Locations/Rooms.json", "Weather/Families.json", "cover.png")]
         required += [f"{pack}/Baseline/{n}.json" for n in baselines if n != "SceneManager"]
-        required += [f"{pack}/InteriorOnly/{title}_{n}.json" for n in ("LinearLighting", "PostProcessing", "RadianceCascadesGI")]
+        interiors = ["LinearLighting", "PostProcessing", "RadianceCascadesGI"]
+        if title == WEATHER_PACK:
+            interiors.extend(("ImageBasedLighting", "ExponentialHeightFog"))
+        required += [f"{pack}/InteriorOnly/{title}_{n}.json" for n in interiors]
         if title == WEATHER_PACK:
             required += [f"{pack}/Baseline/{n}.json" for n in (
                 "CapsuleShadows", "RainRefraction", "TreeWind", "ProceduralAurora", "ProceduralLightning")]
@@ -331,36 +340,27 @@ def validate_files(files: Files) -> None:
         validate_look(files, pack, title)
     for pack, title in QUALITY_PACKS.items():
         validate_quality(files, pack, title)
-    for name, path in files.items():
-        if name.startswith(f"{PLUGIN}/AreaLights/"):
-            catalog = read_object(path)
-            rules = catalog.get("emitters")
-            if (not isinstance(rules, list) or not rules or not all(isinstance(r, dict) and r.get("id") for r in rules)
-                    or (not name.endswith("/defaults.json") and catalog.get("native") is not True)):
-                raise ValueError(f"Invalid emitter catalog {name}")
-            if name.endswith("/rogue-rooms.json"):
-                validate_placed_lights(catalog.get("placed_lights"))
 
 
-def validate_placed_lights(groups: object) -> None:
-    """The standalone room catalog targets stock records only."""
-    if not isinstance(groups, list) or not groups:
-        raise ValueError("Missing placed light groups")
-    seen = set()
-    roles = ("daylight", "window", "sky_fill", "fill", "unlit", "candle", "preserve")
-    for group in groups:
-        if not isinstance(group, dict) or group.get("role") not in roles:
-            raise ValueError("Unknown placed light role")
-        refs = group.get("match_refs")
-        if not isinstance(refs, list) or not refs:
-            raise ValueError("Missing placed light references")
-        for key in (group.get("cell"), group.get("base"), *refs):
-            if not isinstance(key, str) or not re.fullmatch(r"0x[1-9A-F][0-9A-F]{0,5}~Skyrim\.esm", key):
-                raise ValueError(f"Invalid stock light key {key!r}")
-        for ref in refs:
-            if ref in seen:
-                raise ValueError(f"Duplicate placed light {ref}")
-            seen.add(ref)
+def validate_hybrid(files: Files, pack: str) -> None:
+    sky = ROOT / "features/Physical Sky" / PLUGIN / "Presets/Default Physical Sky"
+    interiors = ("LinearLighting", "PostProcessing", "RadianceCascadesGI", "ImageBasedLighting", "ExponentialHeightFog")
+    expected = {f"{pack}/{HYBRID_PACK}.json", f"{pack}/cover.png", f"{pack}/Locations/Rooms.json"}
+    expected.update(f"{pack}/Baseline/{feature}.json" for feature in HYBRID_BASELINES)
+    expected.update(f"{pack}/InteriorOnly/{HYBRID_PACK}_{feature}.json" for feature in interiors)
+    for folder, count in (("Weather", 82), ("TimeOfDay", 6), ("Locations", 14)):
+        overrides = list((sky / folder).glob("*/*.json"))
+        if len(overrides) != count:
+            raise ValueError(f"Missing or unexpected {folder} files in {sky}")
+        expected.update(f"{pack}/{folder}/{p.parent.name}/{p.name.replace(sky.name, HYBRID_PACK)}" for p in overrides)
+    sparse = f"{pack}/Baseline/SparseVolumetrics.json"
+    if sparse in files:
+        expected.add(sparse)
+        if read_object(files[sparse]) != read_object(ROOT / "features/Sparse Volumetrics/Presets/Hearths.json"):
+            raise ValueError(f"Invalid hearth settings for {HYBRID_PACK}")
+    actual = {name for name in files if name.startswith(f"{pack}/")}
+    if actual != expected:
+        raise ValueError(f"Missing or unexpected files for {HYBRID_PACK}: {sorted(expected ^ actual)}")
 
 
 def validate_look(files: Files, pack: str, title: str) -> None:
@@ -436,20 +436,26 @@ def validate_pack(files: Files, pack: str, title: str) -> None:
             or not isinstance(backends, dict) or backends.get("effects11") is not False
             or manifest.get("requiredPlugins", []) != (["Lux.esp"] if title == LUX_PACK else [])):
         raise ValueError(f"Invalid preset manifest for {title}")
-    if title == WEATHER_PACK and (manifest.get("type") != "CS" or
-                                  not {"PhysicalSky", "ExponentialHeightFog"}.issubset(features)):
+    if title in (WEATHER_PACK, HYBRID_PACK) and (
+            manifest.get("type") != "CS" or not {"PhysicalSky", "ExponentialHeightFog"}.issubset(features)):
         raise ValueError(f"Invalid atmosphere requirements for {title}")
     lighting = read_object(files[f"{pack}/Baseline/LightLimitFix.json"])
-    if lighting.get("PreservePlacedLighting", False) is not (title == LUX_PACK):
-        raise ValueError(f"Incorrect light ownership for {title}")
+    if (lighting.get("EnableLTCPointLights") is not True or lighting.get("EnableLocalShadows") is not (title == LUX_PACK)
+            or lighting.get("PlacedLightShadows") != (6 if title == LUX_PACK else 0)):
+        raise ValueError(f"Incorrect light settings for {title}")
+    if title == HYBRID_PACK and (boot.get("RayTracedGI") is not True or boot.get("ImageBasedLighting") is not False
+                                 or boot.get("RainRefraction") is not False):
+        raise ValueError(f"Invalid startup settings for {title}")
     for feature in features:
         if boot.get(feature) is not False or f"Shaders/Features/{feature}.ini" not in files:
             raise ValueError(f"Missing or disabled required feature {feature}")
     for name, path in files.items():
         if name.startswith(f"{pack}/") and name.endswith(".json"):
             data = read_object(path)
-            if "/InteriorOnly/" in name and name != f"{pack}/InteriorOnly/{title}_{data.get('_feature')}.json":
-                raise ValueError(f"Incorrect interior feature key in {name}")
+            hybrid_override = title == HYBRID_PACK and Path(name).parent.parent.name in {"Weather", "TimeOfDay", "Locations"}
+            if "/InteriorOnly/" in name or hybrid_override:
+                if Path(name).stem != f"{title}_{data.get('_feature')}":
+                    raise ValueError(f"Incorrect feature key in {name}")
             for suffix, key in (("Locations/Rooms.json", "profiles"), ("Weather/Families.json", "families")):
                 if name.endswith(suffix) and (not isinstance(data.get(key), dict) or not data[key]):
                     raise ValueError(f"No {key} in {name}")
@@ -464,10 +470,9 @@ def validate_pack(files: Files, pack: str, title: str) -> None:
 
 
 def install_guide(source: Path) -> bytes:
-    """Keep catalog links live and label repository-only examples in an installed copy."""
+    """Label repository-only examples in an installed copy."""
     check_file(source)
     text = source.read_text(encoding="utf-8")
-    text = text.replace("](../features/Light%20Limit%20Fix/AreaLights/", "](../AreaLights/")
     text = re.sub(r"\[([^\]\n]+)\]\(\.\./((?:tests|src)/[^)\n]+)\)",
                   lambda link: f"{link[1]} (source tree, `{link[2]}`)", text)
     return text.encode("utf-8")
@@ -530,7 +535,6 @@ def inventory(dll: Path, sdk: Path | None, *, xess: Path | None = None, include_
             add(feature / "Emitters/defaults.json", f"{PLUGIN}/VolumetricEmitters/defaults.json")
             for pack in PACKS:
                 add(feature / "Presets/Hearths.json", f"{pack}/Baseline/SparseVolumetrics.json")
-    tree(ROOT / "features/Light Limit Fix/AreaLights", f"{PLUGIN}/AreaLights/")
     for name in ("COPYING.txt", "EXCEPTIONS.md"):
         add(ROOT / name, name)
         add(ROOT / name, f"{PLUGIN}/Licenses/{name}")

@@ -32,10 +32,6 @@
                     "directionalLightMult": 0.91,
                     "volumetricLightMult": 0.15
                 },
-                "LightLimitFix": {
-                    "NativeWindowIntensity": 0.87,
-                    "NativeFireIntensity": 0.99
-                },
                 "RadianceCascadesGI": {
                     "GIStrength": 1.0,
                     "InteriorFallbackWeight": 0.18,
@@ -218,10 +214,6 @@
                     "directionalLightMult": 0.92,
                     "volumetricLightMult": 0.15
                 },
-                "LightLimitFix": {
-                    "NativeWindowIntensity": 0.86,
-                    "NativeFireIntensity": 0.97
-                },
                 "RadianceCascadesGI": {
                     "GIStrength": 1.01,
                     "InteriorFallbackWeight": 0.18,
@@ -294,10 +286,6 @@
                     "directionalLightMult": 0.96,
                     "volumetricLightMult": 0.16
                 },
-                "LightLimitFix": {
-                    "NativeWindowIntensity": 0.91,
-                    "NativeFireIntensity": 0.92
-                },
                 "RadianceCascadesGI": {
                     "GIStrength": 1.02,
                     "InteriorFallbackWeight": 0.2,
@@ -351,10 +339,6 @@
                     "interiorFogFalloff": 1.8,
                     "directionalLightMult": 0.91,
                     "volumetricLightMult": 0.14
-                },
-                "LightLimitFix": {
-                    "NativeWindowIntensity": 1.0,
-                    "NativeFireIntensity": 0.96
                 },
                 "RadianceCascadesGI": {
                     "GIStrength": 1.01,
@@ -416,10 +400,6 @@
                     "directionalLightMult": 0.9,
                     "volumetricLightMult": 0.14
                 },
-                "LightLimitFix": {
-                    "NativeWindowIntensity": 0.96,
-                    "NativeFireIntensity": 0.93
-                },
                 "RadianceCascadesGI": {
                     "GIStrength": 0.99,
                     "InteriorFallbackWeight": 0.17,
@@ -467,10 +447,6 @@
                     "interiorFogFalloff": 1.61,
                     "directionalLightMult": 0.92,
                     "volumetricLightMult": 0.14
-                },
-                "LightLimitFix": {
-                    "NativeWindowIntensity": 0.84,
-                    "NativeFireIntensity": 0.98
                 },
                 "RadianceCascadesGI": {
                     "GIStrength": 1.01,
@@ -520,10 +496,6 @@
                     "interiorFogFalloff": 1.7,
                     "directionalLightMult": 0.93,
                     "volumetricLightMult": 0.16
-                },
-                "LightLimitFix": {
-                    "NativeWindowIntensity": 0.98,
-                    "NativeFireIntensity": 0.92
                 },
                 "RadianceCascadesGI": {
                     "GIStrength": 1.02,
@@ -589,10 +561,6 @@
                     "directionalLightMult": 0.73,
                     "volumetricLightMult": 0.12
                 },
-                "LightLimitFix": {
-                    "NativeWindowIntensity": 0,
-                    "NativeFireIntensity": 0.99
-                },
                 "RadianceCascadesGI": {
                     "GIStrength": 0.98,
                     "InteriorFallbackWeight": 0.115,
@@ -657,10 +625,6 @@
                     "directionalLightMult": 0.78,
                     "volumetricLightMult": 0.12
                 },
-                "LightLimitFix": {
-                    "NativeWindowIntensity": 0.58,
-                    "NativeFireIntensity": 0.95
-                },
                 "RadianceCascadesGI": {
                     "GIStrength": 0.98,
                     "InteriorFallbackWeight": 0.13,
@@ -720,10 +684,6 @@
                     "interiorFogFalloff": 1.7,
                     "directionalLightMult": 0.66,
                     "volumetricLightMult": 0.11
-                },
-                "LightLimitFix": {
-                    "NativeWindowIntensity": 0,
-                    "NativeFireIntensity": 0.98
                 },
                 "RadianceCascadesGI": {
                     "GIStrength": 0.96,
@@ -788,10 +748,6 @@
                     "interiorFogFalloff": 1.6,
                     "directionalLightMult": 0.72,
                     "volumetricLightMult": 0.11
-                },
-                "LightLimitFix": {
-                    "NativeWindowIntensity": 0,
-                    "NativeFireIntensity": 1.02
                 },
                 "RadianceCascadesGI": {
                     "GIStrength": 0.99,
@@ -899,10 +855,6 @@
                     "directionalLightMult": 0.69,
                     "volumetricLightMult": 0.105
                 },
-                "LightLimitFix": {
-                    "NativeWindowIntensity": 0,
-                    "NativeFireIntensity": 0.99
-                },
                 "RadianceCascadesGI": {
                     "GIStrength": 0.98,
                     "InteriorFallbackWeight": 0.1,
@@ -990,10 +942,6 @@
                     "directionalLightMult": 0.7,
                     "volumetricLightMult": 0.12
                 },
-                "LightLimitFix": {
-                    "NativeWindowIntensity": 0,
-                    "NativeFireIntensity": 0.95
-                },
                 "RadianceCascadesGI": {
                     "GIStrength": 1.0,
                     "InteriorFallbackWeight": 0.12,
@@ -1078,10 +1026,6 @@
                     "directionalLightMult": 0.82,
                     "volumetricLightMult": 0.12
                 },
-                "LightLimitFix": {
-                    "NativeWindowIntensity": 0.73,
-                    "NativeFireIntensity": 0.99
-                },
                 "RadianceCascadesGI": {
                     "GIStrength": 1.0,
                     "InteriorFallbackWeight": 0.15,
@@ -1150,10 +1094,6 @@
                     "directionalLightMult": 0.77,
                     "volumetricLightMult": 0.13
                 },
-                "LightLimitFix": {
-                    "NativeWindowIntensity": 0,
-                    "NativeFireIntensity": 0.98
-                },
                 "RadianceCascadesGI": {
                     "GIStrength": 0.98,
                     "InteriorFallbackWeight": 0.15,
@@ -1219,10 +1159,6 @@
                     "interiorFogFalloff": 1.65,
                     "directionalLightMult": 0.66,
                     "volumetricLightMult": 0.11
-                },
-                "LightLimitFix": {
-                    "NativeWindowIntensity": 0,
-                    "NativeFireIntensity": 0.99
                 },
                 "RadianceCascadesGI": {
                     "GIStrength": 0.96,
@@ -1295,10 +1231,6 @@
                     "interiorFogFalloff": 1.6,
                     "directionalLightMult": 0.72,
                     "volumetricLightMult": 0.115
-                },
-                "LightLimitFix": {
-                    "NativeWindowIntensity": 0,
-                    "NativeFireIntensity": 0.98
                 },
                 "RadianceCascadesGI": {
                     "GIStrength": 0.98,

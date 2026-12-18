@@ -1561,10 +1561,8 @@ class SceneSettingsCatalogGeneratorTests(unittest.TestCase):
         GENERATOR.validate_entries(self.entries, *CMAKE_CATALOG_FLOORS, FEATURE_FLOORS)
 
     def test_placed_lighting_controls_are_available_to_scene_profiles(self):
-        for key in ("PreservePlacedLighting", "PlacedLightShadows", "IgnoreCSLightWindows", "FocusCandlelight", "HideEmbersGlow"):
-            with self.subTest(key=key):
-                entry = self.entries_by_id[("LightLimitFix", "", key)]
-                self.assertIn(CONTROLLABLE_FLAG, entry["flags"])
+        entry = self.entries_by_id[("LightLimitFix", "", "PlacedLightShadows")]
+        self.assertIn(CONTROLLABLE_FLAG, entry["flags"])
 
     def test_fire_switches_are_available_to_scene_profiles(self):
         for key in ("ReplaceHearths", "ReplaceTorchFlames", "ReplaceCandleFlames", "HearthSmoke"):

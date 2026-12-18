@@ -32,9 +32,9 @@
 
 Install the standalone package as one mod and enable `TerrainHelper.esp`. Launch through SKSE, wait for shader compilation, then open **End → Presets → Rogue Native**. On a fresh profile RS selects the preset automatically. On an existing profile choose **Apply Preset**.
 
-The preset lights original fixtures and windows, responds to time and weather, and uses Radiance Cascades GI and native post processing. Skyrim supplies the weather records and the weather schedule. The standalone package runs without a lighting overhaul, an external LUT, ENB or Effects 11.
+The preset uses Skyrim’s light placements, responds to time and weather, and uses Radiance Cascades GI and native post processing. Skyrim supplies the weather records and the weather schedule. The standalone package runs without a lighting overhaul, an external LUT, ENB or Effects 11.
 
-See the [setup and tuning guide](docs/rogue-native.md) for runtime requirements, compatibility notes, authoring and removal. For Physical Sky, switch to [Rogue Weather](docs/rogue-weather.md). Pair any scene pack with a [`Rogue Look - *`](docs/rogue-weather.md#choose-a-look) for color grading and a [`Rogue Quality - *`](docs/rogue-weather.md#choose-a-quality-tier) for performance.
+See the [setup and tuning guide](docs/rogue-native.md) for runtime requirements, compatibility notes, authoring and removal. For Physical Sky, choose [Rogue Weather](docs/rogue-weather.md) or [Rogue Default PS](docs/rogue-weather.md#rogue-default-ps). The latter pairs Default Physical Sky exteriors with Rogue Lux interiors and works without Lux. Rogue packs preserve your upscaling and frame generation settings. Pair any scene pack with a [`Rogue Look - *`](docs/rogue-weather.md#choose-a-look) for color grading and a [`Rogue Quality - *`](docs/rogue-weather.md#choose-a-quality-tier) for performance.
 
 ## Key Features & Release Tiers
 

@@ -24,7 +24,9 @@ def read_unique(path):
 
 
 def scene_paths(pack):
-    for control in read(pack / "Weather/Families.json")["controls"].values():
+    families = pack / "Weather/Families.json"
+    controls = read(families)["controls"] if families.exists() else {}
+    for control in controls.values():
         if isinstance(control, list):
             yield tuple(control)
         elif control.get("kind") == "opacAerosol":
@@ -92,6 +94,12 @@ class RogueQualityTests(SceneSettingChecks):
                 grid = data["ViewAtmosphere"]
                 for key in ("middlePixelSize", "distantPixelSize"):
                     self.assertTrue(grid["nearPixelSize"] <= grid[key] <= 64, key)
+
+    def test_cloud_steps(self):
+        for name, scale in zip(ROGUE_QUALITY_PACK_NAMES, (1.5, 1.5, 1.0, 0.8), strict=True):
+            sky = read(PACK.with_name(name) / "Baseline/PhysicalSky.json")
+            self.assertEqual(sky["marchStepScale"], scale, name)
+            self.assertIs(sky["cloudHalfResTrace"], name.endswith("Performance"))
 
     def test_effect_selections(self):
         balanced = {"COD Bloom", "Local Exposure"}

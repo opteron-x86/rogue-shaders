@@ -1,0 +1,28 @@
+{
+    "_feature": "PostProcessing",
+    "_metadata": {
+        "description": "Keep the fire core bright and the ironwork around it visible. Adapt gently on entering a dark room."
+    },
+    "Histogram Auto Exposure": {
+        "settings": {
+            "AdaptationRange": {
+                "x": -2.64,
+                "y": 0.32
+            },
+            "HighlightStartEV": 0.8,
+            "HighlightSuppression": 0.735,
+            "ExposureCompensation": -0.22
+        }
+    },
+    "COD Bloom": {
+        "settings": {
+            "BlendFactor": 0.0063,
+            "Threshold": 1.16
+        }
+    },
+    "Local Exposure": {
+        "settings": {
+            "ShadowContrast": 0.895
+        }
+    }
+}

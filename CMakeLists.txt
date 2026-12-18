@@ -669,8 +669,6 @@ list(TRANSFORM FEATURE_PATHS_SLASH APPEND /)
 # Match the plugin's primary search path and the standalone local builder.
 # Track additions and deletions in these small trees without a per-build
 # scan of all feature assets. The generated list changes only with membership.
-set(CS_CATALOG_SOURCE "${CMAKE_SOURCE_DIR}/features/Light Limit Fix/AreaLights")
-set(CS_CATALOG_DEST "SKSE/Plugins/CommunityShaders/AreaLights")
 set(CS_EMITTER_SOURCE "${CMAKE_SOURCE_DIR}/features/Sparse Volumetrics/Emitters")
 set(CS_EMITTER_DEST "SKSE/Plugins/CommunityShaders/VolumetricEmitters")
 set(CS_NATIVE_PRESETS
@@ -678,6 +676,7 @@ set(CS_NATIVE_PRESETS
     "SKSE/Plugins/CommunityShaders/Presets/Rogue Native - Darker Interiors"
     "SKSE/Plugins/CommunityShaders/Presets/Rogue Lux"
     "SKSE/Plugins/CommunityShaders/Presets/Rogue Weather"
+    "SKSE/Plugins/CommunityShaders/Presets/Rogue Default PS"
 )
 set(CS_LOOK_PRESETS
     "SKSE/Plugins/CommunityShaders/Presets/Rogue Look - Filmic"
@@ -698,7 +697,7 @@ set(CS_LEGACY_PRESETS
 set(CS_HEARTHS_PRESET
     "${CMAKE_SOURCE_DIR}/features/Sparse Volumetrics/Presets/Hearths.json"
 )
-set(CS_NATIVE_ASSET_GLOBS "${CS_CATALOG_SOURCE}/*" "${CS_EMITTER_SOURCE}/*")
+set(CS_NATIVE_ASSET_GLOBS "${CS_EMITTER_SOURCE}/*")
 foreach(_preset IN LISTS CS_NATIVE_PRESETS CS_LOOK_PRESETS CS_QUALITY_PRESETS)
     list(APPEND CS_NATIVE_ASSET_GLOBS "${CMAKE_SOURCE_DIR}/package/${_preset}/*")
 endforeach()
@@ -754,11 +753,6 @@ install(
     PATTERN "AreaLights" EXCLUDE
     REGEX "/Sparse Volumetrics/Emitters(/|$)" EXCLUDE
     REGEX "/SKSE/Plugins/CommunityShaders/Presets/Lumina (Native|Weather|Lighting)(/|$)" EXCLUDE
-)
-install(
-    DIRECTORY "${CS_CATALOG_SOURCE}/"
-    DESTINATION "${CS_CATALOG_DEST}"
-    COMPONENT Shaders
 )
 install(
     DIRECTORY "${CS_EMITTER_SOURCE}/"
@@ -821,9 +815,7 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
     function(append_copy_if_different _cmds _srcs _src_base _dst_base)
         foreach(_src IN LISTS ${_srcs})
             file(RELATIVE_PATH _rel "${_src_base}" "${_src}")
-            if(_src_base STREQUAL "${CMAKE_SOURCE_DIR}/features/Light Limit Fix")
-                string(REGEX REPLACE "^AreaLights/" "${CS_CATALOG_DEST}/" _rel "${_rel}")
-            elseif(_src_base STREQUAL "${CMAKE_SOURCE_DIR}/features/Sparse Volumetrics")
+            if(_src_base STREQUAL "${CMAKE_SOURCE_DIR}/features/Sparse Volumetrics")
                 string(REGEX REPLACE "^Emitters/" "${CS_EMITTER_DEST}/" _rel "${_rel}")
             endif()
             set(_dst "${_dst_base}/${_rel}")
@@ -861,7 +853,7 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
     list(FILTER _AIO_PACKAGE_FILES EXCLUDE REGEX "/Shaders/")
     foreach(_fpath IN LISTS FEATURE_PATHS)
         file(GLOB_RECURSE _tmp LIST_DIRECTORIES FALSE "${_fpath}/*")
-        list(FILTER _tmp EXCLUDE REGEX "/Shaders/")
+        list(FILTER _tmp EXCLUDE REGEX "/(Shaders|AreaLights)/")
         list(APPEND _AIO_PACKAGE_FILES ${_tmp})
     endforeach()
     list(APPEND _AIO_PACKAGE_FILES ${CS_ICON_FONT_FILES})
@@ -949,7 +941,7 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
                 LIST_DIRECTORIES FALSE
                 "${_fpath}/*"
             )
-            list(FILTER _feature_files EXCLUDE REGEX "/Shaders/")
+            list(FILTER _feature_files EXCLUDE REGEX "/(Shaders|AreaLights)/")
             append_copy_if_different(_prepare_aio_cmds _feature_files "${_fpath}" "${AIO_DIR}")
         endif()
     endforeach()
@@ -1200,6 +1192,9 @@ if(AUTO_PLUGIN_DEPLOYMENT)
             add_custom_command(
                 OUTPUT ${DEPLOY_TARGET_HASH}_deploy.stamp
                 COMMAND ${CMAKE_COMMAND} -E make_directory "${DEPLOY_TARGET}"
+                COMMAND
+                    ${CMAKE_COMMAND} -DMODE=DEPLOY "-DAIO_DIR=${DEPLOY_TARGET}"
+                    "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/cmake/CleanupStaleEntries.cmake"
                 # No /XO: a previous manual or external deploy can leave dest
                 # files with mtime > source. /XO then skips them even when the
                 # source file changed (different size and/or content), so build
@@ -1424,9 +1419,7 @@ if(ZIP_TO_DIST)
         POST_BUILD
         # This scratch tree is rebuilt from the feature roots on each link.
         COMMAND ${CMAKE_COMMAND} -E rm -rf ${_zip_legacy_dirs}
-        COMMAND
-            ${CMAKE_COMMAND} -E rename "${ZIP_DIR}/AreaLights"
-            "${ZIP_DIR}/${CS_CATALOG_DEST}"
+        COMMAND ${CMAKE_COMMAND} -E remove_directory "${ZIP_DIR}/AreaLights"
         COMMAND ${CMAKE_COMMAND} -E remove "${ZIP_DIR}/CORE"
         COMMAND ${CMAKE_COMMAND} -E remove_directory "${ZIP_DIR}/Shaders/Tests"
         VERBATIM
@@ -1563,8 +1556,7 @@ endforeach()
 set(FEATURE_PATH "${CMAKE_BINARY_DIR}/Core")
 file(MAKE_DIRECTORY ${FEATURE_PATH})
 set(_core_clean_dirs
-    "${FEATURE_PATH}/${CS_CATALOG_DEST}"
-    "${FEATURE_PATH}/AreaLights"
+    "${FEATURE_PATH}/SKSE/Plugins/CommunityShaders/AreaLights"
 )
 foreach(_preset IN LISTS CS_NATIVE_PRESETS CS_LOOK_PRESETS CS_QUALITY_PRESETS)
     list(APPEND _core_clean_dirs "${FEATURE_PATH}/${_preset}")
@@ -1600,9 +1592,7 @@ add_custom_command(
     COMMAND
         ${CMAKE_COMMAND} -E copy_directory ${CORE_FEATURE_PATHS} ${FEATURE_PATH}
     COMMAND ${CMAKE_COMMAND} -E rm -rf ${_core_legacy_dirs}
-    COMMAND
-        ${CMAKE_COMMAND} -E rename "${FEATURE_PATH}/AreaLights"
-        "${FEATURE_PATH}/${CS_CATALOG_DEST}"
+    COMMAND ${CMAKE_COMMAND} -E remove_directory "${FEATURE_PATH}/AreaLights"
     ${_core_hearths_cmds}
     COMMAND
         ${CMAKE_COMMAND} -E make_directory

@@ -1,8 +1,8 @@
 # Unified Presets
 
 **Rogue Native** includes its own lighting, room profiles, camera and weather settings.
-The game selects the weather. RS blends the family's settings with the time of day and
-passes daylight through supported windows. A clean profile prefers the bundled pack.
+The game selects the weather. RS blends the family's settings with the time of day.
+A clean profile prefers the bundled pack.
 For an existing profile choose **Presets → Rogue Native → Apply Preset**.
 See the [Rogue Native guide](../../../../../docs/rogue-native.md) for setup and authoring.
 
@@ -74,7 +74,9 @@ Presets/MyModpack/
 
 ## Default packs
 
-On a new profile, Rogue Shaders tries `Rogue Native` first, then `Default Physical Sky` and `Default Post Processing` if required files are missing. Choose `Rogue Native - Darker Interiors`, `Rogue Lux` or `Rogue Weather` in the Presets menu. Existing settings take priority on profiles you’ve already used.
+On a new profile, Rogue Shaders tries `Rogue Native` first, then `Default Physical Sky` and `Default Post Processing` if required files are missing. Choose `Rogue Native - Darker Interiors`, `Rogue Lux`, `Rogue Weather` or `Rogue Default PS` in the Presets menu. Existing settings take priority on profiles you’ve already used.
+
+**Rogue Default PS** pairs Default Physical Sky exteriors with Rogue Lux room profiles and requires no Lux plugin. It uses per-weather files, keeps Volumetric Lighting indoors and leaves local shadows off. All Rogue packs preserve your upscaling, anti-aliasing and frame generation settings.
 
 Under **Post-Processing Looks**, choose `Rogue Look - Filmic`, `Rogue Look - Nordic` or `Rogue Look - True HDR`. Switching looks leaves your weather pack active.
 

@@ -1,6 +1,6 @@
 # Rogue Lux
 
-Rogue Lux is an optional preset for [Lux](https://www.nexusmods.com/skyrimspecialedition/mods/43158). Lux places lights and projects daylight. Rogue Shaders adds shadows to selected nearby fixtures and handles indirect light, exposure, color and weather. The installer and expansion plugins for Lux are separate downloads. For a setup that runs with the original game lighting, choose [Rogue Native](rogue-native.md).
+Rogue Lux is an optional preset for [Lux](https://www.nexusmods.com/skyrimspecialedition/mods/43158). Lux places lights and projects daylight. Rogue Shaders adds shadows to eligible placed lights and handles indirect light, exposure, color and weather. The installer and expansion plugins for Lux are separate downloads. For a setup that runs with the original game lighting, choose [Rogue Native](rogue-native.md).
 
 ## Install
 
@@ -9,24 +9,15 @@ Rogue Lux is an optional preset for [Lux](https://www.nexusmods.com/skyrimspecia
 3. Start with the standard Lux lighting templates, standard windows and the **Effect lighting without PARTICLE** options for beams and mist. Leave optional architecture splits off when Light Limit Fix is active. If you use a material patcher, regenerate its output after changing Lux, the window meshes or the interior patches. Old generated meshes can override the new geometry.
 4. Keep other interior lighting overhauls and duplicate window or fire lights out of this profile. No ENB injector, Lumina, Effects 11, Light Placer or inverse-square plugin is required. Use the original weather records for the reference look.
 5. Start with SKSE. Open **End → Presets → Rogue Lux → Apply Preset**. On a clean installation RS starts with Rogue Native. Choose **Use Preset Values** for overlaps if you want the reference look. Check for personal exposure overrides in individual cells as well. Save and restart if prompted.
-6. Confirm the preset is active. Open **Lighting → Light Limit Fix** and check **Preserve Placed Lighting** and **Enable Local Light Shadows**. In the Temple of Kynareth at midday, look for the window lattice on the floor. At midnight, walk down the Dragonsreach stairs and look at the shadows cast across the steps. Test a mine with and without a torch.
+6. In **Lighting → Light Limit Fix**, check that **Enable Local Light Shadows** is on and **Placed Light Shadows** is set to 6. Compare the same room with the count set to 0.
 
 ## What changes indoors
 
-**Preserve Placed Lighting** leaves window lighting, room fill and colored light placement to Lux. RS no longer places its own window panels over the same architecture. It also leaves the saved fixture edits for Rogue Native alone. The preset [hides supported glow discs and low mist sheets](native-lighting.md#placed-interior-effects) while retaining beams, distance fog, flames and smoke. To check a candle, toggle **Hide Interior Glow Orbs**. The soft disc should disappear while the wick stays lit.
+Lux supplies the light placement. **Placed Light Shadows** is a standalone control under **Enable Local Light Shadows** (`EnableLocalShadows`). It allows up to eight eligible placed lights to cast additional shadows. Rogue Lux requests six. Tier 1 LTC improves specular highlights from point and particle lights independently of the shadow count.
 
-The original bulb supplies the color and animation when a placed light gains a shadow. RS attaches a depth map to it during rendering. It checks the reference, base object, light type and nearby loaded fixture. Steady Nordic torches and Dwemer lights have stricter checks. A nearby fill light, a carried torch or a conditional lamp is insufficient on its own. A separate rule covers six specific fire and bowl pairs in Dragonsreach when the fire has no nearby light. Moving a complete pair in a remodel can still work. Replacing the references can invalidate that rule.
+The local shadow cache has **16 slots** at automatic resolution and uses eight filter samples. Reduce **Placed Light Shadows** first if frame times rise. Lower the shadow resolution to reduce memory use. Changing cache settings can require a restart.
 
-| Light Limit Fix setting | Starting value | What it changes |
-| --- | ---: | --- |
-| Placed Light Shadows | 6 | Upper limit on extra shadows for qualifying lights. Set to 0 to test the unmodified shadow assignment on these lights. |
-| Brazier Shadows | On | Adds local light and shadow at verified, otherwise unlit stair fires. Disabling this can also remove their added light. |
-| Brazier Intensity | 0.74 | Scales the light RS adds to those braziers. |
-| Candlelight Falloff | On | Keeps candlelight close to the source. Chandeliers have a wider falloff. Existing inverse-square lights skip this adjustment. |
-| Small Candlelight | 0.86 | Reduces the brightness and reach of small matched candle lights. Set to 1 for the original scale. |
-| Skip CS Light Window Fill | On | Suppresses recognized non-shadowing CS Light interior window lights in the RS lighting path. It does not remove JSON files or suppress every third-party light. |
-
-The local shadow cache has **16 slots** at automatic resolution and uses eight filter samples. At 2048² with 16-bit depth, the slice storage alone uses 128 MiB. The allocator reserves at least four slots for other lights, then accounts for existing casters before adding stair lights and nearby shadows. Occupancy varies with the room, visibility and carried lights. Reduce Placed Light Shadows first if the extra work is too expensive. Reduce shadow resolution for memory pressure. Changing cache settings can require a restart.
+[Rogue Default PS](rogue-weather.md#rogue-default-ps) uses these room profiles with Default Physical Sky exteriors. It leaves local shadows off and runs without Lux. Both packs preserve your upscaling and frame generation choices.
 
 ## Exposure and weather
 
@@ -50,10 +41,6 @@ To try another post-processing look while keeping the Rogue Lux lighting pack, [
 | [Light Placer](https://github.com/powerof3/LightPlacer) | Optional for genuinely unlit objects. Check generated files and the mod manager's Overwrite directory before enabling it. A second source at the same fire can wash out its shadow. |
 | [CS Light](https://www.nexusmods.com/skyrimspecialedition/mods/138443) | Select effects individually. The spell plugin and the Light Placer window files are separate. Omit the interior window files with Lux. |
 | [Lux CS](https://www.nexusmods.com/skyrimspecialedition/mods/153919) and [ISL Helper](https://www.nexusmods.com/skyrimspecialedition/mods/179132) | A separate lighting setup to compare on a different profile. Use the matching non-Effects 11 option for RS. Changing attenuation and templates together can shift the brightness of whole rooms. |
-| [Embers XD](https://www.nexusmods.com/skyrimspecialedition/mods/37085) | Optional. Use its matching patches. A replacement mesh can change which flame and glow filters apply. |
-
-With Lux CS 2.6, the Light Placer rule in `Lux CS - Embers ISL.json` adds lights to the six Dragonsreach fires. If you want RS to handle those fires instead, exclude the six **fire references** from the rule for `fxfirewithembers01_lite.nif`. In a profile-specific copy, append `0x0DCBAA~Skyrim.esm`, `0x0D06C7~Skyrim.esm`, `0x0D06BF~Skyrim.esm`, `0x0D06C9~Skyrim.esm`, `0x0D06C1~Skyrim.esm` and `0x0D06CB~Skyrim.esm` to the light’s `blackList`. Keep the path and filename unchanged so it replaces the original rule. Skip this step with standard Lux.
-
-If a shadow disappears, check that the local shadow cache is active, the light has a nearby matching fixture and there is free capacity. The four original shadow lights in the reference scenes do not impose a four-light ceiling on RS. Authored spotlights and existing shadow casters keep priority. Colored pools from a mod with no identifiable fixture are left in place.
+| [Embers XD](https://www.nexusmods.com/skyrimspecialedition/mods/37085) | Optional. Use its matching patches. A replacement mesh can change whether flame replacement applies. |
 
 To switch back, use **Disable Preset**, save and select one of the Rogue Native presets in your original lighting profile. Changing presets does not install, remove or reorder plugins. Maintain a compatible save for each plugin list.

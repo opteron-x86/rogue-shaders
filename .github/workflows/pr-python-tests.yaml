@@ -84,14 +84,11 @@ jobs:
                       "$RUNNER_TEMP/$name" "$@"
                   }
                   packs="package/SKSE/Plugins/CommunityShaders/Presets"
-                  emitters="features/Light Limit Fix/AreaLights"
                   run_host_test SceneSettingsUndo
                   run_host_test RadianceCascades
                   run_host_test PostProcessingLut
                   run_host_test EffectLightPass
                   run_host_test SnowWinterPerf
-                  run_host_test NativeOverrideFile
-                  run_host_test NativeEmitters "$emitters/native.json" "$emitters/rogue-rooms.json"
                   run_host_test NativeWeather "$packs/Rogue Native"
                   "$RUNNER_TEMP/NativeWeather" "$packs/Rogue Native - Darker Interiors"
                   "$RUNNER_TEMP/NativeWeather" "$packs/Rogue Lux"
