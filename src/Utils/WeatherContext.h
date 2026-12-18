@@ -192,13 +192,11 @@ namespace WeatherContext
 	const State& GetState();
 	/// The exposure meter can read the synced sun without polling the wetness simulation.
 	const Sun& GetSun();
-	/// Daylight from the current or most recently retained exterior observation.
-	const Daylight& GetDaylight();
-	/// Invalidate retained exterior conditions across new games and save loads, including same-cell loads.
-	void ClearDaylight();
+	/// Invalidate render-thread observations on the next frame after a new game or save load.
+	void RequestReset();
 	bool LightningActive();
 	/// Sample optical signals on demand, after weather lighting and wetness have updated.
 	const Optics& GetOptics();
-	/// Clear render-thread observations while retaining window light across cell transitions.
+	/// Clear render-thread weather observations.
 	void Reset();
 }

@@ -71,7 +71,6 @@ const SceneSettingsManager::WeatherFamily* SceneSettingsManager::FindWeatherFami
 
 std::optional<std::array<float, 3>> SceneSettingsManager::GetWindowTransmission(RE::FormID id) const
 {
-	// Called from WeatherContext::Get itself, including for a retained exterior weather indoors.
 	if (const auto* family = FindWeatherFamily(id))
 		return family->windowTransmission;
 	return std::nullopt;

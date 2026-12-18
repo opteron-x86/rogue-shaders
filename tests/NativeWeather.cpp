@@ -214,10 +214,9 @@ namespace
 		for (const auto& profile : profiles) {
 			// Dark rooms also control directional and volumetric light and the adaptation floor.
 			const auto hasShadowCurve = profile.settings.at("PostProcessing").contains("Local Exposure");
-			assert(!profile.cells.empty() && profile.count == (lux ? (hasShadowCurve ? 15 : 14) : (darkInteriors ? 16 : 13)));
+			assert(!profile.cells.empty() && profile.count == (lux ? (hasShadowCurve ? 15 : 14) : (darkInteriors ? 14 : 11)));
 			assert(lux || profile.newCellKeywords.empty());
-			if (lux)
-				assert(!profile.settings.contains("LightLimitFix"));
+			assert(!profile.settings.contains("LightLimitFix"));
 			if (darkInteriors || lux) {
 				const auto& linear = profile.settings.at("LinearLighting");
 				assert(linear.contains("directionalLightMult") && linear.contains("volumetricLightMult"));
@@ -232,8 +231,6 @@ namespace
 				assert(std::ranges::find(profile.cells, 0x16A03u) != profile.cells.end());
 			if (profile.name == "Crypts")
 				assert(std::ranges::find(profile.cells, 0xDD216u) != profile.cells.end());
-			if (!lux && profile.name == "Nordic ruins")
-				assert(profile.settings.at("LightLimitFix").at("NativeWindowIntensity") == 0);
 		}
 		assert(total == 515);
 		if (lux) {

@@ -808,14 +808,6 @@ std::optional<double> PhysicalSky::GetObserverRadiusKm() const
 	return std::clamp(planet + altitude, planet, atmosphere);
 }
 
-std::optional<std::array<float, 3>> PhysicalSky::GetZenithTransmittance() const
-{
-	const auto radius = GetObserverRadiusKm();
-	if (!radius)
-		return std::nullopt;
-	return IntegrateTransmittance(*radius, 1.0, 1.0);
-}
-
 std::optional<std::array<float, 3>> PhysicalSky::GetSunTransmittance() const
 {
 	const auto observer = GetObserverRadiusKm();
@@ -852,8 +844,8 @@ std::optional<std::array<float, 3>> PhysicalSky::IntegrateTransmittance(double r
 	const double atmosphere = settings.atmosphereRadius;
 
 	// LutGen.cs.hlsl concentrates midpoint samples around the ray's lowest point. Integrate
-	// the three density profiles in km once, then apply Beer-Lambert per sRGB band. Native
-	// daylight uses the sRGB spectral coefficients even when the GPU generates an AP1 LUT.
+	// the three density profiles in km once, then apply Beer-Lambert per sRGB band,
+	// even when the GPU generates an AP1 LUT.
 	const double projection = radius * mu;
 	const double distance = std::sqrt(projection * projection + (atmosphere - radius) * (atmosphere + radius)) - projection;
 	const double closest = std::max(0.0, -projection);

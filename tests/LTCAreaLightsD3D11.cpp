@@ -58,15 +58,12 @@ namespace
 		}
 	};
 
-	// Include tiny sources and near-axis tubes as well as shapes crossing
-	// the cosine horizon. Keep light type uniform within a wave.
+	// Exercise tiny emitters, nearby lights and silhouettes crossing the horizon.
 	constexpr char source[] = R"(
 struct SampleData {
-	LTC::AreaLightData light;
-	float3 receiver;
-	float scale;
 	float3 offset;
-	float pad;
+	float scale;
+	float radius;
 };
 RWStructuredBuffer<float4> result : register(u0);
 RWStructuredBuffer<SampleData> inputs : register(u1);
@@ -81,56 +78,28 @@ void generate(uint3 id : SV_DispatchThreadID)
 {
 	uint mode = id.x >> 16;
 	uint seed = id.x + 1u;
-	float azimuth = 6.28318531 * randomValue(seed);
-	float3 u = float3(cos(azimuth), sin(azimuth), 0);
-	float tilt = 3.14 * randomValue(seed);
-	float3 v = float3(-u.y * cos(tilt), u.x * cos(tilt), sin(tilt));
-	float radius = 0.25 + 6.0 * randomValue(seed);
-	float3 P = float3(randomValue(seed), randomValue(seed), randomValue(seed)) * 1600.0 - 800.0;
-	float3 offset = float3(randomValue(seed), randomValue(seed), randomValue(seed)) * 240.0 - 120.0;
-	float len = 0.05 + 90.0 * randomValue(seed);
-	float width = 0.05 + 60.0 * randomValue(seed);
-	float3 relativeCenter = offset;
-	if (mode == 3) len = 0.0;
-	if (mode == 4) relativeCenter = (len + radius + 5.0) * u;
-	if (mode == 5) relativeCenter = u * len * 0.8 + v * radius * 0.3;
-	if (mode == 6) relativeCenter.z *= 0.00001;
-	if (mode == 7) relativeCenter.z = v.z * width * (0.999 + 0.002 * randomValue(seed));
-	LTC::AreaLightData light;
-	light.centerWS = P + relativeCenter;
-	light.maxDistance = 30.0 + 320.0 * randomValue(seed);
-	light.color = 1.0;
-	light.tubeRadius = radius;
-	light.halfExtentU = u * len;
-	light.halfExtentV = v * width;
-	light.type = mode == 0 ? 0u : ((mode == 2 || mode >= 6) ? 2u : 1u);
-	light.flags = id.x & 1u;
-	float scale = 0.1 + 12.0 * randomValue(seed);
 	SampleData value;
-	value.light = light;
-	value.receiver = P;
-	value.scale = scale;
-	value.offset = offset;
-	value.pad = 0;
+	value.offset = float3(randomValue(seed), randomValue(seed), randomValue(seed)) * 240.0 - 120.0;
+	value.scale = 0.1 + 12.0 * randomValue(seed);
+	value.radius = 0.25 + 6.0 * randomValue(seed);
+	if (mode == 0) value.radius = 0.0;
+	if (mode == 1) value.radius = length(value.offset) * 0.002;
+	if (mode == 2) value.radius = length(value.offset) * 0.005;
+	if (mode == 3) value.radius = length(value.offset) * 0.008;
+	if (mode == 4) value.offset *= 0.01;
+	if (mode == 5) value.offset.z = -0.3 * value.offset.x;
+	if (mode == 6) value.offset.xy = 0.0;
 	inputs[id.x] = value;
 }
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
 	SampleData value = inputs[id.x];
-	LTC::AreaLightData light = value.light;
-	float3 P = value.receiver;
-	float3 relativeCenter = light.centerWS - P;
-	float scale = value.scale;
-	float3 offset = value.offset;
-	float radius = light.tubeRadius;
-	float3x3 diffuse = float3x3(1,0,0, 0,1,0, 0,0,1);
-	float3x3 spec = float3x3(scale,0,-0.4, 0,1,0, 0.3,0,1.0);
-	float d, s;
-	LTC::EvaluateAreaLight(light, P, diffuse, spec, d, s);
-	float sphere = LTC::EvaluateSphereSpecular(spec, float3(1,1,1), offset, radius).x;
-	float disk = LTC::EvaluateDiskCosineSpace(relativeCenter, light.halfExtentU, light.halfExtentV, true);
-	result[id.x] = float4(d,s,sphere,disk);
+	float3x3 spec = float3x3(value.scale,0,-0.4, 0,1,0, 0.3,0,1.0);
+	float3 tint = LTC::ComputeSpecularTint(float3(0.02,0.04,0.8), float2(0.75,0.05));
+	float3 colored = LTC::EvaluateSphereSpecular(spec, tint, value.offset, value.radius);
+	float pointLimit = LTC::EvaluateSphereSpecular(spec, float3(1,1,1), value.offset, 0.0).x;
+	result[id.x] = float4(colored, pointLimit);
 }
 )";
 
@@ -171,8 +140,8 @@ int main(int argc, char** argv)
 	Require(device->CreateUnorderedAccessView(output.Get(), &view, &uav));
 	context->CSSetUnorderedAccessViews(0, 1, uav.GetAddressOf(), nullptr);
 	// Generate once. Separate compilation prevents the optimizer from folding
-	// vertex construction into the lighting math differently for either side.
-	constexpr UINT stride = 24 * sizeof(float);
+	// sample generation into the lighting math differently for either side.
+	constexpr UINT stride = 5 * sizeof(float);
 	desc = { count * stride, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, stride };
 	ComPtr<ID3D11Buffer> inputs;
 	ComPtr<ID3D11UnorderedAccessView> inputView;
@@ -219,5 +188,5 @@ int main(int argc, char** argv)
 	if (drift)
 		for (const auto& row : deltas)
 			std::printf("%u %u %u %u\n", row[0], row[1], row[2], row[3]);
-	Check(!drift, "area light output changed");
+	Check(!drift, "sphere specular output changed");
 }

@@ -24,7 +24,6 @@
 #include "Utils/FileSystem.h"
 #include "Utils/Game.h"
 #include "Utils/SettingsCatalog.h"
-#include "Utils/WeatherContext.h"
 
 #include <DirectXPackedVector.h>
 #include <DirectXTex.h>
@@ -903,29 +902,15 @@ namespace
 				{ "cell", FormSummaryJson(cell) },
 				{ "worldspace", FormSummaryJson(world) },
 			};
-			if (const auto& lights = globals::features::lightLimitFix; cell && lights.loaded && lights.settings.EnableNativeEmitters) {
+			if (const auto& lights = globals::features::lightLimitFix; cell && lights.loaded) {
 				const auto* manager = SceneSettingsManager::GetSingleton();
-				const auto& window = WeatherContext::GetDaylight();
-				const auto fixtures = lights.GetNativeEmitters();
-				out["nativeLighting"] = json{
+				out["localShadows"] = json{
 					{ "roomProfile", manager ? manager->GetRoomProfileName(cell->GetFormID()) : std::string_view{} },
-					{ "daylight", json::array({ window.r, window.g, window.b }) },
-					{ "transmission", json::array({ window.transmissionR, window.transmissionG, window.transmissionB }) },
-					{ "retained", window.retained },
-					{ "valid", window.valid },
-					{ "fixtures", fixtures.size() },
 					{ "shadowMaps", lights.localShadowStatCached },
 					{ "shadowLights", lights.localShadowStatTracked },
 					{ "renderedShadows", lights.localShadowStatRendered },
-					{ "placedLightMatches", lights.placedLightRoles.size() },
-					{ "fixtureShadows", std::ranges::count_if(fixtures, [](const auto& e) { return e.shadowed; }) },
-					{ "ignoredWindowLights", lights.ignoredWindowLights },
 					{ "placedMaps", std::ranges::count_if(lights.placedShadows, [](const auto& s) { return s.light.get() != nullptr; }) },
 					{ "placedShadows", std::ranges::count_if(lights.placedShadows, [](const auto& s) { return s.inUse; }) },
-					{ "active", std::ranges::count_if(fixtures, [](const auto& e) { return e.active; }) },
-					{ "windows", std::ranges::count_if(fixtures, [](const auto& e) { return e.window; }) },
-					{ "bounded", lights.nativeRoomCount },
-					{ "panes", lights.nativePanes.size() }
 				};
 				for (const auto& slot : lights.placedShadows) {
 					if (!slot.light)
@@ -933,19 +918,10 @@ namespace
 					const auto projection = std::ranges::find(lights.localShadowCasters, slot.light.get(), &LightLimitFix::LocalShadowCaster::light);
 					if (projection == lights.localShadowCasters.end())
 						continue;
-					out["nativeLighting"]["placed"].push_back({ { "ref", slot.ref }, { "base", slot.base }, { "bound", slot.inUse }, { "slice", projection->slice },
+					out["localShadows"]["placed"].push_back({ { "ref", slot.ref }, { "base", slot.base }, { "bound", slot.inUse }, { "slice", projection->slice },
 						{ "eligible", projection->lastEligibleFrame }, { "updated", projection->lastRenderedFrame },
 						{ "hidden", projection->hidden }, { "radius", projection->radius },
 						{ "position", json::array({ projection->position.x, projection->position.y, projection->position.z }) } });
-				}
-				if (const auto* fogSky = RE::Sky::GetSingleton()) {
-					out["nativeLighting"]["fog"] = {
-						{ "near", fogSky->fogNear }, { "far", fogSky->fogFar }, { "power", fogSky->fogPower }
-					};
-				}
-				for (const auto& emitter : fixtures) {
-					if (emitter.strength != 1.f || emitter.offset.SqrLength() > 0.f)
-						out["nativeLighting"]["adjusted"].push_back({ { "ref", emitter.refID }, { "strength", emitter.strength } });
 				}
 			}
 		} else {
@@ -2267,7 +2243,7 @@ namespace
 			.name = "rogue.scene",
 			.description =
 				"Inspect and control Skyrim scene state on the game thread for deterministic lookdev and benchmarks. Action-dispatched. "
-				"get (default): returns {time:{gameHour,timeScale,day,month,year,daysPassed}, weather:{current,last,override,transitionPct,currentGameHour,mode}, location:{interior,cell,worldspace}, player:{position,angle,angleDeg}, camera:{position,forward,freeCamera,fov,stateId}, loading, frame_count}. When available, nativeLighting reports room and fixture coverage and meter reports completed luminance, frame numbers and menu state. "
+				"get (default): returns {time:{gameHour,timeScale,day,month,year,daysPassed}, weather:{current,last,override,transitionPct,currentGameHour,mode}, location:{interior,cell,worldspace}, player:{position,angle,angleDeg}, camera:{position,forward,freeCamera,fov,stateId}, loading, frame_count}. When available, localShadows reports the room profile, shadow cache usage and placed lights. The meter reports completed luminance, frame numbers and menu state. "
 				"set_time: params gameHour (0-24) and/or timeScale (>=0; 0 pauses time). "
 				"set_weather: params weather (EditorID e.g. SkyrimClear or hex FormID e.g. 0x00081A), optional override (bool, default true), or release (bool). "
 				"teleport: params position ([x,y,z] or x/y/z), optional angle ([rx,ry,rz] rad) / angleDeg ([dx,dy,dz]) / yawDeg / pitchDeg, optional cell (EditorID). "

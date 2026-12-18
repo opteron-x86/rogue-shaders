@@ -897,7 +897,7 @@ public:
 		bool periodic = false;
 	};
 
-	/// Optional weather-dependent transmission for native window lights, independent of window forms.
+	/// Optional window transmission metadata for the weather preview.
 	std::optional<std::array<float, 3>> GetWindowTransmission(RE::FormID id) const;
 	/// Display the pack's weather group alongside the active game record.
 	std::string_view GetWeatherFamilyName(RE::FormID id) const;

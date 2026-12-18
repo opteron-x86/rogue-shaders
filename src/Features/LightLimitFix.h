@@ -1,8 +1,6 @@
 #pragma once
 
 #include "Buffer.h"
-#include "LightLimitFix/NativePolicy.h"
-#include "LightLimitFix/RoomLighting.h"
 #include "OverlayFeature.h"
 
 struct LightLimitFix : OverlayFeature
@@ -11,92 +9,12 @@ struct LightLimitFix : OverlayFeature
 	// ClusterCullingCS stages every light in one thread group (16 x 16 x 4) of shared memory.
 	static_assert(MAX_LIGHTS <= 16 * 16 * 4);
 
-	static constexpr uint32_t MAX_AREA_LIGHTS = 256;
-	static constexpr uint32_t AREA_LIGHT_TYPE_QUAD = 0;
-	static constexpr uint32_t AREA_LIGHT_TYPE_TUBE = 1;
-	static constexpr uint32_t AREA_LIGHT_TYPE_DISK = 2;
-	static constexpr uint32_t AREA_LIGHT_FLAG_TWO_SIDED = (1u << 0);
 	static constexpr uint32_t LTC_MAT_PS_SLOT = 75;
 	static constexpr uint32_t LTC_AMP_PS_SLOT = 124;
-	static constexpr uint32_t AREA_LIGHT_SCAN_INTERVAL = 15;
-	static constexpr float AREA_LIGHT_RESCAN_DISTANCE = 128.0f;
-
-	enum class AreaLightTimeMode : uint8_t
-	{
-		Always = 0,
-		Night,
-		Day,
-		InteriorWindow
-	};
-
-	struct AreaLightRule
-	{
-		std::string id;
-		std::vector<std::string> matchEditorIds;
-		std::vector<std::string> matchModels;
-		std::vector<std::string> excludeEditorIds;
-		std::vector<std::string> excludeModels;
-		uint32_t shape = AREA_LIGHT_TYPE_QUAD;
-		float halfWidth = 32.0f;
-		float halfHeight = 32.0f;
-		float tubeRadius = 6.0f;
-		RE::NiPoint3 localOffset{};
-		RE::NiPoint3 axisU{ 1.0f, 0.0f, 0.0f };
-		RE::NiPoint3 axisV{ 0.0f, 1.0f, 0.0f };
-		float3 color{ 1.0f, 0.7f, 0.35f };
-		float intensity = 1.0f;
-		float maxDistance = 640.0f;
-		bool twoSided = true;
-		float flicker = 0.0f;
-		AreaLightTimeMode timeMode = AreaLightTimeMode::Always;
-		std::vector<std::string> matchRefs;
-		std::vector<std::string> matchCells;
-		NativePolicy::Scope scope = NativePolicy::Scope::Any;
-		std::string group;
-		float priority = 1.0f;
-		float mergeRadius = 0.0f;
-	};
-
-	struct NativeOverride
-	{
-		float strength = 1.0f;
-		RE::NiPoint3 offset{};
-	};
-	using NativeOverrides = ankerl::unordered_dense::map<std::string, NativeOverride>;
-
-	struct AreaLightCatalogStore
-	{
-		std::vector<AreaLightRule> rules;
-		std::vector<AreaLightRule> nativeRules;
-		std::vector<RoomLighting::Rule> placedRules;
-		NativeOverrides nativeOverrides;
-
-		/** @brief Loads JSON area light emitter definitions from Data/SKSE/Plugins/CommunityShaders/AreaLights and fallback Data/AreaLights. */
-		void Load();
-	};
-
-	struct TrackedAreaLight
-	{
-		RE::FormID refID = 0;
-		RE::NiPoint3 worldCenter{};
-		RE::NiPoint3 worldHalfU{};
-		RE::NiPoint3 worldHalfV{};
-		float3 color{ 1.0f, 1.0f, 1.0f };
-		float intensity = 1.0f;
-		float maxDistance = 640.0f;
-		float tubeRadius = 0.0f;
-		uint32_t type = AREA_LIGHT_TYPE_QUAD;
-		uint32_t flags = 0;
-		float flicker = 0.0f;
-		float flickerPhase = 0.0f;
-		AreaLightTimeMode timeMode = AreaLightTimeMode::Always;
-		float boundingRadius = 64.0f;
-	};
 
 	// Copied during a scan. No engine room, scene-graph or reference pointers survive the scan.
 	struct NativeRoom
 	{
-		uint32_t id = 0;
 		RE::NiPoint3 center{};
 		RE::NiPoint3 axes[3]{};  // World-space axes divided by half extent.
 	};
@@ -118,73 +36,6 @@ private:
 	uint32_t activeProbeCount = 0;
 
 public:
-	struct NativeEmitter
-	{
-		RE::FormID refID = 0;
-		std::string ruleId;
-		bool window = false;
-		bool active = false;
-		bool pane = false;
-		uint8_t fixtureSlot = RoomLighting::NoFixture;
-		bool shadowed = false;
-		float strength = 1.0f;
-		RE::NiPoint3 offset{};
-		RE::NiPoint3 center{};
-		NativeRoom room{};
-		std::array<float4, 3> panel{};  // Light-relative projection for unmarked interiors.
-		TrackedAreaLight fixture{};
-		uint32_t ruleIndex = 0;
-		bool merged = false;
-		float bulbTransmission = 1.0f;
-		float fade = 0.0f;
-	};
-
-	struct NativePane
-	{
-		RE::FormID refID = 0;
-		RE::FormID sourceID = 0;
-		uintptr_t propertyKey = 0;
-		uintptr_t materialKey = 0;
-	};
-
-	struct NativeScanStats
-	{
-		uint32_t roomNodes = 0;
-		uint32_t validBounds = 0;
-		uint32_t panels = 0;
-		uint32_t panelEmitters = 0;
-		uint32_t windowRefs = 0;
-		uint32_t officialRefs = 0;
-		uint32_t sourceMatches = 0;
-	};
-
-	// Mirrors LTC::AreaLightData in package/Shaders/Common/LTC.hlsli (64 bytes).
-	struct alignas(16) AreaLightData
-	{
-		float3 centerWS;
-		float maxDistance;
-		float3 color;
-		float tubeRadius;
-		float3 halfExtentU;
-		uint32_t type;
-		float3 halfExtentV;
-		uint32_t flags;
-	};
-	STATIC_ASSERT_ALIGNAS_16(AreaLightData);
-
-	// Mirrors LTCAreaLightsCB (register b0) in package/Shaders/DeferredCompositeCS.hlsl.
-	struct alignas(16) AreaLightCB
-	{
-		uint32_t AreaLightCount;
-		uint32_t EnableLTCAreaLights;
-		float LTCAreaLightIntensity;
-		uint32_t NativeRoomMask;
-		float4 NativeRoomProjection[NativePolicy::MaxLights * 3];
-		float4 NativeLightBounds[NativePolicy::MaxLights];
-	};
-	STATIC_ASSERT_ALIGNAS_16(AreaLightCB);
-	static_assert(sizeof(AreaLightCB) == 16 + 64 * NativePolicy::MaxLights);
-
 	struct ParticleLightConfig
 	{
 		bool cull = false;
@@ -258,7 +109,6 @@ public:
 		Disabled = (1 << 9),
 		InverseSquare = (1 << 10),
 		Linear = (1 << 11),
-		NativeFixture = (1 << 12),  // RS-owned render light. Exclude from gameplay luminance.
 		DepthOnly = (1 << 13),      // Projection for an existing source. Never add its color.
 	};
 
@@ -455,10 +305,9 @@ public:
 		uint FirstPerson;
 		float4 WorldEyePosition;
 		LightData StrictLights[15];
-		float4 NativeWindowDelta{};
 	};
 	STATIC_ASSERT_ALIGNAS_16(StrictLightDataCB);
-	static_assert(offsetof(StrictLightDataCB, NativeWindowDelta) == 32 + 15 * 80);
+	static_assert(sizeof(StrictLightDataCB) == 32 + 15 * 80);
 
 	StrictLightDataCB strictLightDataTemp;
 
@@ -479,48 +328,11 @@ public:
 	eastl::unique_ptr<Buffer> lightIndexList = nullptr;
 	eastl::unique_ptr<Buffer> lightGrid = nullptr;
 
-	// Hybrid LTC LUTs and Tier-2 Area Light GPU resources
+	// LTC point light lookup textures
 	eastl::unique_ptr<Texture2D> ltcMatTexture = nullptr;
 	eastl::unique_ptr<Texture2D> ltcAmpTexture = nullptr;
-	eastl::unique_ptr<Buffer> areaLights = nullptr;
-	eastl::unique_ptr<ConstantBuffer> areaLightCB = nullptr;
 
-	AreaLightCatalogStore areaLightCatalog;
-	ankerl::unordered_dense::map<RE::FormID, int32_t> areaLightBaseCache;
-	eastl::vector<TrackedAreaLight> trackedAreaLights;
-	uint32_t activeAreaLightCount = 0;
-	uint32_t areaLightScanFrame = 0;
-	RE::NiPoint3 areaLightLastScanPos{};
-	RE::TESObjectCELL* areaLightLastCell = nullptr;
-	bool areaLightCatalogDirty = true;
-	std::atomic_bool areaLightResetPending{ false };
-	bool nativePlacementDirty = false;
-	bool nativeMode = false;
-	bool preservePlacedLighting = false;
-	bool nativeOverridesLoaded = false;
-	bool nativeOverridesWritable = false;
-	bool nativeOverridesDirty = false;
-	NativeOverrides nativeUserOverrides;
-	ankerl::unordered_dense::map<RE::FormID, NativeOverride> nativeResolvedOverrides;
-	ankerl::unordered_dense::map<RE::FormID, uint32_t> nativeAnchors;
-	std::vector<uint32_t> nativeModelRules;
-	std::vector<NativeEmitter> nativeEmitters;
-	bool FixtureShadowsEnabled() const;
-	bool BindFixtureLight(RE::BSLight* a_light, LightData& a_data);
-	void UpdateRoomShadows();
-	void UpdateFixtureLights(RE::ShadowSceneNode* a_scene, uint32_t a_budget);
-	void ClearFixtureLights();
-	struct FixtureLight
-	{
-		RE::NiPointer<RE::BSLight> light;
-		uint32_t lastAttempt = 0;
-		float intensity = 0.0f;
-		float flicker = 0.0f;
-		float phase = 0.0f;
-		bool inUse = false;
-	};
-	std::array<FixtureLight, RoomLighting::StairFires.size()> fixtureLights{};
-	RE::ShadowSceneNode* fixtureScene = nullptr;  // Identity only. Never dereference after a change.
+	static constexpr int kMaxPlacedShadows = 8;
 	struct PlacedShadow
 	{
 		RE::NiPointer<RE::BSLight> light;
@@ -528,86 +340,28 @@ public:
 		RE::FormID base = 0;
 		bool inUse = false;
 	};
-	std::array<PlacedShadow, RoomLighting::MaxPlacedShadows> placedShadows{};
-	bool PlacedShadowsEnabled() const;
-	bool IgnoreWindowLight(RE::BSLight* a_light) const;
+	std::array<PlacedShadow, kMaxPlacedShadows> placedShadows{};
+	/** @brief Exclude depth projections and optionally already-shadowed bulbs from auxiliary passes. */
 	bool SkipAuxiliaryLight(RE::BSLight* a_light, bool a_skipShadowed) const;
+
+private:
+	bool PlacedShadowsEnabled() const;
+	void PreparePlacedShadows(RE::ShadowSceneNode* a_scene);
 	void BindPlacedShadow(RE::NiLight* a_light, LightData& a_data);
 	void UpdatePlacedShadows(RE::ShadowSceneNode* a_scene, uint32_t a_budget);
 	void ClearPlacedShadows();
 	RE::ShadowSceneNode* placedScene = nullptr;
+	std::atomic_bool placedShadowResetPending{ false };
+	RE::FormID placedShadowCell = 0;
 	uint32_t placedShadowScan = 0;
 	uint32_t placedBudget = 0;
-	uint32_t ignoredWindowLights = 0;
-	RE::FormID managedInterior = 0;
-	struct PlacedLightRole
-	{
-		RE::FormID base;
-		RoomLighting::Source source;
-		bool alreadyShadowed = false;
-	};
-	ankerl::unordered_dense::map<RE::FormID, PlacedLightRole> nativePlacedRules;  // Catalog entries for this cell.
-	ankerl::unordered_dense::map<RE::FormID, PlacedLightRole> placedLightRoles;   // Validated lights in the current scan.
-	float3 roomDaylight{ 1.f, 1.f, 1.f };
-	float roomDaylightBlend = 1.f;
-	void PrepareRoomLighting();
-	void ApplyRoomLighting(RE::NiLight* a_niLight, RE::FormID a_base, LightData& a_light) const;
-	ankerl::unordered_dense::map<uintptr_t, NativePane> nativePanes;
-	float4 nativePaneDelta{};
-	float4 nativeWeatherDelta{};
-	uint32_t nativeRoomCount = 0;
-	uint32_t nativeMergedCount = 0;
-	uint32_t nativeBulbCount = 0;
-	RE::FormID nativeSummaryCell = 0;
-	NativeScanStats nativeScanStats;
-	float nativeSummaryDeadline = 0.0f;
-	uint32_t nativePaneDraws = 0;
-	uint32_t nativePaneApplications = 0;
-	uint8_t decorativeEffectsMask = 0;
 
-	/** @brief Keep gameplay objects and other users of the same effect texture intact. */
-	[[nodiscard]] bool HideDecorativeEffect(const RE::BSRenderPass& a_pass) const;
-
-	/** @brief Returns native editor rows, including muted and out-of-budget lights, until the next scan. */
-	[[nodiscard]] std::span<const NativeEmitter> GetNativeEmitters() const { return nativeEmitters; }
-	/** @brief Preview a placed reference's multiplier and world-space offset. Zero strength mutes it. */
-	bool SetNativeEmitterOverride(uint32_t a_refID, float a_strength, RE::NiPoint3 a_offset);
-	/** @brief Remove a user override, revealing any catalog override under it. */
-	bool ResetNativeEmitterOverride(uint32_t a_refID);
-	/** @brief Persist local-ID/plugin keys atomically in this settings profile. */
-	bool SaveNativeEmitterOverrides();
-	/** @brief Resolve local IDs only after game data has loaded. Apply cell and scope filters before caching matches. */
-	void PrepareNativeCatalog(RE::FormID a_cellID, bool a_interior);
-	/** @brief Tag only emissive glass within an eligible native window reference. */
-	bool TagNativePanes(RE::TESObjectREFR& a_ref, RE::NiAVObject& a_root);
-	/** @brief Return a neutral delta for every draw except a verified native pane in the main scene. */
-	float4 NativePaneDelta(const RE::BSRenderPass& a_pass);
-	/** @brief Gather only eligible, loaded fixtures and copy their room bounds and nearby bulb coverage. */
-	void ScanNativeEmitters(RE::TES& a_tes, RE::PlayerCharacter& a_player, bool a_interior, float a_scanDistance);
-	/** @brief Select, fade and project native emitters into the deferred light budget. */
-	void UpdateNativeAreaLights(bool a_interior, float a_scanDistance, float a_globalIntensity);
-	/** @brief Write GPU data and the matching light count as a single frame update. */
-	void UploadAreaLights(AreaLightCB& a_cb, std::span<const AreaLightData> a_lights);
-
-	/** @brief Returns the LTC inverse matrix LUT SRV, or nullptr if not yet initialized. */
-	ID3D11ShaderResourceView* GetLTCMatSRV() const { return ltcMatTexture ? ltcMatTexture->srv.get() : nullptr; }
-	/** @brief Returns the LTC amplitude/Fresnel LUT SRV, or nullptr if not yet initialized. */
-	ID3D11ShaderResourceView* GetLTCAmpSRV() const { return ltcAmpTexture ? ltcAmpTexture->srv.get() : nullptr; }
-	/** @brief Returns the Tier-2 AreaLightData structured buffer SRV, or nullptr if not yet initialized. */
-	ID3D11ShaderResourceView* GetAreaLightsSRV() const { return areaLights ? areaLights->srv.get() : nullptr; }
-	/** @brief Returns the Tier-2 AreaLightCB constant buffer, or nullptr if not yet initialized. */
-	ID3D11Buffer* GetAreaLightCB() const { return areaLightCB ? areaLightCB->CB() : nullptr; }
+public:
 	/** @brief True when both precomputed 64x64 LTC LUT SRVs are ready for GPU sampling. */
 	bool HasLTCLuts() const { return ltcMatTexture && ltcMatTexture->srv && ltcAmpTexture && ltcAmpTexture->srv; }
 
-	/** @brief Draws the Hybrid LTC Area Lights settings UI. */
+	/** @brief Draws the LTC point light settings UI. */
 	void DrawLTCSettings();
-	/** @brief Reloads JSON area light emitter rules and invalidates the base-form match cache. */
-	void ReloadAreaLightCatalog();
-	/** @brief Scans active-cell references in range against the JSON area light catalog. */
-	void ScanActiveCellAreaLights();
-	/** @brief Culls, modulates, and uploads visible Tier-2 area lights for DeferredCompositeCS. */
-	void UpdateAreaLights();
 
 	std::uint32_t lightCount = 0;
 	std::uint32_t particleLightCount = 0;
@@ -619,7 +373,6 @@ public:
 	bool wasWorld = false;
 	bool wasFirstPerson = false;
 	RE::NiPoint3 previousWorldEyePosition{};
-	float4 previousNativeWindowDelta{};
 	int previousRoomIndex = -1;
 	uint previousShadowBitMask = 0;
 
@@ -646,7 +399,7 @@ public:
 	/** @brief Retire temporary lights even if prepass is suspended. */
 	void Reset() override;
 	/** @brief Invalidate old scene identities on the render thread, including a same-cell save load. */
-	void GameReset() override { areaLightResetPending.store(true, std::memory_order_release); }
+	void GameReset() override { placedShadowResetPending.store(true, std::memory_order_release); }
 	/** @brief Unlocks the vanilla magic light limit on data load. */
 	virtual void DataLoaded() override;
 	/** @brief Recompiles the cluster building and culling compute shaders. */
@@ -796,33 +549,14 @@ public:
 		uint LocalShadowResolution = 0;
 		uint LocalShadowSamples = 8;
 		float LocalShadowFilterScale = 1.0f;
+		int PlacedLightShadows = 0;
 
 		// Light attach gate: skips the engine's per-frame attach walk for unchanged dynamic lights.
 		bool SkipRedundantLightAttach = true;
 
-		// Hybrid LTC Area Lights (Tier 1 point/particle sphere upgrade + Tier 2 polygonal/tube catalog).
 		bool EnableLTCPointLights = true;
 		float LTCPointLightRadiusScale = 1.0f;
 		float LTCPointLightStrength = 1.0f;
-		bool EnableLTCAreaLights = true;
-		float LTCAreaLightIntensity = 1.0f;
-		float LTCAreaLightMaxDistance = 3072.0f;
-		bool EnableNativeEmitters = false;
-		bool PreservePlacedLighting = false;
-		bool FocusCandlelight = false;
-		bool IgnoreCSLightWindows = false;
-		int PlacedLightShadows = 0;
-		int NativeEmitterBudget = 12;
-		float NativeWindowIntensity = 1.0f;
-		float NativeFireIntensity = 1.0f;
-		bool EnableNativeFixtureShadows = false;
-		float NativeDaylightBlend = 0.0f;
-		float NativeRoomFill = 1.0f;
-		float NativeCandleIntensity = 1.0f;
-		bool HideInteriorGlows = false;
-		bool HideEmbersGlow = false;
-		bool HideInteriorLowMist = false;
-		bool HideInteriorBeams = false;
 	};
 
 	uint clusterSize[3] = { 16 };
@@ -836,7 +570,7 @@ public:
 	void BSLightingShader_SetupGeometry_GeometrySetupConstantPointLights(RE::BSRenderPass* a_pass);
 
 	/** @brief Post-geometry setup: uploads the strict light constant buffer to the GPU if changed. */
-	void BSLightingShader_SetupGeometry_After(RE::BSRenderPass* a_pass);
+	void BSLightingShader_SetupGeometry_After();
 
 	eastl::hash_map<RE::NiNode*, uint8_t> roomNodes;
 

@@ -101,7 +101,7 @@ void SceneSettingsManager::DrawWeatherLighting()
 		ImGui::TextDisabled("%s   RGB %.2f / %.2f / %.2f", T("feature.scene_manager.window_transmission", "Window transmission"),
 			color[0], color[1], color[2]);
 		Util::AddTooltip(T("feature.scene_manager.window_transmission_hint",
-			"Linear multipliers for glass and window light in the preview weather. Daylight intensity follows the local sunrise and sunset separately."));
+			"RGB transmission values stored in the weather families, blended at the preview weight."));
 	}
 
 	SceneContextId context{ .type = SceneContextType::Weather, .weatherId = incoming };

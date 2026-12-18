@@ -119,8 +119,6 @@ namespace SceneSettingsPolicy
 		{ "InteriorSun", "MinimumRimCoverage" },
 		{ "InteriorSun", "InteriorDirectionalIntensity" },
 		{ "InteriorSun", "InteriorVolumetricIntensity" },
-		{ "LightLimitFix", "NativeFireIntensity" },
-		{ "LightLimitFix", "NativeWindowIntensity" },
 		{ "LinearLighting" },
 		{ "PhysicalSky" },
 		{ "PostProcessing" },

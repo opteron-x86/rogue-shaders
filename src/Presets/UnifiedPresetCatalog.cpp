@@ -100,7 +100,7 @@ namespace
 
 	std::string DefaultPackIssue(const std::string& id, const json& manifest, const std::filesystem::path& root)
 	{
-		return DefaultPackSelection::AssetIssue(id, manifest, root, Util::PathHelpers::GetDataPath(), [](const std::filesystem::path& path) { return Util::FileHelpers::ReadJsonObject(path, "preset asset"); }, HasSupportedFeature);
+		return DefaultPackSelection::AssetIssue(id, manifest, root, [](const std::filesystem::path& path) { return Util::FileHelpers::ReadJsonObject(path, "preset asset"); }, HasSupportedFeature);
 	}
 
 	/** @brief The Effects 11 preset id a pack switches to, read off the form of its id. */
@@ -847,7 +847,7 @@ bool UnifiedPresetCatalog::ApplyPack(const std::string& id, bool saveEffects11Cu
 		activePackId = id;
 		using PostProcessingMode::Mode;
 		if (!(pack->IsE11() && effectsSelected && UsePackPipeline(Mode::Effects11, !effectsLoaded)))
-			UsePackPipeline(Mode::PostProcessing, IsNativePack(id));
+			UsePackPipeline(Mode::PostProcessing, IsNativePack(id) || id == DefaultPackSelection::kHybridPack);
 	}
 	auto reapplied = pack->disableAtBoot;
 	if (pack->hasBaseline) {
