@@ -53,8 +53,6 @@ struct PhysicalSky final : public Feature
 	bool IsActive() const;
 	/** @brief Whether Physical Sky rendered this frame. */
 	bool IsRendering() const { return loaded && cbData.enabled; }
-	/// Atmospheric transmission to the sun in linear sRGB, when the rendered sky has a valid observer.
-	std::optional<std::array<float, 3>> GetSunTransmittance() const;
 	/// Sea level in game units for the active worldspace, including the configured fallback.
 	float GetActiveWorldspaceZBottom() const;
 	/** @brief Whether Physical Sky rendered this frame and Sky Sync steers the directional light, not the scene's own. */
@@ -890,6 +888,4 @@ private:
 	std::optional<std::uint32_t> celestialGeneration;
 	void CheckCelestialTransition();
 	std::pair<float, bool> GetWorldspaceZBottom(const std::string& worldspaceID) const;
-	std::optional<double> GetObserverRadiusKm() const;
-	std::optional<std::array<float, 3>> IntegrateTransmittance(double radius, double mu, double visibility) const;
 };

@@ -53,7 +53,7 @@ namespace
 	struct Room
 	{
 		Vec center;
-		Vec axes[3];  // NativeRoom axes divided by half extent.
+		Vec axes[3];  // RoomBox axes divided by half extent.
 	};
 
 	struct Projection
