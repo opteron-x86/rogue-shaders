@@ -1150,7 +1150,7 @@ RWTexture2D<float4> output : register(u0);
 
 		void Terminal()
 		{
-			// The Lumina preset loads Skylighting and Dynamic Cubemaps with Physical Sky off.
+			// Test Skylighting and Dynamic Cubemaps with Physical Sky off.
 			auto shader = Compile(L"TraceCascade", { "SKYLIGHTING", "DYNAMIC_CUBEMAPS" });
 			constexpr unsigned w = 70, h = 65;
 			cb = {};
