@@ -84,9 +84,19 @@ class RogueWeatherTests(SceneSettingChecks):
         self.assertEqual(read(baseline / "VolumetricLighting.json"), {"ExteriorEnabled": False, "InteriorEnabled": True})
         gi = read(baseline / "RadianceCascadesGI.json")
         self.assertIs(gi["PreferDX12Compute"], True)
-        self.assertEqual((gi["RaySteps"], gi["InteriorFallbackWeight"]), (8, 0.21))
+        self.assertEqual(
+            (gi["CascadeCount"], gi["NearFieldCascades"], gi["RaySteps"], gi["InteriorFallbackWeight"]),
+            (4, 2, 8, 0.21),
+        )
+        self.assertIs(gi["EnableSpecularGI"], False)
+        self.assertIs(gi["EnableInteriorCache"], True)
+        self.assertIs(gi["EnableNRCFallback"], False)
+        pp = read(baseline / "PostProcessing.json")
+        sky_pp = read(SKY / "Baseline" / "PostProcessing.json")
         for effect in ("Lens Flare", "Vignette"):
-            self.assertIs(read(baseline / "PostProcessing.json")[effect]["enabled"], False)
+            self.assertIs(pp[effect]["enabled"], False)
+            sky_pp[effect]["enabled"] = False
+        self.assertEqual(pp, sky_pp)
         for folder, pattern, count in (("Weather", "0x*/*.json", 82), ("TimeOfDay", "*/*.json", 6),
                                        ("Locations", "0x*/*.json", 14)):
             paths = list((pack / folder).glob(pattern))
