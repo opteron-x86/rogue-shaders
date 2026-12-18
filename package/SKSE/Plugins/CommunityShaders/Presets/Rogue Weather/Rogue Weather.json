@@ -37,6 +37,7 @@
         "SubsurfaceScattering": false,
         "RayTracedGI": true,
         "PhysicalSky": false,
+        "ImageBasedLighting": false,
         "ExponentialHeightFog": false,
         "RainRefraction": false,
         "CapsuleShadows": false

@@ -1,0 +1,7 @@
+{
+    "DALCAmount": 0.12,
+    "_feature": "ImageBasedLighting",
+    "_metadata": {
+        "description": "Rogue Weather ambient lighting (Sunset)"
+    }
+}

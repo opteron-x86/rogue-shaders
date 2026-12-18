@@ -65,14 +65,15 @@ class RogueWeatherTests(SceneSettingChecks):
         self.assertEqual(manifest["backends"], {"effects11": False})
         self.assertEqual(manifest["requiredFeatures"], native["requiredFeatures"] + ["PhysicalSky", "ExponentialHeightFog"])
         self.assertEqual(manifest["disableAtBoot"], dict(native["disableAtBoot"], PhysicalSky=False,
-                         ExponentialHeightFog=False, RainRefraction=False, CapsuleShadows=False))
+                         ImageBasedLighting=False, ExponentialHeightFog=False, RainRefraction=False, CapsuleShadows=False))
         self.assertEqual(manifest["locationTransitionSeconds"], 2.5)
         self.assertEqual(manifest["weatherTransitionScale"], 1.35)
         sky = read(WEATHER / "Baseline/PhysicalSky.json")
         default = read(SKY / "Baseline/PhysicalSky.json")
-        self.assertEqual(sky["masserColor"], [0.075, 0.07, 0.08])
+        self.assertEqual(sky["masserColor"], [0.055, 0.052, 0.06])
+        self.assertEqual(sky["secundaColor"], [0.03, 0.036, 0.038])
         self.assertEqual((sky["vanillaMix"], sky["cloudOriginalMix"]), (0.0, 0.5))
-        for key in ("sunlightColor", "secundaColor", "worldspaceWhitelist"):
+        for key in ("sunlightColor", "worldspaceWhitelist"):
             self.assertEqual(sky[key], default[key])
         for key in ("enabled", "overrideDirLight", "enableVolumetricClouds", "proceduralSun",
                     "cloudAmbientSHOnly", "cloudFastReconstruction", "cloudCascadeShadows"):
@@ -81,7 +82,10 @@ class RogueWeatherTests(SceneSettingChecks):
         self.assertEqual([sky[k] for k in ("rayMarchRange", "shadowVolumeRange", "marchStepScale", "cloudBlurRadius")],
                          [10.0, 8.0, 0.8, 1])
         post = read(WEATHER / "Baseline/PostProcessing.json")
-        self.assertEqual(post["Histogram Auto Exposure"]["settings"]["AdaptationRange"], [-2.7, 6.0])
+        self.assertEqual(post["Histogram Auto Exposure"]["settings"]["AdaptationRange"], [-2.2, 6.0])
+        ibl = read(WEATHER / "Baseline/ImageBasedLighting.json")
+        self.assertEqual(ibl, read(SKY / "Baseline/ImageBasedLighting.json"))
+        self.assertEqual((ibl["EnableIBL"], ibl["DALCMode"], ibl["UseStaticIBL"]), (1, 3, 1))
         self.assertIs(read(WEATHER / "Baseline/RadianceCascadesGI.json")["EnableNRCFallback"], False)
         fog = read(WEATHER / "Baseline/ExponentialHeightFog.json")
         for key in ("enabled", "volumetricFogEnabled", "disableVanillaFog", "useDynamicCubemaps", "useSkyIBL"):
@@ -187,6 +191,29 @@ class RogueWeatherTests(SceneSettingChecks):
                             self.check_number(control["path"], value)
                             self.check_number(control["path"], value * top.get("mulAtTop", 1) + top.get("addAtTop", 0))
 
+    def test_sky_ambient_curve(self):
+        curve = {"Dawn": 0.03, "Sunrise": 0.12, "Day": 1.0, "Sunset": 0.12, "Dusk": 0.03, "Night": 0.03}
+        for period, amount in curve.items():
+            with self.subTest(period=period):
+                doc = read(WEATHER / "TimeOfDay" / period / "Rogue Weather_ImageBasedLighting.json")
+                self.assertEqual(doc["_feature"], "ImageBasedLighting")
+                self.assertEqual(dict(leaves(doc)), {("DALCAmount",): amount})
+                self.check_setting((doc["_feature"], "DALCAmount"), doc["DALCAmount"], self.weathers)
+
+    def test_native_worldspaces(self):
+        targets = {p.name for p in (SKY / "Locations").iterdir() if p.is_dir()}
+        self.assertEqual(len(targets), 7)
+        locations = WEATHER / "Locations"
+        self.assertEqual({p.name for p in locations.iterdir() if p.is_dir()}, targets)
+        for target in targets:
+            for feature, key in (("ImageBasedLighting", "EnableIBL"), ("ExponentialHeightFog", "enabled")):
+                with self.subTest(target=target, feature=feature):
+                    doc = read(locations / target / f"Rogue Weather_{feature}.json")
+                    self.assertEqual(doc["_feature"], feature)
+                    self.assertEqual(doc["_metadata"]["targetType"], "Worldspace")
+                    self.assertIs(doc["_metadata"]["timeOfDayEnabled"], False)
+                    self.assertEqual(dict(leaves(doc)), {(key,): 0})
+
     def test_interior_parity(self):
         rooms = "Locations/Rooms.json"
         self.assertEqual((WEATHER / rooms).read_bytes(), (PACK / rooms).read_bytes())
@@ -195,7 +222,12 @@ class RogueWeatherTests(SceneSettingChecks):
             return {p.name.removeprefix(pack.name + "_"): p.read_bytes()
                     for p in (pack / "InteriorOnly").glob("*.json")}
 
-        self.assertEqual(interiors(WEATHER), interiors(PACK))
+        weather = interiors(WEATHER)
+        ibl = json.loads(weather.pop("ImageBasedLighting.json"))
+        self.assertEqual(ibl["_feature"], "ImageBasedLighting")
+        self.assertEqual(dict(leaves(ibl)), {("EnableIBL",): 0})
+        self.assertEqual(set(weather), {"LinearLighting.json", "PostProcessing.json", "RadianceCascadesGI.json"})
+        self.assertEqual(weather, interiors(PACK))
 
     def test_cloud_seeds(self):
         forms = {key for family in self.data["families"].values() for key in family["forms"]}
