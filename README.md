@@ -48,11 +48,10 @@ See the [setup and tuning guide](docs/rogue-native.md) for runtime requirements,
 
 ### Core Foundation
 
-Light Limit Fix, TruePBR, Linear Lighting, Physical Sky (`Beta`), Sky Sync, Unified Water, Screen-Space Shadows, Screen-Space GI (lightweight fallback), Volumetric Lighting, Grass Lighting & Collision, Water Effects, Post-Processing, and more.
+Light Limit Fix, TruePBR, Linear Lighting, Physical Sky (`Beta`), Sky Sync, Sparse Volumetrics (`Beta`), Unified Water, Screen-Space Shadows, Screen-Space GI (lightweight fallback), Volumetric Lighting, Grass Lighting & Collision, Water Effects, Post-Processing, and more.
 
 ### Opt-In Experimental Features
 
-- **Sparse Volumetrics** (`Beta`)
 - **Ray Traced GI** (`Alpha`)
 
 The Linux builder skips non-CORE features marked `Alpha` or `Unreleased` by default. Pass `--include-alpha` to deploy them. CMake AIO staging includes all feature directories.

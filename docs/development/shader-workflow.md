@@ -10,7 +10,7 @@ cmake --build build/ALL --target COPY_SHADERS
 cmake --build build/ALL --target DEPLOY_ALL
 
 # Prove an HLSL refactor changed no behavior (compares compiled DXBC vs a git ref)
-pwsh tools/verify-shader-refactor.ps1 package/Shaders/Foo.hlsl -BaseRef "$(git merge-base HEAD origin/main)"   # or tools/verify-shader-refactor.sh
+pwsh tools/verify-shader-refactor.ps1 package/Shaders/Foo.hlsl   # or tools/verify-shader-refactor.sh
 ```
 
 ## Verifying refactors
@@ -27,7 +27,7 @@ refactor that also edits a shared header is compared correctly, not masked:
 - **DIFFERS** ⇒ it dumps and diffs the `/Fc` assembly so a legitimate-but-non-identical
   change can be reviewed.
 
-Exit codes: `0` all identical, `2` some differ, `1` compile error. Pass the `origin/main` merge base explicitly as above, or use
+Exit codes: `0` all identical, `2` some differ, `1` compile error. Defaults to the merge base with `origin/main` (falling back to `main`); pass
 `-BaseRef <ref>` for a stacked change.
 Requires `fxc.exe` from the Windows SDK. The permutation sweep is strong evidence, not the
 full `shader-validation.yaml` matrix — pass `-Permutations` for exotic define combos.

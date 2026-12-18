@@ -71,8 +71,9 @@ when, and only when, a second TU needs it.
 `CMakeLists.txt` runs the generator as a custom command before compiling, with
 `--min-entries 645 --min-controllable 538 --min-controllable-features 34` as a regression gate. The two
 controllable floors are the ones that matter: a parser change that stops binding a control does not
-remove the entry, it silently drops its `SceneControllable` flag. Keep them just under the real numbers.
-`--feature-floors cmake/scene_settings_catalog_floors.json` adds a floor per feature, which the totals
+remove the entry, it silently drops its `SceneControllable` flag. Those coarse totals currently sit well
+below the live counts (see below), while `--feature-floors cmake/scene_settings_catalog_floors.json` adds
+a tighter floor per feature, which the totals
 cannot give: one feature losing part of its bindings hides behind another's growth. Lower a feature's
 floor only when it really lost those settings. The custom command's output is a stamp file and the
 generated sources are byproducts, since the generator leaves an unchanged file's timestamp alone.
@@ -380,8 +381,9 @@ Rooted at `Util::PathHelpers::GetSceneSettingsPath()` = `<CommunityShaders>/Scen
 | `Weather/<SPID>/`                      | Per-weather overwrites, folder keyed by `Util::FormIdToSpid`.                      |
 | `Locations/<form key>/`                | Every location target type shares one tree; the target's type comes from its form. |
 
-Preset packs can also supply `Weather/Families.json` (v3) for shared exterior defaults and period
-overrides, and `Locations/Rooms.json` for profiles assigned to interior cells. See
+Preset packs can also supply `Weather/Families.json` (versions 1–3; `Rogue Native*` and `Rogue Lux` use v2
+for shared exterior defaults and period overrides, while `Rogue Weather` uses v3 to add channels, fallbacks,
+biomes, altitude, and severity) and `Locations/Rooms.json` for profiles assigned to interior cells. See
 [Rogue Weather](../rogue-weather.md#author-weather-profiles) for a worked example.
 
 A weather or location folder holds its flat set directly and its per-period set in `<Period>/` subfolders
@@ -576,9 +578,8 @@ justifies the second rendering path.
 ## Preset discovery
 
 `src/Presets/UnifiedPresetCatalog.cpp` discovers Community Shaders and Effects 11 packs together.
-Optional `<PackId>.json` or legacy `preset.json` files provide pack metadata.
-
-One remaining UI improvement is to show which layer wins for each setting as the scene changes.
+Optional `<PackId>.json` or legacy `preset.json` files provide pack metadata. Per-control winning-layer
+tinting and gutter jumps are already wired via `SceneWidgetBinding.h` (see above).
 
 ## Testing
 

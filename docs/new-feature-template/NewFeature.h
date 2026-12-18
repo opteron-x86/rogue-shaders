@@ -2,7 +2,7 @@
 /*
 * This file defines a new feature template for Community Shaders.
 * Copy the .h and .cpp files to src/Features and rename them to your feature's name.
-* Replace all NewFeature occurrences in both files as well, and change the metadata accordingly.
+* Replace all NewFeature and new_feature (i18n key prefix) occurrences in both files, and update metadata accordingly.
 * Don't forget to add the feature singleton to src/Feature.cpp, Globals.h & Globals.cpp
 * and copy and rename the "New Feature" folder and contents to features/ so it gets registered.
 *
