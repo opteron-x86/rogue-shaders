@@ -671,6 +671,8 @@ list(TRANSFORM FEATURE_PATHS_SLASH APPEND /)
 # scan of all feature assets. The generated list changes only with membership.
 set(CS_CATALOG_SOURCE "${CMAKE_SOURCE_DIR}/features/Light Limit Fix/AreaLights")
 set(CS_CATALOG_DEST "SKSE/Plugins/CommunityShaders/AreaLights")
+set(CS_EMITTER_SOURCE "${CMAKE_SOURCE_DIR}/features/Sparse Volumetrics/Emitters")
+set(CS_EMITTER_DEST "SKSE/Plugins/CommunityShaders/VolumetricEmitters")
 set(CS_NATIVE_PRESETS
     "SKSE/Plugins/CommunityShaders/Presets/Rogue Native"
     "SKSE/Plugins/CommunityShaders/Presets/Rogue Native - Darker Interiors"
@@ -696,7 +698,7 @@ set(CS_LEGACY_PRESETS
 set(CS_HEARTHS_PRESET
     "${CMAKE_SOURCE_DIR}/features/Sparse Volumetrics/Presets/Hearths.json"
 )
-set(CS_NATIVE_ASSET_GLOBS "${CS_CATALOG_SOURCE}/*")
+set(CS_NATIVE_ASSET_GLOBS "${CS_CATALOG_SOURCE}/*" "${CS_EMITTER_SOURCE}/*")
 foreach(_preset IN LISTS CS_NATIVE_PRESETS CS_LOOK_PRESETS CS_QUALITY_PRESETS)
     list(APPEND CS_NATIVE_ASSET_GLOBS "${CMAKE_SOURCE_DIR}/package/${_preset}/*")
 endforeach()
@@ -750,11 +752,17 @@ install(
     PATTERN "Tests" EXCLUDE
     PATTERN "CORE" EXCLUDE
     PATTERN "AreaLights" EXCLUDE
+    REGEX "/Sparse Volumetrics/Emitters(/|$)" EXCLUDE
     REGEX "/SKSE/Plugins/CommunityShaders/Presets/Lumina (Native|Weather|Lighting)(/|$)" EXCLUDE
 )
 install(
     DIRECTORY "${CS_CATALOG_SOURCE}/"
     DESTINATION "${CS_CATALOG_DEST}"
+    COMPONENT Shaders
+)
+install(
+    DIRECTORY "${CS_EMITTER_SOURCE}/"
+    DESTINATION "${CS_EMITTER_DEST}"
     COMPONENT Shaders
 )
 if(EXISTS "${CS_HEARTHS_PRESET}")
@@ -815,6 +823,8 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
             file(RELATIVE_PATH _rel "${_src_base}" "${_src}")
             if(_src_base STREQUAL "${CMAKE_SOURCE_DIR}/features/Light Limit Fix")
                 string(REGEX REPLACE "^AreaLights/" "${CS_CATALOG_DEST}/" _rel "${_rel}")
+            elseif(_src_base STREQUAL "${CMAKE_SOURCE_DIR}/features/Sparse Volumetrics")
+                string(REGEX REPLACE "^Emitters/" "${CS_EMITTER_DEST}/" _rel "${_rel}")
             endif()
             set(_dst "${_dst_base}/${_rel}")
             get_filename_component(_dst_dir "${_dst}" DIRECTORY)
@@ -1315,7 +1325,7 @@ if(AUTO_PLUGIN_DEPLOYMENT)
     )
 endif()
 
-if(NOT DEFINED ENV{CommunityShadersOutputDir})
+if(AUTO_PLUGIN_DEPLOYMENT AND NOT DEFINED ENV{CommunityShadersOutputDir})
     message(
         "When using AUTO_PLUGIN_DEPLOYMENT option, you need to set environment variable 'CommunityShadersOutputDir'"
     )
@@ -1332,6 +1342,23 @@ set(SEVENZ_AIO_ARGS a -t7z -mx5 -mmt=on)
 set(PACK_PATHS "${CMAKE_SOURCE_DIR}/packs/Detail Maps Pack")
 
 # Zip base CommunityShaders and all addons as their own zip in dist folder
+# Standalone ZIPs normally archive the source directory directly. Stage
+# Sparse Volumetrics separately so its emitters land under the plugin.
+function(feature_zip_inputs source stage)
+    set(_zip_root "${source}" PARENT_SCOPE)
+    set(_zip_prepare "" PARENT_SCOPE)
+    if(source STREQUAL "${CMAKE_SOURCE_DIR}/features/Sparse Volumetrics")
+        set(_zip_root "${stage}" PARENT_SCOPE)
+        set(_zip_prepare
+            COMMAND ${CMAKE_COMMAND} -E remove_directory "${stage}"
+            COMMAND ${CMAKE_COMMAND} -E copy_directory "${source}" "${stage}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${stage}/SKSE/Plugins/CommunityShaders"
+            COMMAND ${CMAKE_COMMAND} -E rename "${stage}/Emitters" "${stage}/${CS_EMITTER_DEST}"
+            PARENT_SCOPE
+        )
+    endif()
+endfunction()
+
 if(ZIP_TO_DIST)
     set(ZIP_DIR "${CMAKE_CURRENT_BINARY_DIR}/zip")
     list(TRANSFORM CS_LEGACY_PRESETS PREPEND "${ZIP_DIR}/" OUTPUT_VARIABLE _zip_legacy_dirs)
@@ -1425,14 +1452,14 @@ if(ZIP_TO_DIST)
         message(
             "Zipping ${FEATURE_PATH} to ${CMAKE_SOURCE_DIR}/dist/${FEATURE}-${UTC_NOW}.zip"
         )
+        feature_zip_inputs("${FEATURE_PATH}" "${CMAKE_BINARY_DIR}/SparseVolumetricsAuto")
         add_custom_command(
             TARGET ${PROJECT_NAME}
             POST_BUILD
+            ${_zip_prepare}
             COMMAND
-                ${CMAKE_COMMAND} -E tar cf
-                ${CMAKE_SOURCE_DIR}/dist/${FEATURE}-${UTC_NOW}.zip --format=zip
-                -- .
-            WORKING_DIRECTORY ${FEATURE_PATH}
+                ${CMAKE_COMMAND} -E chdir "${_zip_root}" ${CMAKE_COMMAND} -E tar cf
+                ${CMAKE_SOURCE_DIR}/dist/${FEATURE}-${UTC_NOW}.zip --format=zip -- .
             VERBATIM
         )
     endforeach()
@@ -1500,12 +1527,6 @@ if(AIO_ZIP_TO_DIST)
     endif()
 
     add_custom_target(AIO_ZIP_PACKAGE ALL DEPENDS ${AIO_ZIP_STAMP})
-endif()
-
-if(NOT DEFINED ENV{CommunityShadersOutputDir})
-    message(
-        "When using AUTO_PLUGIN_DEPLOYMENT option, you need to set environment variable 'CommunityShadersOutputDir'"
-    )
 endif()
 
 # #######################################################################################################################
@@ -1609,17 +1630,17 @@ foreach(FEATURE_PATH ${FEATURE_PATHS})
         continue()
     endif()
 
-    list(APPEND CORE_FEATURE_PATHS "${FEATURE_PATH}/")
     file(GLOB_RECURSE FEATURE_SOURCES "${FEATURE_PATH}/*")
     list(APPEND CORE_SOURCES ${FEATURE_SOURCES})
 
     get_filename_component(FEATURE ${FEATURE_PATH} NAME)
     set(FEATURE_PACKAGE "${DIST_PATH}/${FEATURE}-${UTC_NOW}.zip")
 
+    feature_zip_inputs("${FEATURE_PATH}" "${CMAKE_BINARY_DIR}/SparseVolumetricsManual")
     add_custom_command(
         OUTPUT ${FEATURE_PACKAGE}
-        COMMAND ${CMAKE_COMMAND} -E tar cfv ${FEATURE_PACKAGE} --format=zip -- .
-        WORKING_DIRECTORY "${FEATURE_PATH}"
+        ${_zip_prepare}
+        COMMAND ${CMAKE_COMMAND} -E chdir "${_zip_root}" ${CMAKE_COMMAND} -E tar cfv ${FEATURE_PACKAGE} --format=zip -- .
         DEPENDS ${FEATURE_SOURCES}
         COMMENT "Creating ${FEATURE} zip package"
         VERBATIM

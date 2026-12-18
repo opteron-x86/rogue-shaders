@@ -24,7 +24,7 @@
     Path to the .hlsl file (repo-relative or absolute).
 
 .PARAMETER BaseRef
-    Git ref to treat as "before". Default: merge-base of HEAD and origin/dev.
+    Git ref to treat as "before". Default: merge-base of HEAD and origin/main (fallback: main).
 
 .PARAMETER IncludeDir
     Shader include root passed to fxc /I. Default: package/Shaders.
@@ -95,8 +95,13 @@ try {
     $relPath = $shaderFull.Substring($rootFull.Length).TrimStart('\', '/').Replace('\', '/')
 
     if (-not $BaseRef) {
-        $BaseRef = (git merge-base HEAD origin/dev 2>$null)
-        if (-not $BaseRef) { $BaseRef = "HEAD" }
+        foreach ($candidate in @("origin/main", "main")) {
+            $BaseRef = git merge-base HEAD $candidate 2>$null
+            if ($LASTEXITCODE -eq 0 -and $BaseRef) { break }
+        }
+        if (-not $BaseRef) {
+            throw "No merge base with origin/main or main. Fetch main or pass -BaseRef <ref>."
+        }
     }
 
     if (-not $Profile) {

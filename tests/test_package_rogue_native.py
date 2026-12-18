@@ -99,6 +99,24 @@ class NativePackageTests(unittest.TestCase):
             self.assertFalse((release.ROOT / "package" / prefix / removed).exists())
             self.assertFalse(release.release_asset(f"{prefix}{removed}/{removed}.json", False))
 
+    def test_local_deploy_merges_terrain_textures_and_copies_plugin(self):
+        repo = self.root / "repo"
+        features = repo / "features"
+        for path in ("Terrain Shadows - Heightmaps/textures/terrain/height.dds",
+                     "Other/Textures/other.dds", "Terrain Helper/TerrainHelper.esp"):
+            asset = features / path
+            asset.parent.mkdir(parents=True, exist_ok=True)
+            asset.write_bytes(b"asset")
+        mod = self.root / "mod"
+        (mod / "Shaders/Upscaling").mkdir(parents=True)
+        pdb = self.plugin.with_suffix(".pdb")
+        pdb.touch()
+        with patch.object(local, "REPO_ROOT", repo), redirect_stdout(io.StringIO()):
+            local.deploy_to_mo2(self.plugin, pdb, mod)
+        for path in ("Textures/terrain/height.dds", "Textures/other.dds", "TerrainHelper.esp"):
+            self.assertEqual((mod / path).read_bytes(), b"asset")
+        self.assertNotIn("textures", {p.name for p in mod.iterdir()})
+
     def test_upgrade_prunes_only_legacy_presets(self):
         repo = self.root / "repo"
         (repo / "features").mkdir(parents=True)

@@ -155,7 +155,7 @@
         },
         {
             "name": "ALL",
-            "description": "(Deprecated), kept for CI, use Package instead",
+            "description": "Build the all-in-one release archive in dist (same as Package)",
             "configurePreset": "ALL",
             "configuration": "Release",
             "targets": ["Package-AIO-Manual"]

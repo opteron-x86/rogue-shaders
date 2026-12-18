@@ -17,7 +17,7 @@ PROJECT_ROOT = SCRIPT_DIR.parent
 # =====================
 # Configuration Constants
 # =====================
-DEFAULT_PR_BASE_REF = "origin/dev"
+DEFAULT_PR_BASE_REF = "origin/main"
 DEFAULT_FEATURES_DIR = PROJECT_ROOT / "features"
 DEFAULT_FEATURE_HEADERS_DIR = PROJECT_ROOT / "src/Features"
 DEFAULT_NEXUS_BASE_URL = "https://www.nexusmods.com/skyrimspecialedition/mods/"
@@ -593,6 +593,7 @@ def extract_feature_metadata(feature_headers_dir, nexus_metadata=None):
     return feature_info
 
 def get_latest_release_tag(ref="HEAD"):
+    """Only stable vX.Y.Z tags set the version baseline. Exclude rs-* previews and PR tags."""
     try:
         output = subprocess.check_output(
             ["git", "tag", "--merged", ref, "--list", "v*.*.*"],
@@ -615,9 +616,13 @@ def detect_pr_base():
     if env_base_ref:
         print(f"Detected PR base from GITHUB_BASE_REF: origin/{env_base_ref}", file=sys.stderr)
         return f"origin/{env_base_ref}"
-    # 2. Fallback
-    print(f"Falling back to {DEFAULT_PR_BASE_REF} for PR base.", file=sys.stderr)
-    return DEFAULT_PR_BASE_REF
+    for ref in (DEFAULT_PR_BASE_REF, "main"):
+        if subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+                          stdout=subprocess.DEVNULL).returncode == 0:
+            print(f"Using {ref} for PR base.", file=sys.stderr)
+            return ref
+    raise SystemExit("Cannot find origin/main or main. Fetch main or pass --base <ref>.")
+
 
 def propose_new_version(prior_version, commits, prior_stage=STAGE_RELEASE, current_stage=STAGE_RELEASE):
     if not prior_version:

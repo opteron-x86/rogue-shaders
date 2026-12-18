@@ -20,12 +20,16 @@ on:
             - "packs/Detail Maps Pack/**"
             - "tools/package_rogue_native.py"
             - "tools/fetch_fsr_sdk.py"
+            - "tools/fetch_xess_sdk.py"
             - "tools/build_rogue_local.py"
             - "tools/rogue_agent_bench.py"
             - "tools/rs_trace.py"
             - "cmake/VerifyNativePackage.cmake"
+            - "cmake/CleanupStaleEntries.cmake"
             - "docs/rogue-native.md"
+            - "docs/rogue-lux.md"
             - "docs/rogue-weather.md"
+            - "docs/switch-post-processing.md"
             - "docs/native-*.md"
             - "docs/texture-streaming-compatibility.md"
             - "COPYING.txt"
@@ -58,8 +62,7 @@ jobs:
             - name: Validate scene settings and shipped presets
               run: |
                   python -m unittest discover -s tests -p 'test_scene_settings_*.py'
-                  python -m unittest discover -s tests -p 'test_rogue_native.py'
-                  python -m unittest discover -s tests -p 'test_rogue_weather.py'
+                  python -m unittest discover -s tests -p 'test_rogue_*.py'
                   python -m unittest discover -s tests -p 'test_agent_bench.py'
                   python -m unittest discover -s tests -p 'test_rs_trace.py'
                   python -m unittest discover -s tests -p 'test_package_rogue_native.py'
