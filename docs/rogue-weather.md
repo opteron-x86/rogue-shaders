@@ -8,7 +8,7 @@ Rogue Weather uses Physical Sky for the sun, moons and volumetric clouds, with h
 2. Open **End → Presets → Rogue Weather → Apply Preset**. Choose **Use Preset Values** if you want to replace conflicting personal edits.
 3. Restart Skyrim once when prompted so Physical Sky can load. Let shader compilation finish. Returning to Rogue Native disables Physical Sky at boot and can prompt another restart. Clouds start at **Medium**. Try **Low** in Physical Sky if outdoor frame times rise.
 
-For naturally darker nights, Rogue Weather combines dynamic sky IBL (`EnableIBL: 1`, `DALCMode: 3`) with a histogram `AdaptationRange` of `[-2.2, 6.0]` EV100. Scene Manager blends `DALCAmount` from `1.0` by day to `0.12` at sunrise and sunset and `0.03` at dawn, dusk and night. Native ambient lighting (`EnableIBL: 0`) stays in effect indoors and in seven worldspaces outside Physical Sky’s whitelist. Soul Cairn, Apocrypha, Blackreach, Bloated Man's Grotto, Skuldafn, Sovngarde and The Karthspire also retain native fog.
+For naturally darker nights, Rogue Weather combines dynamic sky IBL (`EnableIBL: 1`, `DALCMode: 3`) with a histogram `AdaptationRange` of `[-2.2, 6.0]` EV100. Scene Manager blends `DALCAmount` from `1.0` by day to `0.12` at sunrise and sunset and `0.03` at dawn, dusk and night. Native ambient lighting (`EnableIBL: 0`) stays in effect indoors and in seven vanilla worldspaces outside Physical Sky’s whitelist. Soul Cairn, Apocrypha, Blackreach, Bloated Man's Grotto, Skuldafn, Sovngarde and The Karthspire also retain native fog.
 
 Rogue Weather uses Scene Manager v3 for OPAC aerosols, region modifiers, altitude scaling and flat cloud overrides alongside period settings. Radiance Cascades GI starts with `EnableNRCFallback` set to `false` to save GPU time.
 

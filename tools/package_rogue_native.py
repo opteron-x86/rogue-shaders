@@ -48,7 +48,7 @@ QUALITY_SETTINGS = {
 }
 QUALITY_EFFECTS = {
     "COD Bloom": set(),
-    "Local Exposure": {"Strength", "BlurredLuminanceKernelSize"},
+    "Local Exposure": {"BlurredLuminanceKernelSize"},
     "Lens Flare": {"FFTResolution", "Intensity", "ThresholdEV"},
     "Physical Glare": {"FFTResolution", "Intensity", "ThresholdEV"},
     "Physical Lens": {"Intensity", "ThresholdEV", "StarburstIntensity"},

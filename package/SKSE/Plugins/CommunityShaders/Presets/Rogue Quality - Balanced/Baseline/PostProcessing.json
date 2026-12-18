@@ -5,7 +5,6 @@
     "Local Exposure": {
         "enabled": true,
         "settings": {
-            "Strength": 0.6,
             "BlurredLuminanceKernelSize": 35.0
         }
     },
