@@ -81,7 +81,7 @@ class NativePackageTests(unittest.TestCase):
         prefix = f"{release.PLUGIN}/Presets/"
         self.assertEqual(local.ROGUE_PACK_NAMES, ("Rogue Default PS",))
         self.assertEqual({f[len(prefix):].split("/")[0] for f in files if f.startswith(prefix)},
-                         {"Rogue Default PS", "README.md"})
+                         {"Rogue Default PS", "Default Physical Sky", "Default Post Processing", "README.md"})
         manifest = release.read_object(files[f"{release.PACK}/Rogue Default PS.json"])
         self.assertEqual(manifest["name"], "Rogue Default PS")
         self.assertIn("balanced performance", manifest["description"])
