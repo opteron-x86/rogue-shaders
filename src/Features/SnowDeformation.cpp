@@ -2095,7 +2095,6 @@ void SnowDeformation::UpdateField()
 	debugShown = debug;
 	debug = {};
 	wadeEmitters.clear();
-	wadeFrame = globals::state->frameCount;
 
 	const bool active = IsActiveContext();
 	gatherEnabled.store(active, std::memory_order_relaxed);

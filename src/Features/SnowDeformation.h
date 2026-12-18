@@ -489,7 +489,6 @@ private:
 	std::vector<float> stampSnow;
 	std::vector<float> stampReach;
 	std::vector<WadeEmitter> wadeEmitters;
-	uint32_t wadeFrame = UINT32_MAX;
 	RE::NiPoint3 mainPosAdjust;
 	float mainPixelScale = 0.0f;
 

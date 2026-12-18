@@ -68,11 +68,12 @@ void RenderDoc::Load()
 
 	std::wstring widePath = renderdocPath.wstring();
 	HMODULE moduleHandle = LoadLibraryW(widePath.c_str());
+	const DWORD err = GetLastError();
 	logger::debug("[RenderDoc] Attempting to load renderdoc.dll from {}", renderdocPath.string());
 
 	renderDocModule = moduleHandle;
 	if (!renderDocModule) {
-		logger::debug("[RenderDoc] Failed to load renderdoc.dll from {}", renderdocPath.string());
+		logger::warn("[RenderDoc] Failed to load renderdoc.dll from {} (Win32 error {})", renderdocPath.string(), err);
 		return;
 	}
 

@@ -21,8 +21,6 @@ void Flowmap::Reset()
 	flowmapTex = nullptr;
 	width = 0;
 	height = 0;
-	invWidth = 0.0f;
-	invHeight = 0.0f;
 	offsetX = 0;
 	offsetY = 0;
 }
@@ -158,9 +156,6 @@ bool Flowmap::LoadFlowmap()
 	if (!parse_int(tokens[1], width) || !parse_int(tokens[2], height) || !parse_int(tokens[3], offsetX) || !parse_int(tokens[4], offsetY)) {
 		return false;
 	}
-
-	invWidth = 1.0f / static_cast<float>(width);
-	invHeight = 1.0f / static_cast<float>(height);
 
 	logger::debug("[Unified Water] [Flowmap] Flowmap loaded");
 	return true;

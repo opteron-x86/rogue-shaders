@@ -190,43 +190,67 @@ namespace
 		};
 	}
 
-	bool DecodeChunkedBody(std::string_view a_raw, std::string& a_outDecoded)
-	{
-		a_outDecoded.clear();
-		size_t pos = 0;
-		while (pos < a_raw.size()) {
-			const size_t lineEnd = a_raw.find("\r\n", pos);
-			if (lineEnd == std::string_view::npos)
-				return false;
-			std::string_view sizeToken = TrimAscii(a_raw.substr(pos, lineEnd - pos));
-			if (const size_t semi = sizeToken.find(';'); semi != std::string_view::npos)
-				sizeToken = TrimAscii(sizeToken.substr(0, semi));
-			size_t chunkLen = 0;
-			const auto [ptr, ec] = std::from_chars(sizeToken.data(), sizeToken.data() + sizeToken.size(), chunkLen, 16);
-			if (ec != std::errc{} || ptr != sizeToken.data() + sizeToken.size())
-				return false;
-			pos = lineEnd + 2;
-			if (chunkLen == 0)
-				return true;
-			if (a_outDecoded.size() + chunkLen > kMaxBodyBytes)
-				return false;
-			if (pos + chunkLen + 2 > a_raw.size())
-				return false;
-			a_outDecoded.append(a_raw.substr(pos, chunkLen));
-			pos += chunkLen;
-			if (a_raw[pos] != '\r' || a_raw[pos + 1] != '\n')
-				return false;
-			pos += 2;
-		}
-		return false;
-	}
-
 	enum class ReadStatus
 	{
 		Ok,
+		Incomplete,
 		ClosedOrTimeout,
 		BadRequest,
 		PayloadTooLarge,
+	};
+
+	// Decode while checking framing. Resume at the first unfinished chunk on
+	// each recv, never searching payload bytes for a terminal chunk.
+	struct ChunkedBodyDecoder
+	{
+		size_t pos = 0;
+		std::string decoded;
+
+		ReadStatus HasCompleteChunkedBody(std::string_view a_raw, size_t a_maxBodyBytes)
+		{
+			while (pos < a_raw.size()) {
+				const size_t lineEnd = a_raw.find("\r\n", pos);
+				const bool partial = lineEnd == std::string_view::npos;
+				auto line = a_raw.substr(pos, partial ? std::string_view::npos : lineEnd - pos);
+				if (partial && line.ends_with('\r'))
+					line.remove_suffix(1);
+				if (line.find_first_of("\r\n") != std::string_view::npos)
+					return ReadStatus::BadRequest;
+				if (line.size() > kMaxHeaderBytes)
+					return ReadStatus::PayloadTooLarge;
+				const auto sizeToken = TrimAscii(line.substr(0, line.find(';')));
+				if (partial && sizeToken.empty())
+					return ReadStatus::Incomplete;
+				size_t chunkLen = 0;
+				const auto [ptr, ec] = std::from_chars(sizeToken.data(), sizeToken.data() + sizeToken.size(), chunkLen, 16);
+				if (ec == std::errc::result_out_of_range || chunkLen > a_maxBodyBytes - decoded.size())
+					return ReadStatus::PayloadTooLarge;
+				if (ec != std::errc{} || ptr != sizeToken.data() + sizeToken.size())
+					return ReadStatus::BadRequest;
+				if (partial)
+					return ReadStatus::Incomplete;
+
+				const size_t dataPos = lineEnd + 2;
+				const auto rest = a_raw.substr(dataPos);
+				if (chunkLen == 0) {
+					if (rest.starts_with("\r\n"))
+						return ReadStatus::Ok;
+					const size_t end = rest.find("\r\n\r\n");
+					if ((end == std::string_view::npos ? rest.size() : end) > kMaxHeaderBytes)
+						return ReadStatus::PayloadTooLarge;
+					return end == std::string_view::npos ? ReadStatus::Incomplete : ReadStatus::Ok;
+				}
+				if (rest.size() > chunkLen && rest[chunkLen] != '\r')
+					return ReadStatus::BadRequest;
+				if (rest.size() < 2 || chunkLen > rest.size() - 2)
+					return ReadStatus::Incomplete;
+				if (rest.substr(chunkLen, 2) != "\r\n")
+					return ReadStatus::BadRequest;
+				decoded.append(rest.substr(0, chunkLen));
+				pos = dataPos + chunkLen + 2;
+			}
+			return ReadStatus::Incomplete;
+		}
 	};
 
 	ReadStatus ReadHttpRequest(SOCKET a_socket, HttpRequest& a_out)
@@ -291,17 +315,21 @@ namespace
 		const bool isChunked = teIt != a_out.headers.end() && ToLowerAscii(teIt->second).find("chunked") != std::string::npos;
 
 		if (isChunked) {
-			while (bodyRaw.find("0\r\n\r\n") == std::string::npos) {
-				if (bodyRaw.size() > kMaxBodyBytes)
+			ChunkedBodyDecoder decoder;
+			for (;;) {
+				// Bound wire overhead separately so a full-size body still fits.
+				if (bodyRaw.size() > kMaxBodyBytes + kMaxHeaderBytes)
 					return ReadStatus::PayloadTooLarge;
+				const auto status = decoder.HasCompleteChunkedBody(bodyRaw, kMaxBodyBytes);
+				if (status == ReadStatus::Ok)
+					a_out.body = std::move(decoder.decoded);
+				if (status != ReadStatus::Incomplete)
+					return status;
 				const int n = recv(a_socket, chunk.data(), static_cast<int>(chunk.size()), 0);
 				if (n <= 0)
 					return ReadStatus::BadRequest;
 				bodyRaw.append(chunk.data(), static_cast<size_t>(n));
 			}
-			if (!DecodeChunkedBody(bodyRaw, a_out.body))
-				return ReadStatus::BadRequest;
-			return ReadStatus::Ok;
 		}
 
 		size_t contentLength = 0;

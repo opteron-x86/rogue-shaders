@@ -36,48 +36,41 @@ namespace
 		}
 	}
 
-	bool SafeFfxCreateContext(ffxContext* a_ctx, ffxCreateContextDescHeader* a_desc, ffxReturnCode_t* a_outRc)
+	// MSVC requires the SEH frame to be separate from the RAII lock.
+	template <class F>
+	bool InvokeFfxSEH(const F& a_call, ffxReturnCode_t* a_outRc)
 	{
 		__try {
-			*a_outRc = ffxModule.CreateContext(a_ctx, a_desc, nullptr);
+			*a_outRc = a_call();
 			return true;
 		} __except (EXCEPTION_EXECUTE_HANDLER) {
 			*a_outRc = FFX_API_RETURN_ERROR_RUNTIME_ERROR;
 			return false;
 		}
+	}
+
+	bool SafeFfxCreateContext(ffxContext* a_ctx, ffxCreateContextDescHeader* a_desc, ffxReturnCode_t* a_outRc)
+	{
+		std::scoped_lock lock(FidelityFX::loaderMutex);
+		return InvokeFfxSEH([&] { return ffxModule.CreateContext(a_ctx, a_desc, nullptr); }, a_outRc);
 	}
 
 	bool SafeFfxDestroyContext(ffxContext* a_ctx, ffxReturnCode_t* a_outRc)
 	{
-		__try {
-			*a_outRc = ffxModule.DestroyContext(a_ctx, nullptr);
-			return true;
-		} __except (EXCEPTION_EXECUTE_HANDLER) {
-			*a_outRc = FFX_API_RETURN_ERROR_RUNTIME_ERROR;
-			return false;
-		}
+		std::scoped_lock lock(FidelityFX::loaderMutex);
+		return InvokeFfxSEH([&] { return ffxModule.DestroyContext(a_ctx, nullptr); }, a_outRc);
 	}
 
 	bool SafeFfxQuery(ffxContext* a_ctx, ffxQueryDescHeader* a_desc, ffxReturnCode_t* a_outRc)
 	{
-		__try {
-			*a_outRc = ffxModule.Query(a_ctx, a_desc);
-			return true;
-		} __except (EXCEPTION_EXECUTE_HANDLER) {
-			*a_outRc = FFX_API_RETURN_ERROR_RUNTIME_ERROR;
-			return false;
-		}
+		std::scoped_lock lock(FidelityFX::loaderMutex);
+		return InvokeFfxSEH([&] { return ffxModule.Query(a_ctx, a_desc); }, a_outRc);
 	}
 
 	bool SafeFfxDispatch(ffxContext* a_ctx, const ffxDispatchDescHeader* a_desc, ffxReturnCode_t* a_outRc)
 	{
-		__try {
-			*a_outRc = ffxModule.Dispatch(a_ctx, a_desc);
-			return true;
-		} __except (EXCEPTION_EXECUTE_HANDLER) {
-			*a_outRc = FFX_API_RETURN_ERROR_RUNTIME_ERROR;
-			return false;
-		}
+		std::scoped_lock lock(FidelityFX::loaderMutex);
+		return InvokeFfxSEH([&] { return ffxModule.Dispatch(a_ctx, a_desc); }, a_outRc);
 	}
 
 	bool SafeFsr3DispatchDX11(FfxFsr3Context* a_ctx, const FfxFsr3DispatchUpscaleDescription* a_desc, FfxErrorCode* a_outRc)
@@ -507,12 +500,35 @@ namespace
 		// Releases every resource registered to the effect context, then the backend's device references.
 		a_interface.fpDestroyBackendContext(&a_interface, effectContextId);
 	}
+
+	std::atomic<uint64_t> warmupGeneration{ 0 };
+
+	bool WarmupCancelled(uint64_t a_ticket)
+	{
+		return warmupGeneration.load() != a_ticket || globals::game::quitGame.load();
+	}
+
+	void CancelPipelineWarmup()
+	{
+		// Invalidate queued work before waiting for any active private context.
+		++warmupGeneration;
+		std::scoped_lock lock(FidelityFX::loaderMutex);
+	}
+
 	// Under vkd3d-proton the ML backend can compile its pipelines inside the
 	// first dispatch. Record one small dispatch on a private context and list.
 	// The list is never submitted. No game resources, fences or temporal state
 	// are accessed here, and the list is released before its context.
-	bool PrepareMLPipelines(ID3D12Device* device, uint64_t version, bool reverseZ, float sharpness, UINT width, UINT height)
+	bool PrepareMLPipelines(ID3D12Device* device, uint64_t version, bool reverseZ, float sharpness, UINT width, UINT height, uint64_t a_ticket)
 	{
+		if (WarmupCancelled(a_ticket))
+			return false;
+
+		// Keep this private context's entire lifetime exclusive, including scope-exit destruction.
+		std::scoped_lock lock(FidelityFX::loaderMutex);
+		if (WarmupCancelled(a_ticket))
+			return false;
+
 		constexpr UINT side = 256;
 		ffxCreateContextDescUpscale create{};
 		create.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
@@ -527,6 +543,9 @@ namespace
 		if (!CreateDX12UpscaleContextChain(device, create, version != 0, version, context, rc))
 			return false;
 		const SKSE::stl::scope_exit destroy([&]() noexcept { SafeFfxDestroyContext(&context, &rc); });
+
+		if (WarmupCancelled(a_ticket))
+			return false;
 
 		auto texture = [device](DXGI_FORMAT format, bool output = false) {
 			winrt::com_ptr<ID3D12Resource> resource;
@@ -574,13 +593,24 @@ namespace
 		dispatch.cameraFar = 100000.f;
 		dispatch.cameraFovAngleVertical = 1.f;
 		dispatch.viewSpaceToMetersFactor = 0.01428222656f;
+		if (WarmupCancelled(a_ticket))
+			return false;
 		const bool recorded = SafeFfxDispatch(&context, &dispatch.header, &rc);
 		return SUCCEEDED(list->Close()) && recorded && rc == FFX_API_RETURN_OK;
 	}
 }  // namespace
 
+FidelityFX::~FidelityFX()
+{
+	// Static destruction can run under the Windows loader lock. The worker
+	// owns its device and private context and never captures this instance.
+	++warmupGeneration;
+}
+
 void FidelityFX::LoadFFX()
 {
+	CancelPipelineWarmup();
+
 	// Pre-load effect DLLs from Data\Shaders\Upscaling\FidelityFX\ so amd_fidelityfx_loader_dx12.dll
 	// reuses our exact plugin-directory modules under MO2/USVFS and Proton/Wine.
 	const std::wstring pluginDirW(FidelityFX::PluginDir);
@@ -608,12 +638,15 @@ void FidelityFX::LoadFFX()
 	if (module) {
 		logger::info("[FidelityFX] Loader DLL loaded successfully from plugin directory");
 
-		ffxLoadFunctions(&ffxModule, module);
-		hasLoaderFunctions = (ffxModule.CreateContext != nullptr) &&
-		                     (ffxModule.DestroyContext != nullptr) &&
-		                     (ffxModule.Configure != nullptr) &&
-		                     (ffxModule.Query != nullptr) &&
-		                     (ffxModule.Dispatch != nullptr);
+		{
+			std::scoped_lock lock(loaderMutex);
+			ffxLoadFunctions(&ffxModule, module);
+			hasLoaderFunctions = (ffxModule.CreateContext != nullptr) &&
+			                     (ffxModule.DestroyContext != nullptr) &&
+			                     (ffxModule.Configure != nullptr) &&
+			                     (ffxModule.Query != nullptr) &&
+			                     (ffxModule.Dispatch != nullptr);
+		}
 
 		if (!hasLoaderFunctions) {
 			logger::error("[FidelityFX] Loader DLL is missing one or more core FFX API exports");
@@ -656,6 +689,7 @@ void FidelityFX::SetupFrameGeneration()
 	ffx::CreateBackendDX12Desc backendDesc{};
 	backendDesc.device = swapChain.d3d12Device.get();
 
+	std::scoped_lock lock(loaderMutex);
 	if (ffx::CreateContext(frameGenContext, nullptr, createFg, backendDesc) != ffx::ReturnCode::Ok)
 		logger::critical("[FidelityFX] Failed to create frame generation context!");
 }
@@ -720,6 +754,7 @@ void FidelityFX::Present(bool a_useFrameGeneration, bool a_isHDR)
 			if (FidelityFX::needsReset.exchange(false, std::memory_order_seq_cst)) {
 				params->reset = true;
 			}
+			std::scoped_lock lock(FidelityFX::loaderMutex);
 			return ffxModule.Dispatch(reinterpret_cast<ffxContext*>(pUserCtx), &params->header);
 		};
 
@@ -759,7 +794,7 @@ void FidelityFX::Present(bool a_useFrameGeneration, bool a_isHDR)
 	configParameters.generationRect.width = swapChain.swapChainDesc.Width;
 	configParameters.generationRect.height = swapChain.swapChainDesc.Height;
 
-	if (ffx::Configure(frameGenContext, configParameters) != ffx::ReturnCode::Ok) {
+	if (std::scoped_lock lock(loaderMutex); ffx::Configure(frameGenContext, configParameters) != ffx::ReturnCode::Ok) {
 		logger::critical("[FidelityFX] Failed to configure frame generation!");
 	}
 
@@ -777,7 +812,7 @@ void FidelityFX::Present(bool a_useFrameGeneration, bool a_isHDR)
 		uiConfig.flags = 0;
 	}
 
-	if (ffx::Configure(swapChainContext, uiConfig) != ffx::ReturnCode::Ok) {
+	if (std::scoped_lock lock(loaderMutex); ffx::Configure(swapChainContext, uiConfig) != ffx::ReturnCode::Ok) {
 		logger::critical("[FidelityFX] Failed to configure UI composition!");
 	}
 
@@ -827,7 +862,7 @@ void FidelityFX::Present(bool a_useFrameGeneration, bool a_isHDR)
 		cameraConfig.cameraPosition[1] = globals::game::frameBufferCached.GetCameraPosAdjust().y;
 		cameraConfig.cameraPosition[2] = globals::game::frameBufferCached.GetCameraPosAdjust().z;
 
-		if (ffx::Dispatch(frameGenContext, dispatchParameters, cameraConfig) != ffx::ReturnCode::Ok) {
+		if (std::scoped_lock lock(loaderMutex); ffx::Dispatch(frameGenContext, dispatchParameters, cameraConfig) != ffx::ReturnCode::Ok) {
 			logger::critical("[FidelityFX] Failed to dispatch frame generation!");
 		}
 	}
@@ -907,11 +942,12 @@ bool FidelityFX::HasFSR4Provider() const
 
 void FidelityFX::QueuePipelineWarmup()
 {
+	const auto ticket = warmupGeneration.load();
 	const auto& settings = globals::features::upscaling.settings;
 	const auto mode = static_cast<BackendMode>(settings.fsrBackendMode);
 	auto* bridge = DX12Bridge::GetSingleton();
 	auto* cache = globals::shaderCache;
-	if (!GetModuleHandleW(L"winevulkan.dll") || !hasLoaderFunctions || !featureDX12Upscaler ||
+	if (!cache || globals::game::quitGame.load() || !GetModuleHandleW(L"winevulkan.dll") || !hasLoaderFunctions || !featureDX12Upscaler ||
 		!bridge || !bridge->IsReady() || !bridge->GetDevice() || !cache->IsAsync() || cache->backgroundCompilation ||
 		(mode != BackendMode::kFSR4DX12 && mode != BackendMode::kAuto))
 		return;
@@ -930,9 +966,11 @@ void FidelityFX::QueuePipelineWarmup()
 	const auto sharpness = std::clamp(settings.sharpnessFSR, 0.f, 1.f);
 	winrt::com_ptr<ID3D12Device> device;
 	device.copy_from(bridge->GetDevice());
-	cache->EnqueueShaderWork([device, version, reverseZ, sharpness, width, height] {
+	cache->EnqueueShaderWork([device, version, reverseZ, sharpness, width, height, ticket] {
 		const auto start = std::chrono::steady_clock::now();
-		const bool ok = PrepareMLPipelines(device.get(), version, reverseZ, sharpness, width, height);
+		const bool ok = PrepareMLPipelines(device.get(), version, reverseZ, sharpness, width, height, ticket);
+		if (WarmupCancelled(ticket))
+			return;
 		const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 		logger::info("[FidelityFX] FSR pipeline warmup {}x{} {} in {:.1f} ms", width, height, ok ? "recorded" : "skipped", ms);
 	});
@@ -941,11 +979,7 @@ void FidelityFX::QueuePipelineWarmup()
 void FidelityFX::NotifyBackendModeChanged()
 {
 	dx12RuntimeFaulted = false;
-	dx11CreateFailure = {};
-	dx12DispatchErrorLogged.Reset();
-	if (activeFSRPath != ActiveFSRPath::kNone) {
-		DestroyFSRResources();
-	}
+	DestroyFSRResources();
 }
 
 bool FidelityFX::TryCreateDX12Context(
@@ -1181,6 +1215,11 @@ bool FidelityFX::CreateDX11FSRContext(
 		return false;
 	}
 
+	// A temporary DX11 dispatch while depth shaders compile must preserve
+	// the DX12 provider and dimensions for the next frame.
+	if (IsDX12UpscalingActive())
+		return true;
+
 	activeFSRPath = ActiveFSRPath::kDX11FSR31;
 	activeVersionId = 0;
 	activeVersionString = "3.1 (DX11 Legacy)";
@@ -1197,6 +1236,7 @@ bool FidelityFX::CreateDX11FSRContext(
 
 void FidelityFX::DestroyDX12FSRContext()
 {
+	CancelPipelineWarmup();
 	if (dx12UpscaleContext) {
 		auto* bridge = DX12Bridge::GetSingleton();
 		if (bridge && bridge->IsReady() && !globals::game::quitGame.load(std::memory_order_relaxed)) {
@@ -1544,16 +1584,20 @@ bool FidelityFX::QueryJitterOffset(int32_t a_index, int32_t a_phaseCount, float&
 	return std::isfinite(a_outX) && std::isfinite(a_outY);
 }
 
-bool FidelityFX::CopyDepthToSharedR32F(ID3D11ShaderResourceView* a_depthSRV, uint32_t a_renderWidth, uint32_t a_renderHeight)
+bool FidelityFX::CopyDepthToSharedR32F(ID3D11ShaderResourceView* a_depthSRV, uint32_t a_renderWidth, uint32_t a_renderHeight, bool& a_shadersPending)
 {
 	auto& upscaling = globals::features::upscaling;
 	auto* context = globals::d3d::context;
 	auto* vs = upscaling.GetUpscaleVS();
-	auto* ps = upscaling.copyDepthToSharedBufferPS.get();
+	auto* ps = upscaling.GetCopyDepthToSharedBufferPS();
 	auto* rtv = sharedDepth.GetRTV();
 
-	if (!context || !a_depthSRV || !vs || !ps || !rtv || !upscaling.upscaleRasterizerState || !upscaling.upscaleBlendState)
+	if (!context || !a_depthSRV || !rtv || !upscaling.upscaleRasterizerState || !upscaling.upscaleBlendState)
 		return false;
+	if (!vs || !ps) {
+		a_shadersPending = true;
+		return false;
+	}
 
 	ScopedDepthCopyStateGuard stateGuard(context);
 
@@ -1599,8 +1643,10 @@ bool FidelityFX::UpscaleDX12(
 	uint32_t a_renderHeight,
 	uint32_t a_displayWidth,
 	uint32_t a_displayHeight,
-	float a_sharpness)
+	float a_sharpness,
+	bool& a_shadersPending)
 {
+	a_shadersPending = false;
 	auto* bridge = DX12Bridge::GetSingleton();
 	auto* context = globals::d3d::context;
 	if (!bridge || !bridge->IsReady() || !context || !dx12UpscaleContext || !hasLoaderFunctions)
@@ -1627,8 +1673,9 @@ bool FidelityFX::UpscaleDX12(
 	// Populate plain single-plane R32_FLOAT shared depth if EncodeTexturesCS did not already write it.
 	const bool copiedInEncode = depthCopiedInEncode;
 	depthCopiedInEncode = false;
-	if (!copiedInEncode && !CopyDepthToSharedR32F(a_depthSRV, a_renderWidth, a_renderHeight)) {
-		dx12FallbackReason = "Failed to copy depth to shared R32_FLOAT texture";
+	if (!copiedInEncode && !CopyDepthToSharedR32F(a_depthSRV, a_renderWidth, a_renderHeight, a_shadersPending)) {
+		if (!a_shadersPending)
+			dx12FallbackReason = "Failed to copy depth to shared R32_FLOAT texture";
 		return false;
 	}
 
@@ -1701,11 +1748,9 @@ bool FidelityFX::UpscaleDX12(
 			logger::error("[FidelityFX] DX12 FSR dispatch failed (passOk={}, sehOk={}, rc={}: {}) - falling back to DX11 FSR 3.1",
 				passOk, dispatchSehOk, static_cast<uint32_t>(dispatchRc), FfxReturnCodeToString(dispatchRc));
 		}
-		dx12RuntimeFaulted = true;
 		dx12FallbackReason = !passOk        ? "DX12Bridge::ExecuteComputePass failed" :
 		                     !dispatchSehOk ? "DX12 FSR dispatch raised an exception" :
 		                                      std::format("DX12 FSR dispatch returned {}", FfxReturnCodeToString(dispatchRc));
-		DestroyDX12FSRContext();
 		return false;
 	}
 
@@ -1822,6 +1867,7 @@ void FidelityFX::Upscale(
 		state->BeginPerfEvent(IsDX12UpscalingActive() ? "FSR DX12 Dispatch" : "FSR DX11 Dispatch");
 
 	if (IsDX12UpscalingActive()) {
+		bool shadersPending = false;
 		if (!UpscaleDX12(
 				a_upscalingTexture,
 				a_reactiveMask,
@@ -1832,14 +1878,18 @@ void FidelityFX::Upscale(
 				renderHeight,
 				displayWidth,
 				displayHeight,
-				a_sharpness)) {
-			// Cleanly release DX12 context/shared resources on any runtime failure and fall back on the same frame
-			dx12RuntimeFaulted = true;
-			DestroyDX12FSRContext();
-			activeFSRPath = ActiveFSRPath::kNone;
-			activeVersionId = 0;
-			activeVersionString.clear();
-			if (CreateDX11FSRContext(renderWidth, renderHeight, displayWidth, displayHeight, reverseZ)) {
+				a_sharpness,
+				shadersPending)) {
+			if (shadersPending) {
+				dx12ResetPending = true;
+			} else {
+				dx12RuntimeFaulted = true;
+				DestroyDX12FSRContext();
+				activeFSRPath = ActiveFSRPath::kNone;
+				activeVersionId = 0;
+				activeVersionString.clear();
+			}
+			if ((shadersPending && fsrScratchBuffer) || CreateDX11FSRContext(renderWidth, renderHeight, displayWidth, displayHeight, reverseZ)) {
 				UpscaleDX11(
 					a_upscalingTexture,
 					a_reactiveMask,
@@ -1850,6 +1900,8 @@ void FidelityFX::Upscale(
 					renderHeight,
 					a_sharpness);
 			}
+		} else if (fsrScratchBuffer) {
+			DestroyDX11FSRContext();
 		}
 	} else {
 		UpscaleDX11(

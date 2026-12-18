@@ -60,12 +60,6 @@ public:
 	/** @brief Returns true if both USER and TEST configuration snapshots are available. */
 	bool HasCachedSnapshots() const { return hasTestSnapshot && hasUserSnapshot; }
 
-	/** @brief Returns the cached USER (variant A) configuration snapshot. */
-	const nlohmann::json& GetUserSnapshot() const { return userConfigSnapshot; }
-
-	/** @brief Returns the cached TEST (variant B) configuration snapshot. */
-	const nlohmann::json& GetTestSnapshot() const { return testConfigSnapshot; }
-
 	/**
 	 * @brief Returns a human-readable list of setting differences between USER and TEST.
 	 * @return Vector of formatted strings in "path: oldValue -> newValue" form.

@@ -1,5 +1,6 @@
 #include "DX12Bridge.h"
 
+#include <chrono>
 #include <format>
 
 #include "DX12ShaderCache.h"
@@ -398,27 +399,45 @@ bool DX12Bridge::WaitForFenceOnCPU(uint64_t a_value, uint32_t a_timeoutMs)
 		return false;
 	}
 
-	const uint64_t rechecked = d3d12Fence->GetCompletedValue();
-	if (rechecked == UINT64_MAX) {
-		return false;
-	}
-	if (rechecked >= a_value) {
-		return true;
-	}
+	using namespace std::chrono;
+	const auto start = steady_clock::now();
+	for (;;) {
+		// A timed-out registration can signal this event during a later wait.
+		// Only the fence value proves that the requested work has finished.
+		const uint64_t current = d3d12Fence->GetCompletedValue();
+		if (current == UINT64_MAX) {
+			logger::error("[DX12Bridge] WaitForFenceOnCPU detected device removal (completed == UINT64_MAX)");
+			return false;
+		}
+		if (current >= a_value)
+			return true;
 
-	const HRESULT hr = d3d12Fence->SetEventOnCompletion(a_value, fenceEvent);
-	if (FAILED(hr)) {
-		logger::error("[DX12Bridge] SetEventOnCompletion({}) failed (HRESULT: 0x{:08X})", a_value, static_cast<uint32_t>(hr));
-		return false;
-	}
+		DWORD remainingMs = INFINITE;
+		if (a_timeoutMs != INFINITE) {
+			const auto elapsed = duration_cast<milliseconds>(steady_clock::now() - start);
+			if (elapsed >= milliseconds(a_timeoutMs)) {
+				logger::warn("[DX12Bridge] WaitForFenceOnCPU({}) timed out (completed={})", a_value, current);
+				return false;
+			}
+			remainingMs = a_timeoutMs - static_cast<DWORD>(elapsed.count());
+		}
 
-	const DWORD waitRes = WaitForSingleObject(fenceEvent, a_timeoutMs);
-	if (waitRes != WAIT_OBJECT_0) {
-		logger::warn("[DX12Bridge] WaitForFenceOnCPU({}) returned {} (completed={})", a_value, waitRes, d3d12Fence->GetCompletedValue());
-		return false;
-	}
+		if (!ResetEvent(fenceEvent)) {
+			logger::error("[DX12Bridge] ResetEvent failed (error {})", GetLastError());
+			return false;
+		}
+		const HRESULT hr = d3d12Fence->SetEventOnCompletion(a_value, fenceEvent);
+		if (FAILED(hr)) {
+			logger::error("[DX12Bridge] SetEventOnCompletion({}) failed (HRESULT: 0x{:08X})", a_value, static_cast<uint32_t>(hr));
+			return false;
+		}
 
-	return true;
+		const DWORD waitRes = WaitForSingleObject(fenceEvent, remainingMs);
+		if (waitRes != WAIT_OBJECT_0) {
+			logger::warn("[DX12Bridge] WaitForFenceOnCPU({}) returned {} (completed={})", a_value, waitRes, d3d12Fence->GetCompletedValue());
+			return false;
+		}
+	}
 }
 
 bool DX12Bridge::ExecuteComputePass(
