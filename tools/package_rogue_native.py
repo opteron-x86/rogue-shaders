@@ -20,11 +20,15 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 if __package__:
     from . import fetch_fsr_sdk as fsr
     from . import fetch_xess_sdk as xess_sdk
-    from .build_rogue_local import ROGUE_LOOK_PACK_NAMES, ROGUE_PACK_NAMES, _classify_feature_release_gate
+    from .build_rogue_local import (
+        ROGUE_LOOK_PACK_NAMES, ROGUE_PACK_NAMES, ROGUE_QUALITY_PACK_NAMES, _classify_feature_release_gate,
+    )
 else:
     import fetch_fsr_sdk as fsr
     import fetch_xess_sdk as xess_sdk
-    from build_rogue_local import ROGUE_LOOK_PACK_NAMES, ROGUE_PACK_NAMES, _classify_feature_release_gate
+    from build_rogue_local import (
+        ROGUE_LOOK_PACK_NAMES, ROGUE_PACK_NAMES, ROGUE_QUALITY_PACK_NAMES, _classify_feature_release_gate,
+    )
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = "SKSE/Plugins/CommunityShaders"
@@ -34,6 +38,24 @@ HDR_LOOK = "Rogue Look - True HDR"
 PACK_NAMES = ROGUE_PACK_NAMES
 PACKS = {f"{PLUGIN}/Presets/{name}": name for name in PACK_NAMES}
 LOOK_PACKS = {f"{PLUGIN}/Presets/{name}": name for name in ROGUE_LOOK_PACK_NAMES}
+QUALITY_PACKS = {f"{PLUGIN}/Presets/{name}": name for name in ROGUE_QUALITY_PACK_NAMES}
+QUALITY_SETTINGS = {
+    "RadianceCascadesGI": {"CascadeCount", "NearFieldCascades", "RaySteps", "BaseProbeSpacing",
+                           "EnableSpecularGI", "UseWorldSceneProxy"},
+    "PhysicalSky": {"cloudHalfResTrace", "marchStepScale", "cloudCascadeShadows", "halfResApShadow"},
+    "ViewAtmosphere": {"nearPixelSize", "nearSlices", "middlePixelSize", "middleSlices",
+                       "distantPixelSize", "distantSlices"},
+}
+QUALITY_EFFECTS = {
+    "COD Bloom": set(),
+    "Local Exposure": {"Strength", "BlurredLuminanceKernelSize"},
+    "Lens Flare": {"FFTResolution", "Intensity", "ThresholdEV"},
+    "Physical Glare": {"FFTResolution", "Intensity", "ThresholdEV"},
+    "Physical Lens": {"Intensity", "ThresholdEV", "StarburstIntensity"},
+    "Depth of Field": {"AutoFocus", "GatherQuality", "BlurQuality", "FNumber", "MaxFarCoCRadius", "MaxNearCoCRadius"},
+    "Motion Blur": set(),
+    "Sun Rays": {"Quality", "SunIntensity", "MoonIntensity"},
+}
 PACK = f"{PLUGIN}/Presets/{PACK_NAMES[0]}"
 FFX = "Shaders/Upscaling/FidelityFX"
 XESS = "Shaders/Upscaling/XeSS"
@@ -44,7 +66,7 @@ STREAMLINE = ("nvngx_dlss.dll", "sl.common.dll", "sl.dlss.dll", "sl.interposer.d
 VENDOR_DLLS = {f"{FFX}/{n}" for n in BUNDLED_FFX} | {f"Shaders/Upscaling/Streamline/{n}" for n in STREAMLINE}
 RUNTIME = {p.casefold(): p for p in ("Interface", "Shaders", "SKSE", "meshes", "ParticleLights", "Textures")}
 PRESETS = {"default physical sky", "default post processing",
-           *(name.casefold() for name in (*PACK_NAMES, *ROGUE_LOOK_PACK_NAMES))}
+           *(name.casefold() for name in (*PACK_NAMES, *ROGUE_LOOK_PACK_NAMES, *ROGUE_QUALITY_PACK_NAMES))}
 DOCS = ("rogue-native.md", "rogue-lux.md", "rogue-weather.md", "switch-post-processing.md",
         "native-lighting.md", "native-rcgi.md", "native-post-processing.md",
         "texture-streaming-compatibility.md")
@@ -307,6 +329,8 @@ def validate_files(files: Files) -> None:
         validate_pack(files, pack, title)
     for pack, title in LOOK_PACKS.items():
         validate_look(files, pack, title)
+    for pack, title in QUALITY_PACKS.items():
+        validate_quality(files, pack, title)
     for name, path in files.items():
         if name.startswith(f"{PLUGIN}/AreaLights/"):
             catalog = read_object(path)
@@ -358,6 +382,32 @@ def validate_look(files: Files, pack: str, title: str) -> None:
         raise ValueError(f"Invalid look settings for {title}")
     if title == HDR_LOOK and read_object(files[f"{pack}/Baseline/HDRDisplay.json"]).get("enableHDR") is not True:
         raise ValueError(f"Missing HDR output for {title}")
+
+
+def validate_quality(files: Files, pack: str, title: str) -> None:
+    """Keep the quality slot independent of scene controls, feature switches and looks."""
+    manifest_path = f"{pack}/{title}.json"
+    baseline = f"{pack}/Baseline/"
+    required = {manifest_path, baseline + "PostProcessing.json"}
+    required.update(f"{baseline}{name}.json" for name in QUALITY_SETTINGS)
+    actual = {name for name in files if name.startswith(f"{pack}/")}
+    if actual != required:
+        raise ValueError(f"Missing or unexpected files for {title}: {sorted(required ^ actual)}")
+    manifest = read_object(files[manifest_path])
+    if (manifest.get("name") != title or manifest.get("type") != "Baseline" or manifest.get("slot") != "quality"
+            or "disableAtBoot" in manifest or "requiredFeatures" in manifest):
+        raise ValueError(f"Invalid quality manifest for {title}")
+    for feature, keys in QUALITY_SETTINGS.items():
+        if read_object(files[f"{baseline}{feature}.json"]).keys() != keys:
+            raise ValueError(f"Invalid {feature} settings for {title}")
+    post = read_object(files[baseline + "PostProcessing.json"])
+    for effect, group in post.items():
+        if (effect not in QUALITY_EFFECTS or not isinstance(group, dict) or group.keys() - {"enabled", "settings"}
+                or not isinstance(group.get("enabled"), bool)):
+            raise ValueError(f"Invalid quality effect {effect} for {title}")
+        settings = group.get("settings", {})
+        if not isinstance(settings, dict) or settings.keys() - QUALITY_EFFECTS[effect]:
+            raise ValueError(f"Invalid {effect} settings for {title}")
 
 
 def validate_weather(files: Files, pack: str, data: dict) -> None:

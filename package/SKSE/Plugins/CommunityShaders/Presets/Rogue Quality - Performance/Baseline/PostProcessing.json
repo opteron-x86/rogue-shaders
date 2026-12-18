@@ -1,0 +1,26 @@
+{
+    "COD Bloom": {
+        "enabled": false
+    },
+    "Local Exposure": {
+        "enabled": false
+    },
+    "Lens Flare": {
+        "enabled": false
+    },
+    "Physical Glare": {
+        "enabled": false
+    },
+    "Physical Lens": {
+        "enabled": false
+    },
+    "Depth of Field": {
+        "enabled": false
+    },
+    "Motion Blur": {
+        "enabled": false
+    },
+    "Sun Rays": {
+        "enabled": false
+    }
+}

@@ -78,6 +78,13 @@ On a new profile, Rogue Shaders tries `Rogue Native` first, then `Default Physic
 
 Under **Post-Processing Looks**, choose `Rogue Look - Filmic`, `Rogue Look - Nordic` or `Rogue Look - True HDR`. Switching looks leaves your weather pack active.
 
+Under **Quality & Performance Tiers**, choose one tier to pair with any weather pack and any `Rogue Look`. Changing tiers keeps both selections and leaves Physical Sky on or off as your scene pack specifies.
+
+- `Rogue Quality - Performance` reduces GI and cloud sampling and turns off eight post-processing effects for higher frame rates.
+- `Rogue Quality - Balanced` keeps bloom and local exposure for everyday play.
+- `Rogue Quality - Visuals` adds glossy GI, glare, lens flare and sun rays while keeping depth of field and motion blur off.
+- `Rogue Quality - Cinematic` uses five GI cascades, finer cloud steps, Physical Lens and autofocus depth of field for screenshots.
+
 ## Discovery
 
 Packs are found under both the Data (VFS) path and the Community Shaders mod's own folder, so packs from other MO2 mods and packs created mid-session both show up. Folders starting with `_` or `.` are ignored.

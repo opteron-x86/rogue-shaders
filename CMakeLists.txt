@@ -682,11 +682,22 @@ set(CS_LOOK_PRESETS
     "SKSE/Plugins/CommunityShaders/Presets/Rogue Look - Nordic"
     "SKSE/Plugins/CommunityShaders/Presets/Rogue Look - True HDR"
 )
+set(CS_QUALITY_PRESETS
+    "SKSE/Plugins/CommunityShaders/Presets/Rogue Quality - Performance"
+    "SKSE/Plugins/CommunityShaders/Presets/Rogue Quality - Balanced"
+    "SKSE/Plugins/CommunityShaders/Presets/Rogue Quality - Visuals"
+    "SKSE/Plugins/CommunityShaders/Presets/Rogue Quality - Cinematic"
+)
+set(CS_LEGACY_PRESETS
+    "SKSE/Plugins/CommunityShaders/Presets/Lumina Native"
+    "SKSE/Plugins/CommunityShaders/Presets/Lumina Weather"
+    "SKSE/Plugins/CommunityShaders/Presets/Lumina Lighting"
+)
 set(CS_HEARTHS_PRESET
     "${CMAKE_SOURCE_DIR}/features/Sparse Volumetrics/Presets/Hearths.json"
 )
 set(CS_NATIVE_ASSET_GLOBS "${CS_CATALOG_SOURCE}/*")
-foreach(_preset IN LISTS CS_NATIVE_PRESETS CS_LOOK_PRESETS)
+foreach(_preset IN LISTS CS_NATIVE_PRESETS CS_LOOK_PRESETS CS_QUALITY_PRESETS)
     list(APPEND CS_NATIVE_ASSET_GLOBS "${CMAKE_SOURCE_DIR}/package/${_preset}/*")
 endforeach()
 if(EXISTS "${CS_HEARTHS_PRESET}")
@@ -739,6 +750,7 @@ install(
     PATTERN "Tests" EXCLUDE
     PATTERN "CORE" EXCLUDE
     PATTERN "AreaLights" EXCLUDE
+    REGEX "/SKSE/Plugins/CommunityShaders/Presets/Lumina (Native|Weather|Lighting)(/|$)" EXCLUDE
 )
 install(
     DIRECTORY "${CS_CATALOG_SOURCE}/"
@@ -891,6 +903,7 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
     )
     list(FILTER _AIO_PACKAGE_SOURCE_FILES EXCLUDE REGEX "/Tests/")
     list(FILTER _AIO_PACKAGE_SOURCE_FILES EXCLUDE REGEX "/Shaders/")
+    list(FILTER _AIO_PACKAGE_SOURCE_FILES EXCLUDE REGEX "/SKSE/Plugins/CommunityShaders/Presets/Lumina (Native|Weather|Lighting)/")
     append_copy_if_different(_prepare_aio_cmds _AIO_PACKAGE_SOURCE_FILES "${CMAKE_SOURCE_DIR}/package" "${AIO_DIR}")
     append_copy_if_different(_prepare_aio_cmds ROOT_LICENSE_FILES "${CMAKE_SOURCE_DIR}" "${AIO_DIR}/${LICENSES_DESTINATION}")
 
@@ -1321,6 +1334,7 @@ set(PACK_PATHS "${CMAKE_SOURCE_DIR}/packs/Detail Maps Pack")
 # Zip base CommunityShaders and all addons as their own zip in dist folder
 if(ZIP_TO_DIST)
     set(ZIP_DIR "${CMAKE_CURRENT_BINARY_DIR}/zip")
+    list(TRANSFORM CS_LEGACY_PRESETS PREPEND "${ZIP_DIR}/" OUTPUT_VARIABLE _zip_legacy_dirs)
     message("Copying base CommunityShader into ${ZIP_DIR}.")
     add_custom_command(
         TARGET ${PROJECT_NAME}
@@ -1382,6 +1396,7 @@ if(ZIP_TO_DIST)
         TARGET ${PROJECT_NAME}
         POST_BUILD
         # This scratch tree is rebuilt from the feature roots on each link.
+        COMMAND ${CMAKE_COMMAND} -E rm -rf ${_zip_legacy_dirs}
         COMMAND
             ${CMAKE_COMMAND} -E rename "${ZIP_DIR}/AreaLights"
             "${ZIP_DIR}/${CS_CATALOG_DEST}"
@@ -1530,9 +1545,10 @@ set(_core_clean_dirs
     "${FEATURE_PATH}/${CS_CATALOG_DEST}"
     "${FEATURE_PATH}/AreaLights"
 )
-foreach(_preset IN LISTS CS_NATIVE_PRESETS CS_LOOK_PRESETS)
+foreach(_preset IN LISTS CS_NATIVE_PRESETS CS_LOOK_PRESETS CS_QUALITY_PRESETS)
     list(APPEND _core_clean_dirs "${FEATURE_PATH}/${_preset}")
 endforeach()
+list(TRANSFORM CS_LEGACY_PRESETS PREPEND "${FEATURE_PATH}/" OUTPUT_VARIABLE _core_legacy_dirs)
 set(_core_hearths_cmds)
 foreach(_preset IN LISTS CS_NATIVE_PRESETS)
     if(EXISTS "${CS_HEARTHS_PRESET}")
@@ -1562,6 +1578,7 @@ add_custom_command(
         --prefix ${FEATURE_PATH} --component SKSE
     COMMAND
         ${CMAKE_COMMAND} -E copy_directory ${CORE_FEATURE_PATHS} ${FEATURE_PATH}
+    COMMAND ${CMAKE_COMMAND} -E rm -rf ${_core_legacy_dirs}
     COMMAND
         ${CMAKE_COMMAND} -E rename "${FEATURE_PATH}/AreaLights"
         "${FEATURE_PATH}/${CS_CATALOG_DEST}"

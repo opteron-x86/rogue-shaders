@@ -25,9 +25,12 @@ CS203_AIO_7Z = Path(os.environ.get(
     "/home/hackdirt/.gemini/antigravity/brain/81661117-31df-4970-b9b7-2c5047c4a416/scratch/cs203/CommunityShaders_AIO-2026-12-04T10-32Z.7z",
 ))
 DEFAULT_MO2_MOD = Path(os.environ.get("RS_MO2_MOD", "/mnt/mods/Amaranth/mods/Rogue Shaders"))
-# package/ deploys both groups. Only CS packs receive the shared hearth baseline.
+# Only CS packs receive the shared hearth baseline.
 ROGUE_PACK_NAMES = ("Rogue Native", "Rogue Native - Darker Interiors", "Rogue Lux", "Rogue Weather")
 ROGUE_LOOK_PACK_NAMES = ("Rogue Look - Filmic", "Rogue Look - Nordic", "Rogue Look - True HDR")
+ROGUE_QUALITY_PACK_NAMES = ("Rogue Quality - Performance", "Rogue Quality - Balanced",
+                            "Rogue Quality - Visuals", "Rogue Quality - Cinematic")
+LEGACY_PRESET_NAMES = ("Lumina Native", "Lumina Weather", "Lumina Lighting")
 
 _TRUTHY_INI_VALUES = {"true", "1", "yes", "on"}
 _ALPHA_RE = re.compile(r"(?:^|[\r\n])[ \t]*[Aa]lpha[ \t]*=[ \t]*([A-Za-z0-9]+)")
@@ -655,8 +658,17 @@ def deploy_to_mo2(
 
     # Sync package/ and all release-eligible features/*/ runtime assets from repo
     pkg = REPO_ROOT / "package"
+    preset_path = Path("SKSE/Plugins/CommunityShaders/Presets")
+    presets = deploy_dir / preset_path
     if pkg.is_dir():
-        shutil.copytree(pkg, deploy_dir, dirs_exist_ok=True, copy_function=copy_preserving_fsr)
+        shutil.copytree(pkg, deploy_dir, dirs_exist_ok=True, copy_function=copy_preserving_fsr,
+                        ignore=lambda folder, names: LEGACY_PRESET_NAMES if Path(folder) == pkg / preset_path else ())
+    for name in LEGACY_PRESET_NAMES:
+        legacy = presets / name
+        if legacy.is_symlink():
+            legacy.unlink()
+        elif legacy.is_dir():
+            shutil.rmtree(legacy)
     for feat_dir in sorted((REPO_ROOT / "features").iterdir()):
         if not feat_dir.is_dir():
             continue
@@ -691,7 +703,6 @@ def deploy_to_mo2(
                 dirs_exist_ok=True,
             )
         if feat_dir.name == "Sparse Volumetrics":
-            presets = deploy_dir / "SKSE" / "Plugins" / "CommunityShaders" / "Presets"
             for name in ROGUE_PACK_NAMES:
                 (presets / name / "Baseline").mkdir(parents=True, exist_ok=True)
                 shutil.copy2(feat_dir / "Presets/Hearths.json", presets / name / "Baseline/SparseVolumetrics.json")

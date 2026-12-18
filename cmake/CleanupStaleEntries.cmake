@@ -22,6 +22,10 @@ endmacro()
 if(MODE STREQUAL "AIO")
     read_paths_file(FEATURE_PATHS FEATURE_PATHS_FILE)
 
+    foreach(_legacy IN ITEMS "Lumina Native" "Lumina Weather" "Lumina Lighting")
+        file(REMOVE_RECURSE "${AIO_DIR}/SKSE/Plugins/CommunityShaders/Presets/${_legacy}")
+    endforeach()
+
     file(
         GLOB_RECURSE _current_aio_sources
         LIST_DIRECTORIES FALSE
@@ -85,6 +89,7 @@ if(MODE STREQUAL "AIO")
         # skipping binaries, generated files and unrelated SKSE plugin data.
         if(
             _rel MATCHES "^SKSE/Plugins/CommunityShaders/(AreaLights|Presets/Rogue (Native|Native - Darker Interiors|Lux|Weather|Look - (Filmic|Nordic|True HDR)))/"
+            OR _rel MATCHES "^SKSE/Plugins/CommunityShaders/Presets/Rogue Quality - (Performance|Balanced|Visuals|Cinematic)/"
             OR (NOT _rel MATCHES "^SKSE/Plugins/" AND NOT _rel MATCHES "^Shaders/")
         )
             list(FIND _current_aio_rels "${_rel}" _idx)

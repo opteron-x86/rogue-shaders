@@ -9,8 +9,10 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 from zipfile import ZipFile
 
+from tools import build_rogue_local as local
 from tools import fetch_fsr_sdk as fsr
 from tools import fetch_xess_sdk as xess_sdk
 from tools import package_rogue_native as release
@@ -54,7 +56,8 @@ class NativePackageTests(unittest.TestCase):
             if shader.is_file():
                 self.assertEqual(files[shader.relative_to(sparse).as_posix()], shader)
         for prefix, source in (
-            *((prefix, release.ROOT / "package" / prefix) for prefix in (*release.PACKS, *release.LOOK_PACKS)),
+            *((prefix, release.ROOT / "package" / prefix)
+              for prefix in (*release.PACKS, *release.LOOK_PACKS, *release.QUALITY_PACKS)),
             (f"{release.PLUGIN}/AreaLights", release.ROOT / "features/Light Limit Fix/AreaLights"),
         ):
             actual = {n for n in files if n.startswith(prefix + "/")}
@@ -78,7 +81,8 @@ class NativePackageTests(unittest.TestCase):
     def test_bundled_preset_list_and_descriptions(self):
         files = release.inventory(self.plugin, None)
         prefix = f"{release.PLUGIN}/Presets/"
-        additions = {"Rogue Weather", "Rogue Look - Filmic", "Rogue Look - Nordic", "Rogue Look - True HDR"}
+        additions = {"Rogue Weather", "Rogue Look - Filmic", "Rogue Look - Nordic", "Rogue Look - True HDR",
+                     *local.ROGUE_QUALITY_PACK_NAMES}
         expected = additions | {"Rogue Native", "Rogue Native - Darker Interiors", "Rogue Lux",
                                 "Default Physical Sky", "Default Post Processing"}
         self.assertEqual(release.PACK_NAMES[0], "Rogue Native")
@@ -94,6 +98,31 @@ class NativePackageTests(unittest.TestCase):
         for removed in ("Pi-Cho Filmic", "Modern Filmic"):
             self.assertFalse((release.ROOT / "package" / prefix / removed).exists())
             self.assertFalse(release.release_asset(f"{prefix}{removed}/{removed}.json", False))
+
+    def test_upgrade_prunes_only_legacy_presets(self):
+        repo = self.root / "repo"
+        (repo / "features").mkdir(parents=True)
+        mod = self.root / "mod"
+        (mod / "Shaders/Upscaling").mkdir(parents=True)
+        plugin = mod / release.PLUGIN
+        presets = plugin / "Presets"
+        legacy = ("Lumina Native", "Lumina Weather", "Lumina Lighting")
+        for name in (*legacy, "Lumina Weather Custom"):
+            (presets / name).mkdir(parents=True)
+            (presets / name / "preset.json").write_text("{}", encoding="utf-8")
+        settings = plugin / "SettingsUser.json"
+        settings.write_text('{"custom": true}', encoding="utf-8")
+        source = repo / "package" / release.PLUGIN / "Presets"
+        for name in (*legacy, *local.ROGUE_QUALITY_PACK_NAMES):
+            (source / name).mkdir(parents=True)
+            (source / name / f"{name}.json").write_text("{}", encoding="utf-8")
+        pdb = self.plugin.with_suffix(".pdb")
+        pdb.touch()
+        with patch.object(local, "REPO_ROOT", repo), redirect_stdout(io.StringIO()):
+            local.deploy_to_mo2(self.plugin, pdb, mod)
+        self.assertEqual({p.name for p in presets.iterdir()}, {"Lumina Weather Custom", *local.ROGUE_QUALITY_PACK_NAMES})
+        self.assertEqual((presets / "Lumina Weather Custom/preset.json").read_text(encoding="utf-8"), "{}")
+        self.assertEqual(settings.read_text(encoding="utf-8"), '{"custom": true}')
 
     def test_shared_atmosphere_assets_and_vanilla_sun_presets(self):
         files = release.inventory(self.plugin, None)
@@ -221,6 +250,8 @@ class NativePackageTests(unittest.TestCase):
         files = release.inventory(self.plugin, None)
         presets = f"{release.PLUGIN}/Presets"
         weather = f"{presets}/Rogue Weather"
+        quality = f"{presets}/Rogue Quality - Balanced"
+        manifest = f"{quality}/Rogue Quality - Balanced.json"
         clouds = [name for name in files if name.startswith(f"{weather}/Weather/0x")]
         self.assertEqual(len(clouds), 61)
         for name in ("Shaders/Features/SceneManager.ini", f"{release.PACK}/Baseline/VolumetricLighting.json",
@@ -228,6 +259,8 @@ class NativePackageTests(unittest.TestCase):
                      f"{presets}/Rogue Look - Filmic/Rogue Look - Filmic.json",
                      f"{presets}/Rogue Look - Nordic/Baseline/PostProcessing.json",
                      f"{presets}/Rogue Look - True HDR/Baseline/HDRDisplay.json",
+                     manifest, f"{quality}/Baseline/PostProcessing.json", f"{quality}/Baseline/PhysicalSky.json",
+                     f"{quality}/Baseline/RadianceCascadesGI.json", f"{quality}/Baseline/ViewAtmosphere.json",
                      "Shaders/WaterEffects/WaterOptics.hlsli", f"{release.PACK}/Baseline/WaterEffects.json",
                      "Shaders/SubsurfaceScattering/MillimeterDiffusion.hlsli", "Shaders/Skin/skin_detail_n.dds",
                      f"{release.PACK}/Baseline/Skin.json", f"{release.PACK}/Baseline/SubsurfaceScattering.json",
@@ -253,6 +286,14 @@ class NativePackageTests(unittest.TestCase):
             (f"{presets}/Rogue Look - Filmic/Rogue Look - Filmic.json", {"type": "CS"}),
             (f"{presets}/Rogue Look - Nordic/Baseline/PostProcessing.json", {"COD Bloom": {"enabled": True}}),
             (f"{presets}/Rogue Look - True HDR/Baseline/HDRDisplay.json", {"enableHDR": False}),
+            (manifest, {**release.read_object(files[manifest]), "slot": "look"}),
+            (manifest, {**release.read_object(files[manifest]), "disableAtBoot": {}}),
+            (f"{quality}/Baseline/HDRDisplay.json", {"enableHDR": True}),
+            (f"{quality}/Baseline/PostProcessing.json", {"Camera": {"enabled": True}}),
+            (f"{quality}/Baseline/PostProcessing.json", {"COD Bloom": {"enabled": True, "settings": {"Threshold": 1.0}}}),
+            (f"{quality}/Baseline/PhysicalSky.json", {"enabled": True}),
+            (f"{quality}/Baseline/RadianceCascadesGI.json", {"GIStrength": 1.0}),
+            (f"{quality}/Baseline/ViewAtmosphere.json", {"enabled": 1}),
             (f"{release.PLUGIN}/Presets/Rogue Lux/Baseline/LightLimitFix.json", {"PreservePlacedLighting": False}),
             (f"{release.PACK} - Darker Interiors/Weather/Families.json", {"families": {}}),
             (f"{release.PACK}/Weather/Families.json", {"families": {}}),

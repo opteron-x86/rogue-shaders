@@ -1,0 +1,8 @@
+{
+    "nearPixelSize": 24,
+    "nearSlices": 48,
+    "middlePixelSize": 64,
+    "middleSlices": 32,
+    "distantPixelSize": 48,
+    "distantSlices": 48
+}

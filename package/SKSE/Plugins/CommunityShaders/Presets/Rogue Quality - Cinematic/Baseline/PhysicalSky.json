@@ -1,0 +1,6 @@
+{
+    "cloudHalfResTrace": false,
+    "marchStepScale": 0.65,
+    "cloudCascadeShadows": true,
+    "halfResApShadow": false
+}
