@@ -759,14 +759,14 @@ public:
 	template <class Visit>
 	void ForEachContextLayer(const SceneContextId& context, Visit visit) const
 	{
-		const auto* entries = GetCopyContextEntries(context);
-		if (!entries)
+		const auto* contextEntries = GetCopyContextEntries(context);
+		if (!contextEntries)
 			return;
 		const bool periodic = context.period != TimeOfDayPeriod::Count;
 		const auto* family = periodic && context.type == SceneContextType::Weather && activeWeatherPlan ?
 		                         FindWeatherFamily(context.weatherId) :
 		                         nullptr;
-		WeatherFamilies::ForEachPeriodEntry(*entries, periodic, family && family->periodic ? &weatherFamilySource : nullptr,
+		WeatherFamilies::ForEachPeriodEntry(*contextEntries, periodic, family && family->periodic ? &weatherFamilySource : nullptr,
 			[&](const SettingEntry& entry, int first, int last) {
 				if (IsEntryActive(entry))
 					visit(entry, first, last);
